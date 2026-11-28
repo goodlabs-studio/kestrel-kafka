@@ -27,6 +27,20 @@ public interface TimeSource {
     /** Waits on {@code monitor}, which the caller has locked with {@code synchronized}, for at most {@code nanos}. */
     void timedWait(Object monitor, long nanos) throws InterruptedException;
 
+    /** Waits for {@code thread} to end, for at most {@code nanos}; the caller re-tests {@link Thread#isAlive()}. */
+    default void timedJoin(Thread thread, long nanos) throws InterruptedException {
+        long limit = nanoTime() + nanos;
+        synchronized (thread) {
+            while (thread.isAlive()) {
+                long left = limit - nanoTime();
+                if (left <= 0) {
+                    return;
+                }
+                timedWait(thread, left);
+            }
+        }
+    }
+
     /** The system's monotonic clock and its own waits. */
     static TimeSource system() {
         return SystemTimeSource.INSTANCE;
@@ -51,6 +65,11 @@ public interface TimeSource {
         @Override
         public void timedWait(Object monitor, long nanos) throws InterruptedException {
             TimeUnit.NANOSECONDS.timedWait(monitor, nanos);
+        }
+
+        @Override
+        public void timedJoin(Thread thread, long nanos) throws InterruptedException {
+            TimeUnit.NANOSECONDS.timedJoin(thread, nanos);
         }
     }
 }

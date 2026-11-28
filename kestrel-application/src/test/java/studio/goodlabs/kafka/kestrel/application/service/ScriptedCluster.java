@@ -96,6 +96,35 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean skipResolution;
     /** Acknowledge arming without a replay cursor. */
     volatile boolean noCursor;
+    /**
+     * The time this backend's latencies and event stamps are measured against. The default is the system's; a test of temporal
+     * behaviour gives it a time it controls ({@link #useTime}), so a latency is a point on that time and not a sleep.
+     */
+    private volatile studio.goodlabs.kafka.kestrel.application.service.TimeSource time =
+            studio.goodlabs.kafka.kestrel.application.service.TimeSource.system();
+
+    private volatile java.time.Clock clock = java.time.Clock.systemUTC();
+
+    void useTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource source) {
+        this.time = source;
+        this.clock = source.clock();
+    }
+
+    /** Waits {@code millis} of this backend's time: real on the system's time, a point on the clock a test controls otherwise. */
+    private void pause(long millis) throws InterruptedException {
+        if (millis <= 0) {
+            return;
+        }
+        Object monitor = new Object();
+        synchronized (monitor) {
+            long limit = time.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+            long left;
+            while ((left = limit - time.nanoTime()) > 0) {
+                time.timedWait(monitor, left);
+            }
+        }
+    }
+
     /** Milliseconds between deliveries, to model the lag of a networked backend. */
     volatile int deliveryLagMillis = 1;
     /** How long a standalone mutation takes, to model a slow backend call. */
@@ -237,10 +266,10 @@ final class ScriptedCluster implements ClusterBackend {
                 RequestId request = new RequestId("r" + (++requests));
                 int arming = armings.getOrDefault(rule, 0);
                 EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false,
+                        eventId(seq), seq, clock.instant(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false,
                         Optional.empty()));
                 EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed), stamp(arming)));
+                        eventId(seq), seq, clock.instant(), rule, request, "t-0", Optional.of(observed), stamp(arming)));
                 return new Matched(rule, request, matched, arming, RequestPhase.BEFORE_APPLY);
             }
         }
@@ -249,7 +278,7 @@ final class ScriptedCluster implements ClusterBackend {
         void applyDelayed(Matched match) {
             synchronized (lock) {
                 EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
-                        eventId(seq), seq, Instant.now(), match.rule, match.request, match.phase, "hold-request",
+                        eventId(seq), seq, clock.instant(), match.rule, match.request, match.phase, "hold-request",
                         Optional.of(match.matched), stamp(match.arming)));
                 held.add(new Held(match.rule, match.request, new HoldId("hold-" + (++holdsMade)), false, faultApplied, match.arming));
             }
@@ -310,10 +339,10 @@ final class ScriptedCluster implements ClusterBackend {
                 }
                 if (response) {
                     record(seq -> new ScenarioEvent.ResponseReleased(
-                            eventId(seq), seq, Instant.now(), id, request, state, why, Optional.of(cause)));
+                            eventId(seq), seq, clock.instant(), id, request, state, why, Optional.of(cause)));
                 } else {
                     record(seq -> new ScenarioEvent.RequestHoldResolved(
-                            eventId(seq), seq, Instant.now(), id, rule, request, CONNECTION, state, why, Optional.of(cause),
+                            eventId(seq), seq, clock.instant(), id, rule, request, CONNECTION, state, why, Optional.of(cause),
                             stamp(arming)));
                 }
                 return outcome;
@@ -346,11 +375,11 @@ final class ScriptedCluster implements ClusterBackend {
                 RequestId request = new RequestId("r" + (++requests));
                 EventId observed = record(seq -> advertised.contains(ObservationCapabilities.REQUEST_CONNECTION)
                         ? new ScenarioEvent.RequestObserved(
-                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false,
+                                eventId(seq), seq, clock.instant(), request, api, (short) 9, 1, List.of(), false,
                                 Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
                                 Optional.of(CONNECTION), Optional.empty())
                         : new ScenarioEvent.RequestObserved(
-                                eventId(seq), seq, Instant.now(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
+                                eventId(seq), seq, clock.instant(), request, api, (short) 9, 1, List.of(), false, Optional.empty()));
                 Optional<KafkaErrorCode> answered = Optional.empty();
                 boolean appliedToThisRequest = false;
                 for (FaultRule rule : List.copyOf(rules)) {
@@ -364,20 +393,20 @@ final class ScriptedCluster implements ClusterBackend {
                         continue;
                     }
                     EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
-                            eventId(seq), seq, Instant.now(), rule.id(), request, topic + "-" + partition, Optional.of(observed),
+                            eventId(seq), seq, clock.instant(), rule.id(), request, topic + "-" + partition, Optional.of(observed),
                             stamp(armings.getOrDefault(rule.id(), 0))));
                     if (!(rule.action() instanceof RuleAction.Observe) && !skipApply
                             && !(applyOnlyFirstPerRequest && appliedToThisRequest)) {
                         appliedToThisRequest = true;
                         EventId faultApplied = record(seq -> new ScenarioEvent.FaultApplied(
-                                eventId(seq), seq, Instant.now(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched),
+                                eventId(seq), seq, clock.instant(), rule.id(), request, rule.phase(), kind(rule.action()), Optional.of(matched),
                                 stamp(armings.getOrDefault(rule.id(), 0))));
                         if (rule.action() instanceof RuleAction.HoldRequest) {
                             held.add(new Held(rule.id(), request, new HoldId("hold-" + (++holdsMade)), false, faultApplied));
                         } else if (rule.action() instanceof RuleAction.WithholdResponse) {
                             HoldId hold = new HoldId("hold-" + (++holdsMade));
                             EventId withheld = record(seq -> new ScenarioEvent.ResponseWithheld(
-                                    eventId(seq), seq, Instant.now(), hold, rule.id(), request, Optional.of(faultApplied),
+                                    eventId(seq), seq, clock.instant(), hold, rule.id(), request, Optional.of(faultApplied),
                                     stamp(armings.getOrDefault(rule.id(), 0))));
                             held.add(new Held(rule.id(), request, hold, true, withheld));
                         }
@@ -398,11 +427,11 @@ final class ScriptedCluster implements ClusterBackend {
             synchronized (lock) {
                 RequestId request = new RequestId("late" + (++requests));
                 EventId observed = record(seq -> new ScenarioEvent.RequestObserved(
-                        eventId(seq), seq, Instant.now(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false, Optional.empty()));
+                        eventId(seq), seq, clock.instant(), request, KnownKafkaIds.PRODUCE, (short) 9, 1, List.of(), false, Optional.empty()));
                 EventId matched = record(seq -> new ScenarioEvent.RuleMatched(
-                        eventId(seq), seq, Instant.now(), rule, request, "t-0", Optional.of(observed)));
+                        eventId(seq), seq, clock.instant(), rule, request, "t-0", Optional.of(observed)));
                 record(seq -> new ScenarioEvent.FaultApplied(
-                        eventId(seq), seq, Instant.now(), rule, request, RequestPhase.BEFORE_APPLY, "return-error", Optional.of(matched)));
+                        eventId(seq), seq, clock.instant(), rule, request, RequestPhase.BEFORE_APPLY, "return-error", Optional.of(matched)));
             }
         }
 
@@ -491,7 +520,7 @@ final class ScriptedCluster implements ClusterBackend {
                             throw new BackendError.TransportFailure("arming " + rule.id() + " timed out after install", null);
                         }
                         EventId armed = record(seq -> new ScenarioEvent.RuleArmed(
-                                eventId(seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(armings.get(rule.id()))));
+                                eventId(seq), seq, clock.instant(), rule.id(), Optional.empty(), stamp(armings.get(rule.id()))));
                         long cursor = log.stream().filter(e -> e.eventId().equals(armed)).findFirst().orElseThrow().sequence();
                         if (acknowledgeAs != null) {
                             return ArmedRule.acknowledged(new RuleId(acknowledgeAs));
@@ -562,7 +591,7 @@ final class ScriptedCluster implements ClusterBackend {
         public ClusterMutationPort mutations() {
             return (ClusterMutation mutation) -> {
                 try {
-                    Thread.sleep(mutationMillis);
+                    pause(mutationMillis);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -624,7 +653,7 @@ final class ScriptedCluster implements ClusterBackend {
             if (latency > 0) {
                 Thread late = new Thread(() -> {
                     try {
-                        Thread.sleep(latency);
+                        pause(latency);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
@@ -726,7 +755,7 @@ final class ScriptedCluster implements ClusterBackend {
                             subscriber.onError(new BackendError.ObservationLost(next.sequence(), next.sequence() + 1));
                             return;
                         }
-                        Thread.sleep(deliveryLagMillis);
+                        pause(deliveryLagMillis);
                         subscriber.onNext(next);
                         delivered++;
                     }

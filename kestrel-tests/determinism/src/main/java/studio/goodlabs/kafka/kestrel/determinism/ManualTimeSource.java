@@ -49,6 +49,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     private static final Duration WATCHDOG = Duration.ofSeconds(30);
 
     private final ReentrantLock guard = new ReentrantLock();
+    private final java.util.concurrent.locks.Condition waiterChanged = guard.newCondition();
     private final PriorityQueue<Timer> queue = new PriorityQueue<>();
     private final Instant epoch;
     private final int runawayLimit;
@@ -185,6 +186,62 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         }
     }
 
+    /**
+     * Returns once at least {@code count} threads are inside a timed wait on this time source. That is a state of the system,
+     * not a duration: a test that must advance time only after a thread is blocked waits for exactly that, instead of a sleep
+     * that hopes the thread got there. The only time bound is a real-time watchdog, which fails the test rather than hanging it.
+     */
+    public void awaitWaiters(int count) throws InterruptedException {
+        long left = WATCHDOG.toNanos();
+        guard.lock();
+        try {
+            while (waiting < count) {
+                if (left <= 0) {
+                    throw new AssertionError("fewer than " + count + " threads were waiting on this time source within "
+                            + WATCHDOG + " of real time; waiting: " + waiting);
+                }
+                left = waiterChanged.awaitNanos(left);
+            }
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    /**
+     * Returns once a thread is inside a timed wait that ends at exactly {@code deadlineNanos} on this time source's clock. It
+     * identifies one particular wait, so a test that asserts "still waiting for its deadline" cannot be satisfied by some other
+     * wait of the same thread or by cleanup that follows a wrong, early expiry. Bounded only by the real-time watchdog.
+     */
+    public void awaitWaiterWithDeadline(long deadlineNanos) throws InterruptedException {
+        long left = WATCHDOG.toNanos();
+        guard.lock();
+        try {
+            while (queue.stream().noneMatch(t -> t.wait && !t.cancelled && !t.done && t.deadline == deadlineNanos)) {
+                if (left <= 0) {
+                    throw new AssertionError("no thread was waiting until " + (deadlineNanos - nowOrigin()) + " ns after the origin within "
+                            + WATCHDOG + " of real time; waiting until: " + waitDeadlines());
+                }
+                left = waiterChanged.awaitNanos(left);
+            }
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    private long nowOrigin() {
+        return ORIGIN_NANOS;
+    }
+
+    private List<Long> waitDeadlines() {
+        List<Long> deadlines = new ArrayList<>();
+        for (Timer timer : queue) {
+            if (timer.wait && !timer.cancelled && !timer.done) {
+                deadlines.add(timer.deadline - ORIGIN_NANOS);
+            }
+        }
+        return deadlines;
+    }
+
     public void assertNoOutstandingWork() {
         List<String> left = outstanding();
         if (!left.isEmpty()) {
@@ -245,6 +302,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             timer.wait = true;
             queue.add(timer);
             waiting++;
+            waiterChanged.signalAll();
             return timer;
         } finally {
             guard.unlock();
@@ -256,6 +314,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         try {
             timer.cancelled = true;
             waiting--;
+            waiterChanged.signalAll();
         } finally {
             guard.unlock();
         }

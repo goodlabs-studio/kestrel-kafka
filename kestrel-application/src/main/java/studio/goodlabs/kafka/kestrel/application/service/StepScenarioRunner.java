@@ -114,6 +114,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
     private final Duration drainTimeout;
     private final Duration cleanupTimeout;
     private final ExternalSignals signals;
+    /** The time of this runner's runs: deadlines, drain and cleanup bounds and every timed wait measure against it. */
+    private final TimeSource time;
 
     /** A runner for scenarios that need no workload of their own: faults, mutations and protocol assertions only. */
     public static StepScenarioRunner withoutWorkload() {
@@ -131,12 +133,14 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** {@code workload} may be null. */
     public StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout) {
-        this(workload, drainTimeout, cleanupTimeout, null);
+        this(workload, drainTimeout, cleanupTimeout, null, TimeSource.system());
     }
 
     /** {@code workload} and {@code signals} may be null. */
-    private StepScenarioRunner(WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout, ExternalSignals signals) {
+    private StepScenarioRunner(
+            WorkloadDriver workload, Duration drainTimeout, Duration cleanupTimeout, ExternalSignals signals, TimeSource time) {
         this.signals = signals;
+        this.time = Objects.requireNonNull(time, "time");
         this.workload = workload;
         this.drainTimeout = Objects.requireNonNull(drainTimeout, "drainTimeout");
         this.cleanupTimeout = Objects.requireNonNull(cleanupTimeout, "cleanupTimeout");
@@ -153,7 +157,15 @@ public final class StepScenarioRunner implements ScenarioRunner {
      * step is {@code Invalid}, because nothing could ever give the signal.
      */
     public StepScenarioRunner withSignals(ExternalSignals source) {
-        return new StepScenarioRunner(workload, drainTimeout, cleanupTimeout, Objects.requireNonNull(source, "source"));
+        return new StepScenarioRunner(workload, drainTimeout, cleanupTimeout, Objects.requireNonNull(source, "source"), time);
+    }
+
+    /**
+     * This runner measuring its deadlines and waits against {@code source}. The default is the system's clock; a test of the
+     * runner's temporal behaviour gives it a time it controls, so a deadline is reached by advancing it and not by waiting.
+     */
+    public StepScenarioRunner withTimeSource(TimeSource source) {
+        return new StepScenarioRunner(workload, drainTimeout, cleanupTimeout, signals, Objects.requireNonNull(source, "source"));
     }
 
     @Override
@@ -359,7 +371,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private final Map<String, java.util.Set<Integer>> arrived = new HashMap<>();
         private final java.util.Set<String> broken = new java.util.HashSet<>();
 
-        BarrierGroup(Step.Parallel parallel) {
+        private final TimeSource time;
+
+        BarrierGroup(Step.Parallel parallel, TimeSource time) {
+            this.time = time;
             for (Step.Branch branch : parallel.branches()) {
                 for (Step step : branch.steps()) {
                     if (step instanceof Step.Barrier barrier) {
@@ -378,11 +393,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (broken.contains(name)) {
                         throw new IllegalStateException(name);
                     }
-                    long left = deadlineNanos - System.nanoTime();
+                    long left = deadlineNanos - time.nanoTime();
                     if (left <= 0) {
                         throw new TimeoutException(name);
                     }
-                    TimeUnit.NANOSECONDS.timedWait(lock, left);
+                    time.timedWait(lock, left);
                 }
             }
         }
@@ -404,7 +419,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
     private final class Run {
         private final Scenario scenario;
         private final ClusterSession session;
-        private final ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock());
+        private final ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock(), time);
         private final long deadline;
         private ObservedTrace trace;
         private Thread workloadThread;
@@ -424,7 +439,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             this.scenario = scenario;
             this.session = session;
             this.progress = progress;
-            this.deadline = deadlineFrom(System.nanoTime(), scenario.deadline());
+            this.deadline = deadlineFrom(time.nanoTime(), scenario.deadline());
         }
 
         ScenarioOutcome execute() {
@@ -513,7 +528,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
                         + "were evaluated, so their verdict is not reported", decided(verdict));
             }
-            if (System.nanoTime() - deadline > 0) {
+            if (time.nanoTime() - deadline > 0) {
                 return new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
                         decided(verdict),
@@ -666,7 +681,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             List<Throwable> failures = new java.util.concurrent.CopyOnWriteArrayList<>();
             List<RuleId> remaining = new java.util.concurrent.CopyOnWriteArrayList<>(rules);
-            java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            Object cleanerMonitor = new Object();
+            boolean[] done = new boolean[1];
             Thread cleaner = new Thread(
                     () -> {
                         try {
@@ -679,29 +695,36 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 }
                             }
                         } finally {
-                            done.countDown();
+                            synchronized (cleanerMonitor) {
+                                done[0] = true;
+                                cleanerMonitor.notifyAll();
+                            }
                         }
                     },
                     "kestrel-restore");
             cleaner.setDaemon(true);
             cleaner.start();
-            long limit = deadlineFrom(System.nanoTime(), cleanupTimeout);
+            long limit = deadlineFrom(time.nanoTime(), cleanupTimeout);
             boolean interrupted = false;
-            while (done.getCount() > 0) {
-                long left = limit - System.nanoTime();
-                if (left <= 0) {
-                    break;
+            boolean finished;
+            synchronized (cleanerMonitor) {
+                while (!done[0]) {
+                    long left = limit - time.nanoTime();
+                    if (left <= 0) {
+                        break;
+                    }
+                    try {
+                        time.timedWait(cleanerMonitor, left);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
                 }
-                try {
-                    done.await(left, java.util.concurrent.TimeUnit.NANOSECONDS);
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                }
+                finished = done[0];
             }
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
-            return new Restoration(List.copyOf(failures), List.copyOf(remaining), done.getCount() > 0);
+            return new Restoration(List.copyOf(failures), List.copyOf(remaining), !finished);
         }
 
         /** What restoring the armed rules left undone. */
@@ -908,7 +931,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             // an external barrier waits for, and a rule must be armed before it, which is what the steps before this one did.
             startWorkload();
             while (true) {
-                long left = deadline - System.nanoTime();
+                long left = deadline - time.nanoTime();
                 if (left <= 0) {
                     throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED, List.of(),
                             "the deadline of " + scenario.deadline() + " passed while waiting for external signal " + step.name()));
@@ -940,7 +963,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * sibling's failure is not a failure of its own.
          */
         private void parallel(String path, Step.Parallel parallel) {
-            BarrierGroup group = new BarrierGroup(parallel);
+            BarrierGroup group = new BarrierGroup(parallel, time);
             int n = parallel.branches().size();
             BranchEnd[] ends = new BranchEnd[n];
             Thread[] threads = new Thread[n];
@@ -981,18 +1004,18 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 while (thread.isAlive()) {
                     try {
                         if (cancelled) {
-                            long left = stopBy - System.nanoTime();
+                            long left = stopBy - time.nanoTime();
                             if (left <= 0) {
                                 break;
                             }
-                            TimeUnit.NANOSECONDS.timedJoin(thread, left);
+                            time.timedJoin(thread, left);
                         } else {
                             thread.join();
                         }
                     } catch (InterruptedException e) {
                         if (!cancelled) {
                             cancelled = true;
-                            stopBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
+                            stopBy = deadlineFrom(time.nanoTime(), cleanupTimeout);
                             for (Thread each : threads) {
                                 each.interrupt();
                             }
@@ -1174,7 +1197,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (Thread.currentThread().isInterrupted()) {
                 throw new Abort(new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted after " + after));
             }
-            if (System.nanoTime() - deadline > 0) {
+            if (time.nanoTime() - deadline > 0) {
                 throw new Abort(new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
                         List.of(),
@@ -1222,7 +1245,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          */
         private List<ScenarioEvent> completeTrace() {
             session.close();
-            long limit = deadlineFrom(System.nanoTime(), drainTimeout);
+            long limit = deadlineFrom(time.nanoTime(), drainTimeout);
             signal.lock.lock();
             try {
                 while (true) {
@@ -1230,13 +1253,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (trace.isComplete()) {
                         return trace.events();
                     }
-                    long remaining = limit - System.nanoTime();
+                    long remaining = limit - time.nanoTime();
                     if (remaining <= 0) {
                         throw new Abort(new ScenarioOutcome.InfrastructureError("the observation stream did not complete "
                                 + "within " + drainTimeout + " of closing the session, so the trace is not known to be "
                                 + "complete (" + trace.events().size() + " events delivered)"));
                     }
-                    signal.changed.awaitNanos(remaining);
+                    signal.await(remaining);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1260,14 +1283,14 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (value != null) {
                         return value;
                     }
-                    long remaining = deadline - System.nanoTime();
+                    long remaining = deadline - time.nanoTime();
                     if (remaining <= 0) {
                         throw new Abort(new ScenarioOutcome.Failed(
                                 FailureReason.DEADLINE_EXCEEDED,
                                 List.of(),
                                 "the deadline of " + scenario.deadline() + " passed while waiting for " + what));
                     }
-                    signal.changed.awaitNanos(remaining);
+                    signal.await(remaining);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

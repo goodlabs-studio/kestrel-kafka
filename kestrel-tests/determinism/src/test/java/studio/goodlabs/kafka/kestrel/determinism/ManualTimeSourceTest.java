@@ -280,4 +280,58 @@ class ManualTimeSourceTest {
         executor.execute(again[0]);
         assertThatThrownBy(executor::runAll).isInstanceOf(IllegalStateException.class).hasMessageContaining("runaway");
     }
+
+    @Test
+    void awaitWaitersReturnsWhenAThreadIsBlockedAndNotBefore() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        Object monitor = new Object();
+        AtomicBoolean blocked = new AtomicBoolean();
+        Thread waiter = new Thread(() -> {
+            synchronized (monitor) {
+                blocked.set(true);
+                try {
+                    time.timedWait(monitor, SECOND.toNanos());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        waiter.start();
+
+        time.awaitWaiters(1);
+        assertThat(time.outstanding()).as("the thread is inside its wait").hasSize(1);
+        time.advance(SECOND);
+        waiter.join();
+        assertThat(blocked).isTrue();
+        assertThat(time.outstanding()).isEmpty();
+    }
+
+    @Test
+    void awaitWaiterWithDeadlineIdentifiesOneParticularWait() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        long start = time.nanoTime();
+        Object monitor = new Object();
+        AtomicBoolean returned = new AtomicBoolean();
+        Thread waiter = new Thread(() -> {
+            synchronized (monitor) {
+                try {
+                    time.timedWait(monitor, SECOND.multipliedBy(5).toNanos());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                returned.set(true);
+            }
+        });
+        waiter.start();
+
+        time.awaitWaiterWithDeadline(start + SECOND.multipliedBy(5).toNanos());
+        time.advance(SECOND.multipliedBy(5).minusNanos(1));
+        time.awaitWaiterWithDeadline(start + SECOND.multipliedBy(5).toNanos());
+        assertThat(returned).as("one nanosecond before the deadline it is still the same wait").isFalse();
+
+        time.advance(Duration.ofNanos(1));
+        waiter.join();
+        assertThat(returned).isTrue();
+    }
+
 }

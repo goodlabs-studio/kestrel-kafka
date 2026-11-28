@@ -36,7 +36,9 @@ class ModuleCoverageTest {
             // depend on it. It is a library for tests, not a production module.
             "kestrel-tests/backend-contract",
             // The conformance model, catalogue and reference fixture (#26): test infrastructure for the same reason.
-            "kestrel-tests/simulator-conformance");
+            "kestrel-tests/simulator-conformance",
+            // Deterministic time and execution for tests of KESTREL itself (#295): test infrastructure, published by nothing.
+            "kestrel-tests/determinism");
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", ".gradle", ".git", "node_modules");
 

@@ -55,16 +55,23 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
      */
     private final Map<RuleId, String> stranded = new LinkedHashMap<>();
     private long tickets;
+    private final TimeSource time;
     /** The rule ids this lifecycle has armed and had acknowledged, ever: an id seen here before has an earlier arming. */
     private final java.util.Set<RuleId> everArmed = new java.util.HashSet<>();
 
     public SessionFaultLifecycle(ClusterSession session) {
-        this(session, Duration.ofSeconds(10));
+        this(session, Duration.ofSeconds(10), TimeSource.system());
     }
 
     SessionFaultLifecycle(ClusterSession session, Duration resetWait) {
+        this(session, resetWait, TimeSource.system());
+    }
+
+    /** {@code time} is the time of the execution that owns the session: every bound below is measured against it. */
+    SessionFaultLifecycle(ClusterSession session, Duration resetWait, TimeSource time) {
         this.session = Objects.requireNonNull(session, "session");
         this.resetWait = Objects.requireNonNull(resetWait, "resetWait");
+        this.time = Objects.requireNonNull(time, "time");
     }
 
     @Override
@@ -215,7 +222,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
     private void awaitArms(Map<RuleId, Long> inFlight, Map<RuleId, String> residual) {
         long limit;
         try {
-            limit = Math.addExact(System.nanoTime(), resetWait.toNanos());
+            limit = Math.addExact(time.nanoTime(), resetWait.toNanos());
         } catch (ArithmeticException tooLong) {
             limit = Long.MAX_VALUE;
         }
@@ -223,12 +230,12 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
         synchronized (ledger) {
             while (true) {
                 inFlight.entrySet().removeIf(e -> !e.getValue().equals(arming.get(e.getKey())));
-                long remaining = limit - System.nanoTime();
+                long remaining = limit - time.nanoTime();
                 if (inFlight.isEmpty() || remaining <= 0 || interrupted) {
                     break;
                 }
                 try {
-                    TimeUnit.NANOSECONDS.timedWait(ledger, remaining);
+                    time.timedWait(ledger, remaining);
                 } catch (InterruptedException e) {
                     interrupted = true;
                 }
@@ -429,7 +436,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                     : wanted == Wanted.APPLIED ? ObservationCapabilities.FAULT_APPLIED : ObservationCapabilities.RULE_MATCHED);
             long limit;
             try {
-                limit = Math.addExact(System.nanoTime(), timeout.toNanos());
+                limit = Math.addExact(time.nanoTime(), timeout.toNanos());
             } catch (ArithmeticException tooLong) {
                 limit = Long.MAX_VALUE;
             }
@@ -454,12 +461,12 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                         // This handle stopped listening; a fire it did not see is not evidence of absence.
                         return new FaultWait.Released();
                     }
-                    long remaining = limit - System.nanoTime();
+                    long remaining = limit - time.nanoTime();
                     if (remaining <= 0) {
                         return new FaultWait.TimedOut(timeout, hits);
                     }
                     try {
-                        changed.awaitNanos(remaining);
+                        time.awaitNanos(lock, changed, remaining);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return new FaultWait.Interrupted();
