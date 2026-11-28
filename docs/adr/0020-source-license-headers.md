@@ -10,9 +10,9 @@ KESTREL is licensed under Apache-2.0 (`LICENSE`). No source file carried a notic
 
 ## Decision
 
-1. **Every first-party source file carries two lines, and nothing else:** `SPDX-FileCopyrightText: 2026 GoodLabs Studio` and `SPDX-License-Identifier: Apache-2.0`, in the file's comment syntax. The licence text stays in the root `LICENSE`. In a script the header follows the shebang; in Go it is followed by a blank line so it never becomes part of a package comment. The year is the year the file was created and is not updated.
+1. **Every first-party source file carries two lines, and nothing else:** `SPDX-FileCopyrightText: 2026 GoodLabs Studio` and `SPDX-License-Identifier: Apache-2.0`, in the file's comment syntax. The licence text stays in the root `LICENSE`. In a script the header follows the shebang; in Go it is followed by a blank line so it never becomes part of a package comment. The year is the fixed `2026` for every file and is not updated; a different policy for files created later is not decided (see Not decided).
 2. **Covered:** Java, Go, Protocol Buffers, Gradle Kotlin scripts, shell, YAML and Python files that git tracks, in every module and in the separate `kestrel-consumer-acceptance` build and the spikes. The canonical text is `gradle/license-header/header.txt`; the rules are in the root `build.gradle.kts`.
-3. **Enforced by Spotless, used for headers only.** It does no other formatting. `./gradlew spotlessApply` writes a missing header; `./gradlew spotlessCheck` verifies it. Only tracked files are seen, so a new file is staged before either task sees it. The header is placed above any existing leading comment, documentation or directive, which are kept.
+3. **Enforced by Spotless, used for headers only.** It does no other formatting. `./gradlew spotlessApply` writes a missing header; `./gradlew spotlessCheck` verifies it. Only tracked files are seen, so a new file is staged before either task sees it. The header is placed above any existing leading comment, documentation or directive, which are kept, except that a shebang and a Python encoding declaration stay first, as the interpreter requires, and a script gets no shebang it did not have. Another SPDX or copyright notice is content, never replaced: only KESTREL's own two lines are managed. A file with a header and nothing after it fails `spotlessApply` explicitly instead of being edited. Exclusions are decided on the path inside the repository.
 4. **Not given a header, deliberately:**
     - `kestrel-backends/kfake/third_party/kfake` is upstream BSD-3-Clause code of Travis Bischel (franz-go) and keeps its own `LICENSE` and the patch record `PATCHES.md`. Its notices are never edited.
     - Generated code. The `.pb.go` bindings are regenerated from `remote.proto`, which carries the header, so they carry it through; `checkRemoteBindings` verifies they match. Generated sources that are never committed are not covered.
@@ -28,7 +28,7 @@ KESTREL is licensed under Apache-2.0 (`LICENSE`). No source file carried a notic
 
 ## Not decided
 
-Whether GoodLabs Studio is the copyright holder of contributions from outside the organisation (there is no CLA or DCO), a year range for files changed later, and REUSE metadata for files that cannot carry a header.
+Whether GoodLabs Studio is the copyright holder of contributions from outside the organisation (there is no CLA or DCO), the year for files created after 2026, a year range for files changed later, and REUSE metadata for files that cannot carry a header.
 
 ## Verified by
 

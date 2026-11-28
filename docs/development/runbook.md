@@ -27,7 +27,7 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 ## License headers
 
 - `./gradlew spotlessApply` writes a missing SPDX header and `./gradlew spotlessCheck` verifies it (ADR-0020). Spotless sees only files git tracks: `git add` a new source file first, or both tasks ignore it.
-- To hide the mechanical header commit from blame, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once.
+- Once the follow-up that adds `.git-blame-ignore-revs` (the squash commit of the header change) has merged, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once to hide it from blame.
 
 ## Pins
 

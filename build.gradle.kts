@@ -90,21 +90,23 @@ val trackedFiles: List<File> = providers.exec {
     workingDir = rootDir
 }.standardOutput.asText.get().split(Char(0)).filter { it.isNotEmpty() }.map { rootDir.resolve(it) }
     .filter { it.isFile && it.length() > 0 }
-    .filter { val p = it.invariantSeparatorsPath; !p.contains("/third_party/") && !p.endsWith(".pb.go") }
+    // Exclusions are decided on the path inside the repository, never on where the repository is checked out.
+    .filter { val rel = "/" + it.relativeTo(rootDir).invariantSeparatorsPath; !rel.contains("/third_party/") && !rel.endsWith(".pb.go") }
 
 fun tracked(vararg extensions: String): List<File> = trackedFiles.filter { f -> extensions.any { f.name.endsWith(it) } }
 
-// The delimiter is the first line that is real content. Spotless replaces what precedes the delimiter, so it must match
-// the first line of the file (leading docs, build constraints and comments are then kept below the header) and must skip
-// the header itself so a second run changes nothing. Shell files all open with the same shebang, which is part of their
-// header text and skipped by the delimiter.
-fun headerFormat(name: String, prefix: String, files: List<File>, preamble: String = "") {
+// Spotless replaces what precedes the delimiter, so the delimiter is the first line that is neither one of KESTREL's two
+// canonical header lines nor a line of someone else's: any other leading line, including another SPDX notice, is content and
+// is kept below the header. Lines matching skipLines (a shebang, a Python encoding declaration) stay above it, as the
+// interpreter requires. A file with nothing after its header has no delimiter and fails explicitly rather than being edited.
+fun headerFormat(name: String, prefix: String, files: List<File>, skipLines: String? = null) {
     spotless {
         format(name) {
             target(files)
-            val text = preamble + licenseHeaderLines.joinToString("\n", postfix = "\n\n") { "$prefix $it" }
-            val skip = if (preamble.isEmpty()) "$prefix SPDX-" else "$prefix SPDX-|#!"
-            licenseHeader(text, "^(?!$skip).")
+            val lines = licenseHeaderLines.map { "$prefix $it" }
+            val canonical = lines.joinToString("|") { "(?:" + Regex.escape(it) + "\$)" }
+            val config = licenseHeader(lines.joinToString("\n", postfix = "\n\n"), "^(?!$canonical).")
+            if (skipLines != null) config.skipLinesMatching(skipLines)
             lineEndings = com.diffplug.spotless.LineEnding.UNIX
         }
     }
@@ -114,6 +116,6 @@ headerFormat("javaHeader", "//", tracked(".java"))
 headerFormat("kotlinScriptHeader", "//", tracked(".kts"))
 headerFormat("goHeader", "//", tracked(".go"))
 headerFormat("protoHeader", "//", tracked(".proto"))
-headerFormat("shellHeader", "#", tracked(".sh"), preamble = "#!/usr/bin/env bash\n")
+headerFormat("shellHeader", "#", tracked(".sh"), skipLines = "^#!.*")
 headerFormat("yamlHeader", "#", tracked(".yml", ".yaml"))
-headerFormat("pythonHeader", "#", tracked(".py"))
+headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^(#!.*|#.*coding[:=].*)\$")
