@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,8 +151,8 @@ func (h *harness) observe(ctx context.Context, id string, position any, credit u
 	default:
 		start.Position = &wire.ObserveRequest_Live_{Live: &wire.ObserveRequest_Live{}}
 	}
-	if err := stream.Send(&wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{Start: start}}); err != nil {
-		h.t.Fatal(err)
+	if err := sendOrEnded(stream, &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{Start: start}}); err != nil {
+		h.t.Fatalf("observe %q: sending the start: %v", id, err)
 	}
 	if credit > 0 {
 		grant(h.t, stream, credit)
@@ -159,11 +160,23 @@ func (h *harness) observe(ctx context.Context, id string, position any, credit u
 	return stream
 }
 
+// sendOrEnded sends one message. A gRPC client stream's Send returns io.EOF when the server has already
+// ended the stream, and says nothing about why: the status is only available from Recv. A server that
+// refuses an observation (a failed run, an unknown session) legitimately ends it before the client's
+// next message, so that is not a failure of the send and is returned as nil; the caller's Recv holds the
+// outcome under test. Any other error is a real transport failure.
+func sendOrEnded(stream wire.KestrelControl_ObserveClient, msg *wire.ObserveClientMessage) error {
+	if err := stream.Send(msg); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 func grant(t *testing.T, stream wire.KestrelControl_ObserveClient, events uint32) {
 	t.Helper()
-	if err := stream.Send(&wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{
+	if err := sendOrEnded(stream, &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{
 		Credit: &wire.ObserveCredit{Events: events}}}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("granting %d events of credit: %v", events, err)
 	}
 }
 
@@ -811,8 +824,107 @@ func TestAnObservationNotAskingForMoreCompletesWhenTheSessionClosesWithNothingLe
 
 func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheRun(t *testing.T) {
 	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+	h.failTheRunWithAnUnanswerableProduce("s1")
+
+	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
+	// disconnect it used to be substituted by. The run fails explicitly: the recorder fails, so the
+	// observation ends in a failure that names the rule and the reason.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream := h.observe(ctx, "s1", int64(1), 1<<20)
+	var applied int
+	var end error
+	for end == nil {
+		var msg *wire.ObserveResponse
+		if msg, end = stream.Recv(); end == nil && msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
+			applied++
+		}
+	}
+	requireTheRunFailedBecauseOfTheUnanswerableProduce(t, stream, end)
+
+	// What this test establishes: the run fails for the contracted reason (the exact failure above), and
+	// no Kafka response is written (the socket read in failTheRunWithAnUnanswerableProduce). It does not
+	// establish that no FaultApplied was recorded. A failed recorder fails every subscription at once, so
+	// the evidence of a failed run is not retrievable here, and this count covers only the events delivered
+	// before the failure. The failure reports that the fault was not executed; it is not independent proof
+	// that the backend neither executed, substituted nor recorded it. That is established where the
+	// recorder's sequence can be read: adapter/session,
+	// TestAFaultThatCannotBeExecutedOnARequestWithNoResponseRecordsNothingAndSubstitutesNothing.
+	if applied != 0 {
+		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
+	}
+}
+
+// requireTheRunFailedBecauseOfTheUnanswerableProduce asserts the exact terminal failure of the run: INTERNAL
+// with the typed KIND_INTERNAL, carrying the failed recorder, the rule and the reason. It rejects every
+// other end of the stream, among them a normal completion, a loss of retained events, a cancellation or a
+// deadline, none of which is the run having failed.
+func requireTheRunFailedBecauseOfTheUnanswerableProduce(t *testing.T, stream wire.KestrelControl_ObserveClient, end error) {
+	t.Helper()
+	if status.Code(end) != codes.Internal || errors.Is(end, io.EOF) {
+		t.Fatalf("the run must fail with INTERNAL, got code %v: %v", status.Code(end), end)
+	}
+	detail := typed(t, end, stream.Trailer())
+	if detail.GetKind() != wire.ControlError_KIND_INTERNAL {
+		t.Fatalf("the failure must be typed KIND_INTERNAL, got %v: %q", detail.GetKind(), detail.GetMessage())
+	}
+	for _, part := range []string{"recorder failed", "rule r1", "has no response", "acks=0", "the fault was not applied"} {
+		if !strings.Contains(detail.GetMessage(), part) {
+			t.Fatalf("the failure must name %q, got %q", part, detail.GetMessage())
+		}
+	}
+}
+
+// A server that refuses an observation of a failed run ends the stream before the client's credit. The
+// client's Send then returns io.EOF, which carries no status, and the refusal is read from Recv. This is
+// the order of the original flake: credit is sent until the Send reports the end, and only then is the
+// terminal status read, so the status has not been consumed when the Send returns io.EOF.
+func TestCreditSentWhileTheServerEndsTheObservationOfAFailedRunReportsEOFAndTheStatusIsStillRead(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.failTheRunWithAnUnanswerableProduce("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := h.client.Observe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{Start: &wire.ObserveRequest{
+		SessionId: "s1", Position: &wire.ObserveRequest_From_{From: &wire.ObserveRequest_From{Sequence: 1}}}}}
+	if err := sendOrEnded(stream, start); err != nil {
+		t.Fatalf("sending the start: %v", err)
+	}
+
+	// No Recv yet: keep granting credit until the server's end of the stream makes Send report it.
+	credit := &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{Credit: &wire.ObserveCredit{Events: 1}}}
+	var sendErr error
+	for sendErr == nil {
+		if ctx.Err() != nil {
+			t.Fatalf("the server never ended the observation of the failed run: %v", ctx.Err())
+		}
+		sendErr = stream.Send(credit)
+	}
+	if !errors.Is(sendErr, io.EOF) {
+		t.Fatalf("a Send on an ended stream must report io.EOF, got %v", sendErr)
+	}
+	grant(t, stream, 1) // the helper does not mistake the ended stream for a failure of the send
+
+	// The terminal status was not consumed by any of that, and is the failure of the run. A Subscribed
+	// or an event delivered before the recorder failed is legitimate, so everything up to the end is read.
+	var end error
+	for end == nil {
+		_, end = stream.Recv()
+	}
+	requireTheRunFailedBecauseOfTheUnanswerableProduce(t, stream, end)
+}
+
+// failTheRunWithAnUnanswerableProduce arms an error fault on the first Produce to t-0 and sends it with
+// acks=0. The request has no response, so the fault cannot be executed and the run fails (ADR-0015
+// section 8, #56). It returns once the backend has closed the connection.
+func (h *harness) failTheRunWithAnUnanswerableProduce(id string) {
+	h.t.Helper()
+	t := h.t
+	started := h.start(id, spec(1, nil))
+	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: id,
 		Rule: produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
 		t.Fatal(err)
 	}
@@ -854,29 +966,6 @@ func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheR
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatal("the fault must close the connection: the request is not applied and cannot be answered")
-	}
-
-	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
-	// disconnect it used to be substituted by. The run fails explicitly: the observation fails, and no
-	// FaultApplied claims an action that was not the one asked for.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stream := h.observe(ctx, "s1", int64(1), 1<<20)
-	var applied int
-	for {
-		msg, err := stream.Recv()
-		if err != nil {
-			if status.Code(err) == codes.OutOfRange || status.Code(err) == codes.OK {
-				t.Fatalf("the failure of the run must be a failure, not a loss of retained events: %v", err)
-			}
-			break
-		}
-		if msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
-			applied++
-		}
-	}
-	if applied != 0 {
-		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
 	}
 }
 
