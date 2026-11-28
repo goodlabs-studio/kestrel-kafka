@@ -894,6 +894,42 @@ final class KafkaTraffic
 
     @Override
     public InitProducerIdFaultContract.Initialized initialize(ClusterSession session) {
+        return initializeProducer(session, null);
+    }
+
+    @Override
+    public InitProducerIdFaultContract.Initialized initializeWithRecordAppendedAfter(ClusterSession session, Runnable beforeAppend) {
+        return initializeProducer(session, beforeAppend);
+    }
+
+    /** Runs the hook on the application thread, in {@code send} before the record is appended (a producer interceptor of that thread). */
+    private static final ThreadLocal<Runnable> BEFORE_APPEND = new ThreadLocal<>();
+
+    public static final class BeforeAppend implements org.apache.kafka.clients.producer.ProducerInterceptor<byte[], byte[]> {
+        @Override
+        public ProducerRecord<byte[], byte[]> onSend(ProducerRecord<byte[], byte[]> record) {
+            Runnable hook = BEFORE_APPEND.get();
+            if (hook != null) {
+                hook.run();
+            }
+            return record;
+        }
+
+        @Override
+        public void onAcknowledgement(org.apache.kafka.clients.producer.RecordMetadata metadata, Exception exception) {}
+
+        @Override
+        public void close() {}
+
+        @Override
+        public void configure(Map<String, ?> configs) {}
+    }
+
+    /**
+     * A new idempotent producer sends one record. {@code beforeAppend} runs on this thread before the record is appended (so the
+     * client is made to handle the answer to its InitProducerId first).
+     */
+    private InitProducerIdFaultContract.Initialized initializeProducer(ClusterSession session, Runnable beforeAppend) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap(session));
         config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
@@ -903,8 +939,14 @@ final class KafkaTraffic
         config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "30000");
         config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "30000");
         config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "10000");
+        if (beforeAppend != null) {
+            config.put(ProducerConfig.INTERCEPTOR_CLASSES_CONFIG, BeforeAppend.class.getName());
+            BEFORE_APPEND.set(beforeAppend);
+        }
         try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
-            producer.send(new ProducerRecord<>("contract-topic", 0, new byte[] {1}, new byte[] {1})).get(40, TimeUnit.SECONDS);
+            java.util.concurrent.Future<org.apache.kafka.clients.producer.RecordMetadata> sent =
+                    producer.send(new ProducerRecord<>("contract-topic", 0, new byte[] {1}, new byte[] {1}));
+            sent.get(40, TimeUnit.SECONDS);
             return InitProducerIdFaultContract.Initialized.succeeded();
         } catch (ExecutionException | org.apache.kafka.common.KafkaException e) {
             // After a fatal failure the client wraps the Kafka error it was told in a generic exception: look through
@@ -921,9 +963,10 @@ final class KafkaTraffic
                 Thread.currentThread().interrupt();
             }
             throw new IllegalStateException("the producer did not finish", e);
+        } finally {
+            BEFORE_APPEND.remove();
         }
     }
-
     @Override
     public HeartbeatFaultContract.RebalancingMember join(ClusterSession session, String group) {
         return new PollingMember(session, group);

@@ -338,6 +338,48 @@ final class NativeProduceProbe {
         return new org.apache.kafka.common.message.JoinGroupResponseData(new ByteBufferAccessor(answer), version).errorCode();
     }
 
+    /**
+     * Two InitProducerId v4 requests of an idempotent producer (no transactional id), with correlation ids {@code firstCorrelation}
+     * and the next, written one after the other on one connection of their own; the two answers are read as encoded.
+     */
+    static java.util.List<studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.InitProducerIdAnswer> initProducerIdTwice(
+            String address, int firstCorrelation) {
+        short version = 4;
+        int colon = address.lastIndexOf(':');
+        java.util.List<studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.InitProducerIdAnswer> answers = new java.util.ArrayList<>();
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);
+            socket.setSoTimeout(10_000);
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            for (int i = 0; i < 2; i++) {
+                org.apache.kafka.common.requests.InitProducerIdRequest request = new org.apache.kafka.common.requests.InitProducerIdRequest.Builder(
+                        new org.apache.kafka.common.message.InitProducerIdRequestData()
+                                .setTransactionalId(null).setTransactionTimeoutMs(Integer.MAX_VALUE)).build(version);
+                ByteBuffer frame = request.serializeWithHeader(new RequestHeader(ApiKeys.INIT_PRODUCER_ID, version, "kestrel-native-probe", firstCorrelation + i));
+                byte[] body = new byte[frame.remaining()];
+                frame.get(body);
+                out.write(ByteBuffer.allocate(4).putInt(body.length).array());
+                out.write(body);
+                out.flush();
+
+                byte[] answer = new byte[in.readInt()];
+                in.readFully(answer);
+                ByteBuffer buffer = ByteBuffer.wrap(answer);
+                ResponseHeader responseHeader = ResponseHeader.parse(buffer, ApiKeys.INIT_PRODUCER_ID.responseHeaderVersion(version));
+                org.apache.kafka.common.message.InitProducerIdResponseData data =
+                        new org.apache.kafka.common.message.InitProducerIdResponseData(new ByteBufferAccessor(buffer), version);
+                if (buffer.hasRemaining()) {
+                    throw new AssertionError("the InitProducerId answer has " + buffer.remaining() + " bytes more than its schema");
+                }
+                answers.add(new studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.InitProducerIdAnswer(
+                        responseHeader.correlationId(), data.errorCode(), data.producerId(), data.producerEpoch()));
+            }
+            return answers;
+        } catch (IOException e) {
+            throw new AssertionError("the native InitProducerId got no answer: " + e, e);
+        }
+    }
     /** Sends one request on a connection of its own and returns the body of the answer, past its header. */
     private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request) {
         return exchange(address, api, request, VERSION);

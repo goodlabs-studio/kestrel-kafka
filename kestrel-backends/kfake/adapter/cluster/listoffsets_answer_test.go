@@ -47,12 +47,16 @@ func TestAHeartbeatErrorIsAnsweredWithTheCodeInTheRequestsVersion(t *testing.T) 
 	}
 }
 
-func TestAnInitProducerIdErrorCarriesTheCodeAndNoProducerId(t *testing.T) {
-	req := kmsg.NewPtrInitProducerIDRequest()
-	req.Version = 4
-	resp, ok := answerWithError(req, 31).(*kmsg.InitProducerIDResponse)
-	if !ok || resp.ErrorCode != 31 || resp.ProducerID != -1 || resp.ProducerEpoch != -1 || resp.GetVersion() != 4 {
-		t.Fatalf("%+v", resp)
+func TestAnInitProducerIdErrorCarriesTheCodeAndNoProducerIdentityInEveryVersion(t *testing.T) {
+	for _, code := range []int16{15, 31, 51, 53} {
+		for _, version := range []int16{0, 1, 2, 3, 4, 5} {
+			req := kmsg.NewPtrInitProducerIDRequest()
+			req.Version = version
+			resp, ok := answerWithError(req, code).(*kmsg.InitProducerIDResponse)
+			if !ok || resp.GetVersion() != version || resp.ErrorCode != code || resp.ProducerID != -1 || resp.ProducerEpoch != -1 {
+				t.Fatalf("code %d, version %d: %+v", code, version, resp)
+			}
+		}
 	}
 }
 

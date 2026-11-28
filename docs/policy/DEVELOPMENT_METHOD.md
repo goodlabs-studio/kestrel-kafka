@@ -27,6 +27,13 @@ For a changed contract, cover as applicable:
 
 A test must not pass on missing evidence or by assuming that a requested fault was actually applied. Use contract tests to protect cross-backend semantics; add integration tests where wiring, real clients, or sidecar lifecycle matter. Real-Kafka conformance must be measured separately rather than inferred from kfake results.
 
+## Three levels of verification
+
+A fault or capability claim is verified at the level it is made, and a failure at one level is not read as a failure at another.
+
+1. **Protocol correctness** decides whether a fault is advertised. An injected response is proven where it is written: the encoded answer, correlation id, absent state, one application, the traffic that follows, and the attributable trace. A backend that passes this advertises the cell.
+2. **Client behaviour** is specific to one client and version. What an unmodified client does with a correct answer (retry, re-initialise, surface or absorb it) is proven in a client scenario that fixes the preconditions the outcome depends on and states the outcome for each. A client's own race is never accepted as either outcome, and it is not grounds to withdraw a protocol-correct cell.
+3. **Application correctness** is established by an oracle that does not depend on the client's interpretation: state read back from the backend, the log, or a differential reference.
 ## AI-assisted implementation workflow
 
 1. **Read before changing:** consult these project policies, the architecture and API guidance, relevant accepted ADRs, and existing tests. Treat Proposed ADRs as proposals.

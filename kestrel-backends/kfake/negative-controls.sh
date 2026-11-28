@@ -84,4 +84,13 @@ control "raw error code: the Fetch answer words every code as 0" $CLUSTER   $'rp
 control "composition: the pair never composes" adapter/session/session.go   'func composes(a, b *pendingFault) bool {' $'func composes(a, b *pendingFault) bool {
 	return false'   ./adapter/control/ -run 'TestAnErrorAnswerAndAThrottlePatchComposeOnOneRequestInEitherArmOrder'
 
+# InitProducerId error answers (#282): the answer loses its code; the answer names a producer identity.
+control "raw error code: the InitProducerId answer loses its code" $CLUSTER   $'resp.SetVersion(init.GetVersion())
+		resp.ErrorCode = code' $'resp.SetVersion(init.GetVersion())
+		resp.ErrorCode = 0'   ./adapter/control/ -run 'TestAnInitProducerIdErrorIsAnsweredOnTheWire'
+control "raw error code: the InitProducerId error answer names a producer" $CLUSTER   $'resp.ProducerID = -1
+		resp.ProducerEpoch = -1
+		return resp' $'resp.ProducerID = 5
+		resp.ProducerEpoch = 0
+		return resp'   ./adapter/control/ -run 'TestAnInitProducerIdErrorIsAnsweredOnTheWire'
 exit $bad

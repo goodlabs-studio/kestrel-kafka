@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
@@ -30,6 +31,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
@@ -37,7 +39,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 /**
  * Required of a backend that advertises one of the error cells whose code a Kafka client does not report as what it is (ORKA G11):
  * {@code fault.before-apply.error.api-11.code-30} (JoinGroup GROUP_AUTHORIZATION_FAILED: a consumer is never assigned, so no
- * consumer test can be written), {@code api-1.code-neg1} and {@code api-8.code-neg1} (UNKNOWN_SERVER_ERROR on a Fetch and on an
+ * consumer test can be written), {@code fault.before-apply.error.api-22.code-{15,31,51,53}} (InitProducerId: the protocol contract of\n * the cells, whatever a client then does with the answer, see below and {@link InitProducerIdFaultContract}), {@code api-1.code-neg1} and {@code api-8.code-neg1} (UNKNOWN_SERVER_ERROR on a Fetch and on an
  * OffsetCommit: a client maps it to a generic exception, retries it or raises a different one).
  *
  * <p>So the code is proven where it is written, not where a client interprets it: a request written by hand on a connection of its own
@@ -47,13 +49,17 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  */
 public interface RawErrorCodeContract extends BackendContractFixture, ObservationFixture {
 
-    Pattern RAW_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(11|1|8)\\.code-(neg1|30)");
+    Pattern RAW_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(11|1|8|22)\\.code-(neg1|30|15|31|51|53)");
+
+    /** The correlation id of the first of the two InitProducerId requests {@link RawErrorTraffic#initProducerIdTwice} writes on one connection. */
+    int INITPID_FIRST_CORRELATION = 101;
 
     /** Whether {@code capability} is proven by this contract and not by the client-driven contract of its API. */
     static boolean isRawErrorId(CapabilityId capability) {
         Matcher m = RAW_ERROR.matcher(capability.value());
         return m.matches() && ((m.group(1).equals("11") && m.group(2).equals("30"))
-                || (!m.group(1).equals("11") && m.group(2).equals("neg1")));
+                || (m.group(1).equals("22") && Set.of("15", "31", "51", "53").contains(m.group(2)))
+                || ((m.group(1).equals("1") || m.group(1).equals("8")) && m.group(2).equals("neg1")));
     }
 
     /** What a backend's test class supplies: one request written by hand, answered and read as encoded. */
@@ -69,7 +75,19 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
         int fetch(ClusterSession session);
 
         long lastRecordedSequence(ClusterSession session);
+
+        /**
+         * Two InitProducerId requests of an idempotent producer (v4, no transactional id) written by hand one after the other on one
+         * connection of their own, with correlation ids {@link #INITPID_FIRST_CORRELATION} and the next, and the two answers read as
+         * encoded. Nothing here retries or interprets an error.
+         */
+        default List<InitProducerIdAnswer> initProducerIdTwice(ClusterSession session) {
+            throw new UnsupportedOperationException("this traffic cannot write InitProducerId requests by hand");
+        }
     }
+
+    /** One InitProducerId answer as it is on the wire. */
+    record InitProducerIdAnswer(int correlationId, int errorCode, long producerId, int producerEpoch) {}
 
     default Optional<RawErrorTraffic> rawErrorTraffic() {
         return Optional.empty();
@@ -93,11 +111,11 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
             Matcher cell = RAW_ERROR.matcher(capability.value());
             assertThat(cell.matches()).isTrue();
             int api = Integer.parseInt(cell.group(1));
-            int code = cell.group(2).equals("neg1") ? -1 : 30;
+            int code = cell.group(2).equals("neg1") ? -1 : Integer.parseInt(cell.group(2));
             String id = capability.value();
             FaultRule rule = new FaultRule(new RuleId("raw-" + id),
-                    api == 11
-                            ? new RequestSelector(new KafkaApiKey((short) 11), Optional.empty(), Optional.empty(), Optional.empty(),
+                    api == 11 || api == 22
+                            ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
                                     new Occurrence(1, OccurrenceScope.CLUSTER))
                             : RequestSelector.of(new KafkaApiKey((short) api), "contract-topic", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
                     RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KafkaErrorCode.of(code)));
@@ -107,6 +125,10 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
                 ArmedRule armed = session.faults().arm(rule);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
 
+                if (api == 22) {
+                    initProducerIdProtocol(traffic, session, probe, id, code);
+                    continue;
+                }
                 int first = answer(traffic, session, api, group);
                 assertThat(first).as("%s: the code the answer carries, read as encoded", id).isEqualTo(code);
                 ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
@@ -131,6 +153,48 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
                         .as("%s: one application", id).isEqualTo(1);
             }
         }
+    }
+
+    /**
+     * The protocol contract of an InitProducerId error (#282), independent of any client: the first request is answered with exactly the
+     * code, its own correlation id and no producer identity; the rule fires once, on that request; the second request on the same
+     * connection is processed normally and given a producer id; and the trace attributes the answer to the request, the match and the
+     * fault. What a Kafka client then does with the code is client recovery, driven by {@link InitProducerIdFaultContract}.
+     */
+    private void initProducerIdProtocol(RawErrorTraffic traffic, ClusterSession session, ObservationProbe probe, String id, int code) {
+        List<InitProducerIdAnswer> answers = traffic.initProducerIdTwice(session);
+        assertThat(answers).as("%s: two answers", id).hasSize(2);
+        InitProducerIdAnswer first = answers.get(0);
+        InitProducerIdAnswer second = answers.get(1);
+        assertThat(first.correlationId()).as("%s: the answer carries its request correlation id", id).isEqualTo(INITPID_FIRST_CORRELATION);
+        assertThat(first.errorCode()).as("%s: the code the answer carries, read as encoded", id).isEqualTo(code);
+        assertThat(first.producerId()).as("%s: an error answer names no producer", id).isEqualTo(-1);
+        assertThat(first.producerEpoch()).as("%s: an error answer names no epoch", id).isEqualTo(-1);
+        assertThat(second.correlationId()).as("%s: the second answer carries its own correlation id", id).isEqualTo(INITPID_FIRST_CORRELATION + 1);
+        assertThat(second.errorCode()).as("%s: the rule fires once, the next request on the connection is processed normally", id).isZero();
+        assertThat(second.producerId()).as("%s: the second request is given a producer id", id).isNotNegative();
+
+        long boundary = traffic.lastRecordedSequence(session);
+        assertThat(probe.awaitSequence(boundary, observationTimeout())).as("%s: the trace is delivered", id).isTrue();
+        List<ScenarioEvent> trace = probe.events();
+        List<ScenarioEvent.RequestObserved> requests = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
+                .map(e -> (ScenarioEvent.RequestObserved) e).toList();
+        assertThat(requests).as("%s: both requests are recorded", id).hasSize(2);
+        assertThat(trace).as("%s: one match, on the first request", id).filteredOn(e -> e instanceof ScenarioEvent.RuleMatched)
+                .hasSize(1).allMatch(e -> ((ScenarioEvent.RuleMatched) e).requestId().equals(requests.get(0).requestId()));
+        List<ScenarioEvent.FaultApplied> applied = trace.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied)
+                .map(e -> (ScenarioEvent.FaultApplied) e).toList();
+        assertThat(applied).as("%s: one application", id).hasSize(1);
+        assertThat(applied.get(0).requestId()).isEqualTo(requests.get(0).requestId());
+        assertThat(applied.get(0).phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
+        ScenarioEvent.ResponseWritten written = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(requests.get(0).requestId()))
+                .map(e -> (ScenarioEvent.ResponseWritten) e).findFirst()
+                .orElseThrow(() -> new AssertionError(id + ": no response was recorded for the faulted request"));
+        assertThat(written.error()).as("%s: the recorded response carries the code", id).hasValue(KafkaErrorCode.of(code));
+        assertThat(written.causedBy()).as("%s: the response is caused by the fault", id).hasValue(applied.get(0).eventId());
+        ObservationAsserts.assertOrderAndCausality(trace);
     }
 
     private static int answer(RawErrorTraffic traffic, ClusterSession session, int api, String group) {

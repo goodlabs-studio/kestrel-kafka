@@ -148,3 +148,43 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 		}
 	}
 }
+
+// The InitProducerId error cells a backend advertises are exactly the ones whose protocol contract is verified (#282): the raw
+// error code contract and the Go wire test prove, for each code, the encoded answer, the correlation id, the absent producer
+// identity, one application and the attributable trace. The effective advertised set is compared, not the slice behind it, so
+// neither a cell that is dropped nor one that is added without a contract passes. The boundary is exact: only before apply, only
+// these four codes.
+func TestTheAdvertisedInitProducerIdCellsAreExactlyTheOnesWhoseProtocolContractIsVerified(t *testing.T) {
+	want := []string{
+		"fault.before-apply.error.api-22.code-15",
+		"fault.before-apply.error.api-22.code-31",
+		"fault.before-apply.error.api-22.code-51",
+		"fault.before-apply.error.api-22.code-53",
+	}
+	var got []string
+	for _, id := range Advertised() {
+		if strings.Contains(id, ".error.api-22.") {
+			got = append(got, id)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the advertised InitProducerId error cells are\n  %v\nwant exactly\n  %v", got, want)
+	}
+	for _, id := range []string{
+		ErrorID(PhaseAfterApply, InitProducerIdAPI, 51),
+		ErrorID(PhaseBeforeApply, InitProducerIdAPI, 4242),
+	} {
+		if slicesContain(Advertised(), id) {
+			t.Errorf("%s has no verified contract and must not be advertised", id)
+		}
+	}
+}
+
+func slicesContain(ids []string, id string) bool {
+	for _, have := range ids {
+		if have == id {
+			return true
+		}
+	}
+	return false
+}
