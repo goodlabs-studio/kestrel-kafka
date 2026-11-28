@@ -36,7 +36,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 /**
  * The Java producer's recovery from the InitProducerId faults a backend advertises (API 22, D3-08). That a backend answers
  * {@code fault.before-apply.error.api-22.code-N} with exactly that code is the protocol contract of {@link RawErrorCodeContract}
- * (the encoded answer, the correlation id, no producer identity, one application, the attributable trace); the cell is advertised
+ * (the encoded answer, the correlation id, a response that names no producer, one application, the attributable trace); the cell is advertised
  * on that proof. What a client does with the answer is the client's own behaviour and is proven here, for an unmodified Java
  * producer (kafka-clients 3.9.0) that asks for its producer id on its first send, with ordinary traffic from {@link InitProducerIdTraffic}:
  *
@@ -110,10 +110,6 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
         return Optional.empty();
     }
 
-    static boolean isInitProducerIdId(CapabilityId capability) {
-        return INITPID_ERROR.matcher(capability.value()).matches();
-    }
-
     private InitProducerIdTraffic requireInitProducerIdTraffic() {
         return initProducerIdTraffic().orElseThrow(() -> new AssertionError(
                 "the backend advertises a InitProducerId fault but its test class supplies no InitProducerIdTraffic to prove it"));
@@ -163,6 +159,60 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
         return "the backend recorded %d InitProducerId requests, %d rule matches and %d applied faults".formatted(asked, matched, applied);
     }
 
+    /**
+     * The first InitProducerId the client sent after the answer carrying {@code code} was written for the faulted request: the start of
+     * its recovery from that answer. A request that follows a timeout or a lost connection is not it: there is no such answer, or a
+     * ConnectionClosed lies between.
+     */
+    private static Optional<ScenarioEvent.RequestObserved> recoveryRequest(List<ScenarioEvent> trace, FaultRule rule, int code) {
+        Optional<ScenarioEvent.FaultApplied> fault = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.FaultApplied f && f.ruleId().equals(rule.id()))
+                .map(e -> (ScenarioEvent.FaultApplied) e).findFirst();
+        if (fault.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<ScenarioEvent.ResponseWritten> answer = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w
+                        && w.requestId().equals(fault.get().requestId()) && w.error().equals(Optional.of(KafkaErrorCode.of(code))))
+                .map(e -> (ScenarioEvent.ResponseWritten) e).findFirst();
+        if (answer.isEmpty()) {
+            return Optional.empty();
+        }
+        return trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r
+                        && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID) && r.sequence() > answer.get().sequence())
+                .map(e -> (ScenarioEvent.RequestObserved) e).findFirst();
+    }
+
+    /**
+     * What the contract controls about the client's recovery, and no more than that: the rule faulted the first request once and the
+     * answer carrying the code was written for it; the client's next InitProducerId came after that write with no connection lost in
+     * between (so it is the recovery from the answer, not from a timeout or a lost connection); and every InitProducerId after the faulted
+     * one was answered without an error. How many requests that takes is the client's, so it is not counted.
+     */
+    private static void assertRecoveredAfterTheAnswer(String id, FaultRule rule, int code, List<ScenarioEvent> trace, String backendSaw) {
+        ScenarioEvent.RequestObserved next = recoveryRequest(trace, rule, code).orElseThrow(() -> new AssertionError(
+                "%s: no InitProducerId followed the written answer carrying the code; %s".formatted(id, backendSaw)));
+        ScenarioEvent.FaultApplied fault = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.FaultApplied f && f.ruleId().equals(rule.id()))
+                .map(e -> (ScenarioEvent.FaultApplied) e).findFirst().orElseThrow();
+        long answerSequence = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(fault.requestId()))
+                .mapToLong(ScenarioEvent::sequence).findFirst().orElseThrow();
+        assertThat(trace)
+                .as("%s: no connection was lost between the answer and the client's next InitProducerId; %s", id, backendSaw)
+                .noneMatch(e -> e instanceof ScenarioEvent.ConnectionClosed && e.sequence() > answerSequence && e.sequence() < next.sequence());
+        List<ScenarioEvent.RequestObserved> later = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r
+                        && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID) && r.sequence() > answerSequence)
+                .map(e -> (ScenarioEvent.RequestObserved) e).toList();
+        for (ScenarioEvent.RequestObserved request : later) {
+            assertThat(trace)
+                    .as("%s: the InitProducerId %s after the faulted one is answered without an error; %s", id, request.requestId(), backendSaw)
+                    .anyMatch(e -> e instanceof ScenarioEvent.ResponseWritten w
+                            && w.requestId().equals(request.requestId()) && w.error().isEmpty());
+        }
+    }
     private static long initProducerIdRequests(List<ScenarioEvent> trace) {
         return trace.stream()
                 .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
@@ -215,7 +265,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 String backendSaw = describe(trace);
                 assertFiredOnceOnAnInitProducerId(id, rule, trace);
                 assertThat(outcome.ok()).as("%s: the client retries a retriable error by itself and is answered; %s", id, backendSaw).isTrue();
-                assertThat(initProducerIdRequests(trace)).as("%s: the client asked again; %s", id, backendSaw).isEqualTo(2);
+                assertRecoveredAfterTheAnswer(id, rule, code, trace, backendSaw);
 
                 assertThat(traffic.initialize(session).ok()).as("%s: the rule fired once, so the next request is answered", id).isTrue();
             }
@@ -236,11 +286,12 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = armAndWatch(session, rule);
 
-                // The application thread waits in send() until the trace records the client's second InitProducerId: the client
-                // handled the answer (and failed the batches it held, none) before it asked again. Evidence, not a delay.
+                // The application thread waits in send() until the trace records, after the written answer carrying the code, a new
+                // InitProducerId of the client: it handled the answer (and failed the batches it held, none) before it asked again.
+                // Evidence, not a delay.
                 Initialized outcome = traffic.initializeWithRecordAppendedAfter(session, () ->
-                        assertThat(probe.awaitMatching(events -> initProducerIdRequests(events) >= 2, observationTimeout()))
-                                .as("%s: the client asked for its producer id again after the answer", id).isTrue());
+                        assertThat(probe.awaitMatching(events -> recoveryRequest(events, rule, code).isPresent(), observationTimeout()))
+                                .as("%s: the client asked for its producer id again after the answer carrying the code was written", id).isTrue());
 
                 List<ScenarioEvent> trace = settled(traffic, session, probe);
                 String backendSaw = describe(trace);
@@ -248,10 +299,11 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 assertThat(outcome.errorCode())
                         .as("%s: a record appended after the answer was handled is not failed with it; %s", id, backendSaw).isEmpty();
                 assertThat(outcome.ok()).as("%s: the client re-initialised and the record is acknowledged; %s", id, backendSaw).isTrue();
-                assertThat(initProducerIdRequests(trace)).as("%s: the client asked again; %s", id, backendSaw).isEqualTo(2);
+                assertRecoveredAfterTheAnswer(id, rule, code, trace, backendSaw);
             }
         }
     }
+
     @Test
     default void anInitProducerIdRuleWhoseOccurrenceIsNeverReachedIsNeverMatched() {
         List<Integer> codes = initProducerIdCodes();

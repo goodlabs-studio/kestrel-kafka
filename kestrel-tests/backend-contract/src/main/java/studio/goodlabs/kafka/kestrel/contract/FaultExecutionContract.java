@@ -125,7 +125,6 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !ListOffsetsFaultContract.isListOffsetsId(id))
                 .filter(id -> !HeartbeatFaultContract.isHeartbeatId(id))
                 .filter(id -> !GroupJoinFaultContract.isGroupJoinId(id))
-                .filter(id -> !InitProducerIdFaultContract.isInitProducerIdId(id))
                 .filter(id -> !TransactionFaultContract.isTransactionId(id))
                 // The loss of an EndTxn acknowledgment is proven by driving a transaction to its commit.
                 .filter(id -> !TransactionAmbiguityContract.isEndTxnAfterApplyId(id))

@@ -159,9 +159,6 @@ public final class ContractRegistry {
         if (TransactionFaultContract.isTransactionId(capability)) {
             return Optional.of(TransactionFaultContract.class);
         }
-        if (InitProducerIdFaultContract.isInitProducerIdId(capability)) {
-            return Optional.of(InitProducerIdFaultContract.class);
-        }
         if (GroupJoinFaultContract.isGroupJoinId(capability)) {
             return Optional.of(GroupJoinFaultContract.class);
         }

@@ -6,7 +6,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Assumptions;
@@ -39,8 +38,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 /**
  * Required of a backend that advertises one of the error cells whose code a Kafka client does not report as what it is (ORKA G11):
  * {@code fault.before-apply.error.api-11.code-30} (JoinGroup GROUP_AUTHORIZATION_FAILED: a consumer is never assigned, so no
- * consumer test can be written), {@code fault.before-apply.error.api-22.code-{15,31,51,53}} (InitProducerId: the protocol contract of\n * the cells, whatever a client then does with the answer, see below and {@link InitProducerIdFaultContract}), {@code api-1.code-neg1} and {@code api-8.code-neg1} (UNKNOWN_SERVER_ERROR on a Fetch and on an
- * OffsetCommit: a client maps it to a generic exception, retries it or raises a different one).
+ * consumer test can be written), {@code api-1.code-neg1} and {@code api-8.code-neg1} (UNKNOWN_SERVER_ERROR on a Fetch and on an
+ * OffsetCommit: a client maps it to a generic exception, retries it or raises a different one), and every
+ * {@code fault.before-apply.error.api-22.code-N} (InitProducerId: whatever the code, the protocol contract below, whatever a client
+ * then does with the answer; the client recovery is {@link InitProducerIdFaultContract}). This contract is the authoritative verifier
+ * of the InitProducerId cells: an advertised one is claimed here for any code, so one it cannot verify fails here and never goes
+ * unexamined.
  *
  * <p>So the code is proven where it is written, not where a client interprets it: a request written by hand on a connection of its own
  * is answered with exactly the code, read as encoded; the rule's {@code FaultApplied} is recorded at before apply; the request was
@@ -49,7 +52,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  */
 public interface RawErrorCodeContract extends BackendContractFixture, ObservationFixture {
 
-    Pattern RAW_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(11|1|8|22)\\.code-(neg1|30|15|31|51|53)");
+    Pattern RAW_ERROR = Pattern.compile("fault\\.before-apply\\.error\\.api-(11|1|8|22)\\.code-(neg1|\\d+)");
 
     /** The correlation id of the first of the two InitProducerId requests {@link RawErrorTraffic#initProducerIdTwice} writes on one connection. */
     int INITPID_FIRST_CORRELATION = 101;
@@ -58,7 +61,7 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
     static boolean isRawErrorId(CapabilityId capability) {
         Matcher m = RAW_ERROR.matcher(capability.value());
         return m.matches() && ((m.group(1).equals("11") && m.group(2).equals("30"))
-                || (m.group(1).equals("22") && Set.of("15", "31", "51", "53").contains(m.group(2)))
+                || (m.group(1).equals("22") && !m.group(2).equals("neg1"))
                 || ((m.group(1).equals("1") || m.group(1).equals("8")) && m.group(2).equals("neg1")));
     }
 
@@ -157,7 +160,8 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
 
     /**
      * The protocol contract of an InitProducerId error (#282), independent of any client: the first request is answered with exactly the
-     * code, its own correlation id and no producer identity; the rule fires once, on that request; the second request on the same
+     * code, its own correlation id and a response that names no producer (id and epoch -1: evidence of the response fields, not of the
+     * producer-id state, which this slice does not witness); the rule fires once, on that request; the second request on the same
      * connection is processed normally and given a producer id; and the trace attributes the answer to the request, the match and the
      * fault. What a Kafka client then does with the code is client recovery, driven by {@link InitProducerIdFaultContract}.
      */
@@ -174,29 +178,41 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
         assertThat(second.errorCode()).as("%s: the rule fires once, the next request on the connection is processed normally", id).isZero();
         assertThat(second.producerId()).as("%s: the second request is given a producer id", id).isNotNegative();
 
-        long boundary = traffic.lastRecordedSequence(session);
-        assertThat(probe.awaitSequence(boundary, observationTimeout())).as("%s: the trace is delivered", id).isTrue();
+        // A response can reach the client before its event is recorded: wait for the two responses of the two requests themselves, not for
+        // a sequence sampled after the client read them.
+        assertThat(probe.awaitMatching(events -> initProducerIdExchanges(events).stream().filter(x -> x.written() != null).count() >= 2,
+                        observationTimeout()))
+                .as("%s: a response is recorded for each of the two InitProducerId requests", id).isTrue();
         List<ScenarioEvent> trace = probe.events();
-        List<ScenarioEvent.RequestObserved> requests = trace.stream()
-                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
-                .map(e -> (ScenarioEvent.RequestObserved) e).toList();
-        assertThat(requests).as("%s: both requests are recorded", id).hasSize(2);
+        List<InitProducerIdExchange> exchanges = initProducerIdExchanges(trace);
+        assertThat(exchanges).as("%s: both requests are recorded, each with its response", id).hasSize(2).allMatch(x -> x.written() != null);
+        ScenarioEvent.RequestObserved firstRequest = exchanges.get(0).request();
         assertThat(trace).as("%s: one match, on the first request", id).filteredOn(e -> e instanceof ScenarioEvent.RuleMatched)
-                .hasSize(1).allMatch(e -> ((ScenarioEvent.RuleMatched) e).requestId().equals(requests.get(0).requestId()));
+                .hasSize(1).allMatch(e -> ((ScenarioEvent.RuleMatched) e).requestId().equals(firstRequest.requestId()));
         List<ScenarioEvent.FaultApplied> applied = trace.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied)
                 .map(e -> (ScenarioEvent.FaultApplied) e).toList();
         assertThat(applied).as("%s: one application", id).hasSize(1);
-        assertThat(applied.get(0).requestId()).isEqualTo(requests.get(0).requestId());
-        assertThat(applied.get(0).phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
-        ScenarioEvent.ResponseWritten written = trace.stream()
-                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(requests.get(0).requestId()))
-                .map(e -> (ScenarioEvent.ResponseWritten) e).findFirst()
-                .orElseThrow(() -> new AssertionError(id + ": no response was recorded for the faulted request"));
-        assertThat(written.error()).as("%s: the recorded response carries the code", id).hasValue(KafkaErrorCode.of(code));
+        assertThat(applied.get(0).requestId()).as("%s: applied to the first request", id).isEqualTo(firstRequest.requestId());
+        assertThat(applied.get(0).phase()).as("%s: recorded at its phase", id).isEqualTo(RequestPhase.BEFORE_APPLY);
+        ScenarioEvent.ResponseWritten written = exchanges.get(0).written();
+        assertThat(written.error()).as("%s: the recorded response of the first request carries the code", id).hasValue(KafkaErrorCode.of(code));
         assertThat(written.causedBy()).as("%s: the response is caused by the fault", id).hasValue(applied.get(0).eventId());
+        assertThat(exchanges.get(1).written().error()).as("%s: the recorded response of the second request is successful", id).isEmpty();
         ObservationAsserts.assertOrderAndCausality(trace);
     }
 
+    /** An InitProducerId request of the trace and the response recorded for it, if one is. */
+    record InitProducerIdExchange(ScenarioEvent.RequestObserved request, ScenarioEvent.ResponseWritten written) {}
+
+    private static List<InitProducerIdExchange> initProducerIdExchanges(List<ScenarioEvent> trace) {
+        return trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
+                .map(e -> (ScenarioEvent.RequestObserved) e)
+                .map(r -> new InitProducerIdExchange(r, trace.stream()
+                        .filter(w -> w instanceof ScenarioEvent.ResponseWritten x && x.requestId().equals(r.requestId()))
+                        .map(w -> (ScenarioEvent.ResponseWritten) w).findFirst().orElse(null)))
+                .toList();
+    }
     private static int answer(RawErrorTraffic traffic, ClusterSession session, int api, String group) {
         switch (api) {
             case 11:

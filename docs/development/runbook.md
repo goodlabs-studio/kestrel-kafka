@@ -40,7 +40,7 @@ Known verification gaps, stated rather than hidden:
 - The hold that answers with a typed error is advertised for Produce and OffsetCommit only; Heartbeat and EndTxn have no cell.
 - Nothing asserts that a group coordinator move leaves the same key's transaction coordinator alone (the key spaces are separate): untested, not claimed.
 - kfake does not advertise `state.read.log` or `cluster.mutation.expand-partitions`, so their contract tests skip as unadvertised capabilities. These are real gaps; the other contract skips are the absence tests that run against doubles advertising less on purpose, and the POSIX-only `SidecarExecutablesTest` cases that run on Linux CI.
-- The Java producer's reaction to an InitProducerId authorization error (31, 53) when its record is buffered before the answer is handled is not driven: it needs a hold that answers an InitProducerId with an error, which is advertised for Produce and OffsetCommit only, and a hold does not compose with an error rule on one request (#282). The record-appended-after case is driven.
+- That an InitProducerId error leaves producer-id allocation untouched is not witnessed: the -1 id and epoch in the answer are evidence of the response, and the rest is the typed-answer control returning the response as handled. The Java producer's reaction to an InitProducerId authorization error (31, 53) when its record is buffered before the answer is handled is not driven: it needs a hold that answers an InitProducerId with an error, which is advertised for Produce and OffsetCommit only, and a hold does not compose with an error rule on one request (#282). The record-appended-after case is driven.
 - Real-Kafka behavior of these mechanisms is not compared (kfake only).
 
 ## Known failures
