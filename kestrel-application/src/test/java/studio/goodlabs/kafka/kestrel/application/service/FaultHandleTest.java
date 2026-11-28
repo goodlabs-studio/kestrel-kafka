@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultState;
@@ -28,20 +29,26 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 
 /**
  * The typed fault handle (#68): hit counts, a bounded wait that is safe against the race between the
  * event and the call, disarmAll and disarm that leave nothing armed through the lifecycle, and no growth over repeated use.
  */
+// A watchdog only: on time that never moves by itself a broken wait would otherwise hang the build.
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
 class FaultHandleTest {
 
     private static final ClusterSpecification SPEC =
             new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7));
     private static final Duration LONG = Duration.ofSeconds(10);
 
-    private final ScriptedCluster cluster = new ScriptedCluster();
+    /** Every wait of the lifecycle and every latency of the backend is on this time: it moves only when a test advances it. */
+    private final ManualTimeSource time = new ManualTimeSource();
+    private final ScriptedCluster cluster = new ScriptedCluster().onTime(time);
     private final ScriptedCluster.Session session = (ScriptedCluster.Session) cluster.start(SPEC);
-    private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session);
+    private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session, Duration.ofSeconds(10), time);
 
     @AfterEach
     void release() {
@@ -74,13 +81,17 @@ class FaultHandleTest {
     }
 
     @Test
-    void aWaitSucceedsWhenTheFaultFiredBeforeTheCallWasMade() {
+    void aWaitSucceedsWhenTheFaultFiredBeforeTheCallWasMade() throws Exception {
         // Break it by subscribing live instead of from the cursor, or by waiting for a new event only.
-        cluster.deliveryLagMillis = 20;
+        session.holdDelivery(); // the backend has recorded the fault, and the handle has not yet been told
         FaultHandle handle = lifecycle.arm(error("e", 1));
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
+        long start = time.nanoTime();
 
-        FaultWait wait = handle.waitFired(LONG);
+        java.util.concurrent.Future<FaultWait> waiting = VirtualWaits.start(() -> handle.waitFired(LONG));
+        time.awaitWaiterWithDeadline(start + LONG.toNanos());
+        session.releaseDelivery();
+        FaultWait wait = VirtualWaits.get(waiting);
 
         assertThat(wait).isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
                 assertThat(fired.event()).isInstanceOf(ScenarioEvent.FaultApplied.class));
@@ -92,33 +103,26 @@ class FaultHandleTest {
     @Test
     void aWaitSucceedsWhenTheFaultFiresWhileItIsWaiting() throws Exception {
         FaultHandle handle = lifecycle.arm(error("e", 1));
-        Thread traffic = new Thread(() -> {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                return;
-            }
-            session.request(KnownKafkaIds.PRODUCE, "t", 0);
-        });
-        traffic.start();
+        long start = time.nanoTime();
+        java.util.concurrent.Future<FaultWait> waiting = VirtualWaits.start(() -> handle.waitFired(LONG));
+        time.awaitWaiterWithDeadline(start + LONG.toNanos()); // blocked: the traffic comes while the wait is in progress
+        session.request(KnownKafkaIds.PRODUCE, "t", 0);
 
-        assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
-        traffic.join();
+        assertThat(VirtualWaits.get(waiting)).isInstanceOf(FaultWait.Fired.class);
     }
 
     @Test
-    void aWaitThatNothingSatisfiesTimesOutWithATypedResultWithinItsBound() {
+    void aWaitThatNothingSatisfiesTimesOutWithATypedResultExactlyAtItsBound() throws Exception {
         FaultHandle handle = lifecycle.arm(error("e", 5));
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
 
-        long start = System.nanoTime();
-        FaultWait wait = handle.waitFired(Duration.ofMillis(200));
+        session.awaitQuiescent(); // the handle has been told everything recorded, so nothing delivered later can wake the wait
+        FaultWait wait = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(200), () -> handle.waitFired(Duration.ofMillis(200)));
 
         assertThat(wait).isInstanceOfSatisfying(FaultWait.TimedOut.class, timedOut -> {
             assertThat(timedOut.waited()).isEqualTo(Duration.ofMillis(200));
             assertThat(timedOut.hits()).isZero();
         });
-        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
         assertThat(handle.state()).as("a timeout is not a state change").isEqualTo(FaultState.ARMED);
     }
 
@@ -246,18 +250,12 @@ class FaultHandleTest {
     @Test
     void aWaitThatIsPendingWhenTheHandleIsDisarmedEndsAsReleased() throws Exception {
         FaultHandle handle = lifecycle.arm(error("e", 1));
-        Thread disarm = new Thread(() -> {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                return;
-            }
-            handle.disarm();
-        });
-        disarm.start();
+        long start = time.nanoTime();
+        java.util.concurrent.Future<FaultWait> waiting = VirtualWaits.start(() -> handle.waitFired(LONG));
+        time.awaitWaiterWithDeadline(start + LONG.toNanos());
+        handle.disarm();
 
-        assertThat(handle.waitFired(LONG)).isInstanceOf(FaultWait.Released.class);
-        disarm.join();
+        assertThat(VirtualWaits.get(waiting)).isInstanceOf(FaultWait.Released.class);
     }
 
     @Test
@@ -524,14 +522,14 @@ class FaultHandleTest {
 
     @Test
     void aDisarmAllThatCannotWaitForAnArmInFlightSaysSoAndTheRuleIsVisibleOnceItLands() throws Exception {
-        SessionFaultLifecycle impatient = new SessionFaultLifecycle(session, Duration.ofMillis(50));
+        SessionFaultLifecycle impatient = new SessionFaultLifecycle(session, Duration.ofMillis(50), time);
         cluster.armEntered = new CountDownLatch(1);
         cluster.armGate = new CountDownLatch(1);
         Thread arming = new Thread(() -> impatient.arm(error("slow", 1)));
         arming.start();
         assertThat(cluster.armEntered.await(10, TimeUnit.SECONDS)).isTrue();
 
-        FaultLifecycle.DisarmReport reset = impatient.disarmAll();
+        FaultLifecycle.DisarmReport reset = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(50), impatient::disarmAll);
 
         assertThat(reset.clean()).as("an arm that has not finished is not reported as clean").isFalse();
         assertThat(reset.residual()).containsKey(new RuleId("slow"));

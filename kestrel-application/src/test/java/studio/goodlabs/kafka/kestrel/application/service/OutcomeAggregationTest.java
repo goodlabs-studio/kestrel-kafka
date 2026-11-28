@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.DynamicTest;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
@@ -47,6 +49,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * C73), the no-applicable-variant row is {@code VariantSelectionTest}'s. A row that is not a pass is never allowed to
  * become one, and the table has exactly one pass.
  */
+// A watchdog only: on time that never moves by itself a broken wait would otherwise hang the build.
+@org.junit.jupiter.api.Timeout(value = 120, unit = java.util.concurrent.TimeUnit.SECONDS)
 class OutcomeAggregationTest {
 
     private static final KafkaErrorCode TOO_LARGE = new KafkaErrorCode((short) 10);
@@ -124,7 +128,7 @@ class OutcomeAggregationTest {
             public AssertionResult evaluate(List<ScenarioEvent> trace) {
                 assertionStarted.countDown();
                 try {
-                    Thread.sleep(60_000);
+                    new CountDownLatch(1).await(); // evaluating until the run interrupts it, which nothing else ends
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -155,21 +159,32 @@ class OutcomeAggregationTest {
         return new ScenarioExecutionService(staged.cluster, staged.runner).execute(staged.scenario);
     }
 
-    private static ScenarioOutcome interruptedAfter(Staged staged, java.util.function.BooleanSupplier ready) {
+    /** What a test waits for, by notification, before it interrupts the run: a state of the system and never a duration. */
+    private interface Reached {
+        void await() throws InterruptedException;
+    }
+
+    private static ScenarioOutcome interruptedAfter(Staged staged, Reached ready) {
         AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
         Thread runner = new Thread(() -> outcome.set(execute(staged)));
         runner.start();
         try {
-            long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (System.nanoTime() < end && !ready.getAsBoolean()) {
-                Thread.sleep(5);
-            }
+            ready.await();
             runner.interrupt();
-            runner.join(10_000);
+            runner.join(30_000); // a watchdog on the join, which returns the moment the run ends
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
         return outcome.get();
+    }
+
+    private static Reached operation(Staged staged, String operation) {
+        return () -> staged.cluster.awaitOperation(operation);
+    }
+
+    private static Reached assertionStarted() {
+        return () -> assertThat(assertionStarted.await(30, java.util.concurrent.TimeUnit.SECONDS))
+                .as("the assertion was never started").isTrue();
     }
 
     // --- the matrix ---
@@ -233,15 +248,23 @@ class OutcomeAggregationTest {
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class)));
 
+        // The drain waits 300 ms of this time for a completion that never comes: the run is released by advancing exactly that.
+        ManualTimeSource drainTime = new ManualTimeSource();
         rows.add(new Row(
                 "the backend never completes the trace: InfrastructureError",
                 () -> {
-                    ScriptedCluster cluster = new ScriptedCluster();
+                    ScriptedCluster cluster = new ScriptedCluster().onTime(drainTime);
                     cluster.neverComplete = true;
                     return new Staged(cluster, scenario(List.of(), List.of(protocol("holds", true))),
-                            new StepScenarioRunner(produces(cluster, 1), Duration.ofMillis(300)));
+                            new StepScenarioRunner(produces(cluster, 1), Duration.ofMillis(300)).withTimeSource(drainTime));
                 },
-                OutcomeAggregationTest::execute,
+                staged -> {
+                    try {
+                        return VirtualWaits.endingExactlyAt(drainTime, Duration.ofMillis(300), () -> execute(staged));
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                },
                 (outcome, staged) -> assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class)));
 
         rows.add(new Row(
@@ -251,8 +274,7 @@ class OutcomeAggregationTest {
                     return new Staged(cluster, scenario(List.of(new Step.WaitFor(produce(99))), List.of(protocol("holds", true))),
                             StepScenarioRunner.withWorkload(produces(cluster, 1)));
                 },
-                staged -> interruptedAfter(staged,
-                        () -> !staged.cluster.sessions.isEmpty() && staged.cluster.only().operations().contains("arm:kestrel-wait-1")),
+                staged -> interruptedAfter(staged, operation(staged, "arm:kestrel-wait-1")),
                 (outcome, staged) -> assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Cancelled.class,
                         cancelled -> assertThat(cancelled.assertions()).isEmpty())));
 
@@ -264,7 +286,7 @@ class OutcomeAggregationTest {
                     return new Staged(cluster, scenario(List.of(), List.of(failsWhileBeingCancelled())),
                             StepScenarioRunner.withWorkload(produces(cluster, 1)));
                 },
-                staged -> interruptedAfter(staged, () -> assertionStarted.getCount() == 0),
+                staged -> interruptedAfter(staged, assertionStarted()),
                 (outcome, staged) -> assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Cancelled.class, cancelled -> {
                     assertThat(cancelled.assertions()).hasSize(1);
                     assertThat(cancelled.assertions().get(0).passed()).isFalse();

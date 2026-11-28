@@ -7,6 +7,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ResourceScope;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import java.time.Duration;
@@ -59,6 +60,8 @@ public final class BackendRegistry implements AutoCloseable {
 
     private final Map<String, BackendProvider> providers;
     private final Duration shutdownBound;
+    /** What the shutdown bound is measured against: the system's clock, or a time a test controls. Never public API. */
+    private final TimeSource time;
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -72,9 +75,10 @@ public final class BackendRegistry implements AutoCloseable {
     /** One scope for the registry's life, so a provider can tell which registry is asking. */
     private final ResourceScope scope = new Scope();
 
-    private BackendRegistry(Map<String, BackendProvider> providers, Duration shutdownBound) {
+    private BackendRegistry(Map<String, BackendProvider> providers, Duration shutdownBound, TimeSource time) {
         this.providers = providers;
         this.shutdownBound = shutdownBound;
+        this.time = time;
     }
 
     /** Finds every {@link BackendProvider} on the classpath through {@link ServiceLoader}. */
@@ -89,6 +93,14 @@ public final class BackendRegistry implements AutoCloseable {
 
     /** As {@link #of(Iterable)}, with the bound {@link #close()} waits for work in flight. */
     public static BackendRegistry of(Iterable<? extends BackendProvider> found, Duration shutdownBound) {
+        return of(found, shutdownBound, TimeSource.system());
+    }
+
+    /**
+     * As {@link #of(Iterable, Duration)}, measuring the shutdown bound against {@code time}. Package-private: the time source is
+     * an internal seam (ADR-0008), so a test of the bound gives the registry a time it controls and nothing else can.
+     */
+    static BackendRegistry of(Iterable<? extends BackendProvider> found, Duration shutdownBound, TimeSource time) {
         if (shutdownBound.isNegative() || shutdownBound.isZero()) {
             throw new IllegalArgumentException("the shutdown bound must be positive: " + shutdownBound);
         }
@@ -100,7 +112,7 @@ public final class BackendRegistry implements AutoCloseable {
                         + "': " + previous.getClass().getName() + " and " + provider.getClass().getName());
             }
         }
-        return new BackendRegistry(byName, shutdownBound);
+        return new BackendRegistry(byName, shutdownBound, time);
     }
 
     public Set<String> names() {
@@ -323,7 +335,7 @@ public final class BackendRegistry implements AutoCloseable {
      */
     @Override
     public void close() {
-        long deadline = System.nanoTime() + shutdownBound.toNanos();
+        long deadline = time.nanoTime() + shutdownBound.toNanos();
         List<OwnedSession> toClose;
         lock.lock();
         try {
@@ -334,13 +346,13 @@ public final class BackendRegistry implements AutoCloseable {
                 if (closer == null) {
                     break;
                 }
-                long left = deadline - System.nanoTime();
+                long left = deadline - time.nanoTime();
                 if (left <= 0) {
                     throw new RegistryShutdownException("another thread is closing the registry and did not finish within "
                             + shutdownBound);
                 }
                 try {
-                    changed.awaitNanos(left);
+                    time.awaitNanos(lock, changed, left);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new RegistryShutdownException("interrupted while another thread was closing the registry");
@@ -430,14 +442,14 @@ public final class BackendRegistry implements AutoCloseable {
         lock.lock();
         try {
             while (starting > 0 || creating > 0 || running > 0) {
-                long left = deadline - System.nanoTime();
+                long left = deadline - time.nanoTime();
                 if (left <= 0) {
                     problems.add(new IllegalStateException(starting + " start(s), " + creating + " creation(s) and "
                             + running + " scenario run(s) did not finish within " + shutdownBound));
                     return;
                 }
                 try {
-                    changed.awaitNanos(left);
+                    time.awaitNanos(lock, changed, left);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     problems.add(e);

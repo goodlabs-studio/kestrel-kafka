@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongFunction;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
@@ -110,6 +111,16 @@ final class ScriptedCluster implements ClusterBackend {
         this.clock = source.clock();
     }
 
+    /**
+     * Puts this backend on a time a test controls and removes its default delivery lag (a model of a network, which a test that
+     * wants lag asks for explicitly). Returns this, for a field initialiser.
+     */
+    ScriptedCluster onTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource source) {
+        useTime(source);
+        deliveryLagMillis = 0;
+        return this;
+    }
+
     /** Waits {@code millis} of this backend's time: real on the system's time, a point on the clock a test controls otherwise. */
     private void pause(long millis) throws InterruptedException {
         if (millis <= 0) {
@@ -117,7 +128,7 @@ final class ScriptedCluster implements ClusterBackend {
         }
         Object monitor = new Object();
         synchronized (monitor) {
-            long limit = time.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+            long limit = time.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
             long left;
             while ((left = limit - time.nanoTime()) > 0) {
                 time.timedWait(monitor, left);
@@ -125,6 +136,14 @@ final class ScriptedCluster implements ClusterBackend {
         }
     }
 
+    /**
+     * A subscription is handed the history recorded so far by the call that subscribes, before that call returns, and only what is
+     * recorded later is delivered from another thread. A subscriber that then waits has already seen the past, so no delivery can
+     * wake it while a test measures the wait.
+     */
+    volatile boolean replayInline;
+    /** A session starts with delivery held back (see {@link Session#holdDelivery}): a backend whose events reach nobody until released. */
+    volatile boolean holdDeliveryAtStart;
     /** Milliseconds between deliveries, to model the lag of a networked backend. */
     volatile int deliveryLagMillis = 1;
     /** How long a standalone mutation takes, to model a slow backend call. */
@@ -199,10 +218,34 @@ final class ScriptedCluster implements ClusterBackend {
 
     @Override
     public ClusterSession start(ClusterSpecification spec) {
-        Session session = new Session("scripted-" + (sessions.size() + 1));
-        sessions.add(session);
-        return session;
+        synchronized (this) {
+            Session session = new Session("scripted-" + (sessions.size() + 1));
+            sessions.add(session);
+            notifyAll();
+            return session;
+        }
     }
+
+    /**
+     * Returns once the most recently started session has been asked to do {@code operation} (see {@link Session#operations}),
+     * waiting for the session to start first. The wait is woken by the recording of the operation, not polled; the real-time bound
+     * is a watchdog that fails the test instead of hanging it and says nothing about behaviour.
+     */
+    void awaitOperation(String operation) throws InterruptedException {
+        long limit = System.nanoTime() + WATCHDOG_NANOS;
+        synchronized (this) {
+            while (sessions.isEmpty()) {
+                long left = limit - System.nanoTime();
+                if (left <= 0) {
+                    throw new AssertionError("no session was started, so the cluster was never asked to " + operation);
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            }
+        }
+        only().awaitOperation(operation, limit);
+    }
+
+    private static final long WATCHDOG_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     /** The most recently started session (tests run one scenario per cluster, or read the last of several). */
     Session only() {
@@ -223,16 +266,71 @@ final class ScriptedCluster implements ClusterBackend {
         private int holdsMade;
         private final List<Held> held = new ArrayList<>();
         private boolean closed;
+        /** While set, nothing is delivered to a subscriber: the events are recorded, and reach it when a test releases them. */
+        private boolean deliveryHeld;
         private List<String> operationsAtClose = List.of();
+
+        private final List<Subscription> subscriptions = new ArrayList<>();
+
+        /**
+         * Returns once every subscription of this session has been handed every event recorded for it, and its subscriber has
+         * returned from each (or the subscription ended). A test that lets time pass to prove that a wait saw nothing calls this
+         * first, so the wait has looked at everything there was to look at; it is woken by each delivery, not polled.
+         */
+        void awaitQuiescent() throws InterruptedException {
+            long limit = System.nanoTime() + WATCHDOG_NANOS;
+            synchronized (lock) {
+                while (subscriptions.stream().anyMatch(Subscription::pending)) {
+                    long left = limit - System.nanoTime();
+                    if (left <= 0) {
+                        throw new AssertionError("a subscription still had events to deliver");
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(lock, left);
+                }
+            }
+        }
+
+        /** Holds back delivery to every subscriber, so a test knows exactly what a subscriber has not yet seen. */
+        void holdDelivery() {
+            synchronized (lock) {
+                deliveryHeld = true;
+            }
+        }
+
+        void releaseDelivery() {
+            synchronized (lock) {
+                deliveryHeld = false;
+                lock.notifyAll();
+            }
+        }
 
         Session(String id) {
             this.id = new ClusterSessionId(id);
+            this.deliveryHeld = holdDeliveryAtStart;
         }
 
         /** The order the runner called the cluster in: "arm:<rule>", "mutate:<kind>", "request", "disarm:<rule>". */
         List<String> operations() {
             synchronized (lock) {
                 return List.copyOf(operations);
+            }
+        }
+
+        /** Records an operation and wakes whoever waits for one (called with the lock held). */
+        private void noteOperation(String operation) {
+            operations.add(operation);
+            lock.notifyAll();
+        }
+
+        void awaitOperation(String operation, long limitNanos) throws InterruptedException {
+            synchronized (lock) {
+                while (!operations.contains(operation)) {
+                    long left = limitNanos - System.nanoTime();
+                    if (left <= 0) {
+                        throw new AssertionError("the cluster never saw " + operation + "; it saw " + operations);
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(lock, left);
+                }
             }
         }
 
@@ -371,7 +469,7 @@ final class ScriptedCluster implements ClusterBackend {
          */
         Optional<KafkaErrorCode> request(KafkaApiKey api, String topic, int partition) {
             synchronized (lock) {
-                operations.add("request");
+                noteOperation("request");
                 RequestId request = new RequestId("r" + (++requests));
                 EventId observed = record(seq -> advertised.contains(ObservationCapabilities.REQUEST_CONNECTION)
                         ? new ScenarioEvent.RequestObserved(
@@ -512,7 +610,7 @@ final class ScriptedCluster implements ClusterBackend {
                         }
                     }
                     synchronized (lock) {
-                        operations.add("arm:" + rule.id());
+                        noteOperation("arm:" + rule.id());
                         rules.add(rule);
                         counts.remove(rule.id()); // a new arming counts from nothing
                         armings.merge(rule.id(), 1, Integer::sum);
@@ -541,7 +639,7 @@ final class ScriptedCluster implements ClusterBackend {
                         }
                     }
                     synchronized (lock) {
-                        operations.add("release:" + rule);
+                        noteOperation("release:" + rule);
                         List<Held> mine = held.stream()
                                 .filter(h -> h.rule.equals(rule) && h.arming == armings.getOrDefault(rule, 0))
                                 .toList();
@@ -581,7 +679,7 @@ final class ScriptedCluster implements ClusterBackend {
                             // The backend contract (#160): a rule that is not armed is not found.
                             throw new BackendError.NotFound("no rule " + rule + " is armed");
                         }
-                        operations.add("disarm:" + rule);
+                        noteOperation("disarm:" + rule);
                     }
                 }
             };
@@ -596,7 +694,7 @@ final class ScriptedCluster implements ClusterBackend {
                     Thread.currentThread().interrupt();
                 }
                 synchronized (lock) {
-                    operations.add("mutate:" + mutation.kind());
+                    noteOperation("mutate:" + mutation.kind());
                 }
             };
         }
@@ -610,7 +708,7 @@ final class ScriptedCluster implements ClusterBackend {
         public StateInspectionPort state() {
             return (StateRequest request) -> {
                 synchronized (lock) {
-                    operations.add("state:" + request.query().kind());
+                    noteOperation("state:" + request.query().kind());
                     if (closed) {
                         stateReadAfterClose = true;
                         throw new BackendError.Closed("state read after the session closed");
@@ -649,6 +747,9 @@ final class ScriptedCluster implements ClusterBackend {
                 throw new IllegalStateException("subscribing failed");
             }
             Subscription subscription = new Subscription(subscriber, from.sequence());
+            synchronized (lock) {
+                subscriptions.add(subscription);
+            }
             int latency = subscribeLatencyMillis;
             if (latency > 0) {
                 Thread late = new Thread(() -> {
@@ -674,6 +775,9 @@ final class ScriptedCluster implements ClusterBackend {
             }
             liveSubscriptions.incrementAndGet();
             subscriber.onSubscribe(subscription);
+            if (replayInline) {
+                subscription.deliver(true);
+            }
             Thread thread = new Thread(subscription::run, "scripted-delivery");
             thread.setDaemon(true);
             thread.start();
@@ -685,6 +789,17 @@ final class ScriptedCluster implements ClusterBackend {
             private long demand;
             private boolean cancelled;
             private boolean ended;
+            /** Events whose subscriber has returned from {@code onNext}. */
+            private int handled;
+
+            /** Whether an event recorded for this subscription has not yet been handled (call with the lock held). */
+            boolean pending() {
+                if (cancelled || ended) {
+                    return false;
+                }
+                long wanted = log.stream().filter(e -> e.sequence() >= first).count();
+                return handled < wanted && !(loseAfter != 0 && handled >= loseAfter);
+            }
 
             Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long first) {
                 this.subscriber = subscriber;
@@ -719,9 +834,18 @@ final class ScriptedCluster implements ClusterBackend {
                 }
             }
 
+            private int delivered;
+            private int index;
+
             void run() {
-                int delivered = 0;
-                int index = 0;
+                deliver(false);
+            }
+
+            /**
+             * Delivers events as {@link #run} does; with {@code replayOnly} it returns, instead of waiting, as soon as nothing
+             * recorded is left to hand over (the history replayed by the call that subscribes, on that call's own thread).
+             */
+            void deliver(boolean replayOnly) {
                 try {
                     while (true) {
                         ScenarioEvent next;
@@ -737,6 +861,9 @@ final class ScriptedCluster implements ClusterBackend {
                                     next = log.get(index++);
                                     demand--;
                                     break;
+                                }
+                                if (replayOnly && (index >= log.size() || demand <= 0 || closed)) {
+                                    return;
                                 }
                                 if (closed && index >= log.size()) {
                                     if (neverComplete) {
@@ -755,9 +882,18 @@ final class ScriptedCluster implements ClusterBackend {
                             subscriber.onError(new BackendError.ObservationLost(next.sequence(), next.sequence() + 1));
                             return;
                         }
+                        synchronized (lock) {
+                            while (deliveryHeld && !cancelled) {
+                                lock.wait();
+                            }
+                        }
                         pause(deliveryLagMillis);
                         subscriber.onNext(next);
                         delivered++;
+                        synchronized (lock) {
+                            handled++;
+                            lock.notifyAll();
+                        }
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();

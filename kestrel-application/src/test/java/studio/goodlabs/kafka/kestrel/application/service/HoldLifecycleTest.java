@@ -10,6 +10,8 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle;
 import studio.goodlabs.kafka.kestrel.application.port.in.FaultWait;
@@ -47,15 +49,39 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * the trace, a hold nobody releases ends the run as a deadline and is discarded by the close that completes the trace,
  * and a run that ends with a hold the backend never resolved is an infrastructure error, never a pass.
  */
+// A watchdog only: on time that never moves by itself a broken wait would otherwise hang the build.
+@Timeout(value = 60, unit = java.util.concurrent.TimeUnit.SECONDS)
 class HoldLifecycleTest {
 
     private static final ClusterSpecification SPEC =
             new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7));
     private static final Duration LONG = Duration.ofSeconds(10);
 
-    private final ScriptedCluster cluster = new ScriptedCluster(ScriptedCluster.WITH_HOLDS);
+    /** Every wait of the lifecycle and every latency of the backend is on this time: it moves only when a test advances it. */
+    private final studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time =
+            new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();
+    private final ScriptedCluster cluster = new ScriptedCluster(ScriptedCluster.WITH_HOLDS).onTime(time);
     private final ScriptedCluster.Session session = (ScriptedCluster.Session) cluster.start(SPEC);
-    private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session);
+    private final FaultLifecycle lifecycle = new SessionFaultLifecycle(session, Duration.ofSeconds(10), time);
+
+    /** Every backend of the test, whose sessions a timed wait must have caught up with. */
+    private final List<ScriptedCluster> backends = new ArrayList<>(List.of(cluster));
+
+    private void everythingRecordedIsDelivered() throws Exception {
+        for (ScriptedCluster backend : backends) {
+            for (ScriptedCluster.Session each : backend.sessions) {
+                each.awaitQuiescent();
+            }
+        }
+    }
+
+    /** A wait that nothing satisfies: it ends exactly when its bound has passed, and not a nanosecond earlier. */
+    private FaultWait timedOut(FaultHandle handle, Duration bound, boolean resolved) throws Exception {
+        // Everything recorded is delivered before the wait begins, so the wait has looked at it all and nothing delivered later can
+        // wake it while its bound is measured.
+        everythingRecordedIsDelivered();
+        return VirtualWaits.endingExactlyAt(time, bound, () -> resolved ? handle.waitResolved(bound) : handle.waitFired(bound));
+    }
 
     {
         cluster.stampArmings = true; // the common case: a backend that stamps the arming; the unstamped tests say so
@@ -138,7 +164,7 @@ class HoldLifecycleTest {
     }
 
     @Test
-    void anEarlierArmingsDelayedResolutionNeverSatisfiesALaterArmingsWaitForItsResolution() {
+    void anEarlierArmingsDelayedResolutionNeverSatisfiesALaterArmingsWaitForItsResolution() throws Exception {
         FaultHandle first = lifecycle.arm(hold("h"));
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
         assertThat(first.waitFired(LONG)).isInstanceOf(FaultWait.Fired.class);
@@ -148,7 +174,7 @@ class HoldLifecycleTest {
         // The first arming's hold is resolved only now, after the second arming exists: same rule id, another generation.
         session.loseConnection();
 
-        assertThat(second.waitResolved(Duration.ofMillis(300)))
+        assertThat(timedOut(second, Duration.ofMillis(300), true))
                 .as("a resolution that is not causally tied to a hold of this arming is never this arming's")
                 .isInstanceOf(FaultWait.TimedOut.class);
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
@@ -202,7 +228,7 @@ class HoldLifecycleTest {
 
             assertThat(outcomes).as("the old release resolved only what the old arming held")
                     .extracting(o -> o.request().value()).containsExactly("r1");
-            assertThat(fresh.waitResolved(Duration.ofMillis(300)))
+            assertThat(timedOut(fresh, Duration.ofMillis(300), true))
                     .as("the new arming's hold was never released by the old handle").isInstanceOf(FaultWait.TimedOut.class);
         } finally {
             cluster.releaseGate = null;
@@ -226,14 +252,14 @@ class HoldLifecycleTest {
     }
 
     @Test
-    void anEarlierArmingsLateApplicationAndResolutionAreNeverThisArmingsWhenTheBackendStampsTheArming() {
+    void anEarlierArmingsLateApplicationAndResolutionAreNeverThisArmingsWhenTheBackendStampsTheArming() throws Exception {
         FaultHandle second = secondArmingWithAFirstArmingsLateApplicationAndResolution();
 
         // Its own request: the second arming's hold, applied after the first arming's late events.
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
         assertThat(second.waitFired(LONG)).as("its own application").isInstanceOf(FaultWait.Fired.class);
         assertThat(second.applied()).as("the first arming's late FaultApplied is not counted").isEqualTo(1);
-        assertThat(second.waitResolved(Duration.ofMillis(300)))
+        assertThat(timedOut(second, Duration.ofMillis(300), true))
                 .as("the first arming's resolution is not the second arming's")
                 .isInstanceOf(FaultWait.TimedOut.class);
         assertThat(second.release()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
@@ -243,13 +269,13 @@ class HoldLifecycleTest {
     }
 
     @Test
-    void anEarlierArmingsLateApplicationAndResolutionAreNeverCountedWhenTheBackendStampsNoArmingAndTheArmingIsNotTheFirst() {
+    void anEarlierArmingsLateApplicationAndResolutionAreNeverCountedWhenTheBackendStampsNoArmingAndTheArmingIsNotTheFirst() throws Exception {
         cluster.stampArmings = false;
         FaultHandle second = secondArmingWithAFirstArmingsLateApplicationAndResolution();
 
         // Nothing can prove which arming the late events belong to, so none of them is attributed: fail closed.
-        assertThat(second.waitFired(Duration.ofMillis(500))).isInstanceOf(FaultWait.TimedOut.class);
-        assertThat(second.waitResolved(Duration.ofMillis(300))).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(timedOut(second, Duration.ofMillis(500), false)).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(timedOut(second, Duration.ofMillis(300), true)).isInstanceOf(FaultWait.TimedOut.class);
         assertThat(second.applied()).isZero();
         assertThat(second.hits()).isZero();
     }
@@ -277,18 +303,19 @@ class HoldLifecycleTest {
     }
 
     @Test
-    void aWaitForTheResolutionTimesOutWhileTheHoldIsHeldAndSeesTheResolutionOfAResponseHold() {
+    void aWaitForTheResolutionTimesOutWhileTheHoldIsHeldAndSeesTheResolutionOfAResponseHold() throws Exception {
         FaultHandle held = lifecycle.arm(hold("h"));
         session.request(KnownKafkaIds.PRODUCE, "t", 0);
-        assertThat(held.waitResolved(Duration.ofMillis(100))).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(timedOut(held, Duration.ofMillis(100), true)).isInstanceOf(FaultWait.TimedOut.class);
 
         // the same for a response hold: its resolution is the ResponseReleased of its own hold
-        ScriptedCluster other = new ScriptedCluster(ScriptedCluster.WITH_HOLDS);
+        ScriptedCluster other = new ScriptedCluster(ScriptedCluster.WITH_HOLDS).onTime(time);
+        backends.add(other);
         ScriptedCluster.Session second = (ScriptedCluster.Session) other.start(SPEC);
-        FaultLifecycle secondLifecycle = new SessionFaultLifecycle(second);
+        FaultLifecycle secondLifecycle = new SessionFaultLifecycle(second, Duration.ofSeconds(10), time);
         FaultHandle response = secondLifecycle.arm(withhold("w"));
         second.request(KnownKafkaIds.PRODUCE, "t", 0);
-        assertThat(response.waitResolved(Duration.ofMillis(100))).isInstanceOf(FaultWait.TimedOut.class);
+        assertThat(timedOut(response, Duration.ofMillis(100), true)).isInstanceOf(FaultWait.TimedOut.class);
         response.release();
         assertThat(response.waitResolved(LONG)).isInstanceOfSatisfying(FaultWait.Fired.class, fired ->
                 assertThat(fired.event()).isInstanceOf(ScenarioEvent.ResponseReleased.class));
@@ -342,7 +369,7 @@ class HoldLifecycleTest {
 
     private ScenarioOutcome run(List<Step> steps, Duration deadline, WorkloadDriver workload) {
         Scenario scenario = new Scenario("holds", SPEC, Set.of(), steps, List.of(anyTrace("trace")), deadline);
-        return new ScenarioExecutionService(cluster, StepScenarioRunner.withWorkload(workload)).execute(scenario);
+        return new ScenarioExecutionService(cluster, StepScenarioRunner.withWorkload(workload).withTimeSource(time)).execute(scenario);
     }
 
     @Test
@@ -374,20 +401,28 @@ class HoldLifecycleTest {
     }
 
     @Test
-    void aHoldNobodyReleasesEndsTheRunAsADeadlineAndTheCloseDiscardsIt() {
+    void aHoldNobodyReleasesEndsTheRunAsADeadlineAndTheCloseDiscardsIt() throws Exception {
         FaultRule hold = hold("h");
+        java.util.concurrent.CountDownLatch requested = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
         WorkloadDriver blocked = endpoints -> {
             cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0);
+            requested.countDown();
             try {
-                Thread.sleep(60_000); // the client waits for a response that never comes
+                never.await(); // the client waits for a response that never comes, until the run interrupts it
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             return new Nothing();
         };
+        long start = time.nanoTime();
 
-        ScenarioOutcome outcome =
-                run(List.of(new Step.Inject(hold), new Step.WaitFor(produce(1))), Duration.ofMillis(800), blocked);
+        java.util.concurrent.Future<ScenarioOutcome> running = VirtualWaits.start(
+                () -> run(List.of(new Step.Inject(hold), new Step.WaitFor(produce(1))), Duration.ofMillis(800), blocked));
+        assertThat(requested.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        time.awaitWaiterWithDeadline(start + Duration.ofMillis(800).toNanos()); // the run waits for its own deadline
+        time.advance(Duration.ofMillis(800));
+        ScenarioOutcome outcome = VirtualWaits.get(running);
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed ->
                 assertThat(failed.reason()).as("a hold nobody released is a deadline, never a pass").isEqualTo(FailureReason.DEADLINE_EXCEEDED));

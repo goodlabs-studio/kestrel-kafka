@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
@@ -65,7 +66,13 @@ class StepScenarioRunnerTest {
     /** What the application saw for each request it made: the error it was answered with, if any. */
     private record Answers(List<Optional<KafkaErrorCode>> perRequest) implements WorkloadObservations {}
 
-    private final ScriptedCluster cluster = new ScriptedCluster();
+    /**
+     * The time of the runner under test and of the backend's latencies. It moves only when a test advances it, so no test of this
+     * class waits for a duration; a test of a deadline advances it explicitly (see the end of the class).
+     */
+    private final ManualTimeSource time = new ManualTimeSource();
+
+    private final ScriptedCluster cluster = new ScriptedCluster().onTime(time);
 
     // --- building blocks ---
 
@@ -189,57 +196,28 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void theTraceAssertionsReadIsEverythingTheBackendRecordedEvenWhenItsDeliveryLagsTheWorkload() {
+    void theTraceAssertionsReadIsEverythingTheBackendRecordedEvenWhenItsDeliveryLagsTheWorkload() throws Exception {
         // The workload finishes long before the lagging backend has delivered its events. Evaluating on
         // what had arrived would count too few requests; the runner must wait for the backend to say the
         // trace is complete. (Break it by not closing the session and evaluating on what has arrived.)
-        cluster.deliveryLagMillis = 3;
+        cluster.holdDeliveryAtStart = true; // nothing is delivered until the test releases it
         Assertion allRequestsSeen = protocol("all 40 requests were observed", trace -> count(trace, ScenarioEvent.RequestObserved.class) == 40
                 ? AssertionResult.pass("all 40 requests were observed")
                 : AssertionResult.fail("all 40 requests were observed", "saw " + count(trace, ScenarioEvent.RequestObserved.class)));
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(allRequestsSeen)), StepScenarioRunner.withWorkload(produces(40)));
+        long start = time.nanoTime();
+        CompletableFuture<ScenarioOutcome> running = runOnVirtualTime(scenario(List.of(), List.of(allRequestsSeen)), StepScenarioRunner.withWorkload(produces(40)));
+        // The workload is done and nothing has been delivered: the run waits for the backend's completion, with its drain bound.
+        time.awaitWaiterWithDeadline(start + StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT.toNanos());
+        assertThat(running.isDone()).as("the run did not evaluate on what had arrived (nothing)").isFalse();
+        cluster.only().releaseDelivery();
+        ScenarioOutcome outcome = await(running);
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
         assertThat(cluster.only().isClosed()).as("completeness is learned by closing the session").isTrue();
     }
 
     // --- deadline and cancellation ---
-
-    @Test
-    void aWaitThatNeverHappensIsADeadlineFailureAndNeverAPass() {
-        Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(99))), List.of(faultAppliedOnce()), Duration.ofMillis(300));
-
-        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
-
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
-            assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
-            assertThat(failed.detail()).contains("step 1").contains("WaitFor");
-            assertThat(failed.assertions()).as("no assertion was evaluated on a trace that is not complete").isEmpty();
-        });
-    }
-
-    @Test
-    void aWorkloadThatOutlivesTheDeadlineIsADeadlineFailureAndIsInterrupted() throws Exception {
-        CountDownLatch interrupted = new CountDownLatch(1);
-        WorkloadDriver stuck = endpoints -> {
-            try {
-                Thread.sleep(60_000);
-            } catch (InterruptedException e) {
-                interrupted.countDown();
-                throw e;
-            }
-            return new Answers(List.of());
-        };
-
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(faultAppliedOnce()), Duration.ofMillis(300)),
-                StepScenarioRunner.withWorkload(stuck));
-
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
-                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
-        assertThat(interrupted.await(5, java.util.concurrent.TimeUnit.SECONDS)).as("the workload was stopped").isTrue();
-    }
 
     @Test
     void interruptingTheRunIsCancellationAndLeavesTheInterruptSet() throws Exception {
@@ -251,7 +229,7 @@ class StepScenarioRunnerTest {
             interruptStillSet.set(Thread.currentThread().isInterrupted());
         });
         runner.start();
-        awaitOperation("arm:kestrel-wait-1");
+        cluster.awaitOperation("arm:kestrel-wait-1");
 
         runner.interrupt();
         runner.join(10_000);
@@ -260,48 +238,32 @@ class StepScenarioRunnerTest {
         assertThat(interruptStillSet).as("a caller that interrupts must still see it").isTrue();
     }
 
-    private void awaitOperation(String operation) throws InterruptedException {
-        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < end) {
-            if (!cluster.sessions.isEmpty() && cluster.only().operations().contains(operation)) {
-                return;
-            }
-            Thread.sleep(5);
-        }
-        throw new AssertionError("the cluster was never asked to " + operation);
-    }
-
     @Test
-    void aStepThatConsumedTheWholeDeadlineCannotBeFollowedByAPass() {
-        // A slow synchronous step used to leave the deadline unchecked, so the run passed 5x late.
-        // (Break it by removing the checks at the operation boundaries.)
-        cluster.mutationMillis = 250;
-        Assertion alwaysPasses = protocol("always passes", trace -> AssertionResult.pass("always passes"));
-        Scenario scenario = scenario(
-                List.of(new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0)))),
-                List.of(alwaysPasses),
-                Duration.ofMillis(50));
-
-        // No workload: nothing else waits, so only the check after the step can notice.
-        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withoutWorkload());
-
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
-                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
-    }
-
-    @Test
-    void assertionsThatTakeLongerThanTheDeadlineAreNotAPass() {
+    void assertionsThatTakeLongerThanTheDeadlineAreNotAPass() throws Exception {
+        Object monitor = new Object();
+        // The evaluation takes 250 ms of the run's time, which is longer than the 100 ms deadline.
         Assertion slow = protocol("slow", trace -> {
             try {
-                Thread.sleep(250);
+                synchronized (monitor) {
+                    long limit = time.nanoTime() + Duration.ofMillis(250).toNanos();
+                    long left;
+                    while ((left = limit - time.nanoTime()) > 0) {
+                        time.timedWait(monitor, left);
+                    }
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             return AssertionResult.pass("slow");
         });
+        long start = time.nanoTime();
+        CompletableFuture<ScenarioOutcome> run = CompletableFuture.supplyAsync(() -> run(
+                scenario(List.of(), List.of(slow), Duration.ofMillis(100)),
+                StepScenarioRunner.withWorkload(produces(1)).withTimeSource(time)));
+        time.awaitWaiterWithDeadline(start + Duration.ofMillis(250).toNanos()); // inside the evaluation, which has not yet ended
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(slow), Duration.ofMillis(100)),
-                StepScenarioRunner.withWorkload(produces(1)));
+        time.advance(Duration.ofMillis(250));
+        ScenarioOutcome outcome = await(run);
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
             assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
@@ -310,7 +272,7 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void aWorkloadIsNeverStartedOnceAnEarlierStepHasUsedTheDeadline() {
+    void aWorkloadIsNeverStartedOnceAnEarlierStepHasUsedTheDeadline() throws Exception {
         cluster.mutationMillis = 250;
         AtomicBoolean started = new AtomicBoolean();
         WorkloadDriver driver = endpoints -> {
@@ -324,7 +286,11 @@ class StepScenarioRunnerTest {
                 List.of(faultAppliedOnce()),
                 Duration.ofMillis(50));
 
-        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(driver));
+        long start = time.nanoTime();
+        CompletableFuture<ScenarioOutcome> running = runOnVirtualTime(scenario, StepScenarioRunner.withWorkload(driver));
+        time.awaitWaiterWithDeadline(start + Duration.ofMillis(250).toNanos()); // inside the 250 ms mutation, 50 ms past the deadline
+        time.advance(Duration.ofMillis(250));
+        ScenarioOutcome outcome = await(running);
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
                 failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
@@ -338,7 +304,7 @@ class StepScenarioRunnerTest {
         Assertion swallowsInterrupt = protocol("swallows the interrupt", trace -> {
             assertionStarted.countDown();
             try {
-                Thread.sleep(60_000);
+                new CountDownLatch(1).await(); // evaluating until interrupted, which nothing else ends
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt(); // keeps the flag, like well-behaved code
             }
@@ -450,16 +416,18 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void aTraceThatIsNeverToldToBeCompleteIsNotEvaluated() {
+    void aTraceThatIsNeverToldToBeCompleteIsNotEvaluated() throws Exception {
         cluster.neverComplete = true;
         AtomicBoolean evaluated = new AtomicBoolean();
         Assertion vacuous = protocol("nothing bad was seen", trace -> {
             evaluated.set(true);
             return AssertionResult.pass("nothing bad was seen");
         });
-        StepScenarioRunner impatient = new StepScenarioRunner(produces(2), Duration.ofMillis(300));
+        StepScenarioRunner impatient = new StepScenarioRunner(produces(2), Duration.ofMillis(300)).withTimeSource(time);
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), impatient);
+        // The drain waits exactly its 300 ms for a completion that never comes.
+        ScenarioOutcome outcome = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(300),
+                () -> run(scenario(List.of(), List.of(vacuous)), impatient));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("did not complete"));
@@ -493,18 +461,19 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void aWorkloadThatFailsWhileTheRunWaitsEndsTheWaitAtOnce() {
+    void aWorkloadThatFailsWhileTheRunWaitsEndsTheWaitAtOnce() throws Exception {
         WorkloadDriver crashing = endpoints -> {
             throw new IllegalStateException("client crashed");
         };
 
-        long start = System.nanoTime();
-        ScenarioOutcome outcome = run(
+        long start = time.nanoTime();
+        // On time that does not move, only the workload's failure can end the wait: the deadline cannot.
+        ScenarioOutcome outcome = await(runOnVirtualTime(
                 scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
-                StepScenarioRunner.withWorkload(crashing));
+                StepScenarioRunner.withWorkload(crashing)));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
-        assertThat(Duration.ofNanos(System.nanoTime() - start)).as("not the deadline").isLessThan(Duration.ofSeconds(10));
+        assertThat(time.nanoTime()).as("no time passed: the wait ended at once, not at the deadline").isEqualTo(start);
     }
 
     @Test
@@ -643,12 +612,15 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void aTraceThatWasNeverCompletedDoesNotDecideAPremise() {
+    void aTraceThatWasNeverCompletedDoesNotDecideAPremise() throws Exception {
         cluster.neverComplete = true;
         Assertion passes = protocol("passes", trace -> AssertionResult.pass("passes"));
+        StepScenarioRunner runner = new StepScenarioRunner(produces(1), Duration.ofMillis(300)).withTimeSource(time);
+        ClusterSession session = startedSession();
 
-        ScenarioOutcome outcome = new StepScenarioRunner(produces(1), Duration.ofMillis(300))
-                .run(withPremise(FETCH_AT_9, passes), startedSession());
+        // The drain waits exactly its 300 ms for a completion that never comes.
+        ScenarioOutcome outcome = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(300),
+                () -> runner.run(withPremise(FETCH_AT_9, passes), session));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
     }
@@ -681,8 +653,6 @@ class StepScenarioRunnerTest {
     // Time moves only when a test advances it, so a boundary is asserted exactly (one nanosecond before: still running; at the
     // bound: ended) and nothing guesses that a thread got somewhere. Each test advances only after the runner is known to be
     // blocked (time.awaitWaiters), which is a state of the system and not a duration.
-
-    private final ManualTimeSource time = new ManualTimeSource();
 
     private CompletableFuture<ScenarioOutcome> runOnVirtualTime(Scenario scenario, StepScenarioRunner runner) {
         cluster.useTime(time);

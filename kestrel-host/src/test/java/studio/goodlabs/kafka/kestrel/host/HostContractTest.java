@@ -684,7 +684,8 @@ class HostContractTest {
                     .setMatch(RemoteProto.EventMatch.newBuilder().setType(RemoteProto.EventType.EVENT_TYPE_FAULT_APPLIED)).build());
         });
         started.await();
-        Thread.sleep(150);
+        // Until the host is inside the await itself (a state of its thread), not for a duration that hopes it got there.
+        awaitCondition("the host to be inside the await", () -> inFlight("ClusterOpeningService$OpenHandle$AwaitSubscriber", "awaitResult"));
 
         session.sessions.closeSession(RemoteProto.CloseSessionRequest.newBuilder().setSessionId(id).setIdempotencyKey("c").build());
 
@@ -2705,8 +2706,13 @@ class HostContractTest {
     }
 
     private static boolean waiterInFlight() {
+        return inFlight("SessionFaultLifecycle$Handle", "await");
+    }
+
+    /** Whether some thread is, right now, inside {@code method} of a class whose name contains {@code classPart}. */
+    private static boolean inFlight(String classPart, String method) {
         return Thread.getAllStackTraces().values().stream().anyMatch(stack -> java.util.Arrays.stream(stack)
-                .anyMatch(frame -> frame.getClassName().contains("SessionFaultLifecycle$Handle") && frame.getMethodName().equals("await")));
+                .anyMatch(frame -> frame.getClassName().contains(classPart) && frame.getMethodName().equals(method)));
     }
 
     private static void awaitCondition(String what, java.util.function.BooleanSupplier condition) {
