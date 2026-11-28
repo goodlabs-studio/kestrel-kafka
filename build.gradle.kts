@@ -99,6 +99,25 @@ fun tracked(vararg extensions: String): List<File> = trackedFiles.filter { f -> 
 // canonical header lines nor a line of someone else's: any other leading line, including another SPDX notice, is content and
 // is kept below the header. Lines matching skipLines (a shebang, a Python encoding declaration) stay above it, as the
 // interpreter requires. A file with nothing after its header has no delimiter and fails explicitly rather than being edited.
+// PEP 263: an encoding declaration only counts on line 1, or on line 2 behind a shebang. skipLines keeps those in place; a
+// declaration on line 2 behind an ordinary comment cannot be kept in place by it, so the file is refused, not displaced.
+// (A Spotless custom step cannot be fingerprinted by Gradle, hence a task the Python header tasks depend on.)
+val pythonEncoding = Regex("^[ \t\u000c]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+")
+val refuseDisplacedPythonEncoding by tasks.registering {
+    val python = tracked(".py")
+    doLast {
+        val displaced = python.filter { f ->
+            val head = f.useLines { it.take(2).toList() }
+            head.size == 2 && pythonEncoding.containsMatchIn(head[1]) && !head[0].startsWith("#!") && !pythonEncoding.containsMatchIn(head[0])
+        }.map { it.relativeTo(rootDir).invariantSeparatorsPath }
+        check(displaced.isEmpty()) {
+            "An encoding declaration on line 2 follows an ordinary comment in $displaced; a license header would move it below " +
+                "line 2, where Python ignores it. Put the declaration on line 1, or on line 2 behind a shebang."
+        }
+    }
+}
+tasks.configureEach { if (name.startsWith("spotlessPythonHeader")) dependsOn(refuseDisplacedPythonEncoding) }
+
 fun headerFormat(name: String, prefix: String, files: List<File>, skipLines: String? = null) {
     spotless {
         format(name) {
