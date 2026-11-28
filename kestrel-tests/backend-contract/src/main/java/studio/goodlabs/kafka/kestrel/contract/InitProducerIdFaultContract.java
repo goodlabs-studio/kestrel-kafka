@@ -34,19 +34,34 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
- * Proves the faults a backend advertises on InitProducerId (API 22, D3-08): {@code fault.before-apply.error.api-22.code-N}.
- * InitProducerId is selected by API and occurrence, counted across the cluster. With ordinary traffic from {@link InitProducerIdTraffic}:
+ * The Java producer's recovery from the InitProducerId faults a backend advertises (API 22, D3-08). That a backend answers
+ * {@code fault.before-apply.error.api-22.code-N} with exactly that code is the protocol contract of {@link RawErrorCodeContract}
+ * (the encoded answer, the correlation id, no producer identity, one application, the attributable trace); the cell is advertised
+ * on that proof. What a client does with the answer is the client's own behaviour and is proven here, for an unmodified Java
+ * producer (kafka-clients 3.9.0) that asks for its producer id on its first send, with ordinary traffic from {@link InitProducerIdTraffic}:
  *
  * <ul>
- *   <li>Given a rule that fails the first InitProducerId with error E, when a new idempotent producer sends a record,
- *       then a retriable E is retried by the client, which gets its producer id and the record is acknowledged, and a
- *       fatal E is what the client is told; the rule fires once on that request, and it is matched once and nowhere
- *       else, and the next new producer is untouched;
- *   <li>a rule whose occurrence is never reached is never matched and applies nothing.
+ *   <li>a retriable code (15, 51) is retried by the client, which gets its producer id and the record is acknowledged;
+ *   <li>an authorization code (31, 53) is not retried: the client abandons the initialisation, fails only the batches it holds at
+ *       that moment, and asks for a producer id again. So its outcome is a function of one precondition, the order of two events
+ *       on the client:
+ *       <ul>
+ *         <li>the record is appended after the client handled the answer: the application is not told, the client asks again and
+ *             the record is acknowledged. Driven deterministically here: the application thread is held in {@code send} until the
+ *             trace records the client's second InitProducerId (evidence, not a delay), and neither the error nor a timeout is
+ *             accepted as the outcome;
+ *         <li>the record is buffered before the answer is handled: the application is told the code. Not driven here: it needs the
+ *             answer to be delayed while it carries the error, and a hold does not compose with an error rule (a request hold or
+ *             a response withhold armed beside an error rule on the same request either wins or is never applied, verified for
+ *             both arming orders on kfake), while the hold that answers with an error is advertised for Produce and OffsetCommit
+ *             only. A backend that holds an InitProducerId and answers it with an error on release can drive it.
+ *       </ul>
+ *       The client's ordinary outcome is whichever of the two happens first and is deliberately not asserted.
  * </ul>
  *
- * <p>A cell the backend does not advertise is refused with {@link BackendError.CapabilityMissing} naming exactly the
- * ids it lacks, never armed and ignored.
+ * <p>An InitProducerId rule is selected by API and occurrence, counted across the cluster; a rule whose occurrence is never reached
+ * is never matched and applies nothing. A cell the backend does not advertise is refused with {@link BackendError.CapabilityMissing}
+ * naming exactly the ids it lacks, never armed and ignored.
  */
 public interface InitProducerIdFaultContract extends ObservationFixture {
 
@@ -54,6 +69,9 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
 
     /** The errors a Kafka client retries by itself when it initialises its producer id: it asks again. */
     Set<Integer> INITPID_RETRIED = Set.of(15, 51);
+
+    /** The errors the Java producer does not retry: it abandons the initialisation and re-initialises (Sender.shouldHandleAuthorizationError). */
+    Set<Integer> INITPID_AUTHORIZATION = Set.of(31, 53);
 
     Pattern INITPID_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-22\\.code-(neg)?(\\d+)");
 
@@ -64,9 +82,17 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
 
         /**
          * A new idempotent producer, which asks for its producer id on its first send, sends one record to
-         * {@code contract-topic} and waits. A retriable error is retried by the client; a fatal one is what it was told.
+         * {@code contract-topic} and waits. A retriable error is retried by the client; the outcome of an authorization error depends on
+         * when the record is appended, see {@link #initializeWithRecordAppendedAfter}.
          */
         Initialized initialize(ClusterSession session);
+
+        /**
+         * As {@link #initialize}, and {@code beforeAppend} runs on the calling thread inside {@code send}, before the record is appended.
+         */
+        default Initialized initializeWithRecordAppendedAfter(ClusterSession session, Runnable beforeAppend) {
+            throw new UnsupportedOperationException("this traffic cannot hold its record before it is appended");
+        }
     }
 
     /** What the client was told: it got its offset, or the Kafka error it surfaced. */
@@ -131,18 +157,44 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
     }
 
     private static String describe(List<ScenarioEvent> trace) {
-        long asked = trace.stream()
-                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
-                .count();
+        long asked = initProducerIdRequests(trace);
         long matched = trace.stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count();
         long applied = trace.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied).count();
         return "the backend recorded %d InitProducerId requests, %d rule matches and %d applied faults".formatted(asked, matched, applied);
     }
 
+    private static long initProducerIdRequests(List<ScenarioEvent> trace) {
+        return trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID))
+                .count();
+    }
+
+    /** The backend side every scenario shares: the rule fired once, on one InitProducerId request, matched once and nowhere else. */
+    private void assertFiredOnceOnAnInitProducerId(String id, FaultRule rule, List<ScenarioEvent> trace) {
+        List<ScenarioEvent.FaultApplied> applied = trace.stream()
+                .filter(e -> e instanceof ScenarioEvent.FaultApplied f && f.ruleId().equals(rule.id()))
+                .map(e -> (ScenarioEvent.FaultApplied) e)
+                .toList();
+        assertThat(applied).as("%s: the rule fires once", id).hasSize(1);
+        ScenarioEvent.FaultApplied fault = applied.get(0);
+        assertThat(fault.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
+        assertThat(trace)
+                .as("%s: matched once, on the request it was applied to", id)
+                .filteredOn(e -> e instanceof ScenarioEvent.RuleMatched m && m.ruleId().equals(rule.id()))
+                .hasSize(1)
+                .allMatch(e -> ((ScenarioEvent.RuleMatched) e).requestId().equals(fault.requestId()));
+        assertThat(trace)
+                .as("%s: the faulted request is a InitProducerId", id)
+                .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                        && r.requestId().equals(fault.requestId())
+                        && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID));
+        ObservationAsserts.assertOrderAndCausality(trace);
+    }
+
     @Test
-    default void everyAdvertisedErrorFailsTheFirstInitProducerIdAndTheRuleFiresOnce() {
-        List<Integer> codes = initProducerIdCodes();
-        Assumptions.assumeFalse(codes.isEmpty(), "no InitProducerId error is advertised");
+    default void everyRetriableInitProducerIdErrorIsRetriedByTheJavaProducerAndTheRecordIsAcknowledged() {
+        List<Integer> codes = initProducerIdCodes().stream().filter(INITPID_RETRIED::contains).toList();
+        Assumptions.assumeFalse(codes.isEmpty(), "no retriable InitProducerId error is advertised");
         requireObservation();
         requireArming();
         InitProducerIdTraffic traffic = requireInitProducerIdTraffic();
@@ -155,43 +207,51 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = armAndWatch(session, rule);
 
-                Initialized second = traffic.initialize(session);
+                Initialized outcome = traffic.initialize(session);
 
                 // The trace is read before the client's outcome is judged, so a failure of that outcome reports what the
                 // backend did: whether the rule matched, whether it applied, and how often the client asked.
                 List<ScenarioEvent> trace = settled(traffic, session, probe);
                 String backendSaw = describe(trace);
-                List<ScenarioEvent.FaultApplied> applied = trace.stream()
-                        .filter(e -> e instanceof ScenarioEvent.FaultApplied)
-                        .map(e -> (ScenarioEvent.FaultApplied) e)
-                        .toList();
-                assertThat(applied).as("%s: the rule fires once", id).hasSize(1);
-                ScenarioEvent.FaultApplied fault = applied.get(0);
-                assertThat(fault.ruleId()).isEqualTo(rule.id());
-                assertThat(fault.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
-                assertThat(trace)
-                        .as("%s: matched once, on the request it was applied to", id)
-                        .filteredOn(e -> e instanceof ScenarioEvent.RuleMatched)
-                        .hasSize(1)
-                        .allMatch(e -> ((ScenarioEvent.RuleMatched) e).requestId().equals(fault.requestId()));
-                assertThat(trace)
-                        .as("%s: the faulted request is a InitProducerId", id)
-                        .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
-                                && r.requestId().equals(fault.requestId())
-                                && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID));
-                ObservationAsserts.assertOrderAndCausality(trace);
-
-                if (INITPID_RETRIED.contains(code)) {
-                    assertThat(second.ok()).as("%s: the client retries a retriable error by itself and is answered; %s", id, backendSaw).isTrue();
-                } else {
-                    assertThat(second.errorCode()).as("%s: what the client was told; %s", id, backendSaw).hasValue(code);
-                }
+                assertFiredOnceOnAnInitProducerId(id, rule, trace);
+                assertThat(outcome.ok()).as("%s: the client retries a retriable error by itself and is answered; %s", id, backendSaw).isTrue();
+                assertThat(initProducerIdRequests(trace)).as("%s: the client asked again; %s", id, backendSaw).isEqualTo(2);
 
                 assertThat(traffic.initialize(session).ok()).as("%s: the rule fired once, so the next request is answered", id).isTrue();
             }
         }
     }
 
+    @Test
+    default void anAuthorizationErrorIsNotToldToARecordTheJavaProducerAppendedAfterItHandledTheAnswer() {
+        List<Integer> codes = initProducerIdCodes().stream().filter(INITPID_AUTHORIZATION::contains).toList();
+        Assumptions.assumeFalse(codes.isEmpty(), "no authorization InitProducerId error is advertised");
+        requireObservation();
+        requireArming();
+        InitProducerIdTraffic traffic = requireInitProducerIdTraffic();
+
+        for (int code : codes) {
+            String id = "fault.before-apply.error.api-22.code-" + code;
+            FaultRule rule = failing("initpid-" + code, 1, code, RequestPhase.BEFORE_APPLY);
+            try (ClusterSession session = createBackend().start(sampleSpec())) {
+                ObservationProbe probe = armAndWatch(session, rule);
+
+                // The application thread waits in send() until the trace records the client's second InitProducerId: the client
+                // handled the answer (and failed the batches it held, none) before it asked again. Evidence, not a delay.
+                Initialized outcome = traffic.initializeWithRecordAppendedAfter(session, () ->
+                        assertThat(probe.awaitMatching(events -> initProducerIdRequests(events) >= 2, observationTimeout()))
+                                .as("%s: the client asked for its producer id again after the answer", id).isTrue());
+
+                List<ScenarioEvent> trace = settled(traffic, session, probe);
+                String backendSaw = describe(trace);
+                assertFiredOnceOnAnInitProducerId(id, rule, trace);
+                assertThat(outcome.errorCode())
+                        .as("%s: a record appended after the answer was handled is not failed with it; %s", id, backendSaw).isEmpty();
+                assertThat(outcome.ok()).as("%s: the client re-initialised and the record is acknowledged; %s", id, backendSaw).isTrue();
+                assertThat(initProducerIdRequests(trace)).as("%s: the client asked again; %s", id, backendSaw).isEqualTo(2);
+            }
+        }
+    }
     @Test
     default void anInitProducerIdRuleWhoseOccurrenceIsNeverReachedIsNeverMatched() {
         List<Integer> codes = initProducerIdCodes();

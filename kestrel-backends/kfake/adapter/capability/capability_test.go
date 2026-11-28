@@ -149,17 +149,42 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 	}
 }
 
-// An InitProducerId error is advertised only where an unmodified idempotent Java producer's reaction to it does not depend on
-// timing (#282). A retriable code (15, 51) is asked again by the client and the record is acknowledged. 31 and 53 (the
-// authorization codes) are not retried: the client abandons the pending initialisation, fails the batches it holds at that
-// moment with the error, and asks for a producer id again. A record that is buffered when the answer is handled is failed with
-// the error; one that is appended a moment later is not, and is then acknowledged, so what the client was told depends on
-// whether the application thread or the client's I/O thread is ahead. No contract can prove that effect.
-func TestInitProducerIdErrorsAreAdvertisedOnlyWhereTheClientsReactionDoesNotDependOnTiming(t *testing.T) {
-	proven := map[int16]bool{15: true, 51: true}
-	for _, code := range InitProducerIdErrorCodes {
-		if !proven[code] {
-			t.Errorf("api-22 code %d is advertised, but the Java producer's reaction to it depends on whether a record is buffered when the answer is handled", code)
+// The InitProducerId error cells a backend advertises are exactly the ones whose protocol contract is verified (#282): the raw
+// error code contract and the Go wire test prove, for each code, the encoded answer, the correlation id, the absent producer
+// identity, one application and the attributable trace. The effective advertised set is compared, not the slice behind it, so
+// neither a cell that is dropped nor one that is added without a contract passes. The boundary is exact: only before apply, only
+// these four codes.
+func TestTheAdvertisedInitProducerIdCellsAreExactlyTheOnesWhoseProtocolContractIsVerified(t *testing.T) {
+	want := []string{
+		"fault.before-apply.error.api-22.code-15",
+		"fault.before-apply.error.api-22.code-31",
+		"fault.before-apply.error.api-22.code-51",
+		"fault.before-apply.error.api-22.code-53",
+	}
+	var got []string
+	for _, id := range Advertised() {
+		if strings.Contains(id, ".error.api-22.") {
+			got = append(got, id)
 		}
 	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the advertised InitProducerId error cells are\n  %v\nwant exactly\n  %v", got, want)
+	}
+	for _, id := range []string{
+		ErrorID(PhaseAfterApply, InitProducerIdAPI, 51),
+		ErrorID(PhaseBeforeApply, InitProducerIdAPI, 4242),
+	} {
+		if slicesContain(Advertised(), id) {
+			t.Errorf("%s has no verified contract and must not be advertised", id)
+		}
+	}
+}
+
+func slicesContain(ids []string, id string) bool {
+	for _, have := range ids {
+		if have == id {
+			return true
+		}
+	}
+	return false
 }

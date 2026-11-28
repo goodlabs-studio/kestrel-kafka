@@ -291,6 +291,13 @@ class KfakeBackendContractTest
             }
 
             @Override
+            public java.util.List<studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.InitProducerIdAnswer> initProducerIdTwice(
+                    studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return NativeProduceProbe.initProducerIdTwice(session.bootstrapEndpoints().addresses().get(0),
+                        studio.goodlabs.kafka.kestrel.contract.RawErrorCodeContract.INITPID_FIRST_CORRELATION);
+            }
+
+            @Override
             public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
                 return traffic().lastRecordedSequence(session);
             }
@@ -579,8 +586,40 @@ class KfakeBackendContractTest
     void theBackendAdvertisesTheInitProducerIdErrors() {
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
-                .contains("fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-51")
-                .doesNotContain("fault.before-apply.error.api-22.code-31");
+                .filteredOn(id -> id.contains(".error.api-22."))
+                .as("the InitProducerId error cells the sidecar advertises are exactly the ones whose protocol contract (RawErrorCodeContract) is verified: before apply only, these four codes")
+                .containsExactlyInAnyOrder(
+                        "fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-31",
+                        "fault.before-apply.error.api-22.code-51", "fault.before-apply.error.api-22.code-53");
+    }
+
+    /** What a backend does not advertise is refused when armed, naming exactly what is missing (the unsupported boundary of InitProducerId errors). */
+    @org.junit.jupiter.api.Test
+    void anInitProducerIdErrorOutsideTheAdvertisedBoundaryIsRefusedNamingTheMissingCell() {
+        for (var rule : java.util.List.of(
+                initProducerIdError(51, studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE),
+                initProducerIdError(4242, studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY))) {
+            var missing = new java.util.HashSet<>(studio.goodlabs.kafka.kestrel.domain.fault.FaultCapabilities.required(rule));
+            missing.removeAll(createBackend().capabilities().supported());
+            org.assertj.core.api.Assertions.assertThat(missing).as("%s is not advertised", rule.id()).isNotEmpty();
+            try (var session = createBackend().start(sampleSpec())) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> session.faults().arm(rule))
+                        .isInstanceOfSatisfying(studio.goodlabs.kafka.kestrel.application.port.out.BackendError.CapabilityMissing.class,
+                                e -> org.assertj.core.api.Assertions.assertThat(e.missing()).isEqualTo(missing));
+            }
+        }
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.fault.FaultRule initProducerIdError(
+            int code, studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase phase) {
+        return new studio.goodlabs.kafka.kestrel.domain.fault.FaultRule(
+                new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("unsupported-" + code),
+                new studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector(
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(22), java.util.Optional.empty(), java.util.Optional.empty(),
+                        java.util.Optional.empty(), new studio.goodlabs.kafka.kestrel.domain.fault.Occurrence(
+                                1, studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER)),
+                phase, new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError(
+                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode.of(code)));
     }
 
     /** D3-09..12: the transaction API errors are targets of kfake, a positive claim. */

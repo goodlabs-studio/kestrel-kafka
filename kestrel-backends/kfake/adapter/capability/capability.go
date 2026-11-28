@@ -471,13 +471,13 @@ var (
 	SyncGroupErrorCodes = []int16{22, 25, 27}
 )
 
-// InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied
-// (D3-08), each driven through an unmodified idempotent Kafka producer by the init-producer-id contract: 15 and 51 are
-// retried by the client. 31 (CLUSTER_AUTHORIZATION_FAILED) and 53 (TRANSACTIONAL_ID_AUTHORIZATION_FAILED) are deliberately
-// absent: the Java producer does not retry them, it abandons the initialisation, fails only the batches it holds at that
-// moment and asks for a producer id again, so a record appended a moment later is acknowledged and what the client was told
-// depends on thread timing (#282). The backend answers both correctly on the wire; no contract can prove the client effect.
-var InitProducerIdErrorCodes = []int16{15, 51}
+// InitProducerIdErrorCodes are the Kafka error codes an InitProducerId can be answered with before it is applied (D3-08).
+// Each is proven where it is written, by the raw error code contract: a request written by hand is answered with exactly the code,
+// the correlation id and no producer identity, the rule fires once and the next request on the connection is processed normally.
+// What a Kafka client does with the code is the client's recovery, proven separately and not advertised: 15 and 51 are retried
+// by the Java producer; 31 and 53 (the authorization codes) abandon the initialisation, fail only the batches buffered at that
+// moment and re-initialise, so whether the application is told depends on thread timing (#282). After apply is not advertised.
+var InitProducerIdErrorCodes = []int16{15, 31, 51, 53}
 
 // TransactionErrorCodes are the Kafka error codes the transaction APIs can be answered with before they are applied,
 // each driven through an unmodified transactional Java producer by the transaction fault contract: 15 (coordinator not
