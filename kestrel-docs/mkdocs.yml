@@ -13,6 +13,9 @@ use_directory_urls: false
 
 theme:
   name: material
+  # The mark is a square with the wordmark inside and a white background: it reads as a favicon and on the home page
+  # (docs/index.md), but not at header height, so it is not the theme logo.
+  favicon: assets/kestrel-logo.svg
   features:
     - navigation.sections
     - navigation.top

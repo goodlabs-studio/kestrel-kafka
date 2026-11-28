@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/kestrel-logo.svg" alt="KESTREL logo" width="180" />
+</p>
+
 # KESTREL: test how your Kafka application behaves when Kafka misbehaves
 
 KESTREL lets you test how a **Kafka client or application** behaves under *controlled* Kafka protocol failures and
