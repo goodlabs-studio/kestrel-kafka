@@ -502,8 +502,6 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a broker that stopped reading");
-                assertThat(recordedWithinBound(requestsOf(probe), sentAt))
-                        .as("nothing was read, so no request is recorded").isEmpty();
 
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
@@ -512,6 +510,10 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 assertThat(probe.awaitMatching(e -> requestsOf(probe).size() == 1 && responsesOf(probe).size() == 1,
                                 observationTimeout()))
                         .as("once released the request and its response are recorded").isTrue();
+                // Judged on the complete evidence of the request, not on a look at the trace while it was held: the response is
+                // recorded, so the request's own observation is too, and when it was recorded is its own stamp.
+                assertThat(recordedWithinBound(requestsOf(probe), sentAt))
+                        .as("nothing was read, so no request is recorded before the bound").isEmpty();
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.ConnectionClosed))
                         .as("the connection was never closed").isEmpty();
             }
@@ -538,8 +540,6 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 6, "a response held back after 6 bytes");
-                assertThat(recordedWithinBound(responsesOf(probe), sentAt))
-                        .as("a response not written is not recorded as written").isEmpty();
 
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
@@ -547,6 +547,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 assertAfterBound(sent, "stall-output");
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
                         .as("the response is recorded once it is written").isTrue();
+                assertThat(recordedWithinBound(responsesOf(probe), sentAt))
+                        .as("a response not written is not recorded as written, before the bound").isEmpty();
             }
             ObservationAsserts.assertOrderAndCausality(probe.events());
         }
@@ -647,6 +649,11 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply first = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(first.complete()).as("a request entirely before the boundary is answered").isTrue();
                 assertThat(first.bytes()).isEqualTo(whole);
+                // The first request is concluded once its response is recorded, and a response is recorded after the client has
+                // it, so the count below is taken only then: sampling it as the reply returns can leave the first request's own
+                // observation to be recorded inside the window of the second and be taken for it.
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
+                        .as("the request before the boundary is recorded, and answered").isTrue();
 
                 int before = requestsOf(probe).size();
                 long sent = System.nanoTime();
@@ -654,14 +661,17 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a request beyond the input boundary");
-                List<ScenarioEvent.RequestObserved> requests = requestsOf(probe);
-                assertThat(recordedWithinBound(requests.subList(Math.min(before, requests.size()), requests.size()), sentAt))
-                        .as("only the request before the boundary was read: the next is not recorded before the bound")
-                        .isEmpty();
 
                 ConnectionTraffic.Reply second = restOf(connection, held);
                 assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
                 assertAfterBound(sent, "stall-input");
+                assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 2, observationTimeout()))
+                        .as("the second request is concluded: its observation is in the trace").isTrue();
+                List<ScenarioEvent.RequestObserved> requests = requestsOf(probe);
+                assertThat(requests).as("exactly one request after the first: the second").hasSize(before + 1);
+                assertThat(recordedWithinBound(requests.subList(before, requests.size()), sentAt))
+                        .as("only the request before the boundary was read: the next is not recorded before the bound")
+                        .isEmpty();
             }
             ObservationAsserts.assertOrderAndCausality(probe.events());
         }

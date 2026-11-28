@@ -735,6 +735,18 @@ public final class ObservingBackend implements ClusterBackend {
 
     private volatile TriggerFlaw triggerFlaw = TriggerFlaw.NONE;
 
+    private volatile boolean viewReadsRecorded;
+
+    /**
+     * This double, whose view reads (the leader of a partition) are requests a client makes on the wire: each is observed when it
+     * is read and its response is recorded only after the client has the answer. That is conforming behaviour, not a flaw; it is
+     * what makes a request that began before a rule was armed able to conclude after it.
+     */
+    public ObservingBackend withRecordedViewReads() {
+        this.viewReadsRecorded = true;
+        return this;
+    }
+
     /** This double, with this deliberate departure from the mutation trigger contract. */
     public ObservingBackend withTriggerFlaw(TriggerFlaw triggerFlaw) {
         this.triggerFlaw = triggerFlaw;
@@ -4183,9 +4195,56 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         int leaderOf(TopicPartition partition) {
+            int leader;
             synchronized (lock) {
-                return leaders.getOrDefault(partition, 0);
+                leader = leaders.getOrDefault(partition, 0);
             }
+            if (viewReadsRecorded) {
+                recordViewRead();
+            }
+            return leader;
+        }
+
+        /** Responses to view reads that a client has already received and the double has not yet recorded. */
+        private final List<Runnable> trailingResponses = new ArrayList<>();
+
+        /**
+         * A client's read of a view is a request on the wire: it is observed when it is read, and its response is recorded after
+         * the client has it, at the next thing the double handles, the way a backend records a response after its write returns
+         * (ADR-0006: the recording of a response can trail the client's receipt of it).
+         */
+        private void recordViewRead() {
+            long requestNumber;
+            long connection;
+            synchronized (lock) {
+                requestNumber = ++requests;
+                if (current == 0) {
+                    current = ++connections;
+                }
+                connection = current;
+            }
+            RequestId request = new RequestId("req-" + requestNumber);
+            EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                    eventId(seq), seq, Instant.now(), request, new KafkaApiKey((short) 3), (short) 5, 0, List.of(), false,
+                    Optional.empty(), Optional.empty(), Optional.empty(),
+                    java.util.OptionalInt.of(100), false,
+                    named(ObservationCapabilities.REQUEST_CONNECTION, connection), Optional.empty())));
+            synchronized (lock) {
+                trailingResponses.add(() -> record(seq -> new ScenarioEvent.ResponseWritten(
+                        eventId(seq), seq, Instant.now(), request, Optional.empty(), Optional.empty(),
+                        java.util.OptionalInt.of(60),
+                        named(ObservationCapabilities.RESPONSE_CONNECTION, connection),
+                        Optional.of(observed))));
+            }
+        }
+
+        private void recordTrailingResponses() {
+            List<Runnable> due;
+            synchronized (lock) {
+                due = List.copyOf(trailingResponses);
+                trailingResponses.clear();
+            }
+            due.forEach(Runnable::run);
         }
 
         private long logEnd;
@@ -4802,6 +4861,7 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** A Produce with the acknowledgment mode {@code acks}, which the client chose. */
         void handleRequest(boolean idempotent, int payload, short acks) {
+            recordTrailingResponses();
             synchronized (lock) {
                 lastProduce = ObservationTraffic.ProduceResult.ok();
             }

@@ -73,6 +73,52 @@ final class ObservationAsserts {
         }
     }
 
+    /**
+     * The same checks for a <em>partial</em> window, such as a subscription from a rule's arming cursor (ADR-0006: the cursor is
+     * the sequence of {@code RuleArmed}, not the start of a causally complete trace). A request that was already in flight
+     * when the window opened can have an event in it whose cause lies before it, so a cause that is not delivered is accepted
+     * for exactly one kind of event: one of a request whose own observation is not in the window. For a request whose
+     * observation is in the window every cause must be too; for every cause that is delivered the order and the type are checked
+     * as in {@link #assertOrderAndCausality}. The window itself must be gap-free: a hole is a lost event, not a boundary.
+     *
+     * <p>Where a contract needs a trace to be causally complete it collects from the start of the session and uses the strict
+     * check; this one does not weaken that, and a test that can have the whole trace should not use it.
+     */
+    static void assertOrderAndCausalityOfWindow(List<ScenarioEvent> window) {
+        for (int i = 1; i < window.size(); i++) {
+            assertThat(window.get(i).sequence())
+                    .as("the window has a gap before %s", window.get(i))
+                    .isEqualTo(window.get(i - 1).sequence() + 1);
+        }
+        java.util.Set<RequestId> observedInWindow = new java.util.HashSet<>();
+        for (ScenarioEvent event : window) {
+            if (event instanceof ScenarioEvent.RequestObserved observed) {
+                observedInWindow.add(observed.requestId());
+            }
+        }
+        for (int i = 0; i < window.size(); i++) {
+            ScenarioEvent event = window.get(i);
+            ScenarioEvent cause = null;
+            if (event.causedBy().isPresent()) {
+                int causeIndex = indexOf(window, event.causedBy().get());
+                if (causeIndex < 0) {
+                    Optional<RequestId> request = requestOf(event);
+                    assertThat(request.isPresent() && !observedInWindow.contains(request.get()))
+                            .as("%s names a cause that is not in the window; that is allowed only for an event of a request whose"
+                                    + " observation precedes the window, and this request's does not", event)
+                            .isTrue();
+                    assertPositionInRequest(window, i);
+                    continue;
+                }
+                assertThat(causeIndex).as("%s names a cause that was delivered before it", event).isLessThan(i);
+                cause = window.get(causeIndex);
+                assertThat(cause.sequence()).as("%s follows its cause in sequence", event).isLessThan(event.sequence());
+            }
+            assertTypedCause(event, cause);
+            assertPositionInRequest(window, i);
+        }
+    }
+
     /** What each event is caused by (ADR-0006), not merely that it names some earlier event. */
     private static void assertTypedCause(ScenarioEvent event, ScenarioEvent cause) {
         if (event instanceof ScenarioEvent.RuleMatched matched) {

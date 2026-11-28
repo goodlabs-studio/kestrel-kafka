@@ -33,7 +33,7 @@ public interface ConnectionClosedEventContract extends ObservationFixture {
 
             probe.awaitFirst(ScenarioEvent.ConnectionClosed.class, observationTimeout())
                     .orElseThrow(() -> new AssertionError("no ConnectionClosed was delivered"));
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
         }
     }
 
@@ -62,7 +62,7 @@ public interface ConnectionClosedEventContract extends ObservationFixture {
                             .orElseThrow(() -> new AssertionError("no ConnectionClosed by a fault was delivered"));
             assertThat(closed.reason()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.FAULT);
             assertThat(closed.causedBy()).as("a fault-induced close names the fault").isPresent();
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
         }
     }
 }

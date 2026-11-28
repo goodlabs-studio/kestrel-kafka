@@ -33,7 +33,15 @@ class MutationTriggerContractBitesTest {
     }
 
     private static MutationTriggerContract contractFor(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised) {
+        return contractFor(flaw, advertised, false);
+    }
+
+    private static MutationTriggerContract contractFor(
+            ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised, boolean viewReadsTrail) {
         ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withTriggerFlaw(flaw);
+        if (viewReadsTrail) {
+            backend.withRecordedViewReads();
+        }
         return new MutationTriggerContract() {
             @Override
             public ClusterBackend createBackend() {
@@ -58,7 +66,12 @@ class MutationTriggerContractBitesTest {
     }
 
     private static List<String> failures(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised) throws IllegalAccessException {
-        MutationTriggerContract contract = contractFor(flaw, advertised);
+        return failures(flaw, advertised, false);
+    }
+
+    private static List<String> failures(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised, boolean viewReadsTrail)
+            throws IllegalAccessException {
+        MutationTriggerContract contract = contractFor(flaw, advertised, viewReadsTrail);
         List<String> failed = new ArrayList<>();
         for (Method method : MutationTriggerContract.class.getDeclaredMethods()) {
             if (!method.isAnnotationPresent(Test.class)) {
@@ -84,6 +97,24 @@ class MutationTriggerContractBitesTest {
     @EnumSource(value = ObservingBackend.TriggerFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
     void everyDeliberateDepartureIsCaught(ObservingBackend.TriggerFlaw flaw) throws Exception {
         assertThat(failures(flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    }
+
+    /**
+     * The leader a client reads before the rule is armed is a request on the wire, and the response to it can be recorded after
+     * the arming (ADR-0006): a subscription from the arming cursor then delivers a response whose request was observed before the
+     * cursor. That is a partial window, not an invalid trace (the CI failure of PR #288, evt-16 caused by evt-13).
+     */
+    @Test
+    void aRequestObservedBeforeTheArmingAndConcludedAfterItDoesNotFailAConformingBackend() throws Exception {
+        assertThat(failures(ObservingBackend.TriggerFlaw.NONE, advertised(), true))
+                .as("the response of a view read that trails the arming is legitimate evidence outside the replay window")
+                .isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ObservingBackend.TriggerFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+    void everyDeliberateDepartureIsStillCaughtWhenAViewReadTrailsTheArming(ObservingBackend.TriggerFlaw flaw) throws Exception {
+        assertThat(failures(flaw, advertised(), true)).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test

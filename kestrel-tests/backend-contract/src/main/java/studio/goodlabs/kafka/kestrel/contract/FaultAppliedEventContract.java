@@ -34,7 +34,7 @@ public interface FaultAppliedEventContract extends ObservationFixture {
                     .orElseThrow(() -> new AssertionError("no FaultApplied was delivered"));
             assertThat(applied.ruleId()).isEqualTo(rule.id());
             assertThat(applied.phase()).isEqualTo(rule.phase());
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
         }
     }
 }

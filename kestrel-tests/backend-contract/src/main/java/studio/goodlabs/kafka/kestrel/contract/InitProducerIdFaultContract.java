@@ -238,7 +238,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                         && r.requestId().equals(fault.requestId())
                         && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID));
-        ObservationAsserts.assertOrderAndCausality(trace);
+        ObservationAsserts.assertOrderAndCausalityOfWindow(trace);
     }
 
     @Test

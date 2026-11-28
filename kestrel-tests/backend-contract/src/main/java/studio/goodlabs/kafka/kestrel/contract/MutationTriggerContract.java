@@ -91,7 +91,7 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
     }
 
     @Test
-    default void theNthRequestTriggersAMoveThatCompletesAfterItsResponseAndIsRecordedOnce() {
+    default void theNthRequestTriggersAMoveThatCompletesBeforeItsResponseIsWrittenAndIsRecordedOnce() {
         List<CapabilityId> advertised = advertisedTriggers();
         Assumptions.assumeFalse(advertised.isEmpty(), "no mutation trigger is advertised");
         requireObservation();
@@ -141,7 +141,12 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                         new RuleAction.ApplyMutation(mutation));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
                 ArmedRule armed = session.faults().arm(rule);
-                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+                // From the start of the session, not from the arming cursor (ADR-0006: that is the sequence of RuleArmed, not the
+                // start of a causally complete trace). The reads above are requests on the wire, and the response to one can be
+                // recorded after the arming, so a window that begins there can hold a response whose request it does not. The
+                // causality check below is the strict one, and it needs the whole trace; the trigger is identified by the rule's
+                // FaultApplied, never by assuming nothing else was in flight.
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
                 if (api == 0) {
                     for (int i = 1; i <= 2; i++) {

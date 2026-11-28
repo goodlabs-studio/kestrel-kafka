@@ -135,4 +135,66 @@ class ObservationAssertsTest {
 
         assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausality(events)).isInstanceOf(AssertionError.class);
     }
+
+    // --- A partial replay window (ADR-0006): a subscription from a rule's arming cursor starts mid-session. ---
+
+    private static ScenarioEvent responseOf(long seq, RequestId request, long cause) {
+        return new ScenarioEvent.ResponseWritten(id(seq), seq, Instant.EPOCH, request, Optional.empty(), Optional.of(id(cause)));
+    }
+
+    private static final RequestId EARLIER = new RequestId("req-0");
+
+    @Test
+    void theResponseOfARequestObservedBeforeTheWindowHasItsCauseOutsideIt() {
+        // req-0 was observed at 3, before the rule was armed at 5; its response was recorded after the cursor.
+        List<ScenarioEvent> window = List.of(armed(5, A), responseOf(6, EARLIER, 3), observed(7, REQUEST), response(8, 7));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausality(window))
+                .as("a causally complete trace needs the cause: the strict check still rejects this window")
+                .isInstanceOf(AssertionError.class);
+        assertThatCode(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void aMissingCauseOfARequestObservedInsideTheWindowIsStillRejected() {
+        // req-1's own observation is in the window, so its response's cause cannot be before the window.
+        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), response(7, 3));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+    }
+
+    @Test
+    void aCauseThatIsDeliveredLaterIsStillAnInversionInAWindow() {
+        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), applied(7, A, 8), matched(8, A, 6));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+    }
+
+    @Test
+    void aWindowThatHasAGapIsNotAWindow() {
+        List<ScenarioEvent> window = List.of(armed(5, A), observed(7, REQUEST));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("gap");
+    }
+
+    @Test
+    void theTypeOfACauseThatIsInTheWindowIsStillChecked() {
+        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), response(7, 5));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+    }
+
+    @Test
+    void aResponseThatIsFollowedByMoreOfItsRequestIsStillRejectedInAWindow() {
+        ScenarioEvent laterMatchOfTheSameRequest =
+                new ScenarioEvent.RuleMatched(id(7), 7, Instant.EPOCH, A, EARLIER, "s", Optional.of(id(4)));
+        List<ScenarioEvent> window = List.of(armed(5, A), responseOf(6, EARLIER, 3), laterMatchOfTheSameRequest);
+
+        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window))
+                .as("nothing of a request follows its response, in a window as in a whole trace")
+                .isInstanceOf(AssertionError.class);
+    }
+
 }

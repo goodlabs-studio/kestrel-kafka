@@ -252,6 +252,6 @@ public interface FaultExecutionContract extends ObservationFixture {
                     .as("%s: the fault is recorded as a reset", id)
                     .contains("reset");
         }
-        ObservationAsserts.assertOrderAndCausality(probe.events());
+        ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
     }
 }
