@@ -1,0 +1,326 @@
+package studio.goodlabs.kafka.kestrel.determinism;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.PriorityQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+
+/**
+ * Time that moves only when a test says so, for one execution environment. Nothing here is global: two instances share
+ * nothing, and a component given one sees only the time its owner gave it.
+ *
+ * <ul>
+ *   <li>{@link #advance(Duration)} runs scheduled work at the logical time it was scheduled for, in deadline order,
+ *       including work that earlier work schedules inside the same window; the clock is never moved to the target
+ *       first. Work with <em>equal</em> deadlines runs in registration order here, but that order is an accident of
+ *       this class: a test must not depend on it where the production contract gives none.
+ *   <li>Threads blocked in {@link #awaitNanos} or {@link #timedWait} are woken when their deadline is reached, and
+ *       {@code advance} does not go on until each has returned from its wait. That is a guarantee about the wait only:
+ *       what the thread does next is ordered by whatever the test synchronizes on, not by this class.
+ *   <li>A runaway (work that reschedules itself at no delay) fails the advance instead of hanging it.
+ *   <li>{@link #outstanding()} and {@link #close()} report work that was scheduled and neither ran nor was cancelled.
+ * </ul>
+ *
+ * Virtual time says nothing about thread scheduling. The one real-time bound here is the watchdog that stops a test
+ * from hanging forever on a waiter that never resumes.
+ */
+public final class ManualTimeSource implements TimeSource, AutoCloseable {
+
+    /** What a test sees of work it scheduled. */
+    public interface Handle {
+        /** True if the work had not run and now never will. */
+        boolean cancel();
+
+        boolean isDone();
+    }
+
+    private static final long ORIGIN_NANOS = 1_000_000_000_000L;
+    private static final int DEFAULT_RUNAWAY_LIMIT = 100_000;
+    private static final Duration WATCHDOG = Duration.ofSeconds(30);
+
+    private final ReentrantLock guard = new ReentrantLock();
+    private final PriorityQueue<Timer> queue = new PriorityQueue<>();
+    private final Instant epoch;
+    private final int runawayLimit;
+    private long now = ORIGIN_NANOS;
+    private long sequence;
+    private int waiting;
+
+    public ManualTimeSource() {
+        this(Instant.parse("2030-01-01T00:00:00Z"), DEFAULT_RUNAWAY_LIMIT);
+    }
+
+    public ManualTimeSource(Instant epoch, int runawayLimit) {
+        this.epoch = epoch;
+        this.runawayLimit = runawayLimit;
+    }
+
+    @Override
+    public long nanoTime() {
+        guard.lock();
+        try {
+            return now;
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    /** A wall clock that reads the epoch plus the virtual time that has passed. */
+    public Clock clock() {
+        return new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return epoch.plusNanos(nanoTime() - ORIGIN_NANOS);
+            }
+        };
+    }
+
+    /** Schedules {@code task} to run on the advancing thread when the clock reaches now + {@code delay}. */
+    public Handle schedule(Duration delay, String label, Runnable task) {
+        if (delay.isNegative()) {
+            throw new IllegalArgumentException("a delay is not negative: " + delay);
+        }
+        guard.lock();
+        try {
+            Timer timer = new Timer(Math.addExact(now, delay.toNanos()), sequence++, label, task);
+            queue.add(timer);
+            return timer;
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    /** Runs what is due at the current time, without moving the clock. */
+    public void runDue() {
+        advance(Duration.ZERO);
+    }
+
+    /** Moves the clock forward by {@code by}, running work at its own deadline. */
+    public void advance(Duration by) {
+        if (by.isNegative()) {
+            throw new IllegalArgumentException("time does not run backwards: " + by);
+        }
+        long target;
+        guard.lock();
+        try {
+            target = Math.addExact(now, by.toNanos());
+        } finally {
+            guard.unlock();
+        }
+        List<Throwable> failures = new ArrayList<>();
+        int ran = 0;
+        while (true) {
+            Timer next;
+            guard.lock();
+            try {
+                next = queue.peek();
+                while (next != null && next.cancelled) {
+                    queue.poll();
+                    next = queue.peek();
+                }
+                if (next == null || next.deadline > target) {
+                    now = Math.max(now, target);
+                    break;
+                }
+                queue.poll();
+                now = Math.max(now, next.deadline);
+                next.done = true;
+            } finally {
+                guard.unlock();
+            }
+            if (++ran > runawayLimit) {
+                throw new IllegalStateException("runaway scheduling: more than " + runawayLimit
+                        + " tasks in one advance, the last was '" + next.label + "'");
+            }
+            try {
+                next.task.run();
+            } catch (Throwable t) {
+                failures.add(t);
+            }
+        }
+        if (!failures.isEmpty()) {
+            IllegalStateException thrown = new IllegalStateException(
+                    failures.size() + " scheduled task(s) failed during the advance; the first is the cause", failures.get(0));
+            failures.stream().skip(1).forEach(thrown::addSuppressed);
+            throw thrown;
+        }
+    }
+
+    /** The labels of work that is scheduled and has neither run nor been cancelled, and one entry per thread in a wait. */
+    public List<String> outstanding() {
+        guard.lock();
+        try {
+            List<String> labels = new ArrayList<>();
+            for (Timer timer : queue) {
+                if (!timer.cancelled && !timer.wait) {
+                    labels.add(timer.label);
+                }
+            }
+            for (int i = 0; i < waiting; i++) {
+                labels.add("a thread waiting on this time source");
+            }
+            return labels;
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    public void assertNoOutstandingWork() {
+        List<String> left = outstanding();
+        if (!left.isEmpty()) {
+            throw new AssertionError("work outstanding at the end of the test: " + left);
+        }
+    }
+
+    @Override
+    public void close() {
+        assertNoOutstandingWork();
+    }
+
+    @Override
+    public void awaitNanos(Lock lock, Condition condition, long nanos) throws InterruptedException {
+        if (nanos <= 0) {
+            return;
+        }
+        Waiter waiter = new Waiter();
+        Timer timer = register(nanos, () -> {
+            lock.lock();
+            try {
+                condition.signalAll();
+            } finally {
+                lock.unlock();
+            }
+            waiter.awaitResumed();
+        });
+        try {
+            condition.await();
+        } finally {
+            leave(timer, waiter);
+        }
+    }
+
+    @Override
+    public void timedWait(Object monitor, long nanos) throws InterruptedException {
+        if (nanos <= 0) {
+            return;
+        }
+        Waiter waiter = new Waiter();
+        Timer timer = register(nanos, () -> {
+            synchronized (monitor) {
+                monitor.notifyAll();
+            }
+            waiter.awaitResumed();
+        });
+        try {
+            monitor.wait();
+        } finally {
+            leave(timer, waiter);
+        }
+    }
+
+    private Timer register(long nanos, Runnable task) {
+        guard.lock();
+        try {
+            Timer timer = new Timer(Math.addExact(now, nanos), sequence++, "a timed wait", task);
+            timer.wait = true;
+            queue.add(timer);
+            waiting++;
+            return timer;
+        } finally {
+            guard.unlock();
+        }
+    }
+
+    private void leave(Timer timer, Waiter waiter) {
+        guard.lock();
+        try {
+            timer.cancelled = true;
+            waiting--;
+        } finally {
+            guard.unlock();
+        }
+        waiter.resumed.countDown();
+    }
+
+    private static final class Waiter {
+        final CountDownLatch resumed = new CountDownLatch(1);
+
+        void awaitResumed() {
+            try {
+                if (!resumed.await(WATCHDOG.toNanos(), TimeUnit.NANOSECONDS)) {
+                    throw new IllegalStateException("a woken waiter did not resume within " + WATCHDOG + " of real time");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    private final class Timer implements Comparable<Timer>, Handle {
+        final long deadline;
+        final long order;
+        final String label;
+        final Runnable task;
+        boolean cancelled;
+        boolean done;
+        boolean wait;
+
+        Timer(long deadline, long order, String label, Runnable task) {
+            this.deadline = deadline;
+            this.order = order;
+            this.label = label;
+            this.task = task;
+        }
+
+        @Override
+        public int compareTo(Timer other) {
+            int byDeadline = Long.compare(deadline, other.deadline);
+            return byDeadline != 0 ? byDeadline : Long.compare(order, other.order);
+        }
+
+        @Override
+        public boolean cancel() {
+            guard.lock();
+            try {
+                if (done || cancelled) {
+                    return false;
+                }
+                cancelled = true;
+                return true;
+            } finally {
+                guard.unlock();
+            }
+        }
+
+        @Override
+        public boolean isDone() {
+            guard.lock();
+            try {
+                return done;
+            } finally {
+                guard.unlock();
+            }
+        }
+    }
+}

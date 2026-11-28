@@ -1,0 +1,283 @@
+package studio.goodlabs.kafka.kestrel.determinism;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import org.junit.jupiter.api.Test;
+
+/** The deterministic time source is itself verified: a test that relies on it must be able to trust it. */
+class ManualTimeSourceTest {
+
+    private static final Duration SECOND = Duration.ofSeconds(1);
+
+    @Test
+    void workRunsAtItsOwnLogicalTimeNotAtTheTarget() {
+        ManualTimeSource time = new ManualTimeSource();
+        long start = time.nanoTime();
+        List<Long> seen = new ArrayList<>();
+        time.schedule(SECOND.multipliedBy(3), "third", () -> seen.add(time.nanoTime() - start));
+        time.schedule(SECOND, "first", () -> seen.add(time.nanoTime() - start));
+        time.schedule(SECOND.multipliedBy(2), "second", () -> seen.add(time.nanoTime() - start));
+
+        time.advance(SECOND.multipliedBy(10));
+
+        assertThat(seen).containsExactly(SECOND.toNanos(), SECOND.multipliedBy(2).toNanos(), SECOND.multipliedBy(3).toNanos());
+        assertThat(time.nanoTime() - start).as("and the clock ends at the target").isEqualTo(SECOND.multipliedBy(10).toNanos());
+    }
+
+    @Test
+    void workNotYetDueDoesNotRun() {
+        ManualTimeSource time = new ManualTimeSource();
+        AtomicInteger ran = new AtomicInteger();
+        time.schedule(SECOND, "later", ran::incrementAndGet);
+
+        time.advance(SECOND.minusNanos(1));
+        assertThat(ran).as("one nanosecond before its deadline").hasValue(0);
+
+        time.advance(Duration.ofNanos(1));
+        assertThat(ran).as("at its deadline").hasValue(1);
+
+        time.advance(SECOND);
+        assertThat(ran).as("exactly once").hasValue(1);
+    }
+
+    @Test
+    void workWithEqualDeadlinesAllRunExactlyOnce() {
+        ManualTimeSource time = new ManualTimeSource();
+        AtomicInteger ran = new AtomicInteger();
+        for (int i = 0; i < 5; i++) {
+            time.schedule(SECOND, "tie " + i, ran::incrementAndGet);
+        }
+        time.advance(SECOND);
+        assertThat(ran).as("no order is asserted, only that none is lost or doubled").hasValue(5);
+    }
+
+    @Test
+    void workScheduledByWorkRunsInTheSameAdvanceIfItIsDueWithinIt() {
+        ManualTimeSource time = new ManualTimeSource();
+        long start = time.nanoTime();
+        List<String> order = new ArrayList<>();
+        time.schedule(SECOND, "outer", () -> {
+            order.add("outer@" + (time.nanoTime() - start) / SECOND.toNanos());
+            time.schedule(SECOND, "inner", () -> order.add("inner@" + (time.nanoTime() - start) / SECOND.toNanos()));
+            time.schedule(SECOND.multipliedBy(10), "far", () -> order.add("far"));
+        });
+
+        time.advance(SECOND.multipliedBy(3));
+
+        assertThat(order).containsExactly("outer@1", "inner@2");
+        assertThat(time.outstanding()).as("the one beyond the window is still outstanding").containsExactly("far");
+    }
+
+    @Test
+    void cancelledWorkNeverRunsAndFinishedWorkCannotBeCancelled() {
+        ManualTimeSource time = new ManualTimeSource();
+        AtomicInteger ran = new AtomicInteger();
+        ManualTimeSource.Handle cancelled = time.schedule(SECOND, "cancelled", ran::incrementAndGet);
+        ManualTimeSource.Handle finished = time.schedule(SECOND, "finished", ran::incrementAndGet);
+
+        assertThat(cancelled.cancel()).isTrue();
+        assertThat(cancelled.cancel()).as("a second cancel changes nothing").isFalse();
+        time.advance(SECOND);
+
+        assertThat(ran).hasValue(1);
+        assertThat(finished.isDone()).isTrue();
+        assertThat(finished.cancel()).as("it ran: it cannot be taken back").isFalse();
+        assertThat(cancelled.isDone()).isFalse();
+        assertThat(time.outstanding()).isEmpty();
+    }
+
+    @Test
+    void aFailingTaskDoesNotStopTheOthersAndIsReported() {
+        ManualTimeSource time = new ManualTimeSource();
+        long start = time.nanoTime();
+        AtomicInteger ran = new AtomicInteger();
+        time.schedule(SECOND, "bad", () -> {
+            throw new IllegalArgumentException("boom");
+        });
+        time.schedule(SECOND.multipliedBy(2), "good", ran::incrementAndGet);
+
+        assertThatThrownBy(() -> time.advance(SECOND.multipliedBy(5)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("boom");
+        assertThat(ran).as("the work after the failure still ran").hasValue(1);
+        assertThat(time.nanoTime() - start).as("and time reached the target").isEqualTo(SECOND.multipliedBy(5).toNanos());
+    }
+
+    @Test
+    void timeIsMonotonicAndNeverRunsBackwards() {
+        ManualTimeSource time = new ManualTimeSource();
+        long previous = time.nanoTime();
+        for (int i = 0; i < 20; i++) {
+            time.advance(Duration.ofMillis(i));
+            assertThat(time.nanoTime()).isGreaterThanOrEqualTo(previous);
+            previous = time.nanoTime();
+        }
+        assertThatThrownBy(() -> time.advance(Duration.ofNanos(-1))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> time.schedule(Duration.ofNanos(-1), "past", () -> {})).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void theWallClockMovesWithVirtualTimeFromAFixedEpoch() {
+        ManualTimeSource time = new ManualTimeSource(Instant.parse("2030-06-01T00:00:00Z"), 10);
+        assertThat(time.clock().instant()).isEqualTo(Instant.parse("2030-06-01T00:00:00Z"));
+        time.advance(Duration.ofMinutes(5));
+        assertThat(time.clock().instant()).isEqualTo(Instant.parse("2030-06-01T00:05:00Z"));
+    }
+
+    @Test
+    void aRunawayFailsTheAdvanceInsteadOfHangingIt() {
+        ManualTimeSource time = new ManualTimeSource(Instant.parse("2030-01-01T00:00:00Z"), 50);
+        Runnable[] again = new Runnable[1];
+        again[0] = () -> time.schedule(Duration.ZERO, "again", again[0]);
+        time.schedule(Duration.ZERO, "again", again[0]);
+
+        assertThatThrownBy(() -> time.advance(Duration.ZERO))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("runaway");
+    }
+
+    @Test
+    void twoEnvironmentsDoNotInterfere() {
+        ManualTimeSource a = new ManualTimeSource();
+        ManualTimeSource b = new ManualTimeSource();
+        AtomicInteger ranInB = new AtomicInteger();
+        b.schedule(SECOND, "b", ranInB::incrementAndGet);
+        long bBefore = b.nanoTime();
+
+        a.advance(SECOND.multipliedBy(100));
+
+        assertThat(ranInB).as("advancing one environment runs nothing in another").hasValue(0);
+        assertThat(b.nanoTime()).isEqualTo(bBefore);
+        assertThat(b.outstanding()).containsExactly("b");
+        assertThat(a.outstanding()).isEmpty();
+    }
+
+    @Test
+    void outstandingWorkIsReportedAtTeardown() {
+        ManualTimeSource time = new ManualTimeSource();
+        time.schedule(SECOND, "never advanced to", () -> {});
+
+        assertThatThrownBy(time::close).isInstanceOf(AssertionError.class).hasMessageContaining("never advanced to");
+    }
+
+    @Test
+    void aThreadInATimedMonitorWaitIsWokenWhenItsDeadlineIsReachedAndAdvanceWaitsForIt() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        Object monitor = new Object();
+        CountDownLatch waiting = new CountDownLatch(1);
+        AtomicBoolean returned = new AtomicBoolean();
+        AtomicLong elapsed = new AtomicLong();
+        Thread waiter = new Thread(() -> {
+            synchronized (monitor) {
+                long start = time.nanoTime();
+                waiting.countDown();
+                try {
+                    time.timedWait(monitor, SECOND.multipliedBy(5).toNanos());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                elapsed.set(time.nanoTime() - start);
+                returned.set(true);
+            }
+        });
+        waiter.start();
+        waiting.await();
+        synchronized (monitor) {
+            // the waiter is now inside wait(): it released the monitor
+        }
+
+        time.advance(SECOND.multipliedBy(4));
+        assertThat(returned).as("not yet due").isFalse();
+        time.advance(SECOND);
+
+        assertThat(returned).as("advance returned only after the waiter resumed from its wait").isTrue();
+        assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
+        waiter.join();
+        assertThat(time.outstanding()).isEmpty();
+    }
+
+    @Test
+    void aThreadInAConditionWaitIsWokenByItsDeadlineOrEarlierByASignalWithoutLeavingWorkBehind() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        ReentrantLock lock = new ReentrantLock();
+        Condition changed = lock.newCondition();
+        boolean[] flag = new boolean[1];
+        CountDownLatch inside = new CountDownLatch(1);
+        List<String> outcome = Collections.synchronizedList(new ArrayList<>());
+        Thread waiter = new Thread(() -> {
+            lock.lock();
+            try {
+                inside.countDown();
+                while (!flag[0]) {
+                    time.awaitNanos(lock, changed, SECOND.multipliedBy(30).toNanos());
+                    outcome.add(flag[0] ? "signalled" : "woken");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        });
+        waiter.start();
+        inside.await();
+        lock.lock();
+        lock.unlock(); // the waiter has released the lock inside its wait
+
+        lock.lock();
+        try {
+            flag[0] = true;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+        waiter.join();
+
+        assertThat(outcome).containsExactly("signalled");
+        assertThat(time.outstanding()).as("the deadline of a wait that ended early is not left pending").isEmpty();
+    }
+
+    @Test
+    void anExecutorRunsOnlyWhatTheTestLetsRun() {
+        ManualExecutor executor = new ManualExecutor();
+        List<String> ran = new ArrayList<>();
+        executor.execute(() -> {
+            ran.add("a");
+            executor.execute(() -> ran.add("c"));
+        });
+        executor.execute(() -> ran.add("b"));
+
+        assertThat(ran).isEmpty();
+        assertThat(executor.pending()).isEqualTo(2);
+        assertThat(executor.runOne()).isTrue();
+        assertThat(ran).containsExactly("a");
+
+        executor.runAll();
+        assertThat(ran).containsExactly("a", "b", "c");
+        assertThat(executor.runOne()).isFalse();
+        executor.assertIdle();
+    }
+
+    @Test
+    void anExecutorReportsWorkNeverRunAndStopsARunaway() {
+        ManualExecutor executor = new ManualExecutor(20);
+        executor.execute(() -> {});
+        assertThatThrownBy(executor::assertIdle).isInstanceOf(AssertionError.class);
+
+        Runnable[] again = new Runnable[1];
+        again[0] = () -> executor.execute(again[0]);
+        executor.execute(again[0]);
+        assertThatThrownBy(executor::runAll).isInstanceOf(IllegalStateException.class).hasMessageContaining("runaway");
+    }
+}
