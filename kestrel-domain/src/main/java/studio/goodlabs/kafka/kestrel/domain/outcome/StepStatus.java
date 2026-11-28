@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 package studio.goodlabs.kafka.kestrel.domain.outcome;
 
 /** Where one step of a run stands (D8-16). A step ends in exactly one of the terminal statuses, once. */

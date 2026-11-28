@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 package studio.goodlabs.kafka.kestrel.adapters.junit5;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;

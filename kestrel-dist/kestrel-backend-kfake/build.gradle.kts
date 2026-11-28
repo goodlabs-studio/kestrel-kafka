@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // kestrel-backend-kfake (ADR-0008, B): the gRPC adapter, with the generated control-protocol classes,
 // and the checksums of the sidecar executables it will verify before launching one. Everything
 // transport-specific is here, so replacing the backend replaces this artifact and kestrel-core stays

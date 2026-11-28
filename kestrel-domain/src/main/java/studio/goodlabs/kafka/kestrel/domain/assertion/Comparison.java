@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
 /** How an oracle compares a number it read with the number it was given. */

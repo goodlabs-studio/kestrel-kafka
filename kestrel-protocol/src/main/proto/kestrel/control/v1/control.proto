@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // KESTREL control protocol, versions 1 and 2 (ADR-0010). The package name `v1` names the schema line, not the
 // negotiated version: version 2 only adds ReadState and the messages of the state witness (see the section
 // "State witnesses"); every version 1 message and RPC is unchanged, so a version 1 peer works as before and

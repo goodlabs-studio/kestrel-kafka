@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Package requestmatch gives the kfake backend one definition of "a Kafka request": a
 // request identity, the entities (topic-partitions) it addresses, and occurrence counting
 // over it. Rule matching and the observation model both build on it, so neither invents its

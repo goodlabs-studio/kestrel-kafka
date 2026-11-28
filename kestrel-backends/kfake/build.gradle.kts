@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // The Go kfake backend is a standalone Go module. Gradle does not build its logic; it does the
 // two things that need the Java-side toolchain pins, so a clean checkout and CI need nothing
 // installed beyond Go itself:

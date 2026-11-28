@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 package studio.goodlabs.kafka.kestrel.architecture.fixtures.clean.api;
 
 import studio.goodlabs.kafka.kestrel.architecture.fixtures.clean.internal.Hidden;

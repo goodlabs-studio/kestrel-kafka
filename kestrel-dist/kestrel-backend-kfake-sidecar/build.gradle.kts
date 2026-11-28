@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // kestrel-backend-kfake-sidecar (ADR-0008, C): the kfake sidecar as platform-classified artifacts, one
 // jar per supported platform holding the executable at a fixed resource path. The consumer declares the
 // one for their platform; the launcher finds it on the test runtime classpath.

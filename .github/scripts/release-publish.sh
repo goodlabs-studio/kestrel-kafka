@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 # Uploads the verified assets to the DRAFT release of a tag, checks what the draft now holds, adds the release gates to the notes
 # Release Please wrote, and only then publishes the draft, which creates the tag at the commit the draft targets. Any failure leaves
 # the draft unpublished and the tag uncreated, so the whole script is safe to run again (a retry uploads over the draft's assets).

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 # Acceptance scenarios of the release gates and of the version (docs/RELEASING.md), against the real Gradle tasks:
 #
 #   4  a waivable pending gate listed for the version passes a pre-release; unlisted, mandatory, unknown or on a stable release it refuses

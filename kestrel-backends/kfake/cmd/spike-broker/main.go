@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Command spike-broker is spike code: a kfake cluster that an out-of-process client, such as
 // the Java client test, can drive. It is NOT the KESTREL sidecar and defines no control
 // protocol; it exists to show that an unmodified Java Kafka client works against kfake

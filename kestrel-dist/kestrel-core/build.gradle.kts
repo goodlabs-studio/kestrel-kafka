@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // kestrel-core (ADR-0008, B): the domain, the application, the composition root and the compatibility
 // registry, assembled into ONE published jar. The internal Gradle modules keep their boundaries (and
 // ArchUnit keeps checking them where they are); they are not published separately. There is no gRPC

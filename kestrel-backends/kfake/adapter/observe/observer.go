@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Package observe records what the request-matching engine sees as ADR-0006 events: it turns
 // an observed request into RequestObserved, an armed rule into RuleArmed, and a rule's Nth
 // occurrence into RuleMatched, all through one recorder.

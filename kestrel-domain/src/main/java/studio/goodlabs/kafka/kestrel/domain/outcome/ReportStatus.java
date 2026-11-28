@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 package studio.goodlabs.kafka.kestrel.domain.outcome;
 
 /** How a scenario is shown in a report. Exactly one status is {@link #PASSED}. */

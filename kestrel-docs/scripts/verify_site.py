@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 """Checks the built KESTREL documentation site, offline.
 
 Fails (exit 1) when an expected entry point is missing, when any page links to a local file or resource that does

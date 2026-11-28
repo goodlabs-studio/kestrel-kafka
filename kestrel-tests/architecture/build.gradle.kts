@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Scans every production module, so all of them are on the test classpath. They are discovered from
 // the project graph, not listed by hand: a new module is inspected from the day it is added.
 //

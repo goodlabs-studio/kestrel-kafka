@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Composition root: the only module that discovers and wires implementations.
 dependencies {
     api(project(":kestrel-application"))

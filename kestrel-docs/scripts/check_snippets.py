@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 """Checks the code samples of the documentation, offline, before the site is built (#267).
 
 Every code sample a guide page shows is a named region of a canonical source file that CI compiles and runs.

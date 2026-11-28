@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 # Tests gradle-retry.sh against a fake wrapper that prints Gradle's real report layout. A genuine resolution failure is
 # retried once with --refresh-dependencies and a recovery passes; every other failure is final and never retried, in
 # particular a failing test whose own output contains the words of a resolution failure (it must not be turned green by a

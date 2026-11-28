@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Package session is one KESTREL session on the kfake backend: a cluster, a recorder, and the
 // rules armed on them. It turns a rule into the three things the request engine needs (a
 // selector, an occurrence and an action) and executes the action atomically with the request, at

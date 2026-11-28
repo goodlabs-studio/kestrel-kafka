@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+
 # Negative controls of the slice-2 request-scope capabilities (verification of #56; see "Negative controls" in docs/development/runbook.md).
 #
 # Each control makes ONE deliberate departure in the production code, runs the Go tests that must catch it, and requires them to FAIL; the

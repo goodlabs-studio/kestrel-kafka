@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+
 // Distribution checks (ADR-0008, #31). The four published artifacts are built by the modules under
 // this one; this file publishes them to a LOCAL staging repository, never anywhere else, and inspects
 // what was produced. Nothing here deploys: `verifyDistribution` is the dry run the release workflow
