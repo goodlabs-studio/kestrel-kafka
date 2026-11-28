@@ -37,6 +37,8 @@ class RequestScopeContractBitesTest {
             "fault.before-apply.error.api-1.code-29", "fault.before-apply.error.api-10.code-15",
             "fault.before-apply.error.api-11.code-30", "fault.before-apply.error.api-1.code-neg1",
             "fault.before-apply.error.api-8.code-neg1",
+            "fault.before-apply.error.api-22.code-15", "fault.before-apply.error.api-22.code-31",
+            "fault.before-apply.error.api-22.code-51", "fault.before-apply.error.api-22.code-53",
             "fault.before-send.patch.api-0.set-throttle",
             "cluster.mutation.move-group-coordinator", "cluster.mutation.move-transaction-coordinator"}) {
             all.add(new CapabilityId(id));
@@ -155,7 +157,11 @@ class RequestScopeContractBitesTest {
     // --- the raw error codes ---
 
     private static Outcome raw(RawFlaw flaw, int api) throws Exception {
-        RequestScopeDouble backend = backend(BrokerFlaw.NONE, flaw, api);
+        return raw(advertised(), flaw, api);
+    }
+
+    private static Outcome raw(Set<CapabilityId> advertised, RawFlaw flaw, int api) throws Exception {
+        RequestScopeDouble backend = new RequestScopeDouble(advertised, BrokerFlaw.NONE, flaw, MoveFlaw.NONE, ComposeFlaw.NONE, api);
         RawErrorCodeContract contract = new RawErrorCodeContract() {
             @Override
             public ClusterBackend createBackend() {
@@ -189,17 +195,34 @@ class RequestScopeContractBitesTest {
     /** Each cell bites alone: a departure confined to one API (11 JoinGroup code 30, 8 OffsetCommit and 1 Fetch code -1) fails that cell. */
     @ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
-        "ANSWER_CODE_LOST,1", "ANSWER_CODE_LOST,8", "ANSWER_CODE_LOST,11",
+        "ANSWER_CODE_LOST,1", "ANSWER_CODE_LOST,8", "ANSWER_CODE_LOST,11", "ANSWER_CODE_LOST,22",
         "MINUS_ONE_ANSWERED_AS_ANOTHER_CODE,1", "MINUS_ONE_ANSWERED_AS_ANOTHER_CODE,8",
         "REQUEST_STILL_APPLIED,8", "REQUEST_STILL_APPLIED,11",
-        "FIRES_EVERY_TIME,1", "FIRES_EVERY_TIME,8", "FIRES_EVERY_TIME,11",
-        "NOT_RECORDED,1", "NOT_RECORDED,8", "NOT_RECORDED,11",
-        "WRONG_PHASE,1", "WRONG_PHASE,8", "WRONG_PHASE,11"})
+        "FIRES_EVERY_TIME,1", "FIRES_EVERY_TIME,8", "FIRES_EVERY_TIME,11", "FIRES_EVERY_TIME,22",
+        "NOT_RECORDED,1", "NOT_RECORDED,8", "NOT_RECORDED,11", "NOT_RECORDED,22",
+        "WRONG_PHASE,1", "WRONG_PHASE,8", "WRONG_PHASE,11", "WRONG_PHASE,22"})
     void aDepartureOnOneRawCellAloneIsCaughtForThatCell(RawFlaw flaw, int api) throws Exception {
         assertThat(raw(flaw, api)).as("a double that %s on API %d only must fail the contract", flaw, api).isEqualTo(Outcome.FAILED);
         assertThat(String.valueOf(lastCause.getMessage())).as("it is the cell of API %d that failed", api).contains("api-" + api + ".code-");
     }
 
+    /**
+     * The raw error code contract is the authoritative verifier of every InitProducerId error cell (#282): a cell outside the codes the
+     * suite knows (42 here) is claimed by it, so a backend that advertises one and does not answer it as asked fails for that cell, on
+     * the code the answer carries, and one that answers it as asked passes. It never vanishes through a filter.
+     */
+    @Test
+    void anAdvertisedInitProducerIdErrorOutsideTheKnownCodesIsVerifiedAndFailsWhenItIsNotAnsweredAsAsked() throws Exception {
+        CapabilityId unknown = new CapabilityId("fault.before-apply.error.api-22.code-42");
+        assertThat(ContractRegistry.contractFor(unknown)).as("the protocol contract claims it").contains(RawErrorCodeContract.class);
+        Set<CapabilityId> only = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
+        only.add(unknown);
+
+        assertThat(raw(only, RawFlaw.NONE, 22)).as("an honest backend of code 42 passes: %s", lastCause).isEqualTo(Outcome.PASSED);
+        assertThat(raw(only, RawFlaw.ANSWER_CODE_LOST, 22)).as("a backend that does not answer code 42 as asked fails").isEqualTo(Outcome.FAILED);
+        assertThat(String.valueOf(lastCause.getMessage())).as("it is the cell of code 42 that failed, on the code the answer carries")
+                .contains("api-22.code-42").contains("the code the answer carries");
+    }
     // --- the composition of an error with a patch ---
 
     private static Outcome compose(ComposeFlaw flaw) throws Exception {

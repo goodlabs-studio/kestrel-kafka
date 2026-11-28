@@ -64,7 +64,7 @@ func initProducerIDExchange(t *testing.T, c net.Conn, corr int32) initProducerID
 }
 
 // An InitProducerId error is, on the wire and whatever a client does with it afterwards, a single synthetic answer: the response
-// of the first request carries exactly the code, the request's correlation id and no producer identity (id and epoch -1); the
+// of the first request carries exactly the code, the request's correlation id and a response that names no producer (id and epoch -1: evidence of the response fields, not of the producer-id state, which rests on the typed-answer control returning the response as handled, adapter/cluster/cluster.go); the
 // rule fires once; the next request on the same connection is processed normally and is given a producer id; and the trace
 // attributes the answer to the request, the match and the fault (#282). What a Kafka client then does with the code (the Java
 // producer re-initialises on 31 and 53, and fails only a record already buffered when the answer is handled) is client recovery,
@@ -96,7 +96,7 @@ func TestAnInitProducerIdErrorIsAnsweredOnTheWireWithTheCodeOnceAndTheConnection
 			})
 
 			if first.correlation != 7 || int32(first.errorCode) != code || first.producerID != -1 || first.producerEpoch != -1 {
-				t.Fatalf("the first InitProducerId is answered with its own correlation id, error %d and no producer identity, got %+v", code, first)
+				t.Fatalf("the first InitProducerId is answered with its own correlation id, error %d and a response naming no producer, got %+v", code, first)
 			}
 			if second.correlation != 8 || second.errorCode != 0 || second.producerID < 0 || second.producerEpoch < 0 {
 				t.Fatalf("the rule fired once, so the next request on the same connection is processed normally and given a producer id, got %+v", second)

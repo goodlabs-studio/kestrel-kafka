@@ -150,8 +150,8 @@ func TestHoldsAreAdvertisedOnlyForTheApisAContractProves(t *testing.T) {
 }
 
 // The InitProducerId error cells a backend advertises are exactly the ones whose protocol contract is verified (#282): the raw
-// error code contract and the Go wire test prove, for each code, the encoded answer, the correlation id, the absent producer
-// identity, one application and the attributable trace. The effective advertised set is compared, not the slice behind it, so
+// error code contract and the Go wire test prove, for each code, the encoded answer, the correlation id, a response that names no
+// producer, one application and the attributable trace. The effective advertised set is compared, not the slice behind it, so
 // neither a cell that is dropped nor one that is added without a contract passes. The boundary is exact: only before apply, only
 // these four codes.
 func TestTheAdvertisedInitProducerIdCellsAreExactlyTheOnesWhoseProtocolContractIsVerified(t *testing.T) {

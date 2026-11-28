@@ -223,6 +223,14 @@ final class RequestScopeDouble implements ClusterBackend {
             }
 
             @Override
+            public java.util.List<RawErrorCodeContract.InitProducerIdAnswer> initProducerIdTwice(ClusterSession session) {
+                int first = model(session).serve(22, 0, "", () -> { });
+                int second = model(session).serve(22, 0, "", () -> { });
+                return java.util.List.of(
+                        new RawErrorCodeContract.InitProducerIdAnswer(RawErrorCodeContract.INITPID_FIRST_CORRELATION, first, first == 0 ? 1000 : -1, first == 0 ? 0 : -1),
+                        new RawErrorCodeContract.InitProducerIdAnswer(RawErrorCodeContract.INITPID_FIRST_CORRELATION + 1, second, second == 0 ? 1000 : -1, second == 0 ? 0 : -1));
+            }
+            @Override
             public long lastRecordedSequence(ClusterSession session) {
                 return model(session).scribe.lastRecorded();
             }
@@ -336,6 +344,7 @@ final class RequestScopeDouble implements ClusterBackend {
             RequestId request = new RequestId("req-" + number);
             EventId observed = scribe.observed(request, new KafkaApiKey((short) api), broker, connection);
             FaultRule acting = null;
+            EventId actingMatch = null;
             for (FaultRule rule : scribe.armed()) {
                 if (!(rule.action() instanceof RuleAction.ReturnError) || rule.selector().api().value() != api) {
                     continue;
@@ -363,9 +372,10 @@ final class RequestScopeDouble implements ClusterBackend {
                     }
                     continue;
                 }
-                scribe.matched(rule, request, observed);
+                EventId match = scribe.matched(rule, request, observed);
                 if (acting == null) {
                     acting = rule;
+                    actingMatch = match;
                 }
             }
             EventId cause = observed;
@@ -375,7 +385,7 @@ final class RequestScopeDouble implements ClusterBackend {
                 code = rawFlaw == RawFlaw.ANSWER_CODE_LOST ? 0 : rawFlaw == RawFlaw.MINUS_ONE_ANSWERED_AS_ANOTHER_CODE && asked == -1 ? 1 : asked;
                 if (rawFlaw != RawFlaw.NOT_RECORDED) {
                     cause = scribe.applied(acting, request, rawFlaw == RawFlaw.WRONG_PHASE
-                            ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY, observed);
+                            ? RequestPhase.AFTER_APPLY_BEFORE_RESPONSE : RequestPhase.BEFORE_APPLY, actingMatch);
                 }
                 if (rawFlaw == RawFlaw.REQUEST_STILL_APPLIED) {
                     effect.run();
@@ -383,7 +393,7 @@ final class RequestScopeDouble implements ClusterBackend {
             } else {
                 effect.run();
             }
-            scribe.written(request, connection, cause);
+            scribe.written(request, connection, cause, code);
             return code;
         }
 
