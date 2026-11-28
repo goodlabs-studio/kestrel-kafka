@@ -178,7 +178,7 @@ Owner decision of 2026-11-27 (#280): every clause of the acceptance contracts in
 | AC-22 | Verified | All | none | none |
 | AC-23 | Partial | Session creation by the launcher's single provisioned principal, idempotent per key | Provisioning further principals: **deferred** (shared hosting); attachment secrets: **deferred** | none beyond the deferred clauses |
 | AC-24 | Partial | All | none | The refusal's lifetime hint; a creation key re-answered after its session closed |
-| AC-25 | Partial | All | none | One logical request serialised differently by two bindings, sent to one host; satisfied by the existing Java and Go bindings, not by the deferred Python suite (AC-DU2) |
+| AC-25 | Partial | All | none | One logical request serialised differently by two bindings, sent to one host; can be satisfied using the existing Java and Go bindings; the deferred Python suite (AC-DU2) is not required |
 | AC-26 | Partial | Reads by the principal for a creation key, and by the retained recovery authority | Reads by an attachment with the right permission: **deferred** (attachments, permissions) | none beyond the deferred clause |
 | AC-DU1 | outside the 8.2 map | Go, plain generated bindings (M7) | none | Not mapped to rows by 8.2 |
 | AC-DU2 | outside the 8.2 map | none | **Deferred**: the Python interoperability suite | none |
