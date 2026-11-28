@@ -27,8 +27,8 @@ Use targeted verification during development and full required verification befo
 
 - Follow BDD: observable acceptance criteria, failing tests, implementation, refactoring.
 - Design coherent public Java and remote APIs before implementing slices.
-- Java owns orchestration and semantic contracts; backend-local execution stays local.
-- Preserve backend independence. No ORKA-specific logic in KESTREL.
+- All work follows clean architecture and ports and adapters: dependencies point inward, the core owns ports, adapters implement them.
+- Java owns orchestration and semantic contracts; backend-local execution stays local. Preserve backend independence; no ORKA-specific logic in KESTREL.
 - Advertise only contract-verified capabilities. Unsupported operations must fail explicitly.
 - Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes.
 - Assert on recorded evidence, not test-thread scheduling.
