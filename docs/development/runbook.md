@@ -24,6 +24,11 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 - `:kestrel-tests:backend-contract:test` takes about 14 minutes (the bites tests of each contract wait out their timeouts per deliberate flaw). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
 - A Go change under `kestrel-backends/kfake` is checked first with `go test ./adapter/... -count=1` and `go vet ./...` in that directory; do not run `gofmt -w adapter` over the tree (it reformats test files this change does not own): format only the files you edited.
 
+## License headers
+
+- `./gradlew spotlessApply` writes a missing SPDX header and `./gradlew spotlessCheck` verifies it (ADR-0020). Spotless sees only files git tracks: `git add` a new source file first, or both tasks ignore it.
+- To hide the mechanical header commit from blame, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once.
+
 ## Pins
 
 - A pin is built from a committed revision: `writePinManifest` refuses a dirty tree (`-Pkestrel.pin.allowDirty` exists for a local experiment and never for a pin).

@@ -30,6 +30,7 @@ Use targeted verification during development and full required verification befo
 - All work follows clean architecture and ports and adapters: dependencies point inward, the core owns ports, adapters implement them.
 - Java owns orchestration and semantic contracts; backend-local execution stays local. Preserve backend independence; no ORKA-specific logic in KESTREL.
 - Advertise only contract-verified capabilities. Unsupported operations must fail explicitly.
+- Preserve SPDX headers; run `./gradlew spotlessApply` to repair them. Never edit third-party notices.
 - Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes.
 - Assert on recorded evidence, not test-thread scheduling.
 - **Deterministic tests:** Control time and asynchronous execution wherever feasible; synchronize on explicit state transitions, not elapsed time. Use real time and I/O only to verify intrinsic integration behaviour or bound test execution. See `docs/development/test-determinism.md`.
