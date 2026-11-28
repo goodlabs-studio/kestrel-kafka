@@ -29,8 +29,13 @@ control() {
   if go test "$@" -count=1 >/tmp/negative-control.log 2>&1; then
     echo "NOT CAUGHT: $name"
     bad=1
+  elif grep -q '\[build failed\]\|\[setup failed\]' /tmp/negative-control.log; then
+    echo "NOT CAUGHT (the departure does not compile or the package did not build, which is no catch): $name"
+    bad=1
   else
     echo "caught:     $name ($(grep -c '^--- FAIL' /tmp/negative-control.log) failing tests)"
+    # What failed, so that a catch for the wrong reason is visible: the first failing test and its message.
+    grep -m1 -A2 '^--- FAIL' /tmp/negative-control.log | sed 's/^/              /'
   fi
   git checkout -q -- "$file"
 }
