@@ -10,9 +10,11 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"google.golang.org/grpc"
@@ -35,6 +37,7 @@ type harness struct {
 	srv    *control.Server
 	conn   *grpc.ClientConn
 	client wire.KestrelControlClient
+	vnet   *kfake.VirtualNetwork // set when the harness runs on in-memory transports (newVirtualHarness)
 }
 
 func newHarness(t *testing.T, opts control.Options) *harness {
@@ -680,55 +683,62 @@ func TestRetriedAndAbandonedStartsOverTheWire(t *testing.T) {
 }
 
 // Credit is what makes flow control per event: nothing is taken from the recorder without it.
+// It runs in a bubble over in-memory transports: "nothing arrives without credit" is asserted after quiescence, when no goroutine can
+// still be about to send, rather than after a 300 ms delay. Observe over real gRPC on TCP is exercised by every test that follows a
+// session (TestEventsRecordTheFaultInOrderWithItsCause and the hold tests).
 func TestAnEventIsSentOnlyAgainstCreditAndExactlyAsManyAsGranted(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	h.start("s1", spec(1, nil))
-	for i := 0; i < 5; i++ {
-		if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
-			Rule: produceRule(fmt.Sprintf("r%d", i), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stream := h.observe(ctx, "s1", int64(1), 0)
-	if first, err := stream.Recv(); err != nil || first.GetSubscribed() == nil {
-		t.Fatalf("Subscribed needs no credit: %v (%v)", first, err)
-	}
-
-	received := make(chan *wire.ScenarioEvent, 16)
-	go func() {
-		for {
-			msg, err := stream.Recv()
-			if err != nil {
-				close(received)
-				return
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		h.start("s1", vspec(1))
+		for i := 0; i < 5; i++ {
+			if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+				Rule: produceRule(fmt.Sprintf("r%d", i), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
+				t.Fatal(err)
 			}
-			received <- msg.GetEvent()
 		}
-	}()
-	select {
-	case ev := <-received:
-		t.Fatalf("an event arrived with no credit granted: %v", ev)
-	case <-time.After(300 * time.Millisecond):
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream := h.observe(ctx, "s1", int64(1), 0)
+		if first, err := stream.Recv(); err != nil || first.GetSubscribed() == nil {
+			t.Fatalf("Subscribed needs no credit: %v (%v)", first, err)
+		}
 
-	grant(t, stream, 2)
-	for want := int64(1); want <= 2; want++ {
+		received := make(chan *wire.ScenarioEvent, 16)
+		go func() {
+			for {
+				msg, err := stream.Recv()
+				if err != nil {
+					close(received)
+					return
+				}
+				received <- msg.GetEvent()
+			}
+		}()
+		synctest.Wait() // nothing else can still be on its way: every goroutine is blocked
 		select {
 		case ev := <-received:
-			if ev.Sequence != want {
-				t.Fatalf("expected sequence %d, got %d", want, ev.Sequence)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("event %d never arrived", want)
+			t.Fatalf("an event arrived with no credit granted: %v", ev)
+		default:
 		}
-	}
-	select {
-	case ev := <-received:
-		t.Fatalf("more events than credit: %v", ev)
-	case <-time.After(300 * time.Millisecond):
-	}
+
+		grant(t, stream, 2)
+		for want := int64(1); want <= 2; want++ {
+			select {
+			case ev := <-received:
+				if ev.Sequence != want {
+					t.Fatalf("expected sequence %d, got %d", want, ev.Sequence)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("event %d never arrived", want)
+			}
+		}
+		synctest.Wait()
+		select {
+		case ev := <-received:
+			t.Fatalf("more events than credit: %v", ev)
+		default:
+		}
+	})
 }
 
 func TestASubscriberThatStopsAskingFallsBehindRetentionAndFailsAtTheEvictedEvent(t *testing.T) {

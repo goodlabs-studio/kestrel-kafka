@@ -136,11 +136,14 @@ func produceDelay(i int) time.Duration {
 	return 0
 }
 
+// This is the real-time, real-socket search of the race window: the delays sweep the relative timing across real scheduler
+// interleavings, which a bubble cannot do. The explicit interleavings are in pending_fetch_virtual_test.go.
+//
 // Given a parked Fetch, when a rule is armed at the very moment the Fetch is completed (the arming and the Produce that wakes it start
 // together), then whichever order the broker saw them in, the Fetch is answered exactly once: either by the fault alone (code 70, no
 // records, one FaultApplied for that request) or by the data alone (no FaultApplied for it); never both, never two fault answers; and it
 // was observed once. Without include_pending the Fetch is never faulted.
-func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnce(t *testing.T) {
+func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnceOverRealTCP(t *testing.T) {
 	for _, includePending := range []bool{true, false} {
 		t.Run(fmt.Sprintf("include_pending=%v", includePending), func(t *testing.T) {
 			h, cl, addrs := pendingHarness(t)

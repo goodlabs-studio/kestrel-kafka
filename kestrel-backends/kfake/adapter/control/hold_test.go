@@ -115,7 +115,7 @@ func rawOffsetCommitFrame(corr int32, group string, offset int64) []byte {
 
 type rawClient struct {
 	t    *testing.T
-	conn *net.TCPConn
+	conn net.Conn
 }
 
 func dialRaw(t *testing.T, addr string) *rawClient {
@@ -124,7 +124,7 @@ func dialRaw(t *testing.T, addr string) *rawClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rc := &rawClient{t: t, conn: c.(*net.TCPConn)}
+	rc := &rawClient{t: t, conn: c}
 	t.Cleanup(func() { _ = rc.conn.Close() })
 	return rc
 }
@@ -155,7 +155,9 @@ func (r *rawClient) response(limit time.Duration) (int32, error) {
 func (r *rawClient) closeGracefully() { _ = r.conn.Close() }
 
 func (r *rawClient) reset() {
-	_ = r.conn.SetLinger(0)
+	if tc, ok := r.conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0) // an RST rather than a FIN; an in-memory connection has only the one kind of close
+	}
 	_ = r.conn.Close()
 }
 
@@ -294,7 +296,12 @@ func (h *harness) mustRelease(id, rule string) *wire.ReleaseHoldResponse {
 // highWatermark is the end offset of partition 0 of t, read with a ListOffsets request by an independent client.
 func highWatermark(t *testing.T, addrs []string) int64 {
 	t.Helper()
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RequestRetries(0))
+	return highWatermarkWith(t, addrs)
+}
+
+func highWatermarkWith(t *testing.T, addrs []string, extra ...kgo.Opt) int64 {
+	t.Helper()
+	cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(addrs...), kgo.RequestRetries(0)}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

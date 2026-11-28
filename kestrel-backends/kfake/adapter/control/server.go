@@ -55,6 +55,10 @@ type Options struct {
 	Retention int
 	// MaxRemembered bounds the closed session ids remembered (0 for the default).
 	MaxRemembered int
+	// Network, when set, is where every session's cluster listens and probes itself. The zero value is the operating system's
+	// network, which is what the sidecar runs. It exists so a component test can run the control server and its clusters
+	// over an in-memory network inside a testing/synctest bubble; it establishes nothing about real TCP.
+	Network cluster.Network
 }
 
 // Server implements wire.KestrelControlServer.
@@ -246,6 +250,7 @@ func (s *Server) StartSession(ctx context.Context, req *wire.StartSessionRequest
 	if err != nil {
 		return nil, invalid(ctx, "%v", err)
 	}
+	spec.Network = s.opts.Network
 	sess, err := s.reg.Start(ctx, id, fingerprint(req.GetSpec()), ownerOf(ctx), func() (*session.Session, error) {
 		return session.New(ctx, id, spec, s.opts.Retention)
 	})

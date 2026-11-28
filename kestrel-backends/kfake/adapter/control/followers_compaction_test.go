@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -103,9 +104,9 @@ func TestAFollowerServesFetchUntilTheLeaderAloneIsRestored(t *testing.T) {
 }
 
 // consumeAll reads the whole of topic c from its start and returns the offsets it got, once nothing more arrives for a while.
-func consumeAll(t *testing.T, addr string) []int64 {
+func consumeAll(t *testing.T, addr string, extra ...kgo.Opt) []int64 {
 	t.Helper()
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.ConsumeTopics("c"), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(addr), kgo.ConsumeTopics("c"), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart())}, extra...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,39 +135,43 @@ func consumeAll(t *testing.T, addr string) []int64 {
 
 // Given a compact topic with four records in four batches whose first two share a key, when the logs are compacted, then the
 // superseded record is gone, the others keep their offsets, and a second compaction changes nothing.
+// It runs over the in-memory network in a bubble, where the consumer's quiet window is virtual time. Compaction acts on the cluster's
+// logs, not on the transport; real-TCP consumption of a log is covered by every test that reads one (logOf).
 func TestCompactingTheLogsKeepsTheLatestRecordOfEachKeyAndEveryOffset(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	s := spec(1, nil)
-	s.Topics = []*wire.TopicSpec{{Name: "c", Partitions: 1, Configs: map[string]string{"cleanup.policy": "compact"}}}
-	started := h.start("s1", s)
-	addr := started.BootstrapAddresses[0]
-	producer, err := kgo.NewClient(kgo.SeedBrokers(addr), kgo.DefaultProduceTopic("c"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer producer.Close()
-	for i, key := range []string{"k1", "k1", "k2", "k3"} {
-		rec := &kgo.Record{Key: []byte(key), Value: []byte(fmt.Sprintf("v%d", i)), Partition: 0}
-		if err := producer.ProduceSync(context.Background(), rec).FirstErr(); err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		s := vspec(1)
+		s.Topics = []*wire.TopicSpec{{Name: "c", Partitions: 1, Configs: map[string]string{"cleanup.policy": "compact"}}}
+		started := h.start("s1", s)
+		addr := started.BootstrapAddresses[0]
+		producer, err := kgo.NewClient(append(h.kgoOpts(), kgo.SeedBrokers(addr), kgo.DefaultProduceTopic("c"))...)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if got := consumeAll(t, addr); fmt.Sprint(got) != "[0 1 2 3]" {
-		t.Fatalf("four records before: %v", got)
-	}
+		defer producer.Close()
+		for i, key := range []string{"k1", "k1", "k2", "k3"} {
+			rec := &kgo.Record{Key: []byte(key), Value: []byte(fmt.Sprintf("v%d", i)), Partition: 0}
+			if err := producer.ProduceSync(context.Background(), rec).FirstErr(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := consumeAll(t, addr, h.kgoOpts()...); fmt.Sprint(got) != "[0 1 2 3]" {
+			t.Fatalf("four records before: %v", got)
+		}
 
-	if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_CompactLogs_{
-		CompactLogs: &wire.ClusterMutation_CompactLogs{}}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := consumeAll(t, addr); fmt.Sprint(got) != "[1 2 3]" {
-		t.Fatalf("the superseded record is gone and the others keep their offsets: %v", got)
-	}
-	if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_CompactLogs_{
-		CompactLogs: &wire.ClusterMutation_CompactLogs{}}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := consumeAll(t, addr); fmt.Sprint(got) != "[1 2 3]" {
-		t.Fatalf("a second compaction changes nothing: %v", got)
-	}
+		if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_CompactLogs_{
+			CompactLogs: &wire.ClusterMutation_CompactLogs{}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := consumeAll(t, addr, h.kgoOpts()...); fmt.Sprint(got) != "[1 2 3]" {
+			t.Fatalf("the superseded record is gone and the others keep their offsets: %v", got)
+		}
+		if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_CompactLogs_{
+			CompactLogs: &wire.ClusterMutation_CompactLogs{}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := consumeAll(t, addr, h.kgoOpts()...); fmt.Sprint(got) != "[1 2 3]" {
+			t.Fatalf("a second compaction changes nothing: %v", got)
+		}
+	})
 }

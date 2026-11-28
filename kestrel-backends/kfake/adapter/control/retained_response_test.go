@@ -3,6 +3,7 @@ package control_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -156,7 +157,7 @@ func TestAReleaseAfterThePeerClosedInOrderIsPeerClosedFinWithTheAttemptRecordedA
 // PEER_CLOSED, because the transport reads the same end of stream for a half close and a close and claims nothing about receipt.
 func TestAHalfClosedPeerMayReadTheAttemptAndTheOutcomeIsStillPeerClosed(t *testing.T) {
 	h, tl, rc, _, _ := retainedResponse(t, retainBoundMillis)
-	if err := rc.conn.CloseWrite(); err != nil {
+	if err := rc.conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	tl.await("the half close is observed", isClosed)

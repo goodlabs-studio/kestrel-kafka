@@ -271,6 +271,28 @@ func (t *Transport) drainWrites() int {
 	return t.writing
 }
 
+// AwaitRecorded returns once every response that has reached a client's socket has been recorded, or after limit, and reports how
+// many were still being written and recorded then (zero unless the limit expired). A response is visible to its client before its
+// ResponseWritten is recorded (beginWrite runs before the first byte, endWrite after the record), so this is the completion boundary
+// of a stimulus whose client has returned: the events it caused are all in the recorder once it returns zero. It is the wait Shutdown
+// makes (drainWrites), without the give-up flag Shutdown keeps for itself.
+func (t *Transport) AwaitRecorded(limit time.Duration) int {
+	gaveUp := false // guarded by writeMu
+	giveUp := time.AfterFunc(limit, func() {
+		t.writeMu.Lock()
+		gaveUp = true
+		t.writeCond.Broadcast()
+		t.writeMu.Unlock()
+	})
+	defer giveUp.Stop()
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	for t.writing > 0 && !gaveUp {
+		t.writeCond.Wait()
+	}
+	return t.writing
+}
+
 // frame is one request frame the transport has read from a connection.
 type frame struct {
 	conn *tconn

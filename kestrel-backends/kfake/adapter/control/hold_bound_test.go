@@ -14,9 +14,10 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// Timed release (D2-09, D2-10; ADR-0015 section 3, "after a bound"). A bound is a clock, so these tests assert
-// bounds, never an exact interleaving: nothing is answered before the bound (minus a small tolerance for the
-// clocks of two goroutines), it is answered once the bound has passed, and a hold still has exactly one resolution.
+// Timed release (D2-09, D2-10; ADR-0015 section 3, "after a bound"). The tests with "OverRealTCP" in their name run on real
+// sockets and the real clock, so they assert bounds with a tolerance for the clocks of two goroutines: they establish that the
+// capability works over real TCP. The tests in hold_bound_virtual_test.go run the same control server and clusters in a synctest
+// bubble, where the bound is asserted to the nanosecond.
 
 const boundTolerance = 50 * time.Millisecond
 
@@ -30,7 +31,7 @@ func boundedWithhold(millis uint32) *wire.RuleAction {
 
 // A hold with a bound released by nobody ends by itself: the request is applied once, after the bound, the
 // client is answered, and RequestHoldResolved says Released by BOUND_EXPIRED.
-func TestATimedRequestHoldReleasesItselfAfterItsBound(t *testing.T) {
+func TestATimedRequestHoldReleasesItselfAfterItsBoundOverRealTCP(t *testing.T) {
 	const bound = 600 * time.Millisecond
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
@@ -73,7 +74,7 @@ func TestATimedRequestHoldReleasesItselfAfterItsBound(t *testing.T) {
 
 // An explicit release before the bound wins, and the bound passing afterwards changes and records nothing.
 func TestAnExplicitReleaseBeforeTheBoundWinsAndTheBoundThenDoesNothing(t *testing.T) {
-	const bound = 500 * time.Millisecond
+	const bound = 200 * time.Millisecond
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	h.arm("s1", produceRule("hold", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, boundedHold(uint32(bound.Milliseconds()))))
@@ -105,7 +106,7 @@ func TestAnExplicitReleaseBeforeTheBoundWinsAndTheBoundThenDoesNothing(t *testin
 // A connection lost before the bound discards the request: the bound then releases nothing and the request is
 // never applied.
 func TestTheLossOfTheConnectionBeforeTheBoundDiscardsATimedHold(t *testing.T) {
-	const bound = 800 * time.Millisecond
+	const bound = 200 * time.Millisecond
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))
 	h.arm("s1", produceRule("hold", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, boundedHold(uint32(bound.Milliseconds()))))
@@ -130,7 +131,7 @@ func TestTheLossOfTheConnectionBeforeTheBoundDiscardsATimedHold(t *testing.T) {
 
 // A withheld response with a bound is a bounded latency: the effect is applied at once, the client sees nothing
 // before the bound and gets the genuine response after it; ResponseReleased says released by the bound.
-func TestATimedWithholdDelaysTheResponseByAtLeastItsBound(t *testing.T) {
+func TestATimedWithholdDelaysTheResponseByAtLeastItsBoundOverRealTCP(t *testing.T) {
 	const bound = 600 * time.Millisecond
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(1, nil))

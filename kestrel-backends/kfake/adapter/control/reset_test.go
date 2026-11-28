@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -97,10 +98,10 @@ func TestAResetEndsTheConnectionWithoutACleanEndOfStreamWhereACloseDoes(t *testi
 		wantReset bool
 		kind      string
 	}{
-		"a close before apply":    {disconnect(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, false, "disconnect"},
-		"a reset before apply":    {reset(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, true, "reset"},
-		"a close after apply":     {disconnect(), wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, false, "disconnect"},
-		"a reset after apply":     {reset(), wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, true, "reset"},
+		"a close before apply": {disconnect(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, false, "disconnect"},
+		"a reset before apply": {reset(), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, true, "reset"},
+		"a close after apply":  {disconnect(), wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, false, "disconnect"},
+		"a reset after apply":  {reset(), wire.RequestPhase_REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE, true, "reset"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, control.Options{})
@@ -149,16 +150,29 @@ func TestAResetAfterApplyAppliesTheRequestAndLosesItsAcknowledgment(t *testing.T
 	}
 }
 
+// Over the in-memory network (a reset there is the one kind of close a pipe has); the RST itself on a real socket is
+// TestAResetEndsTheConnectionWithoutACleanEndOfStreamWhereACloseDoes, and a reset after apply on a real socket is
+// TestAResetAfterApplyAppliesTheRequestAndLosesItsAcknowledgment.
 func TestAResetBeforeApplyLeavesNoRecord(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	h.arm("s1", produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, reset()))
-	if err := produce(newProducer(t, started.BootstrapAddresses), "never"); err == nil {
-		t.Fatal("the produce must fail")
-	}
-	if values := logOf(t, started.BootstrapAddresses); len(values) != 0 {
-		t.Fatalf("a reset before apply must leave no record, the log holds %v", values)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		started := h.start("s1", vspec(1))
+		h.arm("s1", produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, reset()))
+		if err := produce(h.newProducer(started.BootstrapAddresses), "never"); err == nil {
+			t.Fatal("the produce must fail")
+		}
+		if values := h.logOf(started.BootstrapAddresses); len(values) != 0 {
+			t.Fatalf("a reset before apply must leave no record, the log holds %v", values)
+		}
+		// Non-vacuity: an empty log is also what a consumer that could not read would see. The rule is spent, so a later produce is
+		// acknowledged, and the same read path then returns exactly it, at the first offset.
+		if err := produce(h.newProducer(started.BootstrapAddresses), "later"); err != nil {
+			t.Fatalf("the rule fired once: %v", err)
+		}
+		if values := h.logOf(started.BootstrapAddresses); len(values) != 1 || values[0] != "later" {
+			t.Fatalf("the log holds only what was produced after the reset: %v", values)
+		}
+	})
 }
 
 // A reset is advertised only where it is proven: a cell the backend does not honour is refused with its id.

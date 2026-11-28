@@ -1,10 +1,12 @@
 package control_test
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -20,13 +22,27 @@ import (
 // connection is closed by the caller's cleanup; closed says whether the broker closed it after the answer.
 func plainExchange(t *testing.T, addr string, req kmsg.Request, version int16) (body []byte, closedAfter bool) {
 	t.Helper()
+	return plainExchangeVia(t, func(a string) (net.Conn, error) { return net.DialTimeout("tcp", a, 5*time.Second) }, addr, req, version)
+}
+
+// plainExchange is plainExchange on the harness's network.
+func (h *harness) plainExchange(addr string, req kmsg.Request, version int16) (body []byte, closedAfter bool) {
+	h.t.Helper()
+	if h.vnet == nil {
+		return plainExchange(h.t, addr, req, version)
+	}
+	return plainExchangeVia(h.t, func(a string) (net.Conn, error) { return h.vnet.DialContext(context.Background(), "tcp", a) }, addr, req, version)
+}
+
+func plainExchangeVia(t *testing.T, dial func(string) (net.Conn, error), addr string, req kmsg.Request, version int16) (body []byte, closedAfter bool) {
+	t.Helper()
 	req.SetVersion(version)
 	frame := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
 	frame = binary.BigEndian.AppendUint16(frame, uint16(version))
 	frame = binary.BigEndian.AppendUint32(frame, 79)
 	frame = binary.BigEndian.AppendUint16(frame, 0xffff) // a null client id
 	frame = append(frame, req.AppendTo(nil)...)
-	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	c, err := dial(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,52 +116,56 @@ func TestASaslHandshakeIsReportedWithTheCodeItWasAnswered(t *testing.T) {
 
 // The transport itself answers a handshake for a mechanism the cluster does not offer (kfake would have accepted it) and then
 // closes the connection: the event reports the code of the frame written, and is attributed to that handshake.
+// It runs over the in-memory network in a bubble, where the two seconds the helper waits to see whether the broker closes are virtual.
+// Over real TCP the handshake answer is TestASaslHandshakeIsReportedWithTheCodeItWasAnswered.
 func TestASubstitutedUnsupportedMechanismAnswerIsReportedAsWrittenAndAttributedToItsRequest(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	s := spec(1, nil)
-	s.Security = &wire.SecuritySpec{Sasl: &wire.SaslSpec{Users: []*wire.SaslUser{
-		{Mechanism: wire.SaslMechanism_SASL_MECHANISM_PLAIN, Name: "alice", Password: "pw"}}}}
-	started := h.start("s1", s)
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		s := vspec(1)
+		s.Security = &wire.SecuritySpec{Sasl: &wire.SaslSpec{Users: []*wire.SaslUser{
+			{Mechanism: wire.SaslMechanism_SASL_MECHANISM_PLAIN, Name: "alice", Password: "pw"}}}}
+		started := h.start("s1", s)
 
-	notOffered := kmsg.NewPtrSASLHandshakeRequest()
-	notOffered.Mechanism = "SCRAM-SHA-256" // a mechanism kfake supports, that no user of this cluster has
-	body, closed := plainExchange(t, started.BootstrapAddresses[0], notOffered, 1)
-	if binary.BigEndian.Uint16(body[:2]) != 33 || !closed {
-		t.Fatalf("premise: the transport answers 33 and closes the connection (code %d, closed %v)", binary.BigEndian.Uint16(body[:2]), closed)
-	}
-	offered := kmsg.NewPtrSASLHandshakeRequest()
-	offered.Mechanism = "PLAIN"
-	if body, _ := plainExchange(t, started.BootstrapAddresses[0], offered, 1); binary.BigEndian.Uint16(body[:2]) != 0 {
-		t.Fatalf("premise: a mechanism the cluster offers is accepted: %d", binary.BigEndian.Uint16(body[:2]))
-	}
+		notOffered := kmsg.NewPtrSASLHandshakeRequest()
+		notOffered.Mechanism = "SCRAM-SHA-256" // a mechanism kfake supports, that no user of this cluster has
+		body, closed := h.plainExchange(started.BootstrapAddresses[0], notOffered, 1)
+		if binary.BigEndian.Uint16(body[:2]) != 33 || !closed {
+			t.Fatalf("premise: the transport answers 33 and closes the connection (code %d, closed %v)", binary.BigEndian.Uint16(body[:2]), closed)
+		}
+		offered := kmsg.NewPtrSASLHandshakeRequest()
+		offered.Mechanism = "PLAIN"
+		if body, _ := h.plainExchange(started.BootstrapAddresses[0], offered, 1); binary.BigEndian.Uint16(body[:2]) != 0 {
+			t.Fatalf("premise: a mechanism the cluster offers is accepted: %d", binary.BigEndian.Uint16(body[:2]))
+		}
 
-	var ids []string
-	apis := map[string]int32{}
-	var writtenFor []*wire.ScenarioEvent_ResponseWritten
-	h.collectUntil("s1", func(ev *wire.ScenarioEvent) bool {
-		if ro := ev.GetRequestObserved(); ro != nil {
-			apis[ro.RequestId] = ro.ApiKey
-			if ro.ApiKey == 17 {
-				ids = append(ids, ro.RequestId)
+		var ids []string
+		apis := map[string]int32{}
+		var writtenFor []*wire.ScenarioEvent_ResponseWritten
+		h.collectUntil("s1", func(ev *wire.ScenarioEvent) bool {
+			if ro := ev.GetRequestObserved(); ro != nil {
+				apis[ro.RequestId] = ro.ApiKey
+				if ro.ApiKey == 17 {
+					ids = append(ids, ro.RequestId)
+				}
 			}
+			if rw := ev.GetResponseWritten(); rw != nil && apis[rw.RequestId] == 17 {
+				writtenFor = append(writtenFor, rw)
+			}
+			return len(writtenFor) >= 2
+		})
+		if len(ids) != 2 {
+			t.Fatalf("two handshakes were observed, got %v", ids)
 		}
-		if rw := ev.GetResponseWritten(); rw != nil && apis[rw.RequestId] == 17 {
-			writtenFor = append(writtenFor, rw)
+		if writtenFor[0].RequestId != ids[0] || writtenFor[1].RequestId != ids[1] {
+			t.Fatalf("each answer is attributed to its own handshake: %v vs %v/%v", ids, writtenFor[0].RequestId, writtenFor[1].RequestId)
 		}
-		return len(writtenFor) >= 2
+		if topLevel(t, writtenFor[0]) != 33 {
+			t.Fatalf("the substituted answer reports the code of the frame written (33): %+v", writtenFor[0].GetErrors())
+		}
+		if topLevel(t, writtenFor[1]) != 0 {
+			t.Fatalf("an offered mechanism is accepted and reports NONE: %+v", writtenFor[1].GetErrors())
+		}
 	})
-	if len(ids) != 2 {
-		t.Fatalf("two handshakes were observed, got %v", ids)
-	}
-	if writtenFor[0].RequestId != ids[0] || writtenFor[1].RequestId != ids[1] {
-		t.Fatalf("each answer is attributed to its own handshake: %v vs %v/%v", ids, writtenFor[0].RequestId, writtenFor[1].RequestId)
-	}
-	if topLevel(t, writtenFor[0]) != 33 {
-		t.Fatalf("the substituted answer reports the code of the frame written (33): %+v", writtenFor[0].GetErrors())
-	}
-	if topLevel(t, writtenFor[1]) != 0 {
-		t.Fatalf("an offered mechanism is accepted and reports NONE: %+v", writtenFor[1].GetErrors())
-	}
 }
 
 func TestAPushTelemetryUnderAnUnknownSubscriptionIsReportedWithItsTopLevelCode(t *testing.T) {
