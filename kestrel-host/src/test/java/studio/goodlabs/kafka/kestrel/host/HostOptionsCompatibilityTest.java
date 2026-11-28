@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 
 /**
- * The seven-component constructor of before the scenario-run surface (D9, Proposed) still exists, and it means what it
+ * The seven-component constructor of before the scenario-run surface (D9) still exists, and it means what it
  * meant: a host without scenario runs, which is exactly the surface a caller of that constructor was built against.
  */
 class HostOptionsCompatibilityTest {

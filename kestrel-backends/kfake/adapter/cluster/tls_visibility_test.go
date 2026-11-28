@@ -163,7 +163,7 @@ func TestTLSTerminatedByTheTransportKeepsFramesObservableAndAttributed(t *testin
 	for _, id := range seen.written() {
 		written[id] = true
 	}
-	// The Produce, at least, is attributed with its response (ApiVersions and Metadata may be tolerated).
+	// The Produce, at least, is attributed with its response.
 	if len(written) == 0 {
 		t.Fatal("no response was attributed to a request under TLS")
 	}

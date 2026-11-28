@@ -13,7 +13,7 @@ import (
 )
 
 // The group and topology witness rows and the group recovery and transaction visibility rows of the shared contract (C105 to
-// C111; D4-02, D1-11, D7-15, D7-16; Proposed): a real host, the real kfake sidecar and an unmodified franz-go client driving the
+// C111; D4-02, D1-11, D7-15, D7-16): a real host, the real kfake sidecar and an unmodified franz-go client driving the
 // group and the transaction. The Java suite implements the same ids against a scripted backend.
 
 func groupStateQ(group string) *remotev1.StateQuery {

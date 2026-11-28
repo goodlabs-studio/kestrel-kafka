@@ -36,7 +36,7 @@ func metadataLeader(t *testing.T, addr, topic string) int32 {
 	return resp.Topics[0].Partitions[0].Leader
 }
 
-// C162 (Proposed): a request held in flight while the leader moves twice is answered, once released, with the answer the cluster gave
+// C162: a request held in flight while the leader moves twice is answered, once released, with the answer the cluster gave
 // when the caller acquired the snapshot, by a request of the backend's own; the acquisition is an event of the trace.
 func TestC162_aSnapshotIsAcquiredOncePerKeyAndAHeldMetadataRequestIsAnsweredWithItAfterTheLeaderMovedTwice(t *testing.T) {
 	f := newFixture(t)

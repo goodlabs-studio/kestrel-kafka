@@ -8,7 +8,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// Accept-then-silence leaves evidence (C161, Proposed): a wait for a stalled connection on a stall rule finds the ConnectionStalled
+// Accept-then-silence leaves evidence (C161): a wait for a stalled connection on a stall rule finds the ConnectionStalled
 // the trace recorded, caused by the arming of that rule; the other kind of wait on a rule is refused, never read as absence.
 func TestC161_aWaitOnAStallRuleFindsTheStalledConnectionAndAWaitForTheOtherKindIsRefusedAndAReaderTakesNoOtherEventForAStall(t *testing.T) {
 	f := newFixture(t)

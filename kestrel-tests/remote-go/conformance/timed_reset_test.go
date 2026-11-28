@@ -6,7 +6,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The rows for the timed release of a hold and for ResetConnection (C113, C114; D2-09, D2-10, D2-03; Proposed): a real host,
+// The rows for the timed release of a hold and for ResetConnection (C113, C114; D2-09, D2-10, D2-03): a real host,
 // the real kfake sidecar and an unmodified franz-go client. The Java suite implements the same ids against a scripted backend.
 
 func timedHoldsRequest(id string, millis uint32) *remotev1.FaultRuleSpec {

@@ -14,7 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
- * The mapping between the remote fault messages and the domain's {@link FaultRule} and {@link FaultState} (B5, Proposed).
+ * The mapping between the remote fault messages and the domain's {@link FaultRule} and {@link FaultState} (B5).
  * No semantics live here beyond the representation rules of the schema: nothing is defaulted (an api key or an error code
  * that is not set is refused, because 0 is a real value), a rule that does not say what it means is refused
  * {@code INVALID_ARGUMENT} before anything changes, and a value this host does not know (a phase or a scope newer than

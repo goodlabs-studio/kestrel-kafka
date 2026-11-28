@@ -69,13 +69,13 @@ public final class HostCore {
     static final List<String> FEATURES = List.of(
             "sessions.v1", "operations.v1", "idempotency-key.v1", "observation.stream.v1", "await.v1", "finish.v1",
             "credential.sha-256", "session.security.v1");
-    /** What a host that serves the state witness API adds (B4b, Proposed): the service and the wire shape of each query kind. */
+    /** What a host that serves the state witness API adds (B4b): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
             "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1",
             "witness.query.transaction-state.v1");
     /**
-     * What a host that serves cluster mutations adds (Proposed): the service and one feature per kind, so a consumer states
+     * What a host that serves cluster mutations adds: the service and one feature per kind, so a consumer states
      * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
      */
     static final List<String> CLUSTER_FEATURES = List.of(
@@ -93,45 +93,45 @@ public final class HostCore {
      * caller can name is made of, so it never collides with the boundary of a rule.
      */
     private static final String CLUSTER_BOUNDARY = "\u0000cluster-mutation";
-    /** What a host that serves the fault API adds (B5, Proposed): the service and the wire shape of each action kind. */
+    /** What a host that serves the fault API adds (B5): the service and the wire shape of each action kind. */
     static final List<String> FAULT_FEATURES = List.of(
             "fault.v1", "fault.action.return-error.v1", "fault.action.disconnect-connection.v1", "fault.action.observe.v1",
             "fault.action.reset-connection.v1", "fault.action.return-partition-error.v1",
             "fault.lifetime.counted.v1", "fault.lifetime.persistent.v1", "fault.action.patch-response.v1",
             "fault.action.apply-mutation.v1", "fault.selector.group.v1", "fault.selector.broker.v1",
             "fault.selector.pending.v1", "fault.patch.keep-bytes.v1");
-    /** What a host that serves the fault API adds for connection rules (ADR-0017, Proposed): the family and each action kind. */
+    /** What a host that serves the fault API adds for connection rules (ADR-0017): the family and each action kind. */
     static final List<String> CONNECTION_FEATURES = java.util.stream.Stream.concat(
             java.util.stream.Stream.of("fault.connection.v1"), RemoteConnectionRules.ACTION_FEATURES.stream()).toList();
-    /** Security options on session creation (ADR-0017, Proposed): TLS, SASL and ACLs, with write-only secrets. */
+    /** Security options on session creation (ADR-0017): TLS, SASL and ACLs, with write-only secrets. */
     static final String FEATURE_SESSION_SECURITY = "session.security.v1";
     static final String FEATURE_HOLD = "fault.hold.v1";
     static final String FEATURE_HOLD_REQUEST = "fault.action.hold-request.v1";
     static final String FEATURE_WITHHOLD_RESPONSE = "fault.action.withhold-response.v1";
-    /** What a host that serves holds adds to the fault API (C2b, Proposed): the release, the resolved wait, the events and the two actions. */
+    /** What a host that serves holds adds to the fault API (C2b): the release, the resolved wait, the events and the two actions. */
     static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1",
             "fault.hold.retain.v1", "fault.hold.answer-error.v1");
-    /** What a host that serves scenario runs adds (D9, Proposed): the service, its definition schema version 1 and its outcomes. */
+    /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
-    /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b, Proposed). */
+    /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b). */
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
-    /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10; Proposed). */
+    /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10). */
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
-    /** Variants selected on compatibility, runtime premises and the client profile (D8-15; Proposed). */
+    /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
-    /** The provenance every run states of its definition (D8-19; Proposed). */
+    /** The provenance every run states of its definition (D8-19). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
-    /** Cluster mutation steps (D8-11; Proposed). */
+    /** Cluster mutation steps (D8-11). */
     static final String FEATURE_MUTATE = "scenario.mutate.v1";
-    /** Witness steps over any query kind and a stated minimum guarantee (Proposed). */
+    /** Witness steps over any query kind and a stated minimum guarantee. */
     static final String FEATURE_WITNESS_V2 = "scenario.witness.v2";
-    /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14; Proposed). */
+    /** The evidence assertions and the workload report (D8-12, D7-10 to D7-14). */
     static final String FEATURE_ASSERT_V2 = "scenario.assert.v2";
-    /** The group recovery oracle (D7-15; Proposed). */
+    /** The group recovery oracle (D7-15). */
     static final String FEATURE_ASSERT_GROUP_RECOVERY = "scenario.assert.group-recovery.v1";
-    /** The transaction visibility oracle, on offsets and counts only (D7-16; Proposed). */
+    /** The transaction visibility oracle, on offsets and counts only (D7-16). */
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
-    /** The report of a terminal run (D7-18, #205; Proposed; before #205 the evidence export, scenario.export.v1). */
+    /** The report of a terminal run (D7-18, #205; before #205 the evidence export, scenario.export.v1). */
     static final String FEATURE_REPORT = "scenario.report.v1";
     static final int PROTOCOL_MINOR = 0;
 
@@ -143,7 +143,7 @@ public final class HostCore {
     private final boolean faults;
     private final boolean holds;
     private final RunLimits runLimits;
-    /** The scenario runs this host serves (D9, Proposed), or null for a host without them. */
+    /** The scenario runs this host serves (D9), or null for a host without them. */
     private final HostRuns runs;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
@@ -162,7 +162,7 @@ public final class HostCore {
         this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds) : null;
     }
 
-    /** Whether this host serves scenario runs (D9, Proposed). A host that does not is exactly the surface before them. */
+    /** Whether this host serves scenario runs (D9). A host that does not is exactly the surface before them. */
     public boolean scenarios() {
         return runs != null;
     }
@@ -210,7 +210,7 @@ public final class HostCore {
         return List.copyOf(all);
     }
 
-    /** Whether this host serves holds (C2b, Proposed). A host that does not is the fault surface before them. */
+    /** Whether this host serves holds (C2b). A host that does not is the fault surface before them. */
     public boolean holds() {
         return holds;
     }
@@ -219,7 +219,7 @@ public final class HostCore {
         return RemoteErrors.unsupportedFeatures(List.of(FEATURE_HOLD));
     }
 
-    /** Whether this host serves the fault API (B5, Proposed). A host that does not is exactly the surface before it. */
+    /** Whether this host serves the fault API (B5). A host that does not is exactly the surface before it. */
     public boolean faults() {
         return faults;
     }
@@ -678,7 +678,7 @@ public final class HostCore {
         }
     }
 
-    // ---- state witnesses (B4b, Proposed) ---------------------------------------------------------------------------------
+    // ---- state witnesses (B4b) ---------------------------------------------------------------------------------
 
     /**
      * Reads one witness: a read, so it reserves nothing, creates no operation record and takes no conflict boundary, and
@@ -713,7 +713,7 @@ public final class HostCore {
         return witness;
     }
 
-    // ---- faults (B5, Proposed) -------------------------------------------------------------------------------------------
+    // ---- faults (B5) -------------------------------------------------------------------------------------------
 
     /** The seam between the admission of a fault mutation and the work it does: what it needs checked, under the lock, first. */
     private interface Admission {
@@ -901,7 +901,7 @@ public final class HostCore {
     }
 
     /**
-     * Releases what a hold rule holds now (C2b, Proposed). A mutation like every other: key, retained result, the rule's
+     * Releases what a hold rule holds now (C2b). A mutation like every other: key, retained result, the rule's
      * conflict boundary. A rule that was never armed, and one that was disarmed (a handle is the lifetime of one arming, so
      * it is never asked to release what a later arming of the same id might hold), is NOT_FOUND before any record; a rule
      * that is not a hold rule is INVALID_ARGUMENT. A rule that holds nothing yet is the backend's NOT_FOUND, a failed
@@ -1054,7 +1054,7 @@ public final class HostCore {
         return list.build();
     }
 
-    // ---- connection rules (ADR-0017, Proposed) ---------------------------------------------------------------------------
+    // ---- connection rules (ADR-0017) ---------------------------------------------------------------------------
 
     /** Whether the rule id is armed in the connection ledger (armed and not disarmed). */
     private static boolean connectionRuleArmed(HostSession session, String ruleId) {
@@ -1417,7 +1417,7 @@ public final class HostCore {
     // ---- shutdown -----------------------------------------------------------------------------------------------------
 
     /** Releases every session this host still holds open, best effort; the registry is the final owner. */
-    // ---- scenario runs (D9, Proposed) ----------------------------------------------------------------------------------------
+    // ---- scenario runs (D9) ----------------------------------------------------------------------------------------
 
     /**
      * Decodes and checks a definition exactly as a creation would and starts nothing: a read. The size limit is checked

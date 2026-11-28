@@ -161,7 +161,7 @@ func TestAFailedReadIsALostConnectionButATimeoutIsNot(t *testing.T) {
 	}
 }
 
-// A request several connections held identically (a tolerated ambiguity) has no binding, so nothing is held:
+// A request kfake gave no identity the transport can find a frame by (no connection holds it) has no binding, so nothing is held:
 // the hold target is refused instead of watching a guess.
 func TestAHoldIsRefusedForARequestWithoutABinding(t *testing.T) {
 	tr := newTransport()

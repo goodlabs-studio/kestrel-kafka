@@ -12,7 +12,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The run evidence and event stream rows of the shared contract (C90 to C94; D9-08, D9-09, D9-10, D9-18, Proposed): a real
+// The run evidence and event stream rows of the shared contract (C90 to C94; D9-08, D9-09, D9-10, D9-18): a real
 // host, the real kfake sidecar and an unmodified Kafka client for the traffic. The Java suite implements the same ids.
 
 // streamRun opens the stream and returns its events until it ends; an error is how it ended (nil: normally).

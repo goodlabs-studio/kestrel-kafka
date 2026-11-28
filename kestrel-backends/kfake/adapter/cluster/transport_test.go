@@ -188,7 +188,7 @@ func TestAnIncompleteFrameIsHeldUntilItsLastByteArrives(t *testing.T) {
 	}
 }
 
-// --- ambiguity that is tolerated, and recorded as unknown (#71) ---
+// --- recording of what the transport reports, and attribution by kfake's request identity (formerly the tolerated ambiguity of #71) ---
 
 // recordingObserver keeps what the transport reports, so a test can say what was recorded and what was not.
 type recordingObserver struct {

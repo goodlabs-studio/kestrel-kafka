@@ -1,7 +1,7 @@
 package studio.goodlabs.kafka.kestrel.host;
 
 /**
- * The bounds of the scenario-run surface (D9, Proposed), kept apart from {@link HostLimits} so the earlier surface's limits
+ * The bounds of the scenario-run surface (D9), kept apart from {@link HostLimits} so the earlier surface's limits
  * keep their shape. Provisional, never normative, advertised through {@code GetCapabilities} when the host serves runs.
  *
  * @param maxRunsPerPrincipal the lifetime cap of runs created (per host lifetime); runs are never evicted, so a new key at

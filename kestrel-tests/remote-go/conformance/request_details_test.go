@@ -11,7 +11,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The typed details of a request (ADR-0006, amendment of #56; Proposed with the rest of the remote API): each is one optional member
+// The typed details of a request (ADR-0006, amendment of #56): each is one optional member
 // of RequestObserved.details, set only when the session reported it, never defaulted.
 
 var requestDetailCapabilities = []string{

@@ -247,7 +247,7 @@ public final class RemoteServices {
         }
     }
 
-    /** B4b, Proposed: a read of one witness. Same admission as the other session calls, no key and no record. */
+    /** B4b: a read of one witness. Same admission as the other session calls, no key and no record. */
     private static final class StateService extends StateGrpc.StateImplBase {
         private final HostCore core;
 
@@ -267,7 +267,7 @@ public final class RemoteServices {
     }
 
     /**
-     * D9, Proposed: scenario runs. The principal's credential authorises every call (a run is the principal's, there is no
+     * D9: scenario runs. The principal's credential authorises every call (a run is the principal's, there is no
      * session behind it), after the same credential, instance and feature checks as the other services. A refusal of
      * ValidateScenario and CreateRun happens before anything exists.
      */
@@ -348,7 +348,7 @@ public final class RemoteServices {
         }
     }
 
-    /** Proposed: the remote projection of the cluster mutation port. Same admission as the other session calls. */
+    /** Accepted: the remote projection of the cluster mutation port. Same admission as the other session calls. */
     private static final class ClusterService extends ClusterGrpc.ClusterImplBase {
         private final HostCore core;
 
@@ -367,7 +367,7 @@ public final class RemoteServices {
         }
     }
 
-    /** B5, Proposed: the remote projection of the fault lifecycle. Same admission as the other session calls. */
+    /** B5: the remote projection of the fault lifecycle. Same admission as the other session calls. */
     private static final class FaultsService extends FaultsGrpc.FaultsImplBase {
         private final HostCore core;
 

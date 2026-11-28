@@ -956,8 +956,7 @@ func TestARequestWhoseConnectionWasResetBeforeItWasHandledIsNeverApplied(t *test
 		rule := fmt.Sprintf("orphan-%d", round)
 		h.arm("s1", produceRule(rule, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdRequestAction()))
 		rc := dialRaw(t, addrs[0])
-		// Unique bytes: kfake can read orphans late, and byte-identical requests alive at once are refused by the
-		// transport. The payload grows with the round, so the size of the frame (which RequestObserved reports)
+		// Unique bytes keep each round's request distinguishable in the trace. The payload grows with the round, so the size of the frame (which RequestObserved reports)
 		// names the round, and so the payload, of every request in the trace.
 		value := orphanValue(round)
 		frame := rawProduceFrame(int32(round+1), value)

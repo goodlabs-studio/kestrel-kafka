@@ -14,7 +14,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The rows of the secret-safe session administration (C164, C165; Proposed): a SCRAM credential and a TLS certificate are changed
+// The rows of the secret-safe session administration (C164, C165): a SCRAM credential and a TLS certificate are changed
 // on a running session through ExecuteMutation with write-only secrets, and a portable scenario definition never carries one.
 
 const rotatedPassword = "rotated-S3CR3T-DO-NOT-LEAK"
@@ -65,7 +65,7 @@ func trustOf(t *testing.T, chain string) *x509.CertPool {
 	return pool
 }
 
-// C164 (Proposed): against the real sidecar, rotating a SCRAM password makes the next authentication need the new one (the old one fails
+// C164: against the real sidecar, rotating a SCRAM password makes the next authentication need the new one (the old one fails
 // closed) and replacing the certificate makes the next connection present the new one (a client that trusts only the old anchor fails
 // closed); a user the cluster does not have is refused and creates nothing; the secrets are in no operation the host returned, and the
 // same key with a different secret is a different request.
@@ -144,7 +144,7 @@ func TestC164_aScramPasswordAndATlsCertificateAreChangedOnARunningSessionWithWri
 	}
 }
 
-// C165 (Proposed): a portable scenario definition that carries a credential or certificate change is refused invalid-argument, before
+// C165: a portable scenario definition that carries a credential or certificate change is refused invalid-argument, before
 // any run record, and the refusal names no secret.
 func TestC165_aPortableScenarioDefinitionThatCarriesACredentialOrCertificateChangeIsRefusedInvalidAndNamesNoSecret(t *testing.T) {
 	f := newFixture(t)

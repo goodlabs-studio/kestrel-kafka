@@ -6,7 +6,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The mutation, witness and evidence assertion rows of the shared contract (C99 to C102; D8-10, D7-10 to D7-14, Proposed): a real
+// The mutation, witness and evidence assertion rows of the shared contract (C99 to C102; D8-10, D7-10 to D7-14): a real
 // host, the real kfake sidecar and an unmodified Kafka client for the traffic. The Java suite implements the same ids.
 
 func u64p(n uint64) *uint64 { return &n }

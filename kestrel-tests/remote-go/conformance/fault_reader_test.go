@@ -11,7 +11,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The reader row of the fault contract (C54, B5, Proposed): how a Go consumer reads a wait result, a fault state and a
+// The reader row of the fault contract (C54, B5): how a Go consumer reads a wait result, a fault state and a
 // disarm report, asserted on crafted messages so that an older or newer schema is represented without a second host.
 
 func TestC54_anUnsetOrUnknownWaitResultAFiredResultWithNoFireAnUnknownFaultStateAndADisarmReportThatIsNotCleanAreNeverReadAsAFireAKnownStateOrACleanDisarm(t *testing.T) {

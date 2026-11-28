@@ -15,7 +15,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The state witness rows of the shared consumer contract (C24 to C34, B4b, Proposed): a real host, the real kfake sidecar,
+// The state witness rows of the shared consumer contract (C24 to C34, B4b): a real host, the real kfake sidecar,
 // an unmodified Kafka client for the traffic and the commits, and nothing of KESTREL's but the generated bindings.
 
 const (

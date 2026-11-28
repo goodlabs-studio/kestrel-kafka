@@ -12,7 +12,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C202, C203 and C204 (#56, G08, G09, G23, Proposed): a mutation as a rule's action, the targeted coordinator moves, and a typed error answered
+// C202, C203 and C204 (#56, G08, G09, G23): a mutation as a rule's action, the targeted coordinator moves, and a typed error answered
 // beside a response patch on one request, over the remote protocol against the real sidecar.
 
 func (f *fixture) createBrokers(t *testing.T, key string, brokers uint32) *remotev1.Opened {
@@ -269,7 +269,7 @@ func TestC204_aTypedErrorBeforeApplyAndAThrottlePatchBeforeSendComposeOnOneReque
 	}
 }
 
-// C205 (#56, Proposed): the broker predicate of a selector over the remote protocol, against the real sidecar.
+// C205 (#56): the broker predicate of a selector over the remote protocol, against the real sidecar.
 func TestC205_aSelectorMayNameTheBrokerThatReceivedARequestARuleOnTheLeaderActsOnTheLeadersFetchAndTheFollowersAnswerIsUntouchedAndNeverMatched(t *testing.T) {
 	f := newFixture(t)
 	opened := f.createBrokers(t, "k1", 3)

@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The hold rows of the shared consumer contract (C56 onwards, C2b, Proposed): a real host, the real kfake sidecar, an
+// The hold rows of the shared consumer contract (C56 onwards, C2b): a real host, the real kfake sidecar, an
 // unmodified Kafka client (franz-go) for the traffic, and nothing of KESTREL's but the generated bindings. A hold is armed
 // remotely, the client's Produce meets it and blocks, a state witness says whether the request was applied, the hold is
 // released (or discarded), and the finished complete trace shows the hold's whole life.

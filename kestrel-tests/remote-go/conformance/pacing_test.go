@@ -9,7 +9,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C157 (Proposed, fault.connection.fragment-output.v1 and fault.connection.throttle-output.v1): the real host and the real sidecar. A client
+// C157 (fault.connection.fragment-output.v1 and fault.connection.throttle-output.v1): the real host and the real sidecar. A client
 // that dials a broker raw is the witness: the broker's answer is whole and in order, but in pieces and late.
 
 func fragmentAction(chunk, gap, bound uint32) *remotev1.ConnectionActionSpec {

@@ -9,7 +9,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The run report rows of the shared contract (C103, C104, C137; D7-18, #205, Proposed; ExportRunReport, formerly the evidence export): a real host, the real kfake sidecar and an
+// The run report rows of the shared contract (C103, C104, C137; D7-18, #205; ExportRunReport, formerly the evidence export): a real host, the real kfake sidecar and an
 // unmodified Kafka client. The Java suite implements the same ids.
 
 func (f *fixture) exportReport(id string, features ...string) (*remotev1.RunReportExport, error) {

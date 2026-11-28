@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The fault rows of the shared consumer contract (C35 onwards, B5, Proposed): a real host, the real kfake sidecar, an
+// The fault rows of the shared consumer contract (C35 onwards, B5): a real host, the real kfake sidecar, an
 // unmodified Kafka client (franz-go) for the traffic, and nothing of KESTREL's but the generated bindings. A rule is armed
 // remotely, the client's Produce meets it, the fault is waited for, a state witness says whether the request was applied,
 // and the finished complete trace shows the rule's whole life.

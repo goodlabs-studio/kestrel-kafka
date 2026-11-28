@@ -9,7 +9,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The rows of the recovery credential (C132 to C134, #205, Proposed): a read-only credential, registered when the session is
+// The rows of the recovery credential (C132 to C134, #205): a read-only credential, registered when the session is
 // created, that reads the retained terminal close or finish operation of its session and nothing else. A real host and the
 // real kfake sidecar; the Java suite implements the same ids.
 

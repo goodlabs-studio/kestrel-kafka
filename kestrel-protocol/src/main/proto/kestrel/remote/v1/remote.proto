@@ -5,12 +5,14 @@
 // wire (kestrel.control.v1, ADR-0010): no backend message is reused and no sidecar detail appears.
 //
 // Scope of this slice: the host, session creation and close, the finisher, one observation stream, one bounded
-// await, Operation.Get, and (additive, Proposed) the State service that reads a state witness (B4b) and the Faults
-// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b, Proposed) the hold actions, the
-// release of a hold and the hold events, and (D9, Proposed) the Scenarios service that runs a portable scenario definition
-// as a run. Topology and the run observation stream are NOT here (they stay Proposed). The schema is accepted as part of the B1 implementation review, not
-// before it; the witness and fault messages near the end of this file are under review (ADR-0017, "Decisions for review
-// (B4b)" and "Decisions for review (B5)").
+// await, Operation.Get, and (additive) the State service that reads a state witness (B4b) and the Faults
+// service that arms a fault, waits for it, reads its counts and releases it (B5), with (C2b) the hold actions, the
+// release of a hold and the hold events, and (D9) the Scenarios service that runs a portable scenario definition
+// as a run, the Cluster service (mutations, including a mutation as a rule's action through apply_mutation), the run event stream
+// and the witness reads of group state and topology. There is no separate topology resource. The whole schema is ACCEPTED by
+// ADR-0017 as the EXPERIMENTAL, pre-1.0 kestrel.remote.v1 (baseline 2026-11-23, extensions of 2026-11-27): accepted is not stable,
+// and it may still change by a reviewed, owner-approved change; the sections of ADR-0017 titled "Decisions for review (...)" keep
+// those titles so references stay valid.
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -78,16 +80,16 @@ message Limits {
   // The most serialized bytes a FinishSession result may occupy; a larger trace is reported incomplete the same way.
   uint32 max_finish_bytes = 8;
   // The most serialized bytes a state witness may occupy; a read that would exceed it is refused RESOURCE_EXHAUSTED and
-  // never shortened (B4b, Proposed).
+  // never shortened (B4b).
   uint32 max_witness_bytes = 9;
-  // D9, Proposed (feature scenario.v1). A lifetime cap per host lifetime, like the session cap: runs are never evicted,
+  // D9 (feature scenario.v1). A lifetime cap per host lifetime, like the session cap: runs are never evicted,
   // so a new key at the cap is RESOURCE_EXHAUSTED. 0 means the host does not serve scenario runs.
   uint32 max_runs_per_principal = 10;
   // Runs that are not yet TERMINAL at one time; a new run over it is RESOURCE_EXHAUSTED (retryable once one ends).
   uint32 max_concurrent_runs = 11;
   // The most serialized bytes a scenario definition may occupy; a larger one is refused RESOURCE_EXHAUSTED, never truncated.
   uint32 max_definition_bytes = 12;
-  // D9-09/10/18, Proposed (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
+  // D9-09/10/18 (feature scenario.events.v1). The most events a run keeps for replay; an older one is dropped and a
   // stream asking for it is OBSERVATION_LOST, never silently shortened. 0 means the host serves no run event stream.
   uint32 max_run_events = 13;
   // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
@@ -108,18 +110,18 @@ message Operation {
     CreateSessionResult create_session = 10;
     CloseSessionResult close_session = 11;
     FinishSessionResult finish_session = 12;
-    // B5, Proposed: the results of the fault commands (the Faults service).
+    // B5: the results of the fault commands (the Faults service).
     ArmFaultResult arm_fault = 13;
     DisarmFaultResult disarm_fault = 14;
     DisarmAllFaultsResult disarm_all_faults = 15;
-    // C2b, Proposed: the result of a hold release (the Faults service).
+    // C2b: the result of a hold release (the Faults service).
     ReleaseHoldResult release_hold = 16;
-    // D9, Proposed: the result of creating a scenario run (the Scenarios service).
+    // D9: the result of creating a scenario run (the Scenarios service).
     CreateRunResult create_run = 17;
-    // Proposed (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
+    // Accepted (ADR-0017, connection rules): the results of the connection-rule commands (the Faults service).
     ArmConnectionRuleResult arm_connection_rule = 18;
     DisarmConnectionRuleResult disarm_connection_rule = 19;
-    // Proposed (the Cluster service): the result of a cluster mutation.
+    // Accepted (the Cluster service): the result of a cluster mutation.
     ExecuteMutationResult execute_mutation = 20;
   }
   // Set when state is FAILED, or UNRESOLVED (the cause).
@@ -147,7 +149,7 @@ message GetOperationRequest {
     string session_id = 1;
     // The principal's own creation key (host scoped); the principal's credential authorises it.
     string creation_scope = 2;
-    // The principal's own RUN creation key (Scenarios.CreateRun; Proposed, D9, #205). A separate namespace from `creation_scope`:
+    // The principal's own RUN creation key (Scenarios.CreateRun; D9, #205). A separate namespace from `creation_scope`:
     // a session creation key and a run creation key never name each other's record. The principal's credential authorises it.
     // A read of the retained operation: it never creates or reruns a scenario, and an unknown key, a key of the other
     // namespace and an unauthorised caller all get the same NOT_FOUND. The run itself is read through Scenarios.GetRun.
@@ -188,7 +190,7 @@ message CreateSessionRequest {
   // REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
   // response loses nothing.
   CredentialVerifier session_credential_verifier = 8;
-  // Optional: a read-only RECOVERY credential for the terminal record after closure (Proposed, #205). Absent means none is
+  // Optional: a read-only RECOVERY credential for the terminal record after closure (#205). Absent means none is
   // registered. With the secret it was made from, and only through Operations.Get in the session scope, it reads the retained
   // terminal CloseSession or FinishSession operation of THIS session once the session has ended, so a lost close or finish
   // acknowledgment is reconcilable by a client that holds nothing else. It authorises no mutation, inspection, state read,
@@ -233,7 +235,7 @@ message ClusterSpec {
   map<string, string> broker_settings = 4;
   EndpointSpec endpoints = 5;
   TopicAutoCreation topic_auto_creation = 6;
-  // Proposed (ADR-0017, "Decisions for review (session security)"; feature session.security.v1): what the data plane protects.
+  // Accepted (ADR-0017, "Decisions for review (session security)"; feature session.security.v1): what the data plane protects.
   // Absent is plaintext with no authentication and no authorisation. WRITE-ONLY secrets inside: see SecuritySpec.
   SecuritySpec security = 7;
 }
@@ -343,7 +345,7 @@ message Opened {
   // What clients connect to: the advertised bootstrap servers.
   repeated string bootstrap_servers = 2;
   repeated string capability_ids = 3;
-  // Proposed (feature session.security.v1): set only when the session was created with security. Public material only.
+  // Accepted (feature session.security.v1): set only when the session was created with security. Public material only.
   OpenedSecurity security = 4;
 }
 
@@ -558,18 +560,18 @@ message ObservedEvent {
     FaultApplied fault_applied = 13;
     ResponseWritten response_written = 14;
     ConnectionClosed connection_closed = 15;
-    // C2b, Proposed: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
+    // C2b: the three hold events (ADR-0006, ADR-0015 section 3a). A reader that does not know one counts it and
     // advances the cursor; an unspecified or unknown state or cause inside one is unrecognised, never read as released.
     RequestHoldResolved request_hold_resolved = 16;
     ResponseWithheld response_withheld = 17;
     ResponseReleased response_released = 18;
-    // Proposed: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
+    // Accepted: a connection rule held an accepted connection back (accept-then-silence). Caused by the RuleArmed of the rule.
     ConnectionStalled connection_stalled = 19;
-    // Proposed: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
+    // Accepted: a response snapshot was acquired on purpose (an explicit capture by a request of the backend's own).
     ResponseSnapshotAcquired response_snapshot_acquired = 20;
-    // Proposed: a broker that was not the controller executed a controller request by delegating it to the controller.
+    // Accepted: a broker that was not the controller executed a controller request by delegating it to the controller.
     ControllerRequestDelegated controller_request_delegated = 21;
-    // Proposed (#56): the native controller moved because it was removed (a deterministic selection of the lowest surviving broker, not an
+    // Accepted (#56): the native controller moved because it was removed (a deterministic selection of the lowest surviving broker, not an
     // election). No cause event: the removal is a mutation, and the removed broker's `connection-closed` (BROKER_REMOVED) events are its other record.
     ControllerMoved controller_moved = 22;
   }
@@ -600,7 +602,7 @@ message ObservedEvent {
 
   message RuleArmed {
     string rule_id = 1;
-    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 2;
@@ -631,7 +633,7 @@ message ObservedEvent {
     string rule_id = 1;
     string request_id = 2;
     string scope_key = 3;
-    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 4;
@@ -641,7 +643,7 @@ message ObservedEvent {
     string request_id = 2;
     RequestPhase phase = 3;
     string action_kind = 4;
-    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 5;
@@ -669,7 +671,7 @@ message ObservedEvent {
     string connection_id = 4;
     HoldState state = 5;
     HoldCause cause = 6;
-    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 7;
@@ -680,7 +682,7 @@ message ObservedEvent {
     string hold_id = 1;
     string rule_id = 2;
     string request_id = 3;
-    // C2b, Proposed: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
+    // C2b: the generation of this arming of the rule id, the same number on every rule-bound event of the arming
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 4;
@@ -769,7 +771,7 @@ enum ConnectionCloseReason {
   CONNECTION_CLOSE_REASON_PEER = 2;
   CONNECTION_CLOSE_REASON_SHUTDOWN = 3;
   CONNECTION_CLOSE_REASON_BROKER_REMOVED = 4;
-  // A connection rule closed it at accept, before any byte was read (armed through ArmConnectionRule; Proposed).
+  // A connection rule closed it at accept, before any byte was read (armed through ArmConnectionRule).
   CONNECTION_CLOSE_REASON_REFUSED = 5;
   // The broker stayed a member of the cluster but an explicit availability transition closed the connection in order.
   CONNECTION_CLOSE_REASON_BROKER_UNAVAILABLE = 6;
@@ -832,8 +834,8 @@ message FetchSession {
   uint32 forgotten_partitions = 3;
 }
 
-// The details of a request that its API and version carry (ADR-0006, amendment of #56; PROPOSED with the rest of this API until
-// its review), one optional member for each session capability observation.field.request-observed.<name>: read from the frame
+// The details of a request that its API and version carry (ADR-0006, amendment of #56; accepted with the rest of this API as Experimental),
+// one optional member for each session capability observation.field.request-observed.<name>: read from the frame
 // of the request, never defaulted, and typed by API and version. A member that is NOT SET was not reported (the API or version
 // has none, or the session does not advertise the capability): a reader never reads it as zero, false, empty or complete. A
 // member that is set is what the wire carried, including values that look like defaults (acks 0, a commit flag of false, key
@@ -908,7 +910,7 @@ message GroupMember {
   optional int32 generation_or_member_epoch = 6;
 }
 
-// ---- State witnesses (B4b, additive and PROPOSED) --------------------------------------------------------------------
+// ---- State witnesses (B4b, additive) --------------------------------------------------------------------
 //
 // A witness is a record of its own: it is NEVER an observation event, has no sequence and no cause, and is placed
 // against the trace by its frontier alone (ADR-0006 section 3). Reading one is a READ, not a mutation: it carries no
@@ -959,12 +961,12 @@ message StateQuery {
     CommittedOffsetsQuery committed_offsets = 1;
     PartitionOffsetsQuery partition_offsets = 2;
     LogReadQuery log = 3;
-    // Proposed (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
+    // Accepted (D4-02, D1-11; features `witness.query.group-state.v1` and `witness.query.topology.v1`).
     GroupStateQuery group_state = 4;
     TopologyQuery topology = 5;
-    // Proposed (feature `witness.query.connection-stats.v1`).
+    // Accepted (feature `witness.query.connection-stats.v1`).
     ConnectionStatsQuery connection_stats = 6;
-    // Proposed (feature `witness.query.transaction-state.v1`).
+    // Accepted (feature `witness.query.transaction-state.v1`).
     TransactionStateQuery transaction_state = 7;
   }
 }
@@ -1081,7 +1083,7 @@ message ConnectionStatsValue {
     optional int64 accepted = 2;
     optional int64 rejected = 3;
     optional int64 open = 4;
-    // Proposed (capability `state.field.connection-stats.tls-handshakes`): the TLS handshakes of the admitted connections that
+    // Accepted (capability `state.field.connection-stats.tls-handshakes`): the TLS handshakes of the admitted connections that
     // completed and that did not. Not set is not reported, never 0.
     optional int64 tls_handshakes_completed = 5;
     optional int64 tls_handshakes_failed = 6;
@@ -1171,7 +1173,7 @@ message LogValue {
   bool complete = 4;
 }
 
-// ---- Faults (B5, additive and PROPOSED) -------------------------------------------------------------------------------
+// ---- Faults (B5, additive) -------------------------------------------------------------------------------
 //
 // The remote projection of the Java fault lifecycle (FaultLifecycle, FaultHandle, DisarmReport; ADR-0015, ADR-0012). A
 // rule is self describing and executes atomically inside the backend at one phase of one request; the host is never in
@@ -1196,7 +1198,7 @@ message LogValue {
 // response is never `fired`, an unknown fault state is unrecognised, and a non-empty `residual` is never a clean disarm.
 //
 // Features (TIER 3): `fault.v1` (the service) and `fault.action.<kind>.v1` for the wire shape of each action kind; holds
-// (C2b, Proposed) add `fault.hold.v1` (ReleaseHold, the RESOLVED wait and the hold events) and the action kinds
+// (C2b) add `fault.hold.v1` (ReleaseHold, the RESOLVED wait and the hold events) and the action kinds
 // `fault.action.hold-request.v1` and `fault.action.withhold-response.v1`. Whether
 // the SESSION can honour a rule is a capability the refusal names (fault.arming, fault.<phase>.error.<api>.<code>, ...).
 
@@ -1216,13 +1218,13 @@ service Faults {
   rpc GetFault(GetFaultRequest) returns (FaultStatus);
   // The rules armed through this service and not known to be disarmed. A read.
   rpc ListFaults(ListFaultsRequest) returns (ListFaultsResponse);
-  // C2b, Proposed. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
+  // C2b. Releases what a hold rule holds now (ADR-0015 section 3a). A mutation: key, retained result, the rule's
   // conflict boundary. Repeatable: a hold already released, or discarded by a lost connection or the end of the session,
   // reports what happened to it. A rule that holds nothing yet is NOT_FOUND (waiting for a hold is WaitFault RESOLVED's
   // sibling, FIRED, which is a read); a rule that was disarmed, and one that is not a hold rule, are refused.
   rpc ReleaseHold(ReleaseHoldRequest) returns (Operation);
 
-  // ---- Connection rules (ADR-0017, "Decisions for review (connection rules)", Proposed; feature fault.connection.v1) ----
+  // ---- Connection rules (ADR-0017, "Decisions for review (connection rules)"; feature fault.connection.v1) ----
   // A connection rule acts on the next N accepted connections, not on a request: it has no API key, no phase, no RuleMatched
   // and no FaultApplied. Its rule id shares the namespace and the conflict boundary of request rules. DisarmAllFaults and
   // ListFaults do NOT cover connection rules (the ledger of this family is its own); a session close ends every one.
@@ -1240,7 +1242,7 @@ service Faults {
   rpc WaitConnectionRule(WaitConnectionRuleRequest) returns (WaitConnectionRuleResponse);
 }
 
-// Proposed (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
+// Accepted (cluster mutations; feature `cluster.mutation.v1` and one `cluster.mutation.<kind>.v1` per kind). The remote projection
 // of the Java ClusterMutationPort. A mutation takes effect on the cluster outside the request path of any rule, so it is never
 // observed or counted by one; what it did is read through a witness and the trace.
 service Cluster {
@@ -1281,20 +1283,20 @@ message FaultSelector {
   // The nth (1-based) matching request within `scope`; 0 is refused.
   uint32 occurrence = 4;
   OccurrenceScope scope = 5;
-  // Proposed (features fault.lifetime.counted.v1 and fault.lifetime.persistent.v1): how long the rule goes on firing from the
+  // Accepted (features fault.lifetime.counted.v1 and fault.lifetime.persistent.v1): how long the rule goes on firing from the
   // `occurrence`. Not set is once. N > 1 is the next N matching requests; -1 is every matching request until the rule is
   // disarmed. 0 and anything below -1 are refused, never read as once. A hold or a mutation trigger fires once and is refused if it
   // repeats. The counting unit is still the request.
   optional int32 occurrence_times = 6;
-  // Proposed (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
+  // Accepted (feature `fault.selector.group.v1`, per cell `fault.match.api-N.group`; #56): only the requests that carry this consumer group (the Java
   // RequestSelector's group, now on the remote API). Not set is any group; set and empty is refused invalid-argument. A backend that does not
   // advertise the cell for the API refuses the rule unsupported naming its id; a selector is never narrowed or ignored.
   optional string group = 7;
-  // Proposed (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
+  // Accepted (feature `fault.selector.broker.v1`, per cell `fault.match.api-N.broker`; #56): only the requests the broker with this id received,
   // so a rule can act on the leader's answers and leave a follower's untouched. Not set is any broker; a negative id is refused invalid-argument.
   // A backend that does not advertise the cell for the API refuses the rule unsupported naming its id.
   optional int32 broker_id = 8;
-  // Proposed (feature `fault.selector.pending.v1`, per cell `fault.match.api-N.pending`; #56): the rule also acts on a request of the API that was
+  // Accepted (feature `fault.selector.pending.v1`, per cell `fault.match.api-N.pending`; #56): the rule also acts on a request of the API that was
   // already pending when it was armed (a long-poll Fetch parked at the broker), when the broker completes it, counting it as one occurrence. Not set
   // and false are the same: only requests that arrive after the arming (ADR-0005). Only a rule that returns an error before the request is applied,
   // or observes, may set it; any other action is refused invalid-argument. A backend that does not advertise the cell for the API refuses the rule
@@ -1309,26 +1311,26 @@ message FaultAction {
     DisconnectConnectionAction disconnect_connection = 2;
     // Count and record a match, apply nothing (the trigger behind a barrier). Its phase is BEFORE_APPLY.
     ObserveAction observe = 3;
-    // C2b, Proposed (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
+    // C2b (feature fault.action.hold-request.v1): delay the request before it is applied, until it is released
     // on signal. Its phase is BEFORE_APPLY. Only the cells the session advertises are armed.
     HoldRequestAction hold_request = 4;
-    // C2b, Proposed (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
+    // C2b (feature fault.action.withhold-response.v1): retain the genuine response of a processed request until
     // it is released. Its phase is BEFORE_SEND. The effect is applied and never undone.
     WithholdResponseAction withhold_response = 5;
-    // Proposed (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
+    // Accepted (feature fault.action.reset-connection.v1): close the connection with a TCP reset (RST) instead of an orderly close,
     // at the phase the rule states (as disconnect_connection).
     ResetConnectionAction reset_connection = 6;
-    // Proposed (feature fault.action.return-partition-error.v1): answer with the error for only the partitions the selector
+    // Accepted (feature fault.action.return-partition-error.v1): answer with the error for only the partitions the selector
     // names, before the request is applied; the others execute normally and the answer reports the genuine outcome for them. The
     // selected partitions are not applied. A selector that names no partition selects every partition (the full error).
     // Its phase is BEFORE_APPLY, and only the cells the session advertises are armed.
     ReturnPartitionErrorAction return_partition_error = 7;
-    // Proposed (feature fault.action.patch-response.v1): change what the genuine response of the matched request REPORTS, after the
+    // Accepted (feature fault.action.patch-response.v1): change what the genuine response of the matched request REPORTS, after the
     // request was handled natively, and nothing of the cluster. A closed set of typed operations; its phase is BEFORE_SEND. Only the
     // cells the session advertises (`fault.before-send.patch.api-N.<op>`) are armed; an operation that does not belong to the
     // rule's API is refused unsupported naming its id, never ignored.
     PatchResponseAction patch_response = 8;
-    // Proposed (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
+    // Accepted (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
     // trigger with a completion barrier). Its phase is BEFORE_APPLY: the request is handled natively and the mutation completes before
     // the response that concludes the request is written, so a wait for the rule's fire is the barrier. Only the cells the session
     // advertises (`fault.before-apply.mutation.api-N.<kind>`) are armed; a kind or an API that does not have one is refused unsupported
@@ -1355,21 +1357,21 @@ message ResponsePatchSpec {
     SetPartitionLeaderPatch set_partition_leader = 3;
     SetPartitionErrorPatch set_partition_error = 4;
     SetThrottlePatch set_throttle = 5;
-    // Proposed (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
+    // Accepted (feature `fault.action.patch-response.v1`, per cell `fault.before-send.patch.api-N.<mode>`).
     FrameCorruptionPatch corrupt_frame = 6;
-    // Proposed (per cell `fault.before-send.patch.api-10.set-coordinator-error`).
+    // Accepted (per cell `fault.before-send.patch.api-10.set-coordinator-error`).
     SetCoordinatorErrorPatch set_coordinator_error = 7;
-    // Proposed (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
+    // Accepted (per cell `fault.before-send.patch.api-1.set-high-watermark` and `.set-last-stable-offset`).
     SetHighWatermarkPatch set_high_watermark = 8;
     SetLastStableOffsetPatch set_last_stable_offset = 9;
-    // Proposed (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
+    // Accepted (per cell `fault.before-send.patch.api-1.set-preferred-read-replica`).
     SetPreferredReadReplicaPatch set_preferred_read_replica = 12;
-    // Proposed (per cell `fault.before-send.patch.api-3.set-partition-replicas`).
+    // Accepted (per cell `fault.before-send.patch.api-3.set-partition-replicas`).
     SetPartitionReplicasPatch set_partition_replicas = 13;
-    // Proposed (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
+    // Accepted (per cell `fault.before-send.patch.api-N.capture-response` and `.replay-response`); each is the only patch of its rule.
     CaptureResponsePatch capture_response = 10;
     ReplayResponsePatch replay_response = 11;
-    // Proposed (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
+    // Accepted (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
     // apply to Fetch and Produce, and to Fetch, Metadata and CreateTopics, by the rule's API).
     SetTopicErrorPatch set_topic_error = 14;
     SetLeaderEpochPatch set_leader_epoch = 15;
@@ -1377,7 +1379,7 @@ message ResponsePatchSpec {
     SetOfflineReplicasPatch set_offline_replicas = 17;
     SetLogStartOffsetPatch set_log_start_offset = 18;
     StripRecordsPatch strip_records = 19;
-    // Proposed (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
+    // Accepted (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
     // answer names. The native controller and every other answer are untouched.
     SetControllerIdPatch set_controller_id = 20;
   }
@@ -1544,11 +1546,11 @@ message ReturnErrorAction {
 message DisconnectConnectionAction {}
 message ObserveAction {}
 message ResetConnectionAction {}
-// Proposed (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
+// Accepted (feature fault.hold.timed.v1). Not set: released on signal only. Set: also released by itself that many milliseconds after
 // it started holding (cause BOUND_EXPIRED); 1 to 600000, anything else is INVALID_ARGUMENT and 0 is not "no bound".
 message HoldRequestAction {
   optional uint32 release_after_millis = 1;
-  // Proposed (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
+  // Accepted (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
   // #56): when the hold is released the request is not processed but answered with this error code, decided from the request alone, so a
   // change of the cluster while it was held (a leader or a coordinator moved) does not reach the answer (ORKA HoldFaultedResponse). 0 is a real
   // code, so not set is the previous behaviour: the released request is processed. A backend without the cells refuses the rule unsupported
@@ -1557,10 +1559,10 @@ message HoldRequestAction {
 }
 message WithholdResponseAction {
   optional uint32 release_after_millis = 1;
-  // Proposed: the response written when the hold is released is the snapshot of this name (acquired or captured earlier), not the
+  // Accepted: the response written when the hold is released is the snapshot of this name (acquired or captured earlier), not the
   // genuine one. Needs `fault.before-send.patch.api-N.replay-response` as well as the withhold cell.
   optional string replace_with_snapshot = 2;
-  // Proposed (feature `fault.hold.retain.v1`, per cell `fault.before-send.withhold.api-N.survive-peer-close`; ADR-0015 amendment): a close of
+  // Accepted (feature `fault.hold.retain.v1`, per cell `fault.before-send.withhold.api-N.survive-peer-close`; ADR-0015 amendment): a close of
   // the peer's end does not resolve the hold; the session records the close and keeps its end open, and a release attempts the write and
   // records what became of it (`ResponseDelivery`). The bound is the longest the response is retained: 1 to 60000 ms, anything else is
   // INVALID_ARGUMENT, and when it passes with the hold unresolved the response is dropped (cause RETENTION_EXPIRED). Not set is the default:
@@ -1637,7 +1639,7 @@ enum FaultWaitKind {
   // Until the rule fired: for an acting rule its action was recorded as executed (FaultApplied); for an observe-only rule
   // its match.
   FAULT_WAIT_KIND_FIRED = 2;
-  // C2b, Proposed. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
+  // C2b. Until the hold the rule made has its terminal resolution RECORDED (RequestHoldResolved for a request
   // hold, ResponseReleased for a withheld response). Only a hold rule can wait for it. Like every wait it is a read of the
   // trace: a timeout is not "never".
   FAULT_WAIT_KIND_RESOLVED = 3;
@@ -1750,7 +1752,7 @@ message ListFaultsResponse {
   repeated string armed_rule_ids = 1;
 }
 
-// ---- Connection rules (ADR-0017, Proposed) ---------------------------------------------------------------------
+// ---- Connection rules (ADR-0017) ---------------------------------------------------------------------
 
 message ConnectionRuleSpec {
   // Chosen by the client; unique among every rule (request or connection) armed in the session.
@@ -1786,9 +1788,9 @@ message ConnectionActionSpec {
     StallOutputAction stall_output = 4;
     // Feature fault.connection.blackhole.v1.
     BlackholeAction blackhole = 5;
-    // Proposed (feature fault.connection.fragment-output.v1).
+    // Accepted (feature fault.connection.fragment-output.v1).
     FragmentOutputAction fragment_output = 6;
-    // Proposed (feature fault.connection.throttle-output.v1).
+    // Accepted (feature fault.connection.throttle-output.v1).
     ThrottleOutputAction throttle_output = 7;
   }
 }
@@ -1926,7 +1928,7 @@ message WaitConnectionRuleResponse {
 
 message ConnectionWaitTimedOut {}
 
-// ---- Scenario runs (D9, Proposed) ---------------------------------------------------------------------------------
+// ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
 // The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
@@ -1946,13 +1948,13 @@ service Scenarios {
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
   rpc CancelRun(CancelRunRequest) returns (Run);
-  // The run's own events (D9-09, D9-10; Proposed, feature `scenario.events.v1`), from a cursor, live until the run is
+  // The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
   // TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
   // terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
   // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
   // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
-  // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; Proposed, feature `scenario.report.v1`; before
+  // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
   // #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
   // went: the terminal outcome, the verdict assertions and, separately, the diagnostic ones, what became of each step, the variant
   // that was selected, the definition provenance (what was run) and the execution provenance (where; public, never a secret), and
@@ -2079,7 +2081,7 @@ message WitnessReference {
 message ScenarioDefinition {
   uint32 schema_version = 1;
   string name = 2;
-  // Removed (#205, breaking, still Proposed): the definition says WHAT is tested, never WHERE it runs (ADR-0004). The backend, its
+  // Removed (#205, breaking, pre-1.0): the definition says WHAT is tested, never WHERE it runs (ADR-0004). The backend, its
   // options, the endpoint settings and the session security are the run's ExecutionTarget (CreateRunRequest.target).
   reserved 3, 4;
   reserved "backend", "backend_options";
@@ -2093,14 +2095,14 @@ message ScenarioDefinition {
   // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
   // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
   bool external_workload = 9;
-  // Composition (S9b, Proposed; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
+  // Composition (S9b; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
   // ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
   // required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
   // invoke. Everything is expanded when the definition is decoded: the engine runs plain steps and has no variable.
   repeated ParameterDecl parameters = 10;
   map<string, string> arguments = 11;
   repeated FragmentDecl fragments = 12;
-  // Variants (D8-15, Proposed; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
+  // Variants (D8-15; feature `scenario.variants.v1`, ADR-0007). A definition with variants states no `steps` of its own
   // (each variant has its steps; the assertions stay shared). The host selects exactly one variant on the compatibility it
   // establishes (never by order, never a fallback); a selection that cannot be established is a run that ends UNSUPPORTED,
   // INAPPLICABLE or INVALID, never a run of some other variant. `requirements` are shared by every variant.
@@ -2109,7 +2111,7 @@ message ScenarioDefinition {
   // What the workload's client selects, declared by the caller (a claim; a client requirement is evaluated against it, and
   // with none stated every client requirement is undecided). Not set: undeclared.
   ClientProfileSpec client = 15;
-  // Provenance (D8-19, Proposed; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
+  // Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
   // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
   string revision = 16;
 }
@@ -2208,7 +2210,7 @@ message ScenarioStep {
     ArmStep arm = 2;
     // Release what a hold rule holds.
     ReleaseHoldStep release_hold = 3;
-    // Composition (Proposed, `scenario.composition.v1`).
+    // Composition (`scenario.composition.v1`).
     ParallelStep parallel = 4;
     ConditionalStep conditional = 5;
     RepeatStep repeat = 6;
@@ -2218,7 +2220,7 @@ message ScenarioStep {
     InvokeFragmentStep invoke = 9;
     // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
     WitnessStep witness = 10;
-    // Apply a cluster mutation directly (S10a, Proposed; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+    // Apply a cluster mutation directly (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
     // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
     MutateStep mutate = 11;
   }
@@ -2283,7 +2285,7 @@ enum WitnessTiming {
 }
 
 // Takes a witness and keeps it as `name`. Either `partitions` (the partition-offsets witness, as before, unordered) or `query` with
-// its `minimum` (S10a, Proposed; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
+// its `minimum` (S10a; feature `scenario.witness.v2`: any query kind of the State service and the weakest guarantee the
 // scenario accepts; an unspecified or unknown `minimum` is refused, never read as the weakest). Not both.
 message WitnessStep {
   string name = 1;
@@ -2305,31 +2307,31 @@ message MutateStep {
     MoveLeaderMutation move_leader = 6;
     AdvanceLogStartMutation advance_log_start = 7;
     RehashCoordinatorsMutation rehash_coordinators = 8;
-    // Proposed (feature `cluster.mutation.set-broker-availability.v1`).
+    // Accepted (feature `cluster.mutation.set-broker-availability.v1`).
     SetBrokerAvailabilityMutation set_broker_availability = 9;
-    // Proposed (feature `cluster.mutation.set-api-version-ceiling.v1`).
+    // Accepted (feature `cluster.mutation.set-api-version-ceiling.v1`).
     SetApiVersionCeilingMutation set_api_version_ceiling = 10;
-    // Proposed (feature `cluster.mutation.set-advertised-host.v1`).
+    // Accepted (feature `cluster.mutation.set-advertised-host.v1`).
     SetAdvertisedHostMutation set_advertised_host = 11;
-    // Proposed (feature `cluster.mutation.set-followers.v1`).
+    // Accepted (feature `cluster.mutation.set-followers.v1`).
     SetFollowersMutation set_followers = 12;
-    // Proposed (feature `cluster.mutation.compact-logs.v1`).
+    // Accepted (feature `cluster.mutation.compact-logs.v1`).
     CompactLogsMutation compact_logs = 13;
-    // Proposed (feature `cluster.mutation.set-controller.v1`).
+    // Accepted (feature `cluster.mutation.set-controller.v1`).
     SetControllerMutation set_controller = 14;
-    // Proposed (feature `cluster.mutation.acquire-response-snapshot.v1`).
+    // Accepted (feature `cluster.mutation.acquire-response-snapshot.v1`).
     AcquireResponseSnapshotMutation acquire_response_snapshot = 15;
-    // Proposed (feature `cluster.mutation.set-controller-forwarding.v1`).
+    // Accepted (feature `cluster.mutation.set-controller-forwarding.v1`).
     SetControllerForwardingMutation set_controller_forwarding = 16;
-    // Proposed (feature `cluster.mutation.change-scram-credential.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+    // Accepted (feature `cluster.mutation.change-scram-credential.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
     ChangeScramCredentialMutation change_scram_credential = 17;
-    // Proposed (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
+    // Accepted (feature `cluster.mutation.replace-tls-certificate.v1`). Secret-bearing: only through ExecuteMutation, never in a scenario.
     ReplaceTlsCertificateMutation replace_tls_certificate = 18;
-    // Proposed (feature `cluster.mutation.close-broker-connections.v1`).
+    // Accepted (feature `cluster.mutation.close-broker-connections.v1`).
     CloseBrokerConnectionsMutation close_broker_connections = 19;
-    // Proposed (feature `cluster.mutation.move-group-coordinator.v1`).
+    // Accepted (feature `cluster.mutation.move-group-coordinator.v1`).
     MoveGroupCoordinatorMutation move_group_coordinator = 20;
-    // Proposed (feature `cluster.mutation.move-transaction-coordinator.v1`).
+    // Accepted (feature `cluster.mutation.move-transaction-coordinator.v1`).
     MoveTransactionCoordinatorMutation move_transaction_coordinator = 21;
   }
 }
@@ -2385,12 +2387,12 @@ message SetControllerMutation {
   optional int32 broker_id = 1;
 }
 
-// Proposed. Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
+// Turns on or off the delegation of controller requests (CreateTopics, DeleteTopics, CreatePartitions and the SCRAM credential
 // changes): with it on, a broker that is not the controller executes such a request by delegating it to the controller, as a request of
 // the backend's own, and answers with the controller's answer; each delegation is an observed event `controller-request-delegated`. Off,
 // it answers NOT_CONTROLLER. A backend-local delegation, not Kafka's broker-to-broker forwarding protocol. `enabled` is `optional`:
 // not set is not stated and is refused, never read as off.
-// Proposed. Replaces the password of a SCRAM principal the cluster already authenticates (a rotation: an authenticated connection stays so, the
+// Replaces the password of a SCRAM principal the cluster already authenticates (a rotation: an authenticated connection stays so, the
 // next authentication needs the new password; a user the cluster does not have is an error, never a created principal). `password` is
 // WRITE-ONLY: it is never returned, logged or echoed, not in an Operation, GetOperation, error, capability id, event or trace, and the request
 // identity keeps only a keyed digest of it. A portable scenario definition carrying this step is refused INVALID_ARGUMENT (a secret belongs to
@@ -2402,7 +2404,7 @@ message ChangeScramCredentialMutation {
   optional string password = 3;
 }
 
-// Proposed. Makes the cluster's TLS endpoints present another certificate to every connection accepted from then on (an accepted connection
+// Makes the cluster's TLS endpoints present another certificate to every connection accepted from then on (an accepted connection
 // keeps the one it handshook with). `private_key_pem` is WRITE-ONLY, with the same guarantees as a password; the chain is public material the
 // caller supplied. Refused INVALID_ARGUMENT inside a scenario definition (#205). The cluster must terminate TLS.
 message ReplaceTlsCertificateMutation {
@@ -2539,7 +2541,7 @@ message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
     RequestObservedAssertion request_observed = 2;
-    // Evidence assertions (S10a, Proposed; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
+    // Evidence assertions (S10a; feature `scenario.assert.v2`): the domain's oracles over the complete trace, the witnesses
     // the run took and, for the three that read it, the workload's report. Fail closed exactly as in Java: a witness no step took
     // is INVALID, one answered unsupported or too weak never passes, an unavailable one is an infrastructure error, a trace that
     // is not complete is never judged.
@@ -2551,7 +2553,7 @@ message ScenarioAssertion {
     NoLossAssertion no_loss = 8;
     NoUnjustifiedDuplicatesAssertion no_unjustified_duplicates = 9;
     FaultEffectivenessAssertion fault_effectiveness = 10;
-    // Proposed: the group and the transaction oracles over state witnesses of the same definition. Features
+    // Accepted: the group and the transaction oracles over state witnesses of the same definition. Features
     // `scenario.assert.group-recovery.v1` and `scenario.assert.transaction-visibility.v1`.
     GroupRecoveryAssertion group_recovery = 11;
     TransactionVisibilityAssertion transaction_visibility = 12;
@@ -2794,7 +2796,7 @@ message SignalWorkloadRequest {
   // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
   // definition does not await is refused. Idempotent: a signal is given once and stays given.
   string barrier = 4;
-  // With the final signal only (barrier empty; S10a, Proposed, feature `scenario.assert.v2`): what the workload reports, for the
+  // With the final signal only (barrier empty; S10a, feature `scenario.assert.v2`): what the workload reports, for the
   // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
   // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
   optional WorkloadReport report = 5;
@@ -2877,10 +2879,10 @@ message RunOutcome {
   string detail = 2;
   // UNSUPPORTED: what the backend lacks.
   repeated string missing_capability_ids = 3;
-  // The VERDICT assertions (Proposed, #205): the assertions that were evaluated on a trace the backend completed, and so the
+  // The VERDICT assertions (#205): the assertions that were evaluated on a trace the backend completed, and so the
   // reasoning of a PASSED or FAILED outcome. Empty for every other kind: a consumer that reads a verdict reads only this field.
   repeated AssertionOutcome assertions = 4;
-  // DIAGNOSTIC assertions (Proposed, #205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
+  // DIAGNOSTIC assertions (#205): what had been decided when a CANCELLED run or an INFRASTRUCTURE_ERROR run ended,
   // never a verdict and never evidence that the run would have passed or failed. Empty when nothing had been decided: an
   // assertion that never ran is absent, never reported as `passed = false`. UNSUPPORTED, INAPPLICABLE and INVALID carry neither
   // field (nothing was judged). Before #205 these were carried in `assertions`; a reader of the earlier surface must not read

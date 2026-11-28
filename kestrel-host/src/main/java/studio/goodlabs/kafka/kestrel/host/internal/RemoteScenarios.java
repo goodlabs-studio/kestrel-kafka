@@ -59,7 +59,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
  * The mapping between the portable scenario definition of the remote API and the domain's {@link Scenario} and
- * {@link ScenarioOutcome} (D9, Proposed). No semantics live here beyond the representation rules of the schema: nothing is
+ * {@link ScenarioOutcome} (D9). No semantics live here beyond the representation rules of the schema: nothing is
  * defaulted (an unset step, assertion, count or version is refused {@code INVALID_ARGUMENT} before anything exists), a
  * schema version this host does not know is refused {@code UNSUPPORTED}, and every kind of outcome of the domain maps to one
  * kind of the wire, which a test enforces so that a new outcome kind fails the build instead of being mapped by accident.

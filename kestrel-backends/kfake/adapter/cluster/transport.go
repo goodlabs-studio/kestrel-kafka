@@ -24,10 +24,9 @@ import (
 // It rests on properties of kfake that are not documented contract, which is why the wrapper is
 // checked by its own tests and by the backend contracts rather than assumed:
 //
-//   - a connection handles one request at a time: the next is submitted only after the previous
-//     response was written (kfake's per-connection mute), so each connection has at most one request
-//     in flight, and an acks=0 Produce (no response) is the only request whose frame is never
-//     answered;
+//   - an acks=0 Produce (no response) is the only request whose frame is never answered. Attribution does
+//     not rely on one request being in flight per connection: production sets SleepOutOfOrder, so a request
+//     behind a held one may be handled while the earlier one sleeps, and each is attributed by identity;
 //   - a response is written with a single conn.Write whose first 8 bytes are the frame size and the
 //     correlation id;
 //   - a request is applied before its response is written.
@@ -1431,7 +1430,7 @@ type HoldTarget struct {
 }
 
 // HoldTarget finds the connection of requestID for a hold. It fails with ErrNotBound for a request the transport
-// could not attribute to exactly one connection (tolerated ambiguity, nothing claimed) or whose connection is not
+// could not attribute to exactly one connection (no frame claimed: kfake gave no identity the transport can find) or whose connection is not
 // observed: such a request is never held, never guessed. Call it inside the request loop, for the request.
 func (t *Transport) HoldTarget(requestID string) (*HoldTarget, error) {
 	t.mu.Lock()
@@ -1589,7 +1588,7 @@ func (t *Transport) CurrentRequestBytes() (int, bool) {
 
 // CurrentRequestConnection is the connection the request the request loop is handling arrived on, when
 // exactly one candidate held it: the binding of #120. It is valid in the same place as
-// CurrentRequestBytes. ok is false when no frame was claimed (a tolerated ambiguity, or nothing held
+// CurrentRequestBytes. ok is false when no frame was claimed (kfake gave no identity, or nothing held
 // the request) and for a connection that is not observed: no identity is reported then, never a
 // default.
 func (t *Transport) CurrentRequestConnection() (string, bool) {

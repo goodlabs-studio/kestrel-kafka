@@ -11,7 +11,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The rows of the execution target of a run and of the reconciliation of its creation (C124 to C131, #205, Proposed): a
+// The rows of the execution target of a run and of the reconciliation of its creation (C124 to C131, #205): a
 // definition says what is tested, the target where and how it runs. A real host and the real kfake sidecar; the Java suite
 // implements the same ids. One host registers one backend here (kfake), so "the same definition on two backends" is shown
 // across targets of that backend (default, endpoint settings, TLS and SASL) and the Java suite shows it across two backends.

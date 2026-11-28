@@ -23,7 +23,7 @@ import (
 )
 
 // The rows of the connection rules and of the security options on session creation (C115 to C123, ADR-0017, "Decisions for
-// review (connection rules)" and "(session security)"; Proposed), against the real host and the real sidecar. A client sees
+// review (connection rules)" and "(session security)"), against the real host and the real sidecar. A client sees
 // only what the schema says; the secrets (a private key, a password) are the ones this suite hands over and then searches for.
 
 const (

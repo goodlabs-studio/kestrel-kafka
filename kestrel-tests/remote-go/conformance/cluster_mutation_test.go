@@ -13,7 +13,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The cluster mutation rows of the shared consumer contract (C139 onwards, Proposed): a real host, the real kfake sidecar and
+// The cluster mutation rows of the shared consumer contract (C139 onwards): a real host, the real kfake sidecar and
 // an unmodified Kafka client for the traffic. A mutation is executed through the Cluster service, and what it did is read
 // through a witness and the finished complete trace.
 

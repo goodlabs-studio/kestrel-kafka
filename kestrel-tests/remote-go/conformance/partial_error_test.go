@@ -12,7 +12,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The partial error rows of the shared consumer contract (C145, C146, Proposed): a rule that fails only the selected
+// The partial error rows of the shared consumer contract (C145, C146): a rule that fails only the selected
 // partitions of a request, before it is applied, and lets the others execute normally.
 
 func failsPartitionZeroOfAnOffsetCommit(id string, code int32, phase remotev1.RequestPhase) *remotev1.FaultRuleSpec {

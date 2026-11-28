@@ -733,7 +733,7 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.IncompleteReason.INCOMPLETE_REASON_TOO_LARGE_FOR_MESSAGE);
     }
 
-    // ---- C24 .. C34: state witnesses (B4b, Proposed) ---------------------------------------------------------------------
+    // ---- C24 .. C34: state witnesses (B4b) ---------------------------------------------------------------------
 
     private static final TopicPartition T0 = new TopicPartition("t", 0);
     private static final TopicPartition T1 = new TopicPartition("t", 1);
@@ -1120,7 +1120,7 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
     }
 
-    // ---- C35 .. C55: faults (B5, Proposed) ----------------------------------------------------------------------------------
+    // ---- C35 .. C55: faults (B5) ----------------------------------------------------------------------------------
 
     /** A before-apply rule on the first Produce of t-0 that answers MESSAGE_TOO_LARGE, the one the real sidecar proves. */
     private static RemoteProto.FaultRuleSpec returnsError(String ruleId) {
@@ -1474,7 +1474,7 @@ class HostContractTest {
                 });
     }
 
-    // ---- C145, C146: partial errors (Proposed) ------------------------------------------------------------------------
+    // ---- C145, C146: partial errors ------------------------------------------------------------------------
 
     private static RemoteProto.FaultRuleSpec partialError(String ruleId, RemoteProto.RequestPhase phase, Integer code) {
         RemoteProto.ReturnPartitionErrorAction.Builder action = RemoteProto.ReturnPartitionErrorAction.newBuilder();
@@ -1548,7 +1548,7 @@ class HostContractTest {
                         .isEqualTo(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY));
     }
 
-    // ---- C139 .. C144: cluster mutations (Proposed) ------------------------------------------------------------------
+    // ---- C139 .. C144: cluster mutations ------------------------------------------------------------------
 
     private static RemoteProto.MutateStep availability(int broker, RemoteProto.BrokerAvailability availability) {
         return RemoteProto.MutateStep.newBuilder().setSetBrokerAvailability(
@@ -2982,7 +2982,7 @@ class HostContractTest {
                 .as("the handle's subscription must not be cancelled when the ArmFault call ends").isFalse();
     }
 
-    // ---- C56 .. C70: holds (C2b, Proposed) ------------------------------------------------------------------------------------
+    // ---- C56 .. C70: holds (C2b) ------------------------------------------------------------------------------------
 
     private static RemoteProto.FaultRuleSpec holdsRequest(String ruleId) {
         return RemoteProto.FaultRuleSpec.newBuilder()
@@ -3497,7 +3497,7 @@ class HostContractTest {
         assertThat(afterwards).as("a release never applies the effect a second time").isEqualTo(1);
     }
 
-    // ---- C71 .. C73: host death and two concurrent consumers (G4 items 6 and 8, Proposed) ----------------------------------------
+    // ---- C71 .. C73: host death and two concurrent consumers (G4 items 6 and 8) ----------------------------------------
 
     private static Throwable failureOf(java.util.concurrent.Callable<?> call) {
         try {
@@ -3875,7 +3875,7 @@ class HostContractTest {
         assertThat(violations).as("the scenario must notice that two sessions share state").isNotEmpty();
     }
 
-    // ---- C74 .. C83: scenario runs (D9, Proposed) -----------------------------------------------------------------------------
+    // ---- C74 .. C83: scenario runs (D9) -----------------------------------------------------------------------------
 
     private static final RemoteReader RUNS = new RemoteReader();
 
@@ -4355,7 +4355,7 @@ class HostContractTest {
         }
     }
 
-    // ---- C124 .. C131: the execution target and the reconciliation of a run creation (#205, Proposed) -----------------------------
+    // ---- C124 .. C131: the execution target and the reconciliation of a run creation (#205) -----------------------------
 
     private RemoteProto.Operation getRunCreation(String key) {
         return principal.operations.get(RemoteProto.GetOperationRequest.newBuilder()
@@ -4579,7 +4579,7 @@ class HostContractTest {
         assertThat(getRun(runId)).isEqualTo(done);
     }
 
-    // ---- C132 .. C134: the recovery credential (#205, Proposed) ----------------------------------------------------------------
+    // ---- C132 .. C134: the recovery credential (#205) ----------------------------------------------------------------
 
     private static final String RECOVERY = "recovery-secret-for-tests-0123456789";
 
@@ -4704,7 +4704,7 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
     }
 
-    // ---- C135, C136: verdict assertions and diagnostic assertions (#205, Proposed) -----------------------------------------------
+    // ---- C135, C136: verdict assertions and diagnostic assertions (#205) -----------------------------------------------
 
     @Test
     void c135_aRunOutcomeCarriesItsVerdictAssertionsOnlyForAPassOrAFailureAndWhatWasDecidedBeforeACancellationOrAnInfrastructureErrorOnlyAsDiagnostics() {
@@ -4809,7 +4809,7 @@ class HostContractTest {
         assertThat(tests).as("the shared contract: a row without a Java test, or a Java test without a row").isEqualTo(rows);
     }
 
-    // ---- C84 .. C89: scenario composition (S9b, D9 and D8, Proposed) -------------------------------------------------------------
+    // ---- C84 .. C89: scenario composition (S9b, D9 and D8) -------------------------------------------------------------
 
     private static RemoteProto.ScenarioStep witnessStep(String name, String topic, int partition) {
         return RemoteProto.ScenarioStep.newBuilder().setWitness(RemoteProto.WitnessStep.newBuilder().setName(name)
@@ -5118,7 +5118,7 @@ class HostContractTest {
                 .as("a step that is going in a run that is going is read as itself").isEqualTo(RemoteReader.RunReading.RUNNING);
     }
 
-    // ---- C90 .. C94: the run's evidence reference and its event stream (D9-08, D9-09, D9-10, D9-18; Proposed) ----------------------
+    // ---- C90 .. C94: the run's evidence reference and its event stream (D9-08, D9-09, D9-10, D9-18) ----------------------
 
     private List<RemoteProto.RunEvent> streamAll(String runId, Long after) {
         RemoteProto.StreamRunEventsRequest.Builder request = RemoteProto.StreamRunEventsRequest.newBuilder().setRunId(runId);
@@ -5294,7 +5294,7 @@ class HostContractTest {
                 .isEqualTo(RemoteReader.WitnessReading.UNAVAILABLE);
     }
 
-    // ---- C95 .. C98: variants and definition provenance (D8-15, D8-19, Proposed) -----------------------------------------------------
+    // ---- C95 .. C98: variants and definition provenance (D8-15, D8-19) -----------------------------------------------------
 
     private static RemoteProto.CompatibilityRequirementSpec clientMode(String mode) {
         return RemoteProto.CompatibilityRequirementSpec.newBuilder().setClientMode(RemoteProto.ClientModeRequirement.newBuilder().setMode(mode)).build();
@@ -5494,7 +5494,7 @@ class HostContractTest {
         assertThat(getRun(revised).getProvenance().getDigest()).as("and of the digest").isNotEqualTo(created.getDigest());
     }
 
-    // ---- C99 .. C102: mutation and witness steps and evidence assertions (D8-11, D8-12, D7-10 to D7-14, Proposed) ---------------------------------
+    // ---- C99 .. C102: mutation and witness steps and evidence assertions (D8-11, D8-12, D7-10 to D7-14) ---------------------------------
 
     private static RemoteProto.ScenarioStep mutation(RemoteProto.MutateStep.Builder mutation) {
         return RemoteProto.ScenarioStep.newBuilder().setMutate(mutation).build();
@@ -5754,7 +5754,7 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(noLog)).isFalse();
     }
 
-    // ---- C103, C104: the evidence export of a run (D7-18, Proposed) ---------------------------------------------------------------------
+    // ---- C103, C104: the evidence export of a run (D7-18) ---------------------------------------------------------------------
 
     private RemoteProto.RunReportExport export(String runId) {
         return principal.scenarios.exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder().setRunId(runId).build());
@@ -5858,7 +5858,7 @@ class HostContractTest {
                 .contains("\"evidenceScope\":\"summary\"").contains("\"provenance\":{\"definition\":{");
     }
 
-    // ---- C105 .. C111: group and topology witnesses, the group recovery and transaction visibility oracles (D4-02, D1-11, D7-15, D7-16; Proposed) ----
+    // ---- C105 .. C111: group and topology witnesses, the group recovery and transaction visibility oracles (D4-02, D1-11, D7-15, D7-16) ----
 
     private static RemoteProto.StateQuery groupStateQuery(String group) {
         return RemoteProto.StateQuery.newBuilder().setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup(group)).build();
@@ -6127,7 +6127,7 @@ class HostContractTest {
                 .as("no rule").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
     }
 
-    // ---- C113, C114: timed release of a hold and ResetConnection on the wire (D2-09, D2-10, D2-03; Proposed) ----
+    // ---- C113, C114: timed release of a hold and ResetConnection on the wire (D2-09, D2-10, D2-03) ----
 
     private static RemoteProto.FaultRuleSpec timedHold(String ruleId, boolean response, Integer millis) {
         RemoteProto.FaultRuleSpec base = response ? withholdsResponse(ruleId) : holdsRequest(ruleId);
@@ -6207,7 +6207,7 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
-    // ---- C115 .. C119: connection rules on the wire (ADR-0017, "Decisions for review (connection rules)"; Proposed) ----
+    // ---- C115 .. C119: connection rules on the wire (ADR-0017, "Decisions for review (connection rules)") ----
 
     private static RemoteProto.ConnectionActionSpec refuseAction() {
         return RemoteProto.ConnectionActionSpec.newBuilder().setRefuse(RemoteProto.RefuseConnectionAction.getDefaultInstance()).build();
@@ -6634,7 +6634,7 @@ class HostContractTest {
                 .isEqualTo(RemoteReader.ConnectionRuleReading.UNRECOGNISED);
     }
 
-    // ---- C120 .. C123: security options on session creation and the secrets they carry (ADR-0017, "Decisions for review (session security)"; Proposed) ----
+    // ---- C120 .. C123: security options on session creation and the secrets they carry (ADR-0017, "Decisions for review (session security)") ----
 
     private static final String PRIVATE_KEY_SECRET = "KEYMATERIAL-4f1b9c-DO-NOT-LEAK";
     private static final String PASSWORD_SECRET = "hunter2-S3CR3T-DO-NOT-LEAK";
@@ -7204,7 +7204,7 @@ class HostContractTest {
         assertNoRecord(id, "c1");
     }
 
-    // ---- C209 to C211 (#56, Proposed): the group scope of a batched request, partial error -1 and the pending-request predicate ----
+    // ---- C209 to C211 (#56): the group scope of a batched request, partial error -1 and the pending-request predicate ----
 
     private static RemoteProto.FaultRuleSpec ruleOf(RemoteProto.FaultSelector.Builder selector, RemoteProto.RequestPhase phase,
             RemoteProto.FaultAction.Builder action, String ruleId) {
@@ -7298,7 +7298,7 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
-    // ---- C212 (#56, Proposed): a request hold that answers with an error when it is released ----
+    // ---- C212 (#56): a request hold that answers with an error when it is released ----
 
     @Test
     void c212_aHoldMayAnswerWithAnErrorWhenReleasedTheCodeIsPartOfTheRequestAndASessionLackingACellIsRefusedNamingEveryMissingId() {
@@ -7337,7 +7337,7 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
-    // ---- C213 to C217 (#56, Proposed): the residual capabilities of the ORKA integration ----
+    // ---- C213 to C217 (#56): the residual capabilities of the ORKA integration ----
 
     private static RemoteProto.ResponsePatchSpec truncation(RemoteProto.FrameCorruption mode, Integer keepBytes) {
         RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder().setMode(mode);
@@ -7500,7 +7500,7 @@ class HostContractTest {
         assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
     }
 
-    // ---- C206 to C208 (#56, Proposed): retention of a withheld response across the peer's close (ORKA G07) ----
+    // ---- C206 to C208 (#56): retention of a withheld response across the peer's close (ORKA G07) ----
 
     private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {
         RemoteProto.WithholdResponseAction.Builder b = RemoteProto.WithholdResponseAction.newBuilder();

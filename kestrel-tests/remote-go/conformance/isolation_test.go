@@ -16,7 +16,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// G4 item 8, row C73 (Proposed): two consumers of one host are isolated. The scenario below is written once against the
+// G4 item 8, row C73: two consumers of one host are isolated. The scenario below is written once against the
 // small isoConsumer interface and runs against (a) two independent clients of a real host, over real connections, with the
 // real kfake sidecar and an unmodified Kafka client, and (b) in-process doubles, one correct and several that deliberately
 // share one kind of state across sessions: the same assertions must stay silent on the first two and speak on every flaw,

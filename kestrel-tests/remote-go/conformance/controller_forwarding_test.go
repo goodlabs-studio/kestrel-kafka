@@ -29,10 +29,10 @@ func createTopicErrorAt(t *testing.T, addr, topic string) int16 {
 	return resp.Topics[0].ErrorCode
 }
 
-// C163 (Proposed): controller forwarding is switched on and off through a mutation whose switch must be stated (not set is not off),
+// C163: controller forwarding is switched on and off through a mutation whose switch must be stated (not set is not off),
 // and against the real sidecar a controller request sent to a broker that is not the controller answers NOT_CONTROLLER while it is off,
 // is executed by the controller while it is on, and the delegation is one event of the trace, naming the request, the API, the broker
-// that received it and the controller (Proposed, cluster.mutation.set-controller-forwarding.v1).
+// that received it and the controller (cluster.mutation.set-controller-forwarding.v1).
 func TestC163_controllerForwardingIsSwitchedByAMutationAndADelegatedRequestIsAnEventOfTheTrace(t *testing.T) {
 	f := newFixture(t)
 	req := createRequest("k1", f.sess)

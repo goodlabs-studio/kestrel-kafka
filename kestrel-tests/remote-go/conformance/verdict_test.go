@@ -8,7 +8,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// The rows of verdict and diagnostic assertions (C135, C136, #205, Proposed): `assertions` is the verdict of a pass or a
+// The rows of verdict and diagnostic assertions (C135, C136, #205): `assertions` is the verdict of a pass or a
 // conclusive failure, `diagnostic_assertions` what had been decided when a cancelled or an infrastructure-error run ended. A
 // real host and the real kfake sidecar; the Java suite implements the same ids.
 
