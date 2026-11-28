@@ -116,11 +116,35 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         advance(Duration.ZERO);
     }
 
-    /** Moves the clock forward by {@code by}, running work at its own deadline. */
+    /** The thread that is inside {@link #advance}, if one is. Advancement has exactly one owner at a time. */
+    private final java.util.concurrent.atomic.AtomicReference<Thread> advancer = new java.util.concurrent.atomic.AtomicReference<>();
+
+    /**
+     * Moves the clock forward by {@code by}, running work at its own deadline.
+     *
+     * <p>One thread advances at a time, and a scheduled task does not advance the clock it runs on. Two advances that overlap
+     * would each move the clock past the other's deadlines, so work scheduled for one second could observe six. That is a
+     * misuse of the scheduler, not something to serialize silently: it fails at once, naming both threads.
+     */
     public void advance(Duration by) {
         if (by.isNegative()) {
             throw new IllegalArgumentException("time does not run backwards: " + by);
         }
+        Thread self = Thread.currentThread();
+        Thread owner = advancer.compareAndExchange(null, self);
+        if (owner != null) {
+            throw new IllegalStateException("the clock is already being advanced by " + owner.getName()
+                    + (owner == self ? " (a scheduled task advanced the clock it runs on)" : "")
+                    + "; " + self.getName() + " cannot advance it at the same time. Advancement has one owner.");
+        }
+        try {
+            advanceOwned(by);
+        } finally {
+            advancer.set(null);
+        }
+    }
+
+    private void advanceOwned(Duration by) {
         long target;
         guard.lock();
         try {

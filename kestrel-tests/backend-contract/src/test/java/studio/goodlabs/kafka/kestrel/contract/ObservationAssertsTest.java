@@ -207,6 +207,38 @@ class ObservationAssertsTest {
     }
 
     @Test
+    void aBoundaryOfTwoAnsweredRequestsIsNotMetByTwoResponsesToOneRequestOrByAnUnobservedOne() {
+        var produce = KnownKafkaIds.PRODUCE;
+        List<ScenarioEvent> duplicated = List.of(observed(1, REQUEST), response(2, 1), response(3, 1));
+        List<ScenarioEvent> unobserved = List.of(observed(1, REQUEST), response(2, 1), responseOf(3, EARLIER, 9));
+        List<ScenarioEvent> two = List.of(observed(1, REQUEST), observed(2, EARLIER), response(3, 1), responseOf(4, EARLIER, 2));
+
+        org.assertj.core.api.Assertions.assertThat(ObservationAsserts.distinctAnsweredRequests(duplicated, produce)).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(ObservationAsserts.distinctAnsweredRequests(unobserved, produce)).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(ObservationAsserts.distinctAnsweredRequests(two, produce)).isEqualTo(2);
+    }
+
+    @Test
+    void aWindowWithTheIdentitiesOfTheTraceButAnotherCauseIsRejected() {
+        // The complete trace is valid. The window carries the same ids and sequences but its response names a fabricated cause.
+        List<ScenarioEvent> complete = List.of(armed(5, A), observed(6, REQUEST), response(7, 6));
+        List<ScenarioEvent> corrupted = List.of(armed(5, A), observed(6, REQUEST), response(7, 999));
+
+        assertThatCode(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, complete)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, corrupted))
+                .isInstanceOf(AssertionError.class);
+    }
+
+    @Test
+    void aWindowWithTheIdentitiesOfTheTraceButAnotherRequestOrPayloadIsRejected() {
+        List<ScenarioEvent> complete = List.of(armed(5, A), observed(6, REQUEST), response(7, 6));
+        List<ScenarioEvent> otherRequest = List.of(armed(5, A), observed(6, EARLIER), response(7, 6));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, otherRequest))
+                .isInstanceOf(AssertionError.class);
+    }
+
+    @Test
     void theOrderWithinARequestIsStillCheckedAcrossTheWindowBoundary() {
         ScenarioEvent laterMatchOfTheSameRequest =
                 new ScenarioEvent.RuleMatched(id(7), 7, Instant.EPOCH, A, EARLIER, "s", Optional.of(id(3)));

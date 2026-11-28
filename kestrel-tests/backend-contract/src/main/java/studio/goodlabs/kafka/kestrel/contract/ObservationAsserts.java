@@ -95,10 +95,10 @@ final class ObservationAsserts {
         for (int i = 0; i < window.size(); i++) {
             ScenarioEvent expected = complete.get(offset + i);
             ScenarioEvent actual = window.get(i);
-            assertThat(actual.eventId())
-                    .as("the window is the tail of the trace from the start: event %d of it must be the one replayed there", i)
-                    .isEqualTo(expected.eventId());
-            assertThat(actual.sequence()).isEqualTo(expected.sequence());
+            assertThat(actual)
+                    .as("the window is the tail of the trace from the start: event %d of it must be, in every field (its cause, "
+                            + "its request, its type and its payload, not only its identity), the one replayed there", i)
+                    .isEqualTo(expected);
         }
         assertOrderAndCausality(complete);
     }
@@ -121,6 +121,25 @@ final class ObservationAsserts {
                     fromStart.events().stream().filter(e -> e.sequence() <= last).toList();
             assertWindowWithinCausalTrace(complete, window);
         }
+    }
+
+    /**
+     * How many distinct requests of {@code api} have been both observed and answered in {@code events}. A boundary that waits for
+     * N answered requests is met by N different requests: a second response record of one request, or the response of a request
+     * whose observation is not in these events, does not count.
+     */
+    static long distinctAnsweredRequests(List<ScenarioEvent> events, studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey api) {
+        java.util.Set<studio.goodlabs.kafka.kestrel.domain.event.RequestId> observed = new java.util.HashSet<>();
+        for (ScenarioEvent e : events) {
+            if (e instanceof ScenarioEvent.RequestObserved r && r.api().equals(api)) {
+                observed.add(r.requestId());
+            }
+        }
+        return events.stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && observed.contains(w.requestId()))
+                .map(e -> ((ScenarioEvent.ResponseWritten) e).requestId())
+                .distinct()
+                .count();
     }
 
     /** What each event is caused by (ADR-0006), not merely that it names some earlier event. */

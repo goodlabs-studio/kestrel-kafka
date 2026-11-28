@@ -204,7 +204,7 @@ class ManualTimeSourceTest {
 
         assertThat(returned).as("advance returned only after the waiter resumed from its wait").isTrue();
         assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
-        waiter.join();
+        joinOrFail(waiter);
         assertThat(time.outstanding()).isEmpty();
     }
 
@@ -242,7 +242,7 @@ class ManualTimeSourceTest {
         } finally {
             lock.unlock();
         }
-        waiter.join();
+        joinOrFail(waiter);
 
         assertThat(outcome).containsExactly("signalled");
         assertThat(time.outstanding()).as("the deadline of a wait that ended early is not left pending").isEmpty();
@@ -301,7 +301,7 @@ class ManualTimeSourceTest {
         time.awaitWaiters(1);
         assertThat(time.outstanding()).as("the thread is inside its wait").hasSize(1);
         time.advance(SECOND);
-        waiter.join();
+        joinOrFail(waiter);
         assertThat(blocked).isTrue();
         assertThat(time.outstanding()).isEmpty();
     }
@@ -330,31 +330,114 @@ class ManualTimeSourceTest {
         assertThat(returned).as("one nanosecond before the deadline it is still the same wait").isFalse();
 
         time.advance(Duration.ofNanos(1));
-        waiter.join();
+        joinOrFail(waiter);
         assertThat(returned).isTrue();
+    }
+
+    /**
+     * A thread that does not finish within a real-time bound is a failure of what it ran, reported with its stack. It is
+     * interrupted so that a broken scheduler fails a test instead of hanging the build.
+     */
+    private static void joinOrFail(Thread thread) throws InterruptedException {
+        thread.join(10_000);
+        if (thread.isAlive()) {
+            StackTraceElement[] stack = thread.getStackTrace();
+            thread.interrupt();
+            throw new AssertionError("'" + thread.getName() + "' did not finish; it was at "
+                    + (stack.length > 0 ? stack[0] : "an unknown place"));
+        }
     }
 
     /**
      * The deadline a caller fixed is absolute. Time that passes between the caller computing it and the wait registering must not
      * move it later: a wait whose deadline has by then been reached returns at once instead of waiting a further duration.
+     * Each wait runs on its own thread, so an implementation that blocks fails here rather than hanging the test.
      */
     @Test
     void aDeadlineAlreadyReachedWhenTheWaitIsEnteredReturnsAtOnce() throws Exception {
         ManualTimeSource time = new ManualTimeSource();
         long deadline = time.nanoTime() + SECOND.multipliedBy(5).toNanos();
         time.advance(SECOND.multipliedBy(5)); // the clock reaches the deadline before the waiter registers
+        AtomicBoolean monitorReturned = new AtomicBoolean();
+        AtomicBoolean conditionReturned = new AtomicBoolean();
         Object monitor = new Object();
-        synchronized (monitor) {
-            time.waitUntil(monitor, deadline);
-        }
-        ReentrantLock lock = new ReentrantLock();
-        lock.lock();
+        Thread onMonitor = new Thread(() -> {
+            synchronized (monitor) {
+                try {
+                    time.waitUntil(monitor, deadline);
+                    monitorReturned.set(true);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }, "monitor-wait");
+        Thread onCondition = new Thread(() -> {
+            ReentrantLock lock = new ReentrantLock();
+            lock.lock();
+            try {
+                time.awaitUntil(lock, lock.newCondition(), deadline);
+                conditionReturned.set(true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lock.unlock();
+            }
+        }, "condition-wait");
+        onMonitor.start();
+        onCondition.start();
         try {
-            time.awaitUntil(lock, lock.newCondition(), deadline);
+            joinOrFail(onMonitor);
+            joinOrFail(onCondition);
         } finally {
-            lock.unlock();
+            onMonitor.interrupt();
+            onCondition.interrupt();
         }
+        assertThat(monitorReturned).as("the monitor wait returned at once").isTrue();
+        assertThat(conditionReturned).as("the condition wait returned at once").isTrue();
         time.assertNoOutstandingWork();
+    }
+
+    /** Two threads advancing at once would let work scheduled for one second observe six: the second advance is refused. */
+    @Test
+    void anAdvanceWhileAnotherThreadIsAdvancingIsRefusedAndTheFirstKeepsItsDeadlines() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        CountDownLatch insideTask = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicLong firstRanAt = new AtomicLong(-1);
+        long origin = time.nanoTime();
+        time.schedule(SECOND, "first", () -> {
+            firstRanAt.set(time.nanoTime() - origin);
+            insideTask.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Thread first = new Thread(() -> time.advance(Duration.ofSeconds(10)), "first-advancer");
+        first.start();
+        try {
+            assertThat(insideTask.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> time.advance(Duration.ofSeconds(5)))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("first-advancer");
+        } finally {
+            release.countDown();
+            joinOrFail(first);
+        }
+        assertThat(firstRanAt.get()).as("the work ran at its own deadline").isEqualTo(SECOND.toNanos());
+        assertThat(time.nanoTime() - origin).isEqualTo(Duration.ofSeconds(10).toNanos());
+    }
+
+    @Test
+    void aScheduledTaskThatAdvancesTheClockItRunsOnIsRefused() {
+        ManualTimeSource time = new ManualTimeSource();
+        time.schedule(SECOND, "reentrant", () -> time.advance(SECOND));
+
+        assertThatThrownBy(() -> time.advance(SECOND))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseInstanceOf(IllegalStateException.class)
+                .hasStackTraceContaining("cannot advance it at the same time");
     }
 
     @Test
@@ -378,7 +461,7 @@ class ManualTimeSourceTest {
         waiter.start();
         time.awaitWaiterWithDeadline(deadline);
         time.advance(SECOND.multipliedBy(3));
-        waiter.join();
+        joinOrFail(waiter);
         assertThat(returnedAt.get()).as("it ended at the deadline the caller fixed, not 5 s after the clock it entered on")
                 .isEqualTo(SECOND.multipliedBy(5).toNanos());
     }

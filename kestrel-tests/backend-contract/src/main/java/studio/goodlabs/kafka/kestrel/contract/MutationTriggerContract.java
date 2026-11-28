@@ -228,25 +228,14 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
             // Absence is judged over concluded evidence, not over a silence: both requests are first recorded as answered (a
             // ResponseWritten for each TxnOffsetCommit), so a fault that was going to be applied to either has been recorded by
             // then (ADR-0006: a request's FaultApplied precedes its response).
-            assertThat(probe.awaitMatching(events -> answeredTxnOffsetCommits(events) >= 2, observationTimeout()))
+            assertThat(probe.awaitMatching(events -> ObservationAsserts.distinctAnsweredRequests(events, new KafkaApiKey((short) 28)) >= 2, observationTimeout()))
                     .as("both requests are recorded as answered; the stream ended with %s", probe.error()).isTrue();
             assertThat(probe.error()).as("the observation stream is intact").isEmpty();
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
             assertThat(probe.events())
                     .as("a rule for another group is not matched by this group's requests, so it never fires")
                     .noneMatch(e -> e instanceof ScenarioEvent.FaultApplied || e instanceof ScenarioEvent.RuleMatched);
             assertThat(coordinators.coordinatorOf(session, TXN_OFFSET_COMMIT_GROUP_ID)).as("nothing moved").isEqualTo(before);
         }
-    }
-
-    private static long answeredTxnOffsetCommits(List<ScenarioEvent> events) {
-        java.util.Set<studio.goodlabs.kafka.kestrel.domain.event.RequestId> requests = new java.util.HashSet<>();
-        for (ScenarioEvent e : events) {
-            if (e instanceof ScenarioEvent.RequestObserved r && r.api().equals(new KafkaApiKey((short) 28))) {
-                requests.add(r.requestId());
-            }
-        }
-        return events.stream()
-                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && requests.contains(w.requestId()))
-                .count();
     }
 }
