@@ -79,6 +79,7 @@ class ClusterHandleAwaitFinishTest {
         for (ScriptedCluster.Session s : cluster.sessions) {
             s.close();
         }
+        VirtualWaits.assertQuiescent(threads, time);
     }
 
     private static AwaitQuery fromStartOf(EventMatch.Type type) {

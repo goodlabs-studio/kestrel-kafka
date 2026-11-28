@@ -209,7 +209,7 @@ class RegistryOwnershipTest {
 
     @AfterEach
     void stopThreads() {
-        threads.shutdownNow();
+        VirtualWaits.assertQuiescent(threads, time);
     }
 
     private ClusterHandle opened(OpenCluster opener) {

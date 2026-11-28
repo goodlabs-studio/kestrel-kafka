@@ -780,6 +780,14 @@ public final class ObservingBackend implements ClusterBackend {
         return this;
     }
 
+    /** Fails if this double, on a clock a test controls, left work scheduled or a thread waiting after its sessions were closed. */
+    public void assertNoOutstandingVirtualWork() {
+        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+        if (time != null) {
+            time.assertNoOutstandingWork();
+        }
+    }
+
     private long clockNanos() {
         studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
         return time != null ? time.nanoTime() : System.nanoTime();
@@ -792,16 +800,6 @@ public final class ObservingBackend implements ClusterBackend {
 
     private long clockMillis() {
         return wallNow().toEpochMilli();
-    }
-
-    /** Runs {@code task} after {@code millis} of this double's time: on a real timer, or at a point on the clock a test controls. */
-    private void scheduleTask(java.util.TimerTask task, long millis, java.util.Timer realTimer) {
-        studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
-        if (time != null) {
-            time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run);
-        } else {
-            realTimer.schedule(task, millis);
-        }
     }
 
     /** A client waits {@code millis}: real time passes on the system's clock; on a controlled one it is advanced. */
@@ -2755,7 +2753,11 @@ public final class ObservingBackend implements ClusterBackend {
                     stalled.sessionClosed();
                 }
                 closed = true;
-                boundTimer.cancel();
+                if (boundTimer != null) {
+                    boundTimer.cancel();
+                }
+                scheduledWork.forEach(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource.Handle::cancel);
+                scheduledWork.clear();
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
@@ -3416,7 +3418,72 @@ public final class ObservingBackend implements ClusterBackend {
         private final List<Runnable> blocked = new ArrayList<>();
         private int holdNumber;
         /** Fires the release bounds of timed holds (D2-09, D2-10); cancelled with the session. */
-        private final java.util.Timer boundTimer = new java.util.Timer("observing-bound", true);
+        private java.util.Timer boundTimer; // real mode only, created on first use; guarded by lock
+        /** Work this session scheduled on the clock a test controls; cancelled with the session so none outlives it. */
+        private final List<studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource.Handle> scheduledWork = new ArrayList<>();
+
+        /**
+         * Runs {@code task} after {@code millis} of this double's time. On a clock the test controls the work belongs to this
+         * session and is cancelled when it closes, and no thread is started; otherwise it is on a real timer owned by the session.
+         */
+        private void scheduleTask(java.util.TimerTask task, long millis) {
+            synchronized (lock) {
+                if (closed) {
+                    return; // a closed session owns no work
+                }
+                studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                if (time != null) {
+                    scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run));
+                } else {
+                    if (boundTimer == null) {
+                        boundTimer = new java.util.Timer("observing-bound", true);
+                    }
+                    boundTimer.schedule(task, millis);
+                }
+            }
+        }
+
+        /** Wakes a client waiting for its request to conclude. */
+        private void signalClients() {
+            synchronized (lock) {
+                lock.notifyAll();
+            }
+        }
+
+        /**
+         * Returns when {@code done} holds or {@code timeout} of this double's time has passed. Real time: the client is woken by the
+         * state change that concludes its request and otherwise by its deadline. A clock a test controls: the only actor is the
+         * client, blocked on what only time can bring about (a bound, a retention), so the clock moves to the next scheduled
+         * deadline and no further, exactly as it would if every other thread were idle, never in fixed steps.
+         */
+        private void awaitClient(java.util.function.BooleanSupplier done, long timeoutNanos) {
+            studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+            long deadline = clockNanos() + timeoutNanos;
+            if (time != null) {
+                while (!done.getAsBoolean()) {
+                    java.util.OptionalLong next = time.nextDeadline();
+                    long to = next.isPresent() && next.getAsLong() <= deadline ? next.getAsLong() : deadline;
+                    time.advance(java.time.Duration.ofNanos(Math.max(0, to - time.nanoTime())));
+                    if (to == deadline && !done.getAsBoolean()) {
+                        return;
+                    }
+                }
+                return;
+            }
+            synchronized (lock) {
+                try {
+                    while (!done.getAsBoolean()) {
+                        long left = deadline - System.nanoTime();
+                        if (left <= 0) {
+                            return;
+                        }
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(lock, left);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
 
         /** Starts the clock of a timed hold: when it passes, the hold is released by its bound unless resolved first. */
         private void startBound(Held held) {
@@ -3453,7 +3520,7 @@ public final class ObservingBackend implements ClusterBackend {
                                 holdFlaw == HoldFlaw.BOUND_CAUSE_IS_A_REQUEST ? HoldCause.RELEASE_REQUESTED : HoldCause.BOUND_EXPIRED);
                     }
                 }
-            }, delay, boundTimer);
+            }, delay);
         }
         /** The latest arming of each rule id: a hold belongs to the arming that made it. */
         private final Map<RuleId, Integer> armings = new HashMap<>();
@@ -3517,15 +3584,7 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public HoldTraffic.Outcome awaitOutcome(java.time.Duration timeout) {
-                long deadline = clockNanos() + timeout.toNanos();
-                while (client == null && clockNanos() < deadline) {
-                    try {
-                        elapse(2);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
+                awaitClient(() -> client != null, timeout.toNanos());
                 if (client == null) {
                     throw new AssertionError("the client learned nothing within " + timeout);
                 }
@@ -3539,7 +3598,7 @@ public final class ObservingBackend implements ClusterBackend {
                         resolve(held, HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
                     }
                     if (client == null) {
-                        client = HoldTraffic.Outcome.CONNECTION_LOST;
+                        client = HoldTraffic.Outcome.CONNECTION_LOST; signalClients();
                     }
                 }
             }
@@ -3565,7 +3624,7 @@ public final class ObservingBackend implements ClusterBackend {
                         }
                     }
                 }
-            }, held.retain.get().toMillis(), boundTimer);
+            }, held.retain.get().toMillis());
         }
 
         /** One request of {@code key} whose response a rule may retain, and the raw peer that sent it. */
@@ -3580,15 +3639,7 @@ public final class ObservingBackend implements ClusterBackend {
 
                 @Override
                 public boolean awaitAnswer(java.time.Duration timeout) {
-                    long deadline = clockNanos() + timeout.toNanos();
-                    while (pending.client == null && clockNanos() < deadline) {
-                        try {
-                            elapse(2);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
+                    awaitClient(() -> pending.client != null, timeout.toNanos());
                     return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
                 }
 
@@ -3762,15 +3813,7 @@ public final class ObservingBackend implements ClusterBackend {
 
             @Override
             public PendingRequestContract.FetchAnswer await(java.time.Duration timeout) {
-                long deadline = clockNanos() + timeout.toNanos();
-                while (answer == null && clockNanos() < deadline) {
-                    try {
-                        elapse(2);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
+                awaitClient(() -> answer != null, timeout.toNanos());
                 if (answer == null) {
                     throw new AssertionError("the Fetch was not answered within " + timeout);
                 }
@@ -3866,6 +3909,7 @@ public final class ObservingBackend implements ClusterBackend {
             int code = ((RuleAction.ReturnError) rule.action()).error().value();
             fetch.answer = new PendingRequestContract.FetchAnswer(code, 0,
                     pendingFlaw == PendingFlaw.ANSWER_CARRIES_RECORDS ? 40 : 0);
+            signalClients();
         }
 
         private void answerFetchGenuinely(ParkedFetch fetch) {
@@ -3873,6 +3917,7 @@ public final class ObservingBackend implements ClusterBackend {
                     eventId(seq), seq, wallNow(), fetch.request, Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(),
                     named(ObservationCapabilities.RESPONSE_CONNECTION, fetch.connection), Optional.of(fetch.observed)));
             fetch.answer = new PendingRequestContract.FetchAnswer(0, 0, fetchData > 0 ? 40 : 0);
+            signalClients();
         }
 
         /** The response written for a held request that is answered with {@code code}: it reports that error for the partition. */
@@ -3906,15 +3951,7 @@ public final class ObservingBackend implements ClusterBackend {
 
                 @Override
                 public boolean awaitAnswered(java.time.Duration timeout) {
-                    long deadline = clockNanos() + timeout.toNanos();
-                    while (pending.client == null && clockNanos() < deadline) {
-                        try {
-                            elapse(2);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
+                    awaitClient(() -> pending.client != null, timeout.toNanos());
                     return pending.client == HoldTraffic.Outcome.ACKNOWLEDGED;
                 }
 
@@ -3969,14 +4006,14 @@ public final class ObservingBackend implements ClusterBackend {
                         // Every other request waits behind the held one, as if the backend served one at a time.
                         blocked.add(() -> {
                             applyEffect(api);
-                            pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                            pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                         });
                         return pending;
                     }
                     applyEffect(api);
                     Held plain = new Held(null, request, false, api, connection, pending, observed, observed);
                     respond(plain, observed);
-                    pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                     return pending;
                 }
                 FaultRule rule = acting;
@@ -3991,7 +4028,7 @@ public final class ObservingBackend implements ClusterBackend {
                         applyEffect(api);
                     }
                     if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
-                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                     }
                 } else {
                     if (holdFlaw != HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT) {
@@ -4003,7 +4040,7 @@ public final class ObservingBackend implements ClusterBackend {
                     held.cause = eventId(record(seq -> new ScenarioEvent.ResponseWithheld(
                             eventId(seq), seq, wallNow(), held.id, rule.id(), request, Optional.of(applied), stamp(rule.id()))));
                     if (holdFlaw == HoldFlaw.CLIENT_ANSWERED_WHILE_HELD) {
-                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                        pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                     }
                 }
                 holds.add(held);
@@ -4031,7 +4068,7 @@ public final class ObservingBackend implements ClusterBackend {
                 if (state == HoldState.RELEASED && held.outcome.state() == HoldState.DISCARDED
                         && holdFlaw == HoldFlaw.RELEASE_AFTER_DISCARD_PROCESSES && !held.response) {
                     applyEffect(held.api);
-                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                     return new HoldOutcome(held.id, held.request, HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
                 }
                 if (retentionFlaw == RetentionFlaw.REPEATED_RELEASE_DROPS_DELIVERY && held.outcome.delivery().isPresent()) {
@@ -4054,16 +4091,16 @@ public final class ObservingBackend implements ClusterBackend {
                     if (delivery == null || delivery.claimsWrite() || retentionFlaw == RetentionFlaw.CLAIMS_WRITTEN_AFTER_CLOSE) {
                         // A response that was withheld is written as the request's own: its cause is the request.
                         respond(held, held.observed);
-                        held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                        held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                     } else {
                         // The backend attempted, or could not, and claims no delivery: the request was never answered.
-                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST; signalClients();
                     }
                 } else {
                     if (holdFlaw == HoldFlaw.LOSS_UNDOES_THE_EFFECT) {
                         undoEffect(held.api);
                     }
-                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST; signalClients();
                 }
             } else {
                 EventId cause = holdFlaw == HoldFlaw.RESOLUTION_CAUSED_BY_THE_MATCH ? held.matched : held.cause;
@@ -4081,7 +4118,7 @@ public final class ObservingBackend implements ClusterBackend {
                         applyEffect(held.api);
                     }
                     if (holdFlaw == HoldFlaw.ANSWER_NEVER_SENT) {
-                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                        held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST; signalClients();
                     } else {
                         respondWithError(held, holdFlaw == HoldFlaw.ANSWER_NOT_ATTRIBUTED_TO_THE_HOLD ? held.observed : held.cause,
                                 ((RuleAction.HoldRequest) held.rule.action()).answerOnRelease().orElseThrow().value());
@@ -4095,7 +4132,7 @@ public final class ObservingBackend implements ClusterBackend {
                     if (holdFlaw != HoldFlaw.RESPONSE_BEFORE_RESOLUTION) {
                         respond(held, held.cause);
                     }
-                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED;
+                    held.pending.client = HoldTraffic.Outcome.ACKNOWLEDGED; signalClients();
                 } else {
                     if (holdFlaw == HoldFlaw.DISCARD_STILL_APPLIES) {
                         applyEffect(held.api);
@@ -4103,7 +4140,7 @@ public final class ObservingBackend implements ClusterBackend {
                     if (holdFlaw == HoldFlaw.RESPONSE_AFTER_DISCARD) {
                         respond(held, held.cause);
                     }
-                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST;
+                    held.pending.client = HoldTraffic.Outcome.CONNECTION_LOST; signalClients();
                 }
             }
             for (Runnable waiting : List.copyOf(blocked)) {

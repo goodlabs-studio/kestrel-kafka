@@ -352,7 +352,7 @@ public final class BackendRegistry implements AutoCloseable {
                             + shutdownBound);
                 }
                 try {
-                    time.awaitNanos(lock, changed, left);
+                    time.awaitUntil(lock, changed, deadline);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new RegistryShutdownException("interrupted while another thread was closing the registry");
@@ -449,7 +449,7 @@ public final class BackendRegistry implements AutoCloseable {
                     return;
                 }
                 try {
-                    time.awaitNanos(lock, changed, left);
+                    time.awaitUntil(lock, changed, deadline);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     problems.add(e);

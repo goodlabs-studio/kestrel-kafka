@@ -12,29 +12,51 @@ import (
 const recordedLimit = 10 * time.Second
 
 // DebugHandler serves what a test needs to know about a running backend and the protocol does not
-// carry: the sequence of the last event a session recorded. It is test support, off unless the
-// sidecar is started with --debug-listen, and read-only.
+// carry. It is test support, off unless the sidecar is started with --debug-listen, and read-only.
 //
-//	GET /sessions/<id>/latest  ->  the last recorded sequence (0 if none), once every response a client could have read has been
-//	                               recorded: a response is visible to its client before its ResponseWritten is recorded, so the
-//	                               sequence is a completion boundary of a stimulus that has returned. 503 if a response is still
-//	                               being written after recordedLimit.
+//	GET /sessions/<id>/latest   ->  the sequence of the last event the session's recorder holds (0 if none), now. A watermark and
+//	                                nothing more: it says nothing about work still in progress.
+//	GET /sessions/<id>/settled  ->  the same, once every response that has reached a client has been recorded. A response is visible
+//	                                to its client before its ResponseWritten is recorded, so after a client call has returned this is
+//	                                a sequence at or after everything that call caused. It does not wait for, and says nothing about,
+//	                                a request still being processed or a response held or retained (those have not reached a
+//	                                client): a test that needs such an effect waits for that event by identity. 503 if a response is
+//	                                still being written after recordedLimit.
 func (s *Server) DebugHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/sessions/")
-		id, ok := strings.CutSuffix(rest, "/latest")
-		if !ok || r.Method != http.MethodGet {
+		id, latest := strings.CutSuffix(rest, "/latest")
+		if !latest {
+			var settled bool
+			id, settled = strings.CutSuffix(rest, "/settled")
+			if !settled {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method != http.MethodGet {
+				http.NotFound(w, r)
+				return
+			}
+			sess, found := s.reg.Lookup(id)
+			if !found {
+				http.Error(w, "no such session", http.StatusNotFound)
+				return
+			}
+			if n := sess.AwaitRecorded(recordedLimit); n > 0 {
+				http.Error(w, fmt.Sprintf("%d responses are still being written and recorded", n), http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprintf(w, "%d\n", sess.Recorder().Latest())
+			return
+		}
+		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
 		sess, found := s.reg.Lookup(id)
 		if !found {
 			http.Error(w, "no such session", http.StatusNotFound)
-			return
-		}
-		if n := sess.AwaitRecorded(recordedLimit); n > 0 {
-			http.Error(w, fmt.Sprintf("%d responses are still being written and recorded", n), http.StatusServiceUnavailable)
 			return
 		}
 		fmt.Fprintf(w, "%d\n", sess.Recorder().Latest())

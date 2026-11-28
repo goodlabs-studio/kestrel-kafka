@@ -415,7 +415,7 @@ public final class ClusterOpeningService implements OpenCluster {
                             return new Awaited.TimedOut(position());
                         }
                         try {
-                            time.awaitNanos(lock, changed, remaining);
+                            time.awaitUntil(lock, changed, limit);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             throw new BackendError.Cancelled("the await was interrupted");
@@ -475,7 +475,7 @@ public final class ClusterOpeningService implements OpenCluster {
                         return new FinishedTrace.Incomplete(FinishedTrace.Reason.NO_COMPLETION, trace.events());
                     }
                     try {
-                        signal.await(remaining);
+                        signal.awaitUntil(limit);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return new FinishedTrace.Incomplete(FinishedTrace.Reason.CANCELLED, trace.events());

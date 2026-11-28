@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import java.util.List;
 import java.util.Optional;
 
@@ -74,48 +76,50 @@ final class ObservationAsserts {
     }
 
     /**
-     * The same checks for a <em>partial</em> window, such as a subscription from a rule's arming cursor (ADR-0006: the cursor is
-     * the sequence of {@code RuleArmed}, not the start of a causally complete trace). A request that was already in flight
-     * when the window opened can have an event in it whose cause lies before it, so a cause that is not delivered is accepted
-     * for exactly one kind of event: one of a request whose own observation is not in the window. For a request whose
-     * observation is in the window every cause must be too; for every cause that is delivered the order and the type are checked
-     * as in {@link #assertOrderAndCausality}. The window itself must be gap-free: a hole is a lost event, not a boundary.
+     * The causality of a window that begins mid-session, such as a subscription from a rule's arming cursor (ADR-0006: that
+     * cursor is the sequence of {@code RuleArmed}, not the start of a causally complete trace). An event in the window can name a
+     * cause before it, and whether that cause exists, is of the right kind and belongs to the right request is established
+     * only by the events before the window, never by what is missing from it: an identifier proves nothing about a position,
+     * and the absence of a request's observation from a window is not evidence that it came earlier.
      *
-     * <p>Where a contract needs a trace to be causally complete it collects from the start of the session and uses the strict
-     * check; this one does not weaken that, and a test that can have the whole trace should not use it.
+     * <p>So the window is checked against {@code complete}, the trace from the start of the session up to the window's end,
+     * which the caller collected independently. The window must be exactly the tail of that trace, and the whole of it must pass
+     * the strict check. A cause that is in neither fails, as does one of the wrong type or request.
      */
-    static void assertOrderAndCausalityOfWindow(List<ScenarioEvent> window) {
-        for (int i = 1; i < window.size(); i++) {
-            assertThat(window.get(i).sequence())
-                    .as("the window has a gap before %s", window.get(i))
-                    .isEqualTo(window.get(i - 1).sequence() + 1);
+    static void assertWindowWithinCausalTrace(List<ScenarioEvent> complete, List<ScenarioEvent> window) {
+        if (window.isEmpty()) {
+            return;
         }
-        java.util.Set<RequestId> observedInWindow = new java.util.HashSet<>();
-        for (ScenarioEvent event : window) {
-            if (event instanceof ScenarioEvent.RequestObserved observed) {
-                observedInWindow.add(observed.requestId());
-            }
-        }
+        int offset = complete.size() - window.size();
+        assertThat(offset).as("the trace from the start of the session is at least as long as the window").isGreaterThanOrEqualTo(0);
         for (int i = 0; i < window.size(); i++) {
-            ScenarioEvent event = window.get(i);
-            ScenarioEvent cause = null;
-            if (event.causedBy().isPresent()) {
-                int causeIndex = indexOf(window, event.causedBy().get());
-                if (causeIndex < 0) {
-                    Optional<RequestId> request = requestOf(event);
-                    assertThat(request.isPresent() && !observedInWindow.contains(request.get()))
-                            .as("%s names a cause that is not in the window; that is allowed only for an event of a request whose"
-                                    + " observation precedes the window, and this request's does not", event)
-                            .isTrue();
-                    assertPositionInRequest(window, i);
-                    continue;
-                }
-                assertThat(causeIndex).as("%s names a cause that was delivered before it", event).isLessThan(i);
-                cause = window.get(causeIndex);
-                assertThat(cause.sequence()).as("%s follows its cause in sequence", event).isLessThan(event.sequence());
-            }
-            assertTypedCause(event, cause);
-            assertPositionInRequest(window, i);
+            ScenarioEvent expected = complete.get(offset + i);
+            ScenarioEvent actual = window.get(i);
+            assertThat(actual.eventId())
+                    .as("the window is the tail of the trace from the start: event %d of it must be the one replayed there", i)
+                    .isEqualTo(expected.eventId());
+            assertThat(actual.sequence()).isEqualTo(expected.sequence());
+        }
+        assertOrderAndCausality(complete);
+    }
+
+    /**
+     * The causality of {@code window} (a subscription from an arming cursor), checked against the trace of the session from its
+     * start, which this collects through a second subscription and waits for by sequence, not by time.
+     */
+    static void assertCausalityOfWindow(ClusterSession session, List<ScenarioEvent> window) {
+        if (window.isEmpty()) {
+            return;
+        }
+        long last = window.get(window.size() - 1).sequence();
+        ObservationProbe fromStart = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+        {
+            assertThat(fromStart.awaitSequence(last, java.time.Duration.ofSeconds(30)))
+                    .as("the trace from the start of the session reaches sequence %d; it ended with %s", last, fromStart.error())
+                    .isTrue();
+            List<ScenarioEvent> complete =
+                    fromStart.events().stream().filter(e -> e.sequence() <= last).toList();
+            assertWindowWithinCausalTrace(complete, window);
         }
     }
 

@@ -200,7 +200,7 @@ public interface PartialErrorContract extends ObservationFixture {
                             .as("%s: and the error for exactly one of them", id).isEqualTo(1);
                     assertThat(written.causedBy()).as("%s: attributed to the fault", id).contains(applied.eventId());
                 }
-                ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
 
                 Map<Integer, Integer> second = api == 0 ? traffic.produceBoth(session) : traffic.commitBoth(session, GROUP, 9, 11);
                 assertThat(second).as("%s: the rule fires once, so the next request is untouched", id)
@@ -316,7 +316,7 @@ public interface PartialErrorContract extends ObservationFixture {
                 }
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count())
                         .as("%s: the request counted once", id).isEqualTo(1);
-                ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
 
                 Map<String, PartialErrorTraffic.GroupEntry> second = traffic.fetchGroups(session, groups);
                 assertThat(second.values().stream().map(PartialErrorTraffic.GroupEntry::code).toList())

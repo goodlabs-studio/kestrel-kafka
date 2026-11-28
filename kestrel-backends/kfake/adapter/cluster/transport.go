@@ -273,9 +273,14 @@ func (t *Transport) drainWrites() int {
 
 // AwaitRecorded returns once every response that has reached a client's socket has been recorded, or after limit, and reports how
 // many were still being written and recorded then (zero unless the limit expired). A response is visible to its client before its
-// ResponseWritten is recorded (beginWrite runs before the first byte, endWrite after the record), so this is the completion boundary
-// of a stimulus whose client has returned: the events it caused are all in the recorder once it returns zero. It is the wait Shutdown
-// makes (drainWrites), without the give-up flag Shutdown keeps for itself.
+// ResponseWritten is recorded: beginWrite runs before the first byte, once every hold, retention and withholding has been passed,
+// and endWrite after the record. So once it returns zero, every response a client can have received is recorded.
+//
+// That is all it establishes. It is a drain of responses on their way to a client, not a completion boundary of a stimulus in
+// general: a request still being processed, or a response held or retained, is not in the count, and this says nothing about them.
+// It answers "has the recorder caught up with what clients have been given", which is the question after a client call returned;
+// a test that waits for the effect of anything else waits for that event by identity. It is the wait Shutdown makes
+// (drainWrites), without the give-up flag Shutdown keeps for itself.
 func (t *Transport) AwaitRecorded(limit time.Duration) int {
 	gaveUp := false // guarded by writeMu
 	giveUp := time.AfterFunc(limit, func() {
@@ -937,11 +942,22 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.answered(int32(binary.BigEndian.Uint32(p[4:8])))
 		return c.writeThrough(p)
 	}
-	if c.observed {
-		// Only an observed connection records its responses, so only its writes are waited for.
-		c.t.beginWrite()
-		defer c.t.endWrite()
+	// Only an observed connection records its responses, so only its writes are waited for. A response is counted from the moment it
+	// is on its way to the client (begin), not from the moment the backend produced it: one held, retained or dropped has not reached
+	// the client, so it is not a response a client can have seen and the recorder not yet have, and it must not hold up a query about
+	// the others.
+	began := false
+	begin := func() {
+		if c.observed && !began {
+			began = true
+			c.t.beginWrite()
+		}
 	}
+	defer func() {
+		if began {
+			c.t.endWrite()
+		}
+	}()
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f := c.answered(corr)
 	if f != nil {
@@ -953,6 +969,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		if obs := c.t.observer(); obs != nil && c.observed {
 			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
 		}
+		begin()
 		return c.writeThrough(p)
 	}
 	if f.holdResponse != nil {
@@ -975,10 +992,12 @@ func (c *tconn) Write(p []byte) (int, error) {
 	}
 	if f.withhold != nil {
 		// The request is applied; the acknowledgment is not written, and the connection is lost.
+		begin() // the client is about to see the connection lost, and the record of why is made first
 		seq := f.withhold()
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
+	begin() // past every gate: the response is on its way to the client
 	c.t.runBeforeResponse(f)
 	if f.patch != nil && HasCorruption(f.patch.ops) {
 		return c.writeCorrupted(f, p)

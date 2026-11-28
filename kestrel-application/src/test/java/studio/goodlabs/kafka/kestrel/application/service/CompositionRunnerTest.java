@@ -416,7 +416,7 @@ class CompositionRunnerTest {
                     if (left <= 0) {
                         return false;
                     }
-                    time.timedWait(monitor, left);
+                    time.waitUntil(monitor, limit);
                 }
                 return true;
             }
@@ -443,7 +443,7 @@ class CompositionRunnerTest {
                 long limit = time.nanoTime() + max.toNanos();
                 long left;
                 while ((left = limit - time.nanoTime()) > 0) {
-                    time.timedWait(monitor, left);
+                    time.waitUntil(monitor, limit);
                 }
             }
             return false;

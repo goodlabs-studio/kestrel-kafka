@@ -71,7 +71,12 @@ class ConnectionFaultContractBitesTest {
                 continue;
             }
             try {
-                method.invoke(contract);
+                try {
+                    method.invoke(contract);
+                } finally {
+                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
+                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+                }
             } catch (InvocationTargetException e) {
                 if (!(e.getCause() instanceof TestAbortedException)) {
                     failed.add(method.getName());
@@ -181,7 +186,12 @@ class ConnectionFaultContractBitesTest {
                 continue;
             }
             try {
-                method.invoke(contract);
+                try {
+                    method.invoke(contract);
+                } finally {
+                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
+                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+                }
             } catch (InvocationTargetException e) {
                 outcomes.add(method.getName() + ": " + e.getCause().getClass().getSimpleName());
             }

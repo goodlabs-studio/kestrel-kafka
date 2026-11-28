@@ -98,6 +98,8 @@ nav:
       - API design: policy/API_DESIGN.md
       - Development method: policy/DEVELOPMENT_METHOD.md
       - AI-assisted workflow: development/ai-workflow.md
+      - Deterministic tests: development/test-determinism.md
+      - Runbook: development/runbook.md
       - Pinned consumption: development/pinned-consumption.md
       - Usability findings from the guide: development/docs-usability-findings.md
       - Releasing: RELEASING.md

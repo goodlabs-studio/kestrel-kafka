@@ -248,7 +248,7 @@ class StepScenarioRunnerTest {
                     long limit = time.nanoTime() + Duration.ofMillis(250).toNanos();
                     long left;
                     while ((left = limit - time.nanoTime()) > 0) {
-                        time.timedWait(monitor, left);
+                        time.waitUntil(monitor, limit);
                     }
                 }
             } catch (InterruptedException e) {

@@ -397,7 +397,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (left <= 0) {
                         throw new TimeoutException(name);
                     }
-                    time.timedWait(lock, left);
+                    time.waitUntil(lock, deadlineNanos);
                 }
             }
         }
@@ -714,7 +714,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         break;
                     }
                     try {
-                        time.timedWait(cleanerMonitor, left);
+                        time.waitUntil(cleanerMonitor, limit);
                     } catch (InterruptedException e) {
                         interrupted = true;
                     }
@@ -1008,7 +1008,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                             if (left <= 0) {
                                 break;
                             }
-                            time.timedJoin(thread, left);
+                            time.joinUntil(thread, stopBy);
                         } else {
                             thread.join();
                         }
@@ -1259,7 +1259,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 + "within " + drainTimeout + " of closing the session, so the trace is not known to be "
                                 + "complete (" + trace.events().size() + " events delivered)"));
                     }
-                    signal.await(remaining);
+                    signal.awaitUntil(limit);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1290,7 +1290,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 List.of(),
                                 "the deadline of " + scenario.deadline() + " passed while waiting for " + what));
                     }
-                    signal.await(remaining);
+                    signal.awaitUntil(deadline);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

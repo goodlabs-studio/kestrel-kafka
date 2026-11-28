@@ -193,7 +193,7 @@ public interface FaultExecutionContract extends ObservationFixture {
                     // The client absorbs it: it is acknowledged (the duplicate it believes it sent), and nothing was applied.
                     assertThat(first.acknowledged())
                             .as("%s: a Kafka client reads this code as the acknowledgment of a duplicate", id).isTrue();
-                    assertFaultRecorded(probe, rule, id);
+                    assertFaultRecorded(session, probe, rule, id);
                     if (createBackend().capabilities().supports(
                             studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities.RESPONSE_WRITTEN)) {
                         ScenarioEvent.FaultApplied applied = probe.events().stream()
@@ -222,11 +222,11 @@ public interface FaultExecutionContract extends ObservationFixture {
                             .hasValue((int) error.error().value());
                 } else if (rule.action() instanceof RuleAction.ReturnError error) {
                     assertThat(first.errorCode()).as("%s: what the client was told", id).hasValue(error.error().value());
-                    assertFaultRecorded(probe, rule, id);
+                    assertFaultRecorded(session, probe, rule, id);
                 } else if (rule.action() instanceof RuleAction.DisconnectConnection
                         || rule.action() instanceof RuleAction.ResetConnection) {
                     assertThat(first.connectionLost()).as("%s: the client's connection is lost", id).isTrue();
-                    assertFaultRecorded(probe, rule, id);
+                    assertFaultRecorded(session, probe, rule, id);
                 } else {
                     assertThat(first.acknowledged()).as("%s: observing applies nothing", id).isTrue();
                     assertThat(probe.events())
@@ -241,7 +241,7 @@ public interface FaultExecutionContract extends ObservationFixture {
         }
     }
 
-    private void assertFaultRecorded(ObservationProbe probe, FaultRule rule, String id) {
+    private void assertFaultRecorded(ClusterSession session, ObservationProbe probe, FaultRule rule, String id) {
         ScenarioEvent.FaultApplied applied = probe.awaitFirst(ScenarioEvent.FaultApplied.class, observationTimeout())
                 .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
         assertThat(applied.ruleId()).as("%s: the fault names its rule", id).isEqualTo(rule.id());
@@ -252,6 +252,6 @@ public interface FaultExecutionContract extends ObservationFixture {
                     .as("%s: the fault is recorded as a reset", id)
                     .contains("reset");
         }
-        ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+        ObservationAsserts.assertCausalityOfWindow(session, probe.events());
     }
 }

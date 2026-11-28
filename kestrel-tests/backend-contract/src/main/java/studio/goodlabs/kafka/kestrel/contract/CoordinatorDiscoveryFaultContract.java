@@ -193,7 +193,7 @@ public interface CoordinatorDiscoveryFaultContract extends ObservationFixture {
                         .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                                 && r.requestId().equals(fault.requestId())
                                 && r.api().equals(KnownKafkaIds.FIND_COORDINATOR));
-                ObservationAsserts.assertOrderAndCausalityOfWindow(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
 
                 assertThat(traffic.discover(session, DISCOVERY_GROUP).coordinator())
                         .as("%s: the rule fires once, so the next discovery succeeds", id).isPresent();

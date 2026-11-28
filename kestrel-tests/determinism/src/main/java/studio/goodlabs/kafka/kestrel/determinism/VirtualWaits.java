@@ -159,4 +159,22 @@ public final class VirtualWaits {
     public static <T> T get(java.util.concurrent.Future<T> call) throws Exception {
         return result(call);
     }
+
+    /**
+     * Stops the test's own threads and requires that nothing of the test is left on {@code time}: no scheduled work and no thread in
+     * a wait. The threads are interrupted and awaited (a real-time watchdog fails the test rather than hanging it), because a thread
+     * that is leaving its wait is not yet out of the count.
+     */
+    public static void assertQuiescent(ExecutorService threads, ManualTimeSource time) {
+        threads.shutdownNow();
+        try {
+            if (!threads.awaitTermination(WATCHDOG.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+                throw new AssertionError("the test's threads did not end within " + WATCHDOG + " of real time");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+        time.assertNoOutstandingWork();
+    }
 }

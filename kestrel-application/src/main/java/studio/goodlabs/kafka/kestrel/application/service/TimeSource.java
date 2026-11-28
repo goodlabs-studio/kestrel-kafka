@@ -21,22 +21,25 @@ public interface TimeSource {
     /** A monotonic reading; only differences between two readings of one source mean anything. */
     long nanoTime();
 
-    /** Waits on {@code condition}, whose {@code lock} the caller holds, for at most {@code nanos}. */
-    void awaitNanos(Lock lock, Condition condition, long nanos) throws InterruptedException;
+    /**
+     * Waits on {@code condition}, whose {@code lock} the caller holds, until {@code deadlineNanos} on this source's clock. The
+     * deadline is absolute: the caller fixes it once, and the implementation decides atomically with respect to the passage of
+     * time whether it has already been reached. A relative duration computed by the caller would let a controlled clock move
+     * between the computation and the wait, and so extend a deadline that had already been established.
+     */
+    void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException;
 
-    /** Waits on {@code monitor}, which the caller has locked with {@code synchronized}, for at most {@code nanos}. */
-    void timedWait(Object monitor, long nanos) throws InterruptedException;
+    /** Waits on {@code monitor}, which the caller has locked with {@code synchronized}, until {@code deadlineNanos}. */
+    void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException;
 
-    /** Waits for {@code thread} to end, for at most {@code nanos}; the caller re-tests {@link Thread#isAlive()}. */
-    default void timedJoin(Thread thread, long nanos) throws InterruptedException {
-        long limit = nanoTime() + nanos;
+    /** Waits for {@code thread} to end, at most until {@code deadlineNanos}; the caller re-tests {@link Thread#isAlive()}. */
+    default void joinUntil(Thread thread, long deadlineNanos) throws InterruptedException {
         synchronized (thread) {
             while (thread.isAlive()) {
-                long left = limit - nanoTime();
-                if (left <= 0) {
+                if (deadlineNanos - nanoTime() <= 0) {
                     return;
                 }
-                timedWait(thread, left);
+                waitUntil(thread, deadlineNanos);
             }
         }
     }
@@ -58,18 +61,24 @@ public interface TimeSource {
         }
 
         @Override
-        public void awaitNanos(Lock lock, Condition condition, long nanos) throws InterruptedException {
-            condition.awaitNanos(nanos);
+        public void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
+            condition.awaitNanos(Math.max(0, deadlineNanos - System.nanoTime()));
         }
 
         @Override
-        public void timedWait(Object monitor, long nanos) throws InterruptedException {
-            TimeUnit.NANOSECONDS.timedWait(monitor, nanos);
+        public void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
+            long left = deadlineNanos - System.nanoTime();
+            if (left > 0) {
+                TimeUnit.NANOSECONDS.timedWait(monitor, left);
+            }
         }
 
         @Override
-        public void timedJoin(Thread thread, long nanos) throws InterruptedException {
-            TimeUnit.NANOSECONDS.timedJoin(thread, nanos);
+        public void joinUntil(Thread thread, long deadlineNanos) throws InterruptedException {
+            long left = deadlineNanos - System.nanoTime();
+            if (left > 0) {
+                TimeUnit.NANOSECONDS.timedJoin(thread, left);
+            }
         }
     }
 }

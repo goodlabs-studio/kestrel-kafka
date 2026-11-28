@@ -54,6 +54,7 @@ class FaultHandleTest {
     void release() {
         lifecycle.disarmAll();
         session.close();
+        time.assertNoOutstandingWork();
     }
 
     private static RequestSelector produce(int nth) {

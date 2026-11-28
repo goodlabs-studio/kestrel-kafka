@@ -144,57 +144,76 @@ class ObservationAssertsTest {
 
     private static final RequestId EARLIER = new RequestId("req-0");
 
+    private static List<ScenarioEvent> tail(List<ScenarioEvent> complete, int from) {
+        return complete.subList(from, complete.size());
+    }
+
     @Test
-    void theResponseOfARequestObservedBeforeTheWindowHasItsCauseOutsideIt() {
+    void aResponseWhoseCauseIsBeforeTheWindowIsAcceptedOnlyWhenTheTraceFromTheStartEstablishesIt() {
         // req-0 was observed at 3, before the rule was armed at 5; its response was recorded after the cursor.
-        List<ScenarioEvent> window = List.of(armed(5, A), responseOf(6, EARLIER, 3), observed(7, REQUEST), response(8, 7));
+        List<ScenarioEvent> complete = List.of(
+                observed(3, EARLIER), armed(5, A), responseOf(6, EARLIER, 3), observed(7, REQUEST), response(8, 7));
+        // (sequences are not contiguous before the window here only because the test needs no events at 4)
+        List<ScenarioEvent> window = tail(complete, 1);
 
         assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausality(window))
-                .as("a causally complete trace needs the cause: the strict check still rejects this window")
+                .as("the window alone is not a causally complete trace")
                 .isInstanceOf(AssertionError.class);
-        assertThatCode(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).doesNotThrowAnyException();
+        assertThatCode(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, window)).doesNotThrowAnyException();
     }
 
     @Test
-    void aMissingCauseOfARequestObservedInsideTheWindowIsStillRejected() {
-        // req-1's own observation is in the window, so its response's cause cannot be before the window.
-        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), response(7, 3));
+    void aCauseIdentifierThatNamesNoEventAnywhereIsFabricatedEvidenceNotAnExternalReference() {
+        List<ScenarioEvent> complete = List.of(armed(5, A), responseOf(6, EARLIER, 3));
 
-        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, complete))
+                .as("event 3 exists in neither the window nor the trace before it")
+                .isInstanceOf(AssertionError.class);
     }
 
     @Test
-    void aCauseThatIsDeliveredLaterIsStillAnInversionInAWindow() {
-        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), applied(7, A, 8), matched(8, A, 6));
+    void anExternalCauseOfTheWrongRequestIsRejected() {
+        // The response of req-0 names the observation of req-1, which exists before the window but is another request's.
+        List<ScenarioEvent> complete = List.of(observed(3, REQUEST), observed(4, EARLIER), armed(5, A), responseOf(6, EARLIER, 3));
 
-        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, tail(complete, 2)))
+                .isInstanceOf(AssertionError.class);
     }
 
     @Test
-    void aWindowThatHasAGapIsNotAWindow() {
-        List<ScenarioEvent> window = List.of(armed(5, A), observed(7, REQUEST));
+    void anExternalCauseOfTheWrongTypeIsRejected() {
+        List<ScenarioEvent> complete = List.of(observed(3, EARLIER), armed(5, A), responseOf(6, EARLIER, 5));
 
-        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window))
-                .isInstanceOf(AssertionError.class)
-                .hasMessageContaining("gap");
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, tail(complete, 1)))
+                .isInstanceOf(AssertionError.class);
     }
 
     @Test
-    void theTypeOfACauseThatIsInTheWindowIsStillChecked() {
-        List<ScenarioEvent> window = List.of(armed(5, A), observed(6, REQUEST), response(7, 5));
+    void aMissingPredecessorOfARequestObservedOutsideTheWindowIsNotInferredFromItsAbsence() {
+        // req-0's observation is missing from the trace the caller supplied: the window is not excused, whatever its position.
+        List<ScenarioEvent> complete = List.of(armed(5, A), responseOf(6, EARLIER, 3));
 
-        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window)).isInstanceOf(AssertionError.class);
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, complete))
+                .isInstanceOf(AssertionError.class);
     }
 
     @Test
-    void aResponseThatIsFollowedByMoreOfItsRequestIsStillRejectedInAWindow() {
+    void aWindowThatIsNotTheTailOfTheTraceFromTheStartIsRejected() {
+        List<ScenarioEvent> complete = List.of(armed(5, A), observed(6, REQUEST), response(7, 6));
+        List<ScenarioEvent> notTheTail = List.of(armed(5, A), observed(6, REQUEST));
+
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, notTheTail))
+                .isInstanceOf(AssertionError.class);
+    }
+
+    @Test
+    void theOrderWithinARequestIsStillCheckedAcrossTheWindowBoundary() {
         ScenarioEvent laterMatchOfTheSameRequest =
-                new ScenarioEvent.RuleMatched(id(7), 7, Instant.EPOCH, A, EARLIER, "s", Optional.of(id(4)));
-        List<ScenarioEvent> window = List.of(armed(5, A), responseOf(6, EARLIER, 3), laterMatchOfTheSameRequest);
+                new ScenarioEvent.RuleMatched(id(7), 7, Instant.EPOCH, A, EARLIER, "s", Optional.of(id(3)));
+        List<ScenarioEvent> complete = List.of(observed(3, EARLIER), armed(5, A), responseOf(6, EARLIER, 3), laterMatchOfTheSameRequest);
 
-        assertThatThrownBy(() -> ObservationAsserts.assertOrderAndCausalityOfWindow(window))
-                .as("nothing of a request follows its response, in a window as in a whole trace")
+        assertThatThrownBy(() -> ObservationAsserts.assertWindowWithinCausalTrace(complete, tail(complete, 1)))
+                .as("nothing of a request follows its response, whichever side of the cursor its observation is on")
                 .isInstanceOf(AssertionError.class);
     }
-
 }

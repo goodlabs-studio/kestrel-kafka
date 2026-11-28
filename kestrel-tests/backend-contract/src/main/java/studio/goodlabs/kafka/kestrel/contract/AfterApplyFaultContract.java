@@ -113,7 +113,7 @@ public interface AfterApplyFaultContract extends FaultExecutionContract {
                             .as("%s: and names the fault that answered", id)
                             .contains(applied.eventId());
                 }
-                ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
 
                 assertThat(traffic.produce(session).acknowledged())
                         .as("%s: the rule fires once, so the next request is acknowledged", id)
@@ -182,7 +182,7 @@ public interface AfterApplyFaultContract extends FaultExecutionContract {
                     assertThat(closed.reason()).as("%s: a fault closed it", id).isEqualTo(ConnectionCloseReason.FAULT);
                     assertThat(closed.causedBy()).as("%s: the close names the fault", id).contains(applied.eventId());
                 }
-                ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
 
                 ObservationTraffic.ProduceResult second = traffic.produce(session);
                 assertThat(second.acknowledged())

@@ -46,9 +46,9 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
             this.time = time;
         }
 
-        /** Waits on {@link #changed} for at most {@code nanos}; the caller holds {@link #lock}. */
-        void await(long nanos) throws InterruptedException {
-            time.awaitNanos(lock, changed, nanos);
+        /** Waits on {@link #changed} until {@code deadlineNanos} on {@link #time}; the caller holds {@link #lock}. */
+        void awaitUntil(long deadlineNanos) throws InterruptedException {
+            time.awaitUntil(lock, changed, deadlineNanos);
         }
 
         void signal() {
@@ -105,7 +105,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                     return;
                 }
                 try {
-                    signal.await(remaining);
+                    signal.awaitUntil(limit);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     failure = new IllegalStateException("interrupted while the observation subscription was being established");

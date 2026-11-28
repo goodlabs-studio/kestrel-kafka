@@ -235,7 +235,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                     break;
                 }
                 try {
-                    time.timedWait(ledger, remaining);
+                    time.waitUntil(ledger, limit);
                 } catch (InterruptedException e) {
                     interrupted = true;
                 }
@@ -466,7 +466,7 @@ public final class SessionFaultLifecycle implements FaultLifecycle {
                         return new FaultWait.TimedOut(timeout, hits);
                     }
                     try {
-                        time.awaitNanos(lock, changed, remaining);
+                        time.awaitUntil(lock, changed, limit);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return new FaultWait.Interrupted();

@@ -202,7 +202,7 @@ public interface OffsetFetchFaultContract extends ObservationFixture {
                         .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                                 && r.requestId().equals(fault.requestId())
                                 && r.api().equals(KnownKafkaIds.OFFSET_FETCH));
-                ObservationAsserts.assertOrderAndCausalityOfWindow(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
 
                 assertThat(traffic.fetch(session, OFFSETFETCH_GROUP).ok())
                         .as("%s: the rule fires once, so the next discovery succeeds", id).isTrue();

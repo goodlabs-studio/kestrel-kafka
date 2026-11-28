@@ -91,16 +91,17 @@ final class SidecarProcess implements AutoCloseable {
     }
 
     /**
-     * The sequence of the last event the sidecar recorded for the session (test support, not the protocol), answered only once every
-     * response a client of the session could have read has been recorded: the sidecar waits for the responses it has written to be
-     * recorded (its own write accounting, the wait a shutdown makes), so this is a completion boundary of a stimulus that has
-     * returned and not a sample taken while a recording still trails. A response still unrecorded after the sidecar's bound is an
-     * error here, never a short boundary.
+     * The sequence of the last event the sidecar recorded for the session (test support, not the protocol), answered once every
+     * response that has reached a client of the session has been recorded: the sidecar waits for the responses it has written to
+     * be recorded (its own write accounting, the wait a shutdown makes). After a client call has returned that is a boundary at or
+     * after everything the call caused. It is not a completion boundary of a request still being processed, or of a response held
+     * or retained, which have not reached a client: a test that needs such an effect waits for that event by identity. A response
+     * still unrecorded after the sidecar's bound is an error here, never a short boundary.
      */
     long lastRecordedSequence(String sessionId) {
         try {
             HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create("http://" + debugAddress + "/sessions/" + sessionId + "/latest")).build(),
+                    HttpRequest.newBuilder(URI.create("http://" + debugAddress + "/sessions/" + sessionId + "/settled")).build(),
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("no latest sequence for " + sessionId + ": " + response.body());

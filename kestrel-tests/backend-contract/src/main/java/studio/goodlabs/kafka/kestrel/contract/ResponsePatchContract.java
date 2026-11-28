@@ -366,7 +366,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                                 .count())
                         .as("%s: the response recorded for that request is attributed to the fault", id)
                         .isEqualTo(1);
-                ObservationAsserts.assertOrderAndCausalityOfWindow(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
             }
         }
     }

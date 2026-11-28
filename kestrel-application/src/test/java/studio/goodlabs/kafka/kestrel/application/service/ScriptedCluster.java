@@ -131,7 +131,7 @@ final class ScriptedCluster implements ClusterBackend {
             long limit = time.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
             long left;
             while ((left = limit - time.nanoTime()) > 0) {
-                time.timedWait(monitor, left);
+                time.waitUntil(monitor, limit);
             }
         }
     }

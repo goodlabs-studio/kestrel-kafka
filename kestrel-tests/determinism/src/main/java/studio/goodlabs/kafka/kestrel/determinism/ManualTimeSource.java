@@ -24,7 +24,7 @@ import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
  *       including work that earlier work schedules inside the same window; the clock is never moved to the target
  *       first. Work with <em>equal</em> deadlines runs in registration order here, but that order is an accident of
  *       this class: a test must not depend on it where the production contract gives none.
- *   <li>Threads blocked in {@link #awaitNanos} or {@link #timedWait} are woken when their deadline is reached, and
+ *   <li>Threads blocked in {@link #awaitUntil} or {@link #waitUntil} are woken when their deadline is reached, and
  *       {@code advance} does not go on until each has returned from its wait. That is a guarantee about the wait only:
  *       what the thread does next is ordered by whatever the test synchronizes on, not by this class.
  *   <li>A runaway (work that reschedules itself at no delay) fails the advance instead of hanging it.
@@ -167,6 +167,20 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         }
     }
 
+    /**
+     * The clock reading at which the earliest scheduled work or timed wait ends, if any. A test whose only actor is blocked on
+     * something that only time can bring about moves the clock exactly there ({@code advance} to that reading), never in
+     * arbitrary steps: time then passes the way it would if everything else were idle, and in no finer or coarser grain.
+     */
+    public java.util.OptionalLong nextDeadline() {
+        guard.lock();
+        try {
+            return queue.stream().filter(t -> !t.cancelled && !t.done).mapToLong(t -> t.deadline).min();
+        } finally {
+            guard.unlock();
+        }
+    }
+
     /** The labels of work that is scheduled and has neither run nor been cancelled, and one entry per thread in a wait. */
     public List<String> outstanding() {
         guard.lock();
@@ -255,12 +269,9 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     }
 
     @Override
-    public void awaitNanos(Lock lock, Condition condition, long nanos) throws InterruptedException {
-        if (nanos <= 0) {
-            return;
-        }
+    public void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
         Waiter waiter = new Waiter();
-        Timer timer = register(nanos, () -> {
+        Timer timer = register(deadlineNanos, () -> {
             lock.lock();
             try {
                 condition.signalAll();
@@ -269,6 +280,9 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             }
             waiter.awaitResumed();
         });
+        if (timer == null) {
+            return; // the deadline had already been reached when the wait was entered
+        }
         try {
             condition.await();
         } finally {
@@ -277,17 +291,17 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     }
 
     @Override
-    public void timedWait(Object monitor, long nanos) throws InterruptedException {
-        if (nanos <= 0) {
-            return;
-        }
+    public void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
         Waiter waiter = new Waiter();
-        Timer timer = register(nanos, () -> {
+        Timer timer = register(deadlineNanos, () -> {
             synchronized (monitor) {
                 monitor.notifyAll();
             }
             waiter.awaitResumed();
         });
+        if (timer == null) {
+            return;
+        }
         try {
             monitor.wait();
         } finally {
@@ -295,10 +309,18 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         }
     }
 
-    private Timer register(long nanos, Runnable task) {
+    /**
+     * Registers a wait that ends at the absolute {@code deadline}, or answers {@code null} when the clock has already reached it.
+     * Both are decided under one lock with {@link #advance}, so a deadline the caller established is never moved later by time
+     * that passed between the caller's computation and this registration.
+     */
+    private Timer register(long deadline, Runnable task) {
         guard.lock();
         try {
-            Timer timer = new Timer(Math.addExact(now, nanos), sequence++, "a timed wait", task);
+            if (deadline <= now) {
+                return null;
+            }
+            Timer timer = new Timer(deadline, sequence++, "a timed wait", task);
             timer.wait = true;
             queue.add(timer);
             waiting++;

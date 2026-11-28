@@ -184,7 +184,7 @@ class ManualTimeSourceTest {
                 long start = time.nanoTime();
                 waiting.countDown();
                 try {
-                    time.timedWait(monitor, SECOND.multipliedBy(5).toNanos());
+                    time.waitUntil(monitor, time.nanoTime() + SECOND.multipliedBy(5).toNanos());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -221,7 +221,7 @@ class ManualTimeSourceTest {
             try {
                 inside.countDown();
                 while (!flag[0]) {
-                    time.awaitNanos(lock, changed, SECOND.multipliedBy(30).toNanos());
+                    time.awaitUntil(lock, changed, time.nanoTime() + SECOND.multipliedBy(30).toNanos());
                     outcome.add(flag[0] ? "signalled" : "woken");
                 }
             } catch (InterruptedException e) {
@@ -290,7 +290,7 @@ class ManualTimeSourceTest {
             synchronized (monitor) {
                 blocked.set(true);
                 try {
-                    time.timedWait(monitor, SECOND.toNanos());
+                    time.waitUntil(monitor, time.nanoTime() + SECOND.toNanos());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -315,7 +315,7 @@ class ManualTimeSourceTest {
         Thread waiter = new Thread(() -> {
             synchronized (monitor) {
                 try {
-                    time.timedWait(monitor, SECOND.multipliedBy(5).toNanos());
+                    time.waitUntil(monitor, time.nanoTime() + SECOND.multipliedBy(5).toNanos());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -334,4 +334,52 @@ class ManualTimeSourceTest {
         assertThat(returned).isTrue();
     }
 
+    /**
+     * The deadline a caller fixed is absolute. Time that passes between the caller computing it and the wait registering must not
+     * move it later: a wait whose deadline has by then been reached returns at once instead of waiting a further duration.
+     */
+    @Test
+    void aDeadlineAlreadyReachedWhenTheWaitIsEnteredReturnsAtOnce() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        long deadline = time.nanoTime() + SECOND.multipliedBy(5).toNanos();
+        time.advance(SECOND.multipliedBy(5)); // the clock reaches the deadline before the waiter registers
+        Object monitor = new Object();
+        synchronized (monitor) {
+            time.waitUntil(monitor, deadline);
+        }
+        ReentrantLock lock = new ReentrantLock();
+        lock.lock();
+        try {
+            time.awaitUntil(lock, lock.newCondition(), deadline);
+        } finally {
+            lock.unlock();
+        }
+        time.assertNoOutstandingWork();
+    }
+
+    @Test
+    void aDeadlineStillAheadWhenTheWaitIsEnteredEndsExactlyThere() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        long origin = time.nanoTime();
+        long deadline = origin + SECOND.multipliedBy(5).toNanos();
+        time.advance(SECOND.multipliedBy(2)); // time passed after the caller computed its deadline, before the wait
+        AtomicLong returnedAt = new AtomicLong(-1);
+        Object monitor = new Object();
+        Thread waiter = new Thread(() -> {
+            synchronized (monitor) {
+                try {
+                    time.waitUntil(monitor, deadline);
+                    returnedAt.set(time.nanoTime() - origin);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        waiter.start();
+        time.awaitWaiterWithDeadline(deadline);
+        time.advance(SECOND.multipliedBy(3));
+        waiter.join();
+        assertThat(returnedAt.get()).as("it ended at the deadline the caller fixed, not 5 s after the clock it entered on")
+                .isEqualTo(SECOND.multipliedBy(5).toNanos());
+    }
 }

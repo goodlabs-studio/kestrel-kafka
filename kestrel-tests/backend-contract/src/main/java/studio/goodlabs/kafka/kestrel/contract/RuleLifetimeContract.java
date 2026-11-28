@@ -107,7 +107,7 @@ public interface RuleLifetimeContract extends ObservationFixture {
                             .distinct()
                             .count())
                     .as("each firing is on a request of its own").isEqualTo(2);
-            ObservationAsserts.assertOrderAndCausalityOfWindow(trace);
+            ObservationAsserts.assertCausalityOfWindow(session, trace);
         }
     }
 
