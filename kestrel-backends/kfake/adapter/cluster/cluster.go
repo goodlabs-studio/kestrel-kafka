@@ -65,6 +65,17 @@ type Spec struct {
 	TLS *tls.Config
 	// SASL, when set, makes the brokers authenticate and, with Authorisation, check ACLs (S7b).
 	SASL *SASL
+	// Network, when set, replaces the operating system's network for the listeners this cluster holds and for the probe it makes
+	// of itself. The zero value is real TCP, which every integration test keeps. It exists so a component test can run the actual
+	// transport, recorder and fault engine over an in-memory network (kfake.VirtualNetwork) inside a testing/synctest bubble; it
+	// establishes nothing about real TCP. A virtual network keys its listeners by port, so such a cluster sets Endpoints.BasePort.
+	Network Network
+}
+
+// Network is where a cluster listens and where it dials itself. A nil function is the operating system's.
+type Network struct {
+	Listen func(network, address string) (net.Listener, error)
+	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 const loopback = "127.0.0.1"
@@ -165,7 +176,9 @@ type Cluster struct {
 	// probeTLS is how the sidecar dials its own brokers when they speak TLS. It decides no trust: the peer is the
 	// listener this process opened, so verification is skipped, and the probe never carries client traffic.
 	probeTLS *tls.Config
-	closed   bool
+	// probeDial is how that probe reaches a broker when the cluster runs on an in-memory network (Spec.Network); nil is the OS's.
+	probeDial func(ctx context.Context, network, address string) (net.Conn, error)
+	closed    bool
 }
 
 // node is one broker: what clients are told to connect to, and where the sidecar itself reaches it.
@@ -196,6 +209,7 @@ func Start(spec Spec) (*Cluster, error) {
 		return nil, err
 	}
 	tr := newTransport()
+	tr.listen = spec.Network.Listen
 	tr.tls = spec.TLS
 	tr.saslOffered = spec.SASL.mechanisms()
 	opts := []kfake.Opt{kfake.NumBrokers(spec.Brokers), kfake.MaxVersions(v), kfake.SleepOutOfOrder(), kfake.ListenFn(tr.listenFn(ep.BindHost, ep.AdvertisedHost))}
@@ -241,6 +255,7 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
 	cl := &Cluster{c: c, eng: eng, tr: tr, readSlots: make(chan struct{}, MaxPendingStateReads), ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	cl.deleg.controller.Store(int32(spec.Brokers - 1))
+	cl.probeDial = spec.Network.Dial
 	if spec.TLS != nil {
 		cl.probeTLS = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // dials its own listener
 	}
@@ -1030,7 +1045,7 @@ func (c *Cluster) Compatibility(ctx context.Context) (map[int32][]APIRange, erro
 	c.mu.Unlock()
 	out := make(map[int32][]APIRange, len(local))
 	for id, addr := range local {
-		ranges, err := apiVersions(ctx, addr, c.probeTLS)
+		ranges, err := apiVersions(ctx, addr, c.probeTLS, c.probeDial)
 		if err != nil {
 			return nil, fmt.Errorf("asking broker %d for its API versions: %w", id, err)
 		}
@@ -1053,8 +1068,11 @@ func (c *Cluster) Serves(api int16) bool {
 	return ok
 }
 
-func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config) ([]APIRange, error) {
+func apiVersions(ctx context.Context, addr string, probeTLS *tls.Config, dial func(ctx context.Context, network, address string) (net.Conn, error)) ([]APIRange, error) {
 	opts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID("kestrel-compat")}
+	if dial != nil {
+		opts = append(opts, kgo.Dialer(dial))
+	}
 	if probeTLS != nil {
 		opts = append(opts, kgo.DialTLSConfig(probeTLS))
 	}

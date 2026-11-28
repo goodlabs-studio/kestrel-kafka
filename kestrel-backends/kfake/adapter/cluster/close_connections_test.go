@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -166,34 +168,41 @@ func TestAConnectionAlreadyBeingClosedKeepsItsOwnCause(t *testing.T) {
 
 // A hold on a connection the mutation closed is discarded exactly as for a lost connection: its loss signal closes.
 func TestAHoldOnAConnectionTheMutationClosedIsLost(t *testing.T) {
-	tr := newTransport()
-	tr.Observe(&defects{})
-	held, kept := observedConn(t, tr), observedConn(t, tr)
-	held.port, kept.port = "p", "q"
-	held.lost, kept.lost = make(chan struct{}), make(chan struct{})
-	held.collect(produceFrame(1, "held"))
-	stageOnAndBind(tr, held, produceRequest("held"), "req-1")
-	target, err := tr.HoldTarget("req-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if isClosed(target.Lost) {
-		t.Fatal("a live connection is not lost")
-	}
-	if err := tr.CloseConnections("p"); err != nil {
-		t.Fatal(err)
-	}
-	awaitClosed(t, target.Lost, "the loss of the connection the mutation closed")
-	if isClosed(kept.lost) {
-		t.Fatal("a connection of another listener is not lost")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		tr.Observe(&defects{})
+		held, kept := observedConn(t, tr), observedConn(t, tr)
+		held.port, kept.port = "p", "q"
+		held.lost, kept.lost = make(chan struct{}), make(chan struct{})
+		held.collect(produceFrame(1, "held"))
+		stageOnAndBind(tr, held, produceRequest("held"), "req-1")
+		target, err := tr.HoldTarget("req-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if isClosed(target.Lost) {
+			t.Fatal("a live connection is not lost")
+		}
+		if err := tr.CloseConnections("p"); err != nil {
+			t.Fatal(err)
+		}
+		awaitClosed(t, target.Lost, "the loss of the connection the mutation closed")
+		synctest.Wait()
+		if isClosed(kept.lost) {
+			t.Fatal("a connection of another listener is not lost")
+		}
+	})
 }
 
 // Whatever the interleaving of accepts and the mutation, no connection admitted before the call began survives it: each is
 // closed by the call, and a connection that is open when it returns was admitted after it started. Run under -race.
-func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleaving(t *testing.T) {
-	c := start(t, 1, Endpoints{})
-	c.Transport().Observe(&closeLog{})
+//
+// dial opens a connection to addr; the sleeps are the pace of the load that the calls are interleaved with, not a wait for anything:
+// the loops are started, and the first connection of each attempted, before the first call is made (signalled, not slept for).
+func noConnectionAdmittedBeforeTheCallEscapes(t *testing.T, c *Cluster, dial func(addr string) (net.Conn, error)) {
+	t.Helper()
+	closes := &closeLog{}
+	c.Transport().Observe(closes)
 	addr := c.Addrs()[0]
 	port := portOfAddr(t, addr)
 	tr := c.Transport()
@@ -209,6 +218,7 @@ func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleaving(t *test
 	for round := 0; round < 8; round++ {
 		var stop atomic.Bool
 		var wg sync.WaitGroup
+		started := make(chan struct{}, 16)
 		for i := 0; i < 16; i++ {
 			wg.Add(1)
 			go func() {
@@ -219,15 +229,22 @@ func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleaving(t *test
 						_ = conn.Close()
 					}
 				}()
+				first := true
 				for !stop.Load() {
-					if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+					if conn, err := dial(addr); err == nil {
 						held = append(held, conn)
+					}
+					if first {
+						first = false
+						started <- struct{}{}
 					}
 					time.Sleep(time.Millisecond)
 				}
 			}()
 		}
-		time.Sleep(20 * time.Millisecond)
+		for i := 0; i < 16; i++ {
+			<-started
+		}
 		for call := 0; call < 5; call++ {
 			tr.mu.Lock()
 			begun := tr.nextConn // every id up to here was admitted before the call began
@@ -248,4 +265,34 @@ func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleaving(t *test
 		stop.Store(true)
 		wg.Wait()
 	}
+	closedByTheCalls := 0
+	for _, e := range closes.snapshot() {
+		if e.reason == CloseConnectionsClosed {
+			closedByTheCalls++
+		}
+	}
+	if closedByTheCalls == 0 {
+		t.Fatal("the calls closed no connection at all, so that none escaped them says nothing")
+	}
+}
+
+// Over real TCP sockets: the accepts the calls race are the operating system's.
+func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleaving(t *testing.T) {
+	c := start(t, 1, Endpoints{})
+	noConnectionAdmittedBeforeTheCallEscapes(t, c, func(addr string) (net.Conn, error) {
+		return net.DialTimeout("tcp", addr, time.Second)
+	})
+}
+
+// Over the in-memory network inside a synctest bubble: the same race on virtual time, where nothing in the schedule is the wall
+// clock's, and which also fails if any connection or goroutine is left behind when the bubble ends.
+func TestNoConnectionAdmittedBeforeTheCallEscapesWhateverTheInterleavingOnTheVirtualNetwork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, network := startVirtual(t, Spec{Brokers: 1})
+		noConnectionAdmittedBeforeTheCallEscapes(t, c, func(addr string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			return network.DialContext(ctx, "tcp", addr)
+		})
+	})
 }

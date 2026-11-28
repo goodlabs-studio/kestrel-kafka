@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -24,11 +25,13 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
+// awaitClosed asserts that ch is closed once everything that can run has run. It must be called inside a synctest bubble: the
+// signal is closed by the transport's own goroutines, so "closed by now" needs no clock, and a signal that never closes fails
+// here at once instead of after a timeout.
 func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(30 * time.Second):
+	synctest.Wait()
+	if !isClosed(ch) {
 		t.Fatalf("%s: never closed", what)
 	}
 }
@@ -111,54 +114,64 @@ func stageOnAndBind(tr *Transport, c *tconn, req kmsg.Request, id string) {
 // Given a request bound to exactly one connection, then a hold finds that connection's id, and its loss signal
 // closes when the connection closes, whoever closes it.
 func TestAHoldTargetIsTheConnectionOfABoundRequestAndItsLossSignalClosesWithIt(t *testing.T) {
-	tr := newTransport()
-	tr.Observe(&defects{})
-	a, b := observedConn(t, tr), observedConn(t, tr)
-	a.lost, b.lost = make(chan struct{}), make(chan struct{})
-	a.collect(produceFrame(1, "from-a"))
-	b.collect(produceFrame(1, "from-b"))
-	stageOnAndBind(tr, b, produceRequest("from-b"), "req-1")
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		tr.Observe(&defects{})
+		a, b := observedConn(t, tr), observedConn(t, tr)
+		a.lost, b.lost = make(chan struct{}), make(chan struct{})
+		a.collect(produceFrame(1, "from-a"))
+		b.collect(produceFrame(1, "from-b"))
+		stageOnAndBind(tr, b, produceRequest("from-b"), "req-1")
 
-	target, err := tr.HoldTarget("req-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if target.Connection != b.id {
-		t.Fatalf("the hold watches the connection that sent the bytes: %s, want %s", target.Connection, b.id)
-	}
-	if isClosed(target.Lost) {
-		t.Fatal("a live connection is not lost")
-	}
-	_ = a.Close()
-	if isClosed(target.Lost) {
-		t.Fatal("the loss of another connection is not this one's")
-	}
-	_ = b.Close()
-	awaitClosed(t, target.Lost, "the loss of the connection")
+		target, err := tr.HoldTarget("req-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target.Connection != b.id {
+			t.Fatalf("the hold watches the connection that sent the bytes: %s, want %s", target.Connection, b.id)
+		}
+		if isClosed(target.Lost) {
+			t.Fatal("a live connection is not lost")
+		}
+		_ = a.Close()
+		if isClosed(target.Lost) {
+			t.Fatal("the loss of another connection is not this one's")
+		}
+		_ = b.Close()
+		awaitClosed(t, target.Lost, "the loss of the connection")
+	})
 }
 
 // A read that fails is a lost connection, and is seen without the connection being closed by anyone: kfake may
 // not be reading it at all.
 func TestAFailedReadIsALostConnectionButATimeoutIsNot(t *testing.T) {
-	tr := newTransport()
-	tr.Observe(&defects{})
-	c := observedConn(t, tr)
-	c.lost = make(chan struct{})
-	c.Conn.Close() // the peer is gone: the next read fails
-	if _, err := c.Read(make([]byte, 1)); err == nil {
-		t.Fatal("a read on a closed pipe must fail")
-	}
-	awaitClosed(t, c.lost, "a failed read")
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		tr.Observe(&defects{})
+		c := observedConn(t, tr)
+		c.lost = make(chan struct{})
+		c.Conn.Close() // the peer is gone: the next read fails
+		if _, err := c.Read(make([]byte, 1)); err == nil {
+			t.Fatal("a read on a closed pipe must fail")
+		}
+		awaitClosed(t, c.lost, "a failed read")
 
-	slow := observedConn(t, tr)
-	slow.lost = make(chan struct{})
-	_ = slow.Conn.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
-	if _, err := slow.Read(make([]byte, 1)); err == nil {
-		t.Fatal("a read past its deadline must fail")
-	}
-	if isClosed(slow.lost) {
-		t.Fatal("a timeout says nothing about the peer: only a definitive close discards a hold")
-	}
+		slow := observedConn(t, tr)
+		slow.lost = make(chan struct{})
+		const wait = 10 * time.Millisecond
+		start := time.Now()
+		_ = slow.Conn.SetReadDeadline(start.Add(wait))
+		if _, err := slow.Read(make([]byte, 1)); err == nil {
+			t.Fatal("a read past its deadline must fail")
+		}
+		if elapsed := time.Since(start); elapsed != wait {
+			t.Fatalf("the read ended after %v, want exactly its deadline of %v", elapsed, wait)
+		}
+		synctest.Wait()
+		if isClosed(slow.lost) {
+			t.Fatal("a timeout says nothing about the peer: only a definitive close discards a hold")
+		}
+	})
 }
 
 // A request kfake gave no identity the transport can find a frame by (no connection holds it) has no binding, so nothing is held:

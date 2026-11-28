@@ -17,9 +17,9 @@ type broker struct {
 }
 
 // metadataBrokers is the broker list a client reads from the cluster, through the bootstrap address.
-func metadataBrokers(t *testing.T, bootstrap string) []broker {
+func metadataBrokers(t *testing.T, bootstrap string, opts ...kgo.Opt) []broker {
 	t.Helper()
-	cl, err := kgo.NewClient(kgo.SeedBrokers(bootstrap))
+	cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(bootstrap)}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

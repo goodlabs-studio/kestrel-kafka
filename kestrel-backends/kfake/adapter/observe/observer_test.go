@@ -80,6 +80,33 @@ func read(t *testing.T, s *recorder.Subscription, n int) []recorder.Event {
 	return out
 }
 
+// awaitEvents blocks until the recorder holds n events from seq on, by reading them from a subscription at seq. The
+// subscription wakes on the recording itself: there is nothing to poll and no interval to guess.
+func awaitEvents(t *testing.T, h *harness, seq uint64, n int) {
+	t.Helper()
+	s, err := h.rec.Subscribe(recorder.From(seq))
+	if err != nil {
+		t.Fatalf("subscribe from %d: %v", seq, err)
+	}
+	defer s.Close()
+	read(t, s, n)
+}
+
+// awaitProduceRequests blocks until n produce requests have been observed since the start of the session.
+func awaitProduceRequests(t *testing.T, h *harness, n int) {
+	t.Helper()
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer s.Close()
+	for seen := 0; seen < n; {
+		if ev := read(t, s, 1)[0]; ev.Kind == recorder.KindRequestObserved && ev.API == produceAPI {
+			seen++
+		}
+	}
+}
+
 func ofKind(events []recorder.Event, k recorder.Kind) []recorder.Event {
 	var out []recorder.Event
 	for _, e := range events {
@@ -226,7 +253,7 @@ func TestRuleArmedPrecedesTheRulesFirstMatchUnderTraffic(t *testing.T) {
 		close(stop)
 		wg.Wait()
 	}()
-	time.Sleep(50 * time.Millisecond) // let traffic start
+	awaitProduceRequests(t, h, 3) // traffic is flowing before the first rule is armed
 
 	var cursors [10]uint64
 	for i := range cursors {
@@ -235,10 +262,7 @@ func TestRuleArmedPrecedesTheRulesFirstMatchUnderTraffic(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for h.rec.Latest() < cursors[len(cursors)-1]+30 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitEvents(t, h, cursors[len(cursors)-1], 31) // 30 events after the last arming, which is itself the first
 
 	// From the start of the session, not from a cursor: an event recorded before its rule's
 	// RuleArmed would be invisible to a subscriber that started at the cursor.
@@ -295,15 +319,14 @@ func TestRuleArmedPrecedesTheFirstMatchEvenWhenArmingIsSlow(t *testing.T) {
 	}()
 
 	slow := clusterRule("slow", 1)
+	// The delay is the stimulus of this test, not a guess at progress: arming stays slow, in real time, while the
+	// traffic that is already flowing tries to count against the rule (real sockets, so no bubble).
 	slow.OnArmed = func() error { time.Sleep(300 * time.Millisecond); return nil }
 	cursor, err := h.obs.Arm(slow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for h.rec.Latest() < cursor+5 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitEvents(t, h, cursor, 6) // 5 events after the arming, which is itself the first
 
 	// From the start of the session: a match recorded before the rule's RuleArmed would be
 	// invisible to a subscriber that began at the cursor.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -293,7 +294,8 @@ func (b *blockedObserver) unblock() {
 	}
 }
 
-// writeBlocked starts a response write whose recording blocks, and returns once the socket write is done.
+// writeBlocked starts a response write whose recording blocks, and returns once the socket write is done. It is called inside
+// a synctest bubble, where the wait for the write is a wait on the recording being entered, not on a clock.
 func writeBlocked(t *testing.T, limit time.Duration) (*Transport, *blockedObserver) {
 	t.Helper()
 	old := writeDrainLimit
@@ -309,11 +311,7 @@ func writeBlocked(t *testing.T, limit time.Duration) (*Transport, *blockedObserv
 	stageAny(tr, apiVersionsRequest())
 	tr.bind("req-1")
 	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
-	select {
-	case <-obs.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was never written")
-	}
+	<-obs.entered
 	return tr, obs
 }
 
@@ -326,61 +324,111 @@ func shutdownReturns(tr *Transport) <-chan struct{} {
 // A response the client has been given must be in the trace once the transport is shut down: the trace of
 // a closed session is the one that says "never answered", and that must not be said of a request whose
 // response was on the wire (#81).
+//
+// It runs in a synctest bubble over the real transport and an in-memory pipe: "shutdown has not returned" is asserted after
+// every goroutine that can run has run, one nanosecond before the drain bound, not after a real 100ms of hoping.
 func TestShutdownWaitsForAResponseAlreadyOnTheWireToBeRecorded(t *testing.T) {
-	tr, obs := writeBlocked(t, 30*time.Second)
-	done := shutdownReturns(tr)
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 30 * time.Second
+		tr, obs := writeBlocked(t, limit)
+		start := time.Now()
+		done := shutdownReturns(tr)
 
-	select {
-	case <-done:
-		t.Fatal("shutdown returned while a response that was already written had not been recorded")
-	case <-time.After(100 * time.Millisecond):
-	}
+		// Held for the whole of the bound but its last nanosecond: the recording is still pending, so shutdown waits.
+		time.Sleep(limit - time.Nanosecond)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("shutdown returned while a response that was already written had not been recorded")
+		default:
+		}
 
-	obs.unblock()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("shutdown did not return once the recording finished")
-	}
-	if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
-		t.Fatalf("the response is in the trace when shutdown returns: %v", got)
-	}
-	if got := obs.all(); len(got) != 0 {
-		t.Fatalf("a drained shutdown is not a defect: %v", got)
-	}
+		obs.unblock()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("shutdown did not return once the recording finished")
+		}
+		if elapsed := time.Since(start); elapsed != limit-time.Nanosecond {
+			t.Fatalf("shutdown took %v after the recording finished; it must not wait out the bound once drained", elapsed)
+		}
+		if got := obs.written(); len(got) != 1 || got[0] != "req-1" {
+			t.Fatalf("the response is in the trace when shutdown returns: %v", got)
+		}
+		if got := obs.all(); len(got) != 0 {
+			t.Fatalf("a drained shutdown is not a defect: %v", got)
+		}
+		// The drain timer was stopped: running past the bound adds no defect.
+		time.Sleep(2 * limit)
+		synctest.Wait()
+		if got := obs.all(); len(got) != 0 {
+			t.Fatalf("a drained shutdown reported a defect when its bound passed: %v", got)
+		}
+	})
 }
 
 // If the wait runs out the trace may be missing a delivered response, so it must fail rather than end as
-// if complete, and shutdown must still return.
+// if complete, and shutdown must still return. The bound is exact: held one nanosecond before it, released at it, once.
 func TestShutdownThatGivesUpFailsTheObservationInsteadOfCompletingIt(t *testing.T) {
-	tr, obs := writeBlocked(t, 100*time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 100 * time.Millisecond
+		tr, obs := writeBlocked(t, limit)
+		start := time.Now()
+		done := shutdownReturns(tr)
 
-	select {
-	case <-shutdownReturns(tr):
-	case <-time.After(5 * time.Second):
-		t.Fatal("shutdown hung on a write that never finished")
-	}
+		time.Sleep(limit - time.Nanosecond)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("shutdown gave up before its bound")
+		default:
+		}
+		if got := obs.all(); len(got) != 0 {
+			t.Fatalf("a defect was reported before the bound: %v", got)
+		}
 
-	got := obs.all()
-	if len(got) != 1 || !strings.Contains(got[0].Error(), "still being recorded") {
-		t.Fatalf("giving up is reported as a defect, which fails the recorder: %v", got)
-	}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("shutdown hung on a write that never finished")
+		}
+		if elapsed := time.Since(start); elapsed != limit {
+			t.Fatalf("shutdown gave up after %v, want exactly %v", elapsed, limit)
+		}
+		got := obs.all()
+		if len(got) != 1 || !strings.Contains(got[0].Error(), "still being recorded") {
+			t.Fatalf("giving up is reported as a defect, which fails the recorder: %v", got)
+		}
+	})
 }
 
 // A recording that finishes just inside the limit is not a failure.
 func TestARecordingThatFinishesInsideTheLimitIsNotADefect(t *testing.T) {
-	tr, obs := writeBlocked(t, 5*time.Second)
-	done := shutdownReturns(tr)
-	time.Sleep(50 * time.Millisecond)
-	obs.unblock()
-	<-done
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 5 * time.Second
+		tr, obs := writeBlocked(t, limit)
+		done := shutdownReturns(tr)
+		time.Sleep(limit - time.Nanosecond)
+		obs.unblock()
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("shutdown did not return once the recording finished one nanosecond inside the limit")
+		}
+		time.Sleep(limit)
+		synctest.Wait()
 
-	if got := obs.all(); len(got) != 0 {
-		t.Fatalf("no defect when the recording completed in time: %v", got)
-	}
-	if got := obs.written(); len(got) != 1 {
-		t.Fatalf("the response was recorded: %v", got)
-	}
+		if got := obs.all(); len(got) != 0 {
+			t.Fatalf("no defect when the recording completed in time: %v", got)
+		}
+		if got := obs.written(); len(got) != 1 {
+			t.Fatalf("the response was recorded: %v", got)
+		}
+	})
 }
 
 // stuckConn is a connection whose write does not return, close or no close, until released.
@@ -395,25 +443,36 @@ func (s *stuckConn) Write(p []byte) (int, error) {
 }
 
 // A write on a connection nobody observes records nothing, so it is not waited for.
+//
+// It runs in a synctest bubble: the write is stuck, every goroutine is durably blocked, and shutdown must have returned without
+// a nanosecond of virtual time passing, so waiting out the drain bound (the only way it could return) fails it.
 func TestAWriteOnAnUnobservedConnectionIsNotWaitedFor(t *testing.T) {
-	tr := newTransport()
-	tr.Observe(&recordingObserver{})
-	near, far := net.Pipe()
-	defer far.Close()
-	stuck := &stuckConn{Conn: near, release: make(chan struct{})}
-	defer close(stuck.release)
-	c := &tconn{Conn: stuck, t: tr} // not observed
-	tr.mu.Lock()
-	tr.conns[c] = struct{}{}
-	tr.mu.Unlock()
-	go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
-	time.Sleep(50 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		tr.Observe(&recordingObserver{})
+		near, far := net.Pipe()
+		defer far.Close()
+		stuck := &stuckConn{Conn: near, release: make(chan struct{})}
+		defer close(stuck.release)
+		c := &tconn{Conn: stuck, t: tr, lost: make(chan struct{})} // not observed
+		tr.mu.Lock()
+		tr.conns[c] = struct{}{}
+		tr.mu.Unlock()
+		go func() { _, _ = c.Write(apiVersionsResponse(1)) }()
+		synctest.Wait()
 
-	select {
-	case <-shutdownReturns(tr):
-	case <-time.After(2 * time.Second):
-		t.Fatal("shutdown waited for a write nothing would record")
-	}
+		start := time.Now()
+		done := shutdownReturns(tr)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("shutdown waited for a write nothing would record")
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("shutdown took %v of waiting for a write nothing would record", elapsed)
+		}
+	})
 }
 
 // A connection can close between kfake reading a request off it and the loop handling that request: a
@@ -622,46 +681,47 @@ func (o *orderObserver) recorded() []string {
 // as having closed first: the trace would say a response was written to a connection already closed, which no event order may
 // claim (a recorded response is always followed by the close that follows it, exactly once).
 func TestAPeerCloseBetweenTheSocketWriteAndTheRecordingOfAResponseIsRecordedAfterIt(t *testing.T) {
-	tr := newTransport()
-	obs := &orderObserver{entered: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(func() {
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		obs := &orderObserver{entered: make(chan struct{}), release: make(chan struct{})}
+		t.Cleanup(func() {
+			select {
+			case <-obs.release:
+			default:
+				close(obs.release)
+			}
+		})
+		tr.Observe(obs)
+		c := observedConn(t, tr)
+		c.collect(apiVersionsFrame(1))
+		stageAny(tr, apiVersionsRequest())
+		tr.bind("req-1")
+
+		written := make(chan struct{})
+		go func() { _, _ = c.Write(apiVersionsResponse(1)); close(written) }()
+		<-obs.entered
+
+		_ = c.Close() // the peer's close arrives while the recording is suspended
+		synctest.Wait()
+		if got := obs.recorded(); len(got) != 0 {
+			t.Fatalf("nothing is recorded while the response's recording is pending, got %v", got)
+		}
+
+		close(obs.release)
+		synctest.Wait()
 		select {
-		case <-obs.release:
+		case <-written:
 		default:
-			close(obs.release)
+			t.Fatal("the write never finished")
+		}
+		got := obs.recorded()
+		if len(got) != 2 || got[0] != "written req-1" || got[1] != "closed "+c.id {
+			t.Fatalf("the response is recorded, then the close, once: %v", got)
+		}
+		_ = c.Close()
+		synctest.Wait()
+		if again := obs.recorded(); len(again) != 2 {
+			t.Fatalf("a second close records nothing: %v", again)
 		}
 	})
-	tr.Observe(obs)
-	c := observedConn(t, tr)
-	c.collect(apiVersionsFrame(1))
-	stageAny(tr, apiVersionsRequest())
-	tr.bind("req-1")
-
-	written := make(chan struct{})
-	go func() { _, _ = c.Write(apiVersionsResponse(1)); close(written) }()
-	select {
-	case <-obs.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the response was never written")
-	}
-
-	_ = c.Close() // the peer's close arrives while the recording is suspended
-	if got := obs.recorded(); len(got) != 0 {
-		t.Fatalf("nothing is recorded while the response's recording is pending, got %v", got)
-	}
-
-	close(obs.release)
-	select {
-	case <-written:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the write never finished")
-	}
-	got := obs.recorded()
-	if len(got) != 2 || got[0] != "written req-1" || got[1] != "closed "+c.id {
-		t.Fatalf("the response is recorded, then the close, once: %v", got)
-	}
-	_ = c.Close()
-	if again := obs.recorded(); len(again) != 2 {
-		t.Fatalf("a second close records nothing: %v", again)
-	}
 }

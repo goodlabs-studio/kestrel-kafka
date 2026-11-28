@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 )
@@ -15,8 +15,6 @@ import (
 // a hold moves from held to exactly one terminal state by one atomic step, its racers are explicit release,
 // connection loss and session close, the loser learns the winner, and the record of the resolution exists
 // before anything that waits on the hold wakes.
-
-const settle = 30 * time.Second
 
 func newRegistry(t *testing.T, onResolved func(*hold.Hold, hold.Resolution)) *hold.Registry {
 	t.Helper()
@@ -136,73 +134,98 @@ func TestEveryHoldRacedByReleaseLossAndCloseHasExactlyOneResolution(t *testing.T
 // The record of a resolution exists before anything waiting on the hold wakes: a released request is only
 // processed after RequestHoldResolved, so its response can never precede it.
 func TestTheResolutionIsRecordedBeforeAnyWaiterWakes(t *testing.T) {
-	var recorded atomic.Bool
-	r := newRegistry(t, func(*hold.Hold, hold.Resolution) {
-		time.Sleep(20 * time.Millisecond) // a slow recorder must not let the waiter overtake it
-		recorded.Store(true)
-	})
-	h := begin(t, r, "rule", "req-1")
-	woke := make(chan bool, 1)
-	go func() { <-h.Done(); woke <- recorded.Load() }()
+	synctest.Test(t, func(t *testing.T) {
+		var recorded atomic.Bool
+		gate := make(chan struct{})
+		var openGate sync.Once
+		defer openGate.Do(func() { close(gate) }) // a failed assertion must not strand the recorder
+		r := newRegistry(t, func(*hold.Hold, hold.Resolution) {
+			<-gate // a recorder that has not finished: the waiter must not overtake it
+			recorded.Store(true)
+		})
+		h := begin(t, r, "rule", "req-1")
+		woke := make(chan bool, 1)
+		go func() { <-h.Done(); woke <- recorded.Load() }()
+		released := make(chan struct{})
+		go func() {
+			if _, err := r.Release("rule"); err != nil {
+				t.Error(err)
+			}
+			close(released)
+		}()
 
-	if _, err := r.Release("rule"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case wasRecorded := <-woke:
-		if !wasRecorded {
+		synctest.Wait() // the recorder is parked on the gate, the waiter on Done
+		select {
+		case <-woke:
+			t.Fatal("the waiter woke before the resolution was recorded")
+		default:
+		}
+		openGate.Do(func() { close(gate) })
+		if !<-woke {
 			t.Fatal("the waiter woke before the resolution was recorded")
 		}
-	case <-time.After(settle):
-		t.Fatal("the waiter never woke")
-	}
+		<-released
+	})
 }
 
 // A loser does not return before the winner has recorded, so that when a release returns, the event that
 // proves it exists.
 func TestALoserReturnsOnlyAfterTheWinnerRecorded(t *testing.T) {
-	var recorded atomic.Bool
-	release := make(chan struct{})
-	r := newRegistry(t, func(*hold.Hold, hold.Resolution) {
-		<-release
-		recorded.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		var recorded atomic.Bool
+		release := make(chan struct{})
+		var openRelease sync.Once
+		defer openRelease.Do(func() { close(release) }) // a failed assertion must not strand the winner
+		r := newRegistry(t, func(*hold.Hold, hold.Resolution) {
+			<-release
+			recorded.Store(true)
+		})
+		h := begin(t, r, "rule", "req-1")
+		go h.Resolve(hold.Discarded, hold.CauseConnectionLost)
+		synctest.Wait() // the winner has decided and is parked in its recorder
+		if _, decided := h.Current(); !decided {
+			t.Fatal("the winner never decided")
+		}
+		returned := make(chan bool, 1)
+		go func() { r.Release("rule"); returned <- recorded.Load() }()
+		synctest.Wait() // the loser is parked on the winner's record
+		select {
+		case <-returned:
+			t.Fatal("the loser returned before the winner recorded")
+		default:
+		}
+		openRelease.Do(func() { close(release) })
+		if !<-returned {
+			t.Fatal("the loser returned before the record existed")
+		}
 	})
-	h := begin(t, r, "rule", "req-1")
-	go h.Resolve(hold.Discarded, hold.CauseConnectionLost)
-	for _, ok := h.Current(); !ok; _, ok = h.Current() {
-		time.Sleep(time.Millisecond)
-	}
-	returned := make(chan bool, 1)
-	go func() { r.Release("rule"); returned <- recorded.Load() }()
-	select {
-	case <-returned:
-		t.Fatal("the loser returned before the winner recorded")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	if !<-returned {
-		t.Fatal("the loser returned before the record existed")
-	}
 }
 
 // The resolution waits for the events that establish the hold: a hold that loses its connection between
 // its start and the recording of its FaultApplied is still recorded after it.
 func TestAResolutionIsRecordedOnlyAfterTheHoldWasEstablished(t *testing.T) {
-	var sawCause atomic.Uint64
-	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) { sawCause.Store(h.Cause()) })
-	h := r.Begin("rule", 1, "req-1", "conn-1", hold.KindRequest)
-	done := make(chan struct{})
-	go func() { h.Resolve(hold.Discarded, hold.CauseConnectionLost); close(done) }()
-	select {
-	case <-done:
-		t.Fatal("the resolution was recorded before the hold was established")
-	case <-time.After(50 * time.Millisecond):
-	}
-	h.Establish(42)
-	<-done
-	if got := sawCause.Load(); got != 42 {
-		t.Fatalf("the resolution is caused by the event that established the hold, got %d", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var sawCause atomic.Uint64
+		var recordedCount atomic.Int32
+		r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) { recordedCount.Add(1); sawCause.Store(h.Cause()) })
+		h := r.Begin("rule", 1, "req-1", "conn-1", hold.KindRequest)
+		done := make(chan struct{})
+		go func() { h.Resolve(hold.Discarded, hold.CauseConnectionLost); close(done) }()
+		synctest.Wait() // the resolution has decided and is parked on the establishment
+		select {
+		case <-done:
+			t.Fatal("the resolution was recorded before the hold was established")
+		default:
+		}
+		if n := recordedCount.Load(); n != 0 {
+			t.Fatalf("%d resolutions were recorded before the hold was established", n)
+		}
+		h.Establish(42)
+		<-done
+		if got := sawCause.Load(); got != 42 {
+			t.Fatalf("the resolution is caused by the event that established the hold, got %d", got)
+		}
+	})
 }
 
 func TestAReleaseOfARuleThatHoldsNothingIsNotFound(t *testing.T) {
@@ -329,49 +352,42 @@ func TestAReleaseOfARuleWhoseLatestArmingHeldNothingIsNotFoundWhateverAnEarlierO
 // discarded (connection lost) and never released: the request is never processed. The loss is a fact the hold
 // is born with, so no release can win a race against it (ADR-0015 section 3a, "held as lost").
 func TestAHoldBegunOnAnAlreadyLostConnectionIsDiscardedWhateverRacesIt(t *testing.T) {
-	var resolutions []hold.Resolution
-	var mu sync.Mutex
-	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
-		mu.Lock()
-		resolutions = append(resolutions, res)
-		mu.Unlock()
-	})
-	gen := arm(r, "rule")
-	lost := make(chan struct{})
-	close(lost)
+	synctest.Test(t, func(t *testing.T) {
+		var resolutions []hold.Resolution
+		var mu sync.Mutex
+		r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
+			mu.Lock()
+			resolutions = append(resolutions, res)
+			mu.Unlock()
+		})
+		gen := arm(r, "rule")
+		lost := make(chan struct{})
+		close(lost)
 
-	h := r.BeginLost("rule", gen, "req-1", "conn-1", hold.KindRequest, lost)
-	// The release comes between the hold's beginning and its announcement, as it does when a caller releases the
-	// rule while the request is being handled: the hold is reachable by it, and not yet established.
-	released := make(chan []hold.Resolved, 1)
-	go func() {
-		out, _ := r.Release("rule")
-		released <- out
-	}()
-	h.Establish(7)
+		h := r.BeginLost("rule", gen, "req-1", "conn-1", hold.KindRequest, lost)
+		// The release comes between the hold's beginning and its announcement, as it does when a caller releases the
+		// rule while the request is being handled: the hold is reachable by it, and not yet established.
+		released := make(chan []hold.Resolved, 1)
+		go func() {
+			out, _ := r.Release("rule")
+			released <- out
+		}()
+		h.Establish(7)
 
-	select {
-	case out := <-released:
-		if len(out) != 1 || out[0].Resolution != (hold.Resolution{State: hold.Discarded, Cause: hold.CauseConnectionLost}) {
+		if out := <-released; len(out) != 1 || out[0].Resolution != (hold.Resolution{State: hold.Discarded, Cause: hold.CauseConnectionLost}) {
 			t.Fatalf("a release of a hold on a lost connection reports the discard, got %+v", out)
 		}
-	case <-time.After(settle):
-		t.Fatal("the release did not return")
-	}
-	select {
-	case <-h.Done():
-	case <-time.After(settle):
-		t.Fatal("the hold was never resolved")
-	}
-	res, decided := h.Current()
-	if !decided || res.State != hold.Discarded || res.Cause != hold.CauseConnectionLost {
-		t.Fatalf("discarded for the lost connection, got %v (decided %v)", res, decided)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(resolutions) != 1 || resolutions[0].State != hold.Discarded {
-		t.Fatalf("exactly one resolution, a discard, recorded: %v", resolutions)
-	}
+		<-h.Done()
+		res, decided := h.Current()
+		if !decided || res.State != hold.Discarded || res.Cause != hold.CauseConnectionLost {
+			t.Fatalf("discarded for the lost connection, got %v (decided %v)", res, decided)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(resolutions) != 1 || resolutions[0].State != hold.Discarded {
+			t.Fatalf("exactly one resolution, a discard, recorded: %v", resolutions)
+		}
+	})
 }
 
 // Given a held request whose connection is lost, when the watcher of the loss has not run yet (a starved

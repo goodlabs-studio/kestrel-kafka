@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 )
@@ -21,67 +21,63 @@ func TestAReleaseThatFindsTheSessionClosedIsADiscardEvenBeforeTheHoldIsEstablish
 	for _, kind := range []hold.Kind{hold.KindRequest, hold.KindResponse} {
 		for _, withLoss := range []bool{false, true} {
 			t.Run(fmt.Sprintf("kind%d/loss=%v", kind, withLoss), func(t *testing.T) {
-				var mu sync.Mutex
-				var resolutions []hold.Resolution
-				r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
-					mu.Lock()
-					defer mu.Unlock()
-					resolutions = append(resolutions, res)
-				})
-				gen := arm(r, "rule")
-				r.DiscardAll(hold.CauseSessionClosed)
-				var lost chan struct{}
-				if withLoss {
-					lost = make(chan struct{}) // a live connection: never lost
-				}
-				var signal <-chan struct{}
-				if lost != nil {
-					signal = lost
-				}
-				h := r.BeginLost("rule", gen, "req-1", "conn-1", kind, signal)
-
-				released := make(chan []hold.Resolved, 1)
-				go func() {
-					out, err := r.Release("rule")
-					if err != nil {
-						t.Error(err)
+				synctest.Test(t, func(t *testing.T) {
+					var mu sync.Mutex
+					var resolutions []hold.Resolution
+					r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
+						mu.Lock()
+						defer mu.Unlock()
+						resolutions = append(resolutions, res)
+					})
+					gen := arm(r, "rule")
+					r.DiscardAll(hold.CauseSessionClosed)
+					var lost chan struct{}
+					if withLoss {
+						lost = make(chan struct{}) // a live connection: never lost
 					}
-					released <- out
-				}()
-				// The release decides before the hold is established: the decision is the compare-and-set, the
-				// record waits for the establishment.
-				deadline := time.After(settle)
-				for {
-					if res, decided := h.Current(); decided {
-						if res != sessionClosed {
-							t.Fatalf("a release that found the session closed decided %v, want %v", res, sessionClosed)
+					var signal <-chan struct{}
+					if lost != nil {
+						signal = lost
+					}
+					h := r.BeginLost("rule", gen, "req-1", "conn-1", kind, signal)
+
+					released := make(chan []hold.Resolved, 1)
+					go func() {
+						out, err := r.Release("rule")
+						if err != nil {
+							t.Error(err)
 						}
-						break
+						released <- out
+					}()
+					// The release decides before the hold is established: the decision is the compare-and-set, the
+					// record waits for the establishment. Once every goroutine of the bubble is blocked, the release is
+					// parked on the establishment, so what has been decided by then was decided before it.
+					synctest.Wait()
+					res, decided := h.Current()
+					if !decided {
+						t.Fatal("the release never decided")
+					}
+					if res != sessionClosed {
+						t.Fatalf("a release that found the session closed decided %v, want %v", res, sessionClosed)
 					}
 					select {
-					case <-deadline:
-						t.Fatal("the release never decided")
+					case <-released:
+						t.Fatal("the release returned before the hold was established")
 					default:
-						time.Sleep(time.Millisecond)
 					}
-				}
-				h.Establish(1)
-				select {
-				case out := <-released:
-					if len(out) != 1 || out[0].Resolution != sessionClosed {
+					h.Establish(1)
+					if out := <-released; len(out) != 1 || out[0].Resolution != sessionClosed {
 						t.Fatalf("the release reported %+v, want %v", out, sessionClosed)
 					}
-				case <-time.After(settle):
-					t.Fatal("the release never returned")
-				}
-				if res, _ := h.Current(); res != sessionClosed {
-					t.Fatalf("the hold was %v", res)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if len(resolutions) != 1 || resolutions[0] != sessionClosed {
-					t.Fatalf("exactly one resolution, the discard, recorded: %v", resolutions)
-				}
+					if res, _ := h.Current(); res != sessionClosed {
+						t.Fatalf("the hold was %v", res)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					if len(resolutions) != 1 || resolutions[0] != sessionClosed {
+						t.Fatalf("exactly one resolution, the discard, recorded: %v", resolutions)
+					}
+				})
 			})
 		}
 	}

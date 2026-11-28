@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/hold"
 )
@@ -24,54 +24,53 @@ func beginRetained(t *testing.T, r *hold.Registry, rule, request string, size in
 }
 
 func TestAReleasedRetainedResponseIsRecordedOnlyWhenItsWriteAttemptHasEndedAndTheReleaseWaitsForIt(t *testing.T) {
-	var mu sync.Mutex
-	var recorded []*hold.Delivery
-	r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var recorded []*hold.Delivery
+		r := newRegistry(t, func(h *hold.Hold, res hold.Resolution) {
+			mu.Lock()
+			defer mu.Unlock()
+			recorded = append(recorded, h.Delivery())
+		})
+		h := beginRetained(t, r, "rule", "req-1", 100)
+
+		released := make(chan []hold.Resolved, 1)
+		go func() {
+			res, err := r.Release("rule")
+			if err != nil {
+				t.Error(err)
+			}
+			released <- res
+		}()
+		<-h.Decided()   // the release decided the hold
+		synctest.Wait() // the release is parked on the record, which waits for the write attempt
+		select {
+		case <-released:
+			t.Fatal("the release returned before the write attempt ended")
+		default:
+		}
+		mu.Lock()
+		if len(recorded) != 0 {
+			t.Fatalf("nothing is recorded before the attempt ended: %v", recorded)
+		}
+		mu.Unlock()
+
+		h.Complete(hold.Delivery{Outcome: hold.DeliveryWritten, Attempt: hold.AttemptAccepted})
+
+		got := <-released
+		if len(got) != 1 || got[0].Delivery == nil || got[0].Delivery.Outcome != hold.DeliveryWritten {
+			t.Fatalf("the release answers with the delivery: %+v", got)
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		recorded = append(recorded, h.Delivery())
-	})
-	h := beginRetained(t, r, "rule", "req-1", 100)
-
-	released := make(chan []hold.Resolved, 1)
-	go func() {
-		res, err := r.Release("rule")
-		if err != nil {
-			t.Error(err)
+		if len(recorded) != 1 || recorded[0] == nil || recorded[0].Outcome != hold.DeliveryWritten {
+			t.Fatalf("recorded once, with the delivery: %v", recorded)
 		}
-		released <- res
-	}()
-	select {
-	case <-h.Decided():
-	case <-time.After(settle):
-		t.Fatal("the release decides the hold")
-	}
-	select {
-	case <-released:
-		t.Fatal("the release returned before the write attempt ended")
-	case <-time.After(100 * time.Millisecond):
-	}
-	mu.Lock()
-	if len(recorded) != 0 {
-		t.Fatalf("nothing is recorded before the attempt ended: %v", recorded)
-	}
-	mu.Unlock()
-
-	h.Complete(hold.Delivery{Outcome: hold.DeliveryWritten, Attempt: hold.AttemptAccepted})
-
-	got := <-released
-	if len(got) != 1 || got[0].Delivery == nil || got[0].Delivery.Outcome != hold.DeliveryWritten {
-		t.Fatalf("the release answers with the delivery: %+v", got)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(recorded) != 1 || recorded[0] == nil || recorded[0].Outcome != hold.DeliveryWritten {
-		t.Fatalf("recorded once, with the delivery: %v", recorded)
-	}
-	h.Complete(hold.Delivery{Outcome: hold.DeliveryWriteFailed}) // a second completion changes nothing
-	if again, _ := r.Release("rule"); again[0].Delivery.Outcome != hold.DeliveryWritten || len(recorded) != 1 {
-		t.Fatalf("a repeated release returns the established delivery: %+v", again)
-	}
+		h.Complete(hold.Delivery{Outcome: hold.DeliveryWriteFailed}) // a second completion changes nothing
+		if again, _ := r.Release("rule"); again[0].Delivery.Outcome != hold.DeliveryWritten || len(recorded) != 1 {
+			t.Fatalf("a repeated release returns the established delivery: %+v", again)
+		}
+	})
 }
 
 func TestADiscardedRetainedResponseHasNoDeliveryAndNeverWaitsForAWrite(t *testing.T) {

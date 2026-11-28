@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
@@ -262,6 +263,10 @@ func TestAnEvictedPositionFailsImmediatelyAndExplicitly(t *testing.T) {
 // reader is descheduled (a loaded CI runner, -race, one CPU), and the reader is then rightly told it
 // lost events: that is the recorder working, not the boundary being wrong. The test is about the
 // boundary, so it must not depend on the reader out-running the writers.
+//
+// The pacing sleep is real and the test stays out of a bubble on purpose: its claim is that Subscribe races Record
+// on real parallel threads. In a bubble the clock only advances once the reader is blocked, so the writers would be
+// asleep for every Subscribe and the race it states would never run.
 func TestALiveSubscriptionStartsWithoutLosingOrRepeatingAtTheBoundary(t *testing.T) {
 	r := recorder.New(recorder.WithCapacity(1 << 18))
 	stop := make(chan struct{})
@@ -399,18 +404,38 @@ func TestAnEventWithinTheBoundIsNotMarkedTruncated(t *testing.T) {
 }
 
 func TestNextHonoursItsContextAndIsNotTerminal(t *testing.T) {
-	r := recorder.New()
-	s := subscribe(t, r, recorder.StartOfSession())
+	synctest.Test(t, func(t *testing.T) {
+		r := recorder.New()
+		defer r.Close() // ends the notifier goroutine, which a bubble does not outlive
+		s := subscribe(t, r, recorder.StartOfSession())
 
-	short, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if _, err := s.Next(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("next with nothing to read = %v", err)
-	}
-	record(t, r, 1)
-	if got := next(t, s).Seq; got != 1 {
-		t.Fatalf("after a context timeout the subscription must still work: %d", got)
-	}
+		const bound = 20 * time.Millisecond
+		short, cancel := context.WithTimeout(context.Background(), bound)
+		defer cancel()
+		start := time.Now()
+		result := make(chan error, 1)
+		go func() { _, err := s.Next(short); result <- err }()
+
+		time.Sleep(bound - time.Nanosecond)
+		synctest.Wait()
+		select {
+		case err := <-result:
+			t.Fatalf("next returned %v one nanosecond before its context's deadline", err)
+		default:
+		}
+		time.Sleep(time.Nanosecond)
+		err := <-result
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("next with nothing to read = %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != bound {
+			t.Fatalf("next returned after %v, want exactly its context's deadline %v", elapsed, bound)
+		}
+		record(t, r, 1)
+		if got := next(t, s).Seq; got != 1 {
+			t.Fatalf("after a context timeout the subscription must still work: %d", got)
+		}
+	})
 }
 
 func TestEventIDsAreDerivedFromSequence(t *testing.T) {
@@ -497,50 +522,57 @@ func TestAnAbsurdStructuralFieldIsRefusedNotShortened(t *testing.T) {
 
 // Closing a subscription wakes a reader that is blocked in Next.
 func TestClosingASubscriptionWakesABlockedReader(t *testing.T) {
-	r := recorder.New()
-	s := subscribe(t, r, recorder.StartOfSession())
-	result := make(chan error, 1)
-	go func() {
-		_, err := s.Next(context.Background()) // nothing is ever recorded: it blocks
-		result <- err
-	}()
-	time.Sleep(50 * time.Millisecond) // let the reader block
+	synctest.Test(t, func(t *testing.T) {
+		r := recorder.New()
+		defer r.Close() // ends the notifier goroutine, which a bubble does not outlive
+		s := subscribe(t, r, recorder.StartOfSession())
+		result := make(chan error, 1)
+		go func() {
+			_, err := s.Next(context.Background()) // nothing is ever recorded: it blocks
+			result <- err
+		}()
+		synctest.Wait() // the reader is blocked in Next
+		select {
+		case err := <-result:
+			t.Fatalf("the reader returned %v before the subscription was closed", err)
+		default:
+		}
 
-	s.Close()
+		s.Close()
 
-	select {
-	case err := <-result:
-		if !errors.Is(err, io.EOF) {
+		if err := <-result; !errors.Is(err, io.EOF) {
 			t.Fatalf("woken reader got %v, want EOF", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not wake the blocked reader")
-	}
+	})
 }
 
+// A reader that is racing the close of its subscription and a record always returns: it is never left blocked.
+// The bubble reports a reader left blocked as a deadlock, with no time bound to guess.
 func TestConcurrentCloseAndReadNeverHangs(t *testing.T) {
 	for i := 0; i < 200; i++ {
-		r := recorder.New()
-		s, _ := r.Subscribe(recorder.StartOfSession())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			for {
-				if _, err := s.Next(context.Background()); err != nil {
-					return
+		synctest.Test(t, func(t *testing.T) {
+			r := recorder.New()
+			defer r.Close() // ends the notifier goroutine, which a bubble does not outlive
+			s, _ := r.Subscribe(recorder.StartOfSession())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					if _, err := s.Next(context.Background()); err != nil {
+						return
+					}
 				}
-			}
-		}()
-		go func() { _, _ = r.Record(recorder.Event{Kind: recorder.KindRuleArmed}) }()
-		s.Close()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("reader hung after Close")
-		}
+			}()
+			go func() { _, _ = r.Record(recorder.Event{Kind: recorder.KindRuleArmed}) }()
+			s.Close()
+			<-done
+		})
 	}
 }
 
+// Kept in real time, outside any bubble: the measurement is the cost of Record on a real clock, which is the contract
+// this benchmark exists to state, and the pauses only let real reader goroutines settle between bursts.
+//
 // The worst case for the recording path is the subscription bound, so that is what is measured. Records are
 // paced so each reader has caught up and is waiting again, and only the Record call is timed;
 // the readers' reaction is deliberately outside the measurement, because it is theirs.
