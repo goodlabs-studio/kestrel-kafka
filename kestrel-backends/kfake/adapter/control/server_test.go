@@ -150,8 +150,8 @@ func (h *harness) observe(ctx context.Context, id string, position any, credit u
 	default:
 		start.Position = &wire.ObserveRequest_Live_{Live: &wire.ObserveRequest_Live{}}
 	}
-	if err := stream.Send(&wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{Start: start}}); err != nil {
-		h.t.Fatal(err)
+	if err := sendOrEnded(stream, &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{Start: start}}); err != nil {
+		h.t.Fatalf("observe %q: sending the start: %v", id, err)
 	}
 	if credit > 0 {
 		grant(h.t, stream, credit)
@@ -159,11 +159,23 @@ func (h *harness) observe(ctx context.Context, id string, position any, credit u
 	return stream
 }
 
+// sendOrEnded sends one message. A gRPC client stream's Send returns io.EOF when the server has already
+// ended the stream, and says nothing about why: the status is only available from Recv. A server that
+// refuses an observation (a failed run, an unknown session) legitimately ends it before the client's
+// next message, so that is not a failure of the send and is returned as nil; the caller's Recv holds the
+// outcome under test. Any other error is a real transport failure.
+func sendOrEnded(stream wire.KestrelControl_ObserveClient, msg *wire.ObserveClientMessage) error {
+	if err := stream.Send(msg); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 func grant(t *testing.T, stream wire.KestrelControl_ObserveClient, events uint32) {
 	t.Helper()
-	if err := stream.Send(&wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{
+	if err := sendOrEnded(stream, &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{
 		Credit: &wire.ObserveCredit{Events: events}}}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("granting %d events of credit: %v", events, err)
 	}
 }
 
@@ -811,8 +823,75 @@ func TestAnObservationNotAskingForMoreCompletesWhenTheSessionClosesWithNothingLe
 
 func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheRun(t *testing.T) {
 	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+	h.failTheRunWithAnUnanswerableProduce("s1")
+
+	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
+	// disconnect it used to be substituted by. The run fails explicitly: the observation fails, and no
+	// FaultApplied claims an action that was not the one asked for.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream := h.observe(ctx, "s1", int64(1), 1<<20)
+	var applied int
+	for {
+		msg, err := stream.Recv()
+		if err != nil {
+			if status.Code(err) == codes.OutOfRange || status.Code(err) == codes.OK {
+				t.Fatalf("the failure of the run must be a failure, not a loss of retained events: %v", err)
+			}
+			break
+		}
+		if msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
+			applied++
+		}
+	}
+	if applied != 0 {
+		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
+	}
+}
+
+// A server that refuses an observation of a failed run ends the stream before the client's credit. The
+// client's Send then returns io.EOF, which carries no status; the refusal is read from Recv. Driving the
+// order explicitly (the stream is finished before the credit is sent) makes that interleaving certain
+// instead of a matter of scheduling.
+func TestCreditSentAfterTheServerEndedTheObservationOfAFailedRunIsNotAFailureOfTheSend(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.failTheRunWithAnUnanswerableProduce("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := h.client.Observe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sendOrEnded(stream, &wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Start{
+		Start: &wire.ObserveRequest{SessionId: "s1", Position: &wire.ObserveRequest_From_{From: &wire.ObserveRequest_From{Sequence: 1}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	var refusal error
+	for refusal == nil {
+		if _, refusal = stream.Recv(); refusal == nil {
+			t.Fatal("the failed run must end the observation before any event is delivered against no credit")
+		}
+	}
+	if code := status.Code(refusal); code == codes.OK || code == codes.OutOfRange {
+		t.Fatalf("the observation of a failed run must end as a failure, got %v", refusal)
+	}
+
+	// The stream is over: the raw Send reports io.EOF, and the helper does not mistake that for a failure.
+	if err := stream.Send(&wire.ObserveClientMessage{Message: &wire.ObserveClientMessage_Credit{
+		Credit: &wire.ObserveCredit{Events: 1}}}); !errors.Is(err, io.EOF) {
+		t.Fatalf("a Send on an ended stream is expected to report io.EOF, got %v", err)
+	}
+	grant(t, stream, 1)
+}
+
+// failTheRunWithAnUnanswerableProduce arms an error fault on the first Produce to t-0 and sends it with
+// acks=0. The request has no response, so the fault cannot be executed and the run fails (ADR-0015
+// section 8, #56). It returns once the backend has closed the connection.
+func (h *harness) failTheRunWithAnUnanswerableProduce(id string) {
+	h.t.Helper()
+	t := h.t
+	started := h.start(id, spec(1, nil))
+	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: id,
 		Rule: produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
 		t.Fatal(err)
 	}
@@ -854,29 +933,6 @@ func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheR
 	var timeout net.Error
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatal("the fault must close the connection: the request is not applied and cannot be answered")
-	}
-
-	// ADR-0015 section 8 (#56): the requested fault cannot be executed, and it is never reported as the
-	// disconnect it used to be substituted by. The run fails explicitly: the observation fails, and no
-	// FaultApplied claims an action that was not the one asked for.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stream := h.observe(ctx, "s1", int64(1), 1<<20)
-	var applied int
-	for {
-		msg, err := stream.Recv()
-		if err != nil {
-			if status.Code(err) == codes.OutOfRange || status.Code(err) == codes.OK {
-				t.Fatalf("the failure of the run must be a failure, not a loss of retained events: %v", err)
-			}
-			break
-		}
-		if msg.GetEvent() != nil && isApplied(msg.GetEvent()) {
-			applied++
-		}
-	}
-	if applied != 0 {
-		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
 	}
 }
 
