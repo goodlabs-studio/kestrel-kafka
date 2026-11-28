@@ -842,10 +842,12 @@ func TestAnErrorFaultOnAProduceWithNoAcknowledgementCannotBeExecutedAndFailsTheR
 	}
 	requireTheRunFailedBecauseOfTheUnanswerableProduce(t, stream, end)
 
-	// A failed recorder fails every subscription at once, so the evidence of a failed run is not
-	// retrievable and this count covers only what was delivered before the failure: it is not proof that
-	// no FaultApplied was recorded. The exact failure above is what establishes that the fault was not
-	// executed, since the former behaviour (a disconnect recorded as applied) did not fail the run.
+	// What this test establishes: the run fails for the contracted reason (the exact failure above), and
+	// no Kafka response is written (the socket read in failTheRunWithAnUnanswerableProduce). It does not
+	// establish that no FaultApplied was recorded. A failed recorder fails every subscription at once, so
+	// the evidence of a failed run is not retrievable, and this count covers only the events delivered
+	// before the failure. The failure reports that the fault was not executed; it is not independent proof
+	// that the backend neither executed nor recorded it. That guarantee is not verified here.
 	if applied != 0 {
 		t.Fatalf("a fault that could not be executed must not be recorded as applied, got %d FaultApplied", applied)
 	}
