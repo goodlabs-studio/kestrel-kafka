@@ -57,7 +57,7 @@ The core is Java, organised as ports and adapters. Dependencies point inward.
           ^
           |  implement port.out
    Driven adapters / backends
-     inmemory-stub (test double)  |  grpc adapter -> Go kfake sidecar  |  future Java simulator  |  real Kafka
+     inmemory-stub (test double)  |  grpc adapter -> Go kfake sidecar  |  real Kafka (interposer, ADR-0021)  |  future Java simulator
 
    kestrel-bootstrap: composition root; the only place implementations are discovered and wired.
 
@@ -220,7 +220,7 @@ What conformance compares and records is defined in [ADR-0009](adr/0009-conforma
 
 Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Under consideration, not accepted: **accelerated scenario execution** with minimal intrusion on the system under test ([#296](https://github.com/goodlabs-studio/kestrel-kafka/issues/296)): event-driven waiting, transparent backend-local acceleration, configuration-based guidance and, only if a feasibility study justifies it, cooperative virtual time. Black-box testing of unmodified systems through their Kafka protocol boundary stays a first-class objective and real-time execution a first-class mode; a decision not to build any of it is a valid outcome. It is a candidate, not a contract.
 
-Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a second backend that processes Kafka requests (portability, [ADR-0003](adr/0003-backend-portability-contract.md), is unproven until one exists), fault conformance against real Kafka, and publication of a release.
+Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a proof that scenarios in general run unchanged on every backend (the real Kafka backend of [ADR-0021](adr/0021-real-kafka-backend.md) is a second backend that processes Kafka requests, but advertises a small set; [ADR-0003](adr/0003-backend-portability-contract.md) stays partial), fault conformance against real Kafka beyond `produce.lost-ack-retry` in its variant `withhold-before-send`, and publication of a release or of the real Kafka backend as an artifact.
 
 ## Consumption and distribution
 

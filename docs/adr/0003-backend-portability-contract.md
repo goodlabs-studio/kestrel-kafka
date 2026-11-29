@@ -57,7 +57,7 @@ Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, no
 
 ### Proof of portability
 
-An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is still outstanding: running the same scenario against kfake and a second backend that does process requests, with no change to the scenario or application code.
+An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is partial. A second backend that does process requests now exists, the real Kafka backend (ADR-0021), and it passes the contracts for the capabilities it advertises; one workload, written once and armed and observed through the ports, runs against it and against kfake with the same observations (`produce.lost-ack-retry`, ADR-0009). Running arbitrary scenarios against both with no change to the scenario or application code is not proven: the real backend advertises a small subset.
 
 ## Consequences
 

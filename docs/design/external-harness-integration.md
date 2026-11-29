@@ -32,5 +32,5 @@ The harness owns its workload, its synchronisation with other components, its as
 | No caller-supplied correlation label on a session or a fault | the harness correlates by its own idempotency keys and by the session and rule ids it chose or received; `DefinitionProvenance.revision` exists on scenario runs only |
 | No attach to an existing cluster or external endpoint | a harness starts its cluster through KESTREL; sessions have no "adopt" operation |
 | Transaction API faults, ISR/replication effects, broker restarts and controller election | not advertised by kfake, so a scenario that needs them is refused `UNSUPPORTED` before it starts (ADR-0011) |
-| A real-Kafka backend | none: real Kafka exists only as the conformance reference (ADR-0009), which nothing controls |
+| A real-Kafka backend with the full vocabulary | the real Kafka backend (ADR-0021) offers a small set (Produce faults at `BEFORE_APPLY` and `BEFORE_SEND`, observation, partition offsets); a run that needs more, such as a `recovery` assertion (response errors) or the phase between apply and response, ends `UNSUPPORTED` at preflight naming the capability; a managed cluster's witness address is not discoverable through the remote API |
 | Publication | the host is not a published artifact; it travels only in a pin |

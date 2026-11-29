@@ -9,7 +9,9 @@ The comparison contract of [ADR-0009](../../docs/adr/0009-conformance-contract.m
 - `InjectionMechanism` names how a fault is delivered (client-side, wire loss, synthetic broker response, broker state, topology, transport) and which claims each can establish: an error raised in the client is never evidence of a broker-originated one.
 - `RealKafkaFixture` is one pinned `apache/kafka` broker in KRaft mode in a container. It is a reference an independent workload runs against, not a KESTREL backend, and never its own oracle. It needs Docker and fails, never skips, without it.
 
-The differential runs live with the backend whose sidecar they launch: `RealKafkaDifferentialTest` in `kestrel-tests/kfake-backend`, run by `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (opt-in, never part of `build`; workflow `real-kafka-conformance`: manual, or a PR label).
+- `LostAckRetry` is the scenario `produce.lost-ack-retry`, variant `withhold-before-send`: its contract (what each side must show on its own), the facts a workload establishes and how they become observables, the fault evidence and the trace completeness. `SideRunner.runObserved` records what a workload established after it ran (fault evidence, trace completeness) and never turns an error the JVM cannot go on after into evidence. `FidelityCatalogue.verifiedCells`, `isVerified` and `rollUp` keep what was verified (the exact release, client and configuration of a retained result) apart from what a row declares.
+
+The differential runs live with the backend whose sidecar they launch: `RealKafkaDifferentialTest` and `LostAckRetryDifferentialTest` in `kestrel-tests/kfake-backend`, run by `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (opt-in, never part of `build`; workflow `real-kafka-conformance`: manual, or a PR label).
 
 ## Known limitations, for the next fidelity initiative
 

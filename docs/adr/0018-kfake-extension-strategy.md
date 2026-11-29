@@ -57,7 +57,7 @@ The route analysis below was written when each capability was first considered (
 | 5 | Hold or delay a response, same-connection ordering | Wrapper, implemented; the ordering is real Kafka behaviour, surfaced not fixed | #58 |
 | 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, implemented behind `HoldContract` and `RetainedResponseContract`; experimental, with the limits stated | #58, #68 |
 | 6 | Move one group's coordinator in isolation | **Native through patch 4** (a per-key coordinator override), authorised by the third amendment's removal of the cap; formerly an Unsupported boundary | #57, #56 |
-| 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 (not authorised here) | #65, #26 |
+| 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 (authorised separately, by the owner, for #299: ADR-0021) | #65, #26 |
 | 8 | `BEFORE_APPLY` request hold with connection-loss detection | Wrapper over documented kfake controls, implemented behind both required tests and `HoldContract`; experimental | #125 |
 | 9 | Request-triggered mutation atomicity | Public API called inside a control, no kfake change; **only contract-verified operations are offered** | #57 |
 

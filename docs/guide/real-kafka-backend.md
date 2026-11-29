@@ -1,0 +1,59 @@
+# Running against real Apache Kafka
+
+The backend `kafka` drives a real Apache Kafka cluster through KESTREL's ordinary ports, so the same scenario and the same
+assertions run against it and against kfake. It is selected by name and options, by the Java API or by the remote API
+(`CreateSession.backend` and `backend_options`). Its design is [ADR-0021](../adr/0021-real-kafka-backend.md).
+
+## What it offers
+
+A workload connects to an **interposer** in front of the broker. The interposer records each request and response, and
+acts at two points only:
+
+| Point | Phase | What a rule can do there |
+| --- | --- | --- |
+| a request read, not yet forwarded | `BEFORE_APPLY` | observe it, disconnect or reset the connection, answer a synthetic error |
+| the broker's genuine response read, not yet written | `BEFORE_SEND` | withhold it (until released, or for a bound) |
+
+All of it for Produce. Observation events carry the typed Produce details the interposer reads from the wire (producer
+identity, acknowledgment mode, connection). Partition offsets can be read through the ports.
+
+A scenario that needs more is refused `UNSUPPORTED` at preflight, naming the capability, before anything starts. Not
+offered: the phase between apply and response (the interposer has no such point), a broker-originated error, response
+errors (so a remote `recovery` assertion), multi-broker clusters, broker restart and leader movement.
+
+A synthetic error is made by the interposer, never by the broker: its capability id says so, and a scenario must not
+treat it as a broker-originated error.
+
+## Selecting it
+
+| Option | Meaning |
+| --- | --- |
+| `provisioner` | `external` (default), or `managed` when the managed artifact is on the classpath |
+| `bootstrap`, `witness-bootstrap` | the cluster to use and a second listener of it that is never interposed (`external`) |
+| `broker-id`, `kafka-release` | what the cluster is, for the record (`external`; an unknown release stays `unknown`) |
+| `kafka-image` | the image (`managed`; default `apache/kafka:3.9.0`) |
+| `interposer-listen-host`, `interposer-port`, `interposer-advertised-host` | where the workload connects; the advertised host must be reachable from where the workload runs |
+| `startup-timeout`, `event-retention` | seconds for provisioning, and events kept for replay |
+
+An option nobody reads, or a combination that cannot work, is refused when the backend is created.
+
+## An external cluster
+
+Configure its client listener to advertise the interposer's address (the host in `interposer-advertised-host` and the fixed
+`interposer-port`), and provide a separate witness listener whose advertised addresses do not lead to the interposer. The
+backend cannot check either from outside. Without a witness listener an independent comparison cannot be made.
+
+## The witness is never interposed
+
+The independent read of what Kafka stored must not be visible to a rule, delayed or counted. The managed broker has a
+`WITNESS` listener of its own for that, and a client bootstrapped on it learns only witness addresses, however the cluster's
+metadata changes. In Java, `RealKafkaSessions.witnessBootstrap(session)` gives the address. A remote consumer cannot yet
+discover it for a managed cluster.
+
+## What is verified
+
+One fault scenario is compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant
+`withhold-before-send`, on Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the recorded configuration. That says nothing
+about other Kafka releases, clients or faults; see the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) and
+ADR-0009. To run the real-Kafka tests: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (needs Docker, fails
+without it, never part of `build`).
