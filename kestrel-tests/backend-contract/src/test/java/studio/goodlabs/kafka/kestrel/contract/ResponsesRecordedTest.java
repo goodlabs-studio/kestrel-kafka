@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
-import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
@@ -24,8 +23,6 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  * completion boundary), never by the trace being quiet for a while.
  */
 class ResponsesRecordedTest {
-
-    private static final Duration POLL = Duration.ofMillis(5);
 
     private static EventId id(long sequence) {
         return new EventId("e" + sequence);
@@ -57,52 +54,59 @@ class ResponsesRecordedTest {
                 Optional.of(new RequestId(request)), Optional.of(id(cause)));
     }
 
-    /** A scripted live trace: the response of the last request becomes visible only after a delay, or never. */
-    private static final class Scripted {
-        final long start = System.nanoTime();
-        final long delayNanos;
-        final boolean ever;
+    private static final Duration WATCHDOG = Duration.ofSeconds(10);
 
-        Scripted(Duration delay, boolean ever) {
-            this.delayNanos = delay.toNanos();
-            this.ever = ever;
+    /** A probe that has been given {@code events}, with the stream still open. */
+    private static ObservationProbe probeWith(ScenarioEvent... events) {
+        ObservationProbe probe = ObservationProbe.unattached(0);
+        for (ScenarioEvent event : events) {
+            probe.onNext(event);
         }
+        return probe;
+    }
 
-        boolean late() {
-            return ever && System.nanoTime() - start >= delayNanos;
-        }
-
-        List<ScenarioEvent> events() {
-            List<ScenarioEvent> events =
-                    new ArrayList<>(List.of(request(1, "a", false), response(2, "a", 1), request(3, "b", false)));
-            if (late()) {
-                events.add(response(4, "b", 3));
+    private static void awaitBlocked(Thread t) {
+        long deadline = System.nanoTime() + WATCHDOG.toNanos();
+        while (t.getState() != Thread.State.WAITING && t.getState() != Thread.State.TIMED_WAITING) {
+            if (!t.isAlive() || System.nanoTime() > deadline) {
+                throw new AssertionError("the wait was expected to block, and the thread is " + t.getState());
             }
-            return events;
-        }
-
-        long recorded() {
-            return late() ? 4 : 3;
+            Thread.onSpinWait();
         }
     }
 
     @Test
-    void aResponseRecordedLongAfterTheOldQuietIntervalIsStillWaitedFor() {
-        Scripted trace = new Scripted(Duration.ofMillis(400), true);
+    void aResponseRecordedAfterTheWaitBeganIsWaitedForAndEndsItTheMomentItArrives() throws Exception {
+        ObservationProbe probe = probeWith(request(1, "a", false), response(2, "a", 1), request(3, "b", false));
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            try {
+                ResponsesRecorded.await(probe, 0, () -> 4, WATCHDOG);
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        }, "waiter");
+        waiter.start();
+        try {
+            awaitBlocked(waiter);
+            assertThat(waiter.isAlive()).as("the request of b has no response: the wait goes on, however long it takes").isTrue();
 
-        ResponsesRecorded.await(trace::events, 0, trace::recorded, Duration.ofSeconds(5), POLL);
-
-        // It returned only because the response of "b" was in the trace it judged; a quiet interval of 3 x 50 ms
-        // would have returned at about 150 ms, with that response still to come.
-        assertThat(trace.late()).isTrue();
-        assertThat(System.nanoTime() - trace.start).isGreaterThanOrEqualTo(Duration.ofMillis(400).toNanos());
+            probe.onNext(response(4, "b", 3));
+            waiter.join(WATCHDOG.toMillis());
+            assertThat(waiter.isAlive()).isFalse();
+            assertThat(failure.get()).isNull();
+        } finally {
+            waiter.interrupt();
+            waiter.join(WATCHDOG.toMillis());
+        }
     }
 
     @Test
-    void aResponseThatNeverComesFailsTheFixtureNamingTheRequestAndNeverProceeds() {
-        Scripted trace = new Scripted(Duration.ZERO, false);
+    void aResponseThatNeverComesFailsTheFixtureNamingTheRequestOnceTheStreamEnds() {
+        ObservationProbe probe = probeWith(request(1, "a", false), response(2, "a", 1), request(3, "b", false));
+        probe.onComplete(); // the evidence is concluded: nothing more will come
 
-        assertThatThrownBy(() -> ResponsesRecorded.await(trace::events, 0, trace::recorded, Duration.ofMillis(300), POLL))
+        assertThatThrownBy(() -> ResponsesRecorded.await(probe, 0, () -> 3, WATCHDOG))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("b (api")
                 .hasMessageContaining("no ResponseWritten");
@@ -111,36 +115,45 @@ class ResponsesRecordedTest {
     @Test
     void aTraceThatHasNotCaughtUpWithTheRecordedBoundaryIsNotSettled() {
         // Every request in the delivered prefix is answered, but the backend has recorded more than was delivered.
-        List<ScenarioEvent> events = List.of(request(1, "a", false), response(2, "a", 1));
-        AtomicLong recorded = new AtomicLong(3);
+        ObservationProbe probe = probeWith(request(1, "a", false), response(2, "a", 1));
+        probe.onComplete();
 
-        assertThatThrownBy(() -> ResponsesRecorded.await(() -> events, 0, recorded::get, Duration.ofMillis(200), POLL))
+        assertThatThrownBy(() -> ResponsesRecorded.await(probe, 0, () -> 3, WATCHDOG))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("sequence 3");
+    }
+
+    @Test
+    void aFailedStreamIsReportedAsThatNotAsAMissingResponse() {
+        ObservationProbe probe = probeWith(request(1, "a", false));
+        probe.onError(new IllegalStateException("lost"));
+
+        assertThatThrownBy(() -> ResponsesRecorded.await(probe, 0, () -> 1, WATCHDOG))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("stream failed");
     }
 
     @Test
     void requestsThatAreLegitimatelyUnansweredDoNotBlock() {
         // "u": responseAttributionUnknown (the documented ApiVersions/Metadata tolerance); "c": its connection was
         // closed by a fault.
-        List<ScenarioEvent> events = List.of(
+        ObservationProbe probe = probeWith(
                 request(1, "u", true), request(2, "c", false), matched(3, "c", 2), applied(4, "c", 3),
                 closed(5, "c", 4), request(6, "a", false), response(7, "a", 6));
 
-        ResponsesRecorded.await(() -> events, 0, () -> 7, Duration.ofMillis(200), POLL);
+        ResponsesRecorded.await(probe, 0, () -> 7, WATCHDOG);
     }
 
     @Test
     void anEmptyTraceWithNothingRecordedIsSettled() {
-        ResponsesRecorded.await(List::of, 0, () -> 0, Duration.ofMillis(200), POLL);
+        ResponsesRecorded.await(probeWith(), 0, () -> 0, WATCHDOG);
     }
 
     @Test
     void aTraceReadFromLaterOnIgnoresResponsesToEarlierRequestsAndSettlesWhenNothingNewWasRecorded() {
         // Read from sequence 8 on: the request of sequence 7 is not here, and the preparation recorded nothing.
-        ResponsesRecorded.await(List::of, 7, () -> 7, Duration.ofMillis(200), POLL);
+        ResponsesRecorded.await(probeWith(), 7, () -> 7, WATCHDOG);
         // A late response to an earlier request is no request of this preparation.
-        List<ScenarioEvent> events = List.of(response(8, "earlier", 7));
-        ResponsesRecorded.await(() -> events, 7, () -> 8, Duration.ofMillis(200), POLL);
+        ResponsesRecorded.await(probeWith(response(8, "earlier", 7)), 7, () -> 8, WATCHDOG);
     }
 }

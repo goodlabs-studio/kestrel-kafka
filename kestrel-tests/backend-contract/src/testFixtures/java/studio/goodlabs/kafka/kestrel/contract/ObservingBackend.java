@@ -781,6 +781,26 @@ public final class ObservingBackend implements ClusterBackend {
     }
 
     /** Fails if this double, on a clock a test controls, left work scheduled or a thread waiting after its sessions were closed. */
+    /**
+     * Waits until, on {@code session} of this double, an event is recorded that a subscriber could be given and is held back only
+     * because it has asked for no more: the state in which demand, not time, is what limits delivery. False after
+     * {@code watchdog} (a bound on the test, not a measure of anything).
+     */
+    public boolean awaitEventsWaitingOnDemand(ClusterSession session, java.time.Duration watchdog) throws InterruptedException {
+        Session own = (Session) session;
+        long deadline = System.nanoTime() + watchdog.toNanos();
+        synchronized (own.lock) {
+            while (own.subscriptions.stream().noneMatch(Session.Subscription::hasDeliverableEventWaitingForDemand)) {
+                long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    return false;
+                }
+                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(own.lock, left);
+            }
+            return true;
+        }
+    }
+
     public void assertNoOutstandingVirtualWork() {
         studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
         if (time != null) {
@@ -2934,6 +2954,9 @@ public final class ObservingBackend implements ClusterBackend {
                     drainLoop();
                 } finally {
                     draining = false;
+                    if (Thread.holdsLock(lock)) {
+                        lock.notifyAll(); // wakes a test waiting for events to be withheld by demand
+                    }
                 }
             }
 

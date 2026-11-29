@@ -976,13 +976,15 @@ class ProtocolBehaviourTest {
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession(), 1);
             assertThat(probe.awaitEvents(1, WAIT)).isTrue();
 
-            // Four events are recorded and one was asked for: the others wait in the backend, not here.
-            Thread.sleep(300);
+            // Four events are recorded and one was asked for: the others wait in the backend, not here. That is a state of the
+            // backend, awaited as one: it holds a recorded event that only the subscriber's demand keeps from being delivered.
+            ClusterSession hosted = fixture.host.session(session.id());
+            assertThat(double_.awaitEventsWaitingOnDemand(hosted, WAIT)).isTrue();
             assertThat(probe.events()).hasSize(1);
 
             probe.request(2);
             assertThat(probe.awaitEvents(3, WAIT)).isTrue();
-            Thread.sleep(300);
+            assertThat(double_.awaitEventsWaitingOnDemand(hosted, WAIT)).isTrue();
             assertThat(probe.events()).hasSize(3);
 
             probe.request(1);

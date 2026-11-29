@@ -66,10 +66,16 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
 
     private static final int RETENTION = 64;
 
+    /**
+     * The double behind the adapter keeps time the test controls: a stall, hold or retention bound passes when a client waits on it,
+     * not after a real wait. What this class verifies is the wire and the host's mapping, and neither depends on elapsed real time;
+     * the real transport and real bounds are verified by the kfake backend test through the same adapter.
+     */
     private final ObservingBackend double_ = new ObservingBackend(
-            ObservingBackend.ALL_CAPABILITIES,
-            RETENTION,
-            ObservingBackend.Flaw.NONE);
+                    ObservingBackend.ALL_CAPABILITIES,
+                    RETENTION,
+                    ObservingBackend.Flaw.NONE)
+            .withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
 
     @Override
     public Optional<HoldTraffic> holdTraffic() {
@@ -79,7 +85,33 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
     @Override
     public Optional<studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic> connectionTraffic() {
         studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic direct = double_.connectionTraffic();
-        return Optional.of(session -> direct.connect(fixture.host.session(session.id())));
+        return Optional.of(new studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic() {
+            @Override
+            public Connection connect(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return direct.connect(fixture.host.session(session.id()));
+            }
+
+            // The clock of the hosted double is the clock of its traffic: bounds are measured and waited on there.
+            @Override
+            public long nanoTime() {
+                return direct.nanoTime();
+            }
+
+            @Override
+            public java.time.Instant now() {
+                return direct.now();
+            }
+
+            @Override
+            public void elapse(java.time.Duration duration) {
+                direct.elapse(duration);
+            }
+
+            @Override
+            public void letPass(java.time.Duration duration) {
+                direct.letPass(duration);
+            }
+        });
     }
 
     @Override
@@ -117,6 +149,7 @@ class GrpcAdapterContractTest implements CoreBackendContract, HonestyContract, F
     @AfterEach
     void tearDown() {
         fixture.close();
+        double_.assertNoOutstandingVirtualWork(); // nothing the double scheduled outlives the test
     }
 
     @Override
@@ -326,6 +359,26 @@ final class HostedHoldTraffic implements HoldTraffic {
     @Override
     public PendingRequest start(ClusterSession session, Api api) {
         return direct.start(host.session(session.id()), api);
+    }
+
+    @Override
+    public long nanoTime() {
+        return direct.nanoTime();
+    }
+
+    @Override
+    public java.time.Instant now() {
+        return direct.now();
+    }
+
+    @Override
+    public void elapse(java.time.Duration duration) {
+        direct.elapse(duration);
+    }
+
+    @Override
+    public void letPass(java.time.Duration duration) {
+        direct.letPass(duration);
     }
 }
 
