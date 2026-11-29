@@ -31,6 +31,13 @@ Before anything starts, the backend promises the release it was told (the image 
 version or a feature is therefore refused until the broker runs. The running session reports what the broker itself
 states for each API, cut to what the interposer can read, and a version outside that is never claimed.
 
+## Getting it
+
+Two artifacts of the distribution: `kestrel-backend-kafka` (the backend: the core and the Kafka client, no Docker and no
+container library) and `kestrel-backend-kafka-managed` (the managed provisioner: that backend and a container library; the
+host that runs it needs a Docker daemon). A host offers the backend when the first is on its classpath and the `managed`
+provisioner when the second is.
+
 ## Selecting it
 
 | Option | Meaning |

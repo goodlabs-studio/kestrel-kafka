@@ -38,6 +38,8 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:realKafkaConformance
+      # a harness written in Go, through a real host that carries the backend and its managed provisioner
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:remote-go:goTestRealKafka
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:

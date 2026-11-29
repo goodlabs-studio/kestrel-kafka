@@ -9,7 +9,7 @@ One version, written in `version.txt` and nowhere else, names a GitHub Release `
 | Asset | Contents |
 | --- | --- |
 | `kestrel-kfake-<version>-<platform>[.exe]` | the sidecar executable of each platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
-| `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar` and `kestrel-junit5`, and the remote host, in the same archive and format as a development pin (byte-reproducible; [development/pinned-consumption.md](development/pinned-consumption.md)) |
+| `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar`, `kestrel-junit5`, `kestrel-backend-kafka` and `kestrel-backend-kafka-managed`, and the remote host, in the same archive and format as a development pin (byte-reproducible; [development/pinned-consumption.md](development/pinned-consumption.md)) |
 | `SHA256SUMS` | the SHA-256 of the executables and of the archive (`sha256sum` format) |
 | `RELEASE_NOTES.md` | the changelog section of the version, the gates and a platform table |
 
