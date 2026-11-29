@@ -103,7 +103,9 @@ func TestAFollowerServesFetchUntilTheLeaderAloneIsRestored(t *testing.T) {
 	}
 }
 
-// consumeAll reads the whole of topic c from its start and returns the offsets it got, once nothing more arrives for a while.
+// consumeAll reads the whole of topic c from its start and returns the offsets it got. The end is the log's own: the consumer has
+// read everything once it holds the last offset below the high watermark the broker reported with a fetch (a compacted log keeps
+// the latest record, so that offset is always there), or the watermark is zero. It never stops for a quiet period.
 func consumeAll(t *testing.T, addr string, extra ...kgo.Opt) []int64 {
 	t.Helper()
 	cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(addr), kgo.ConsumeTopics("c"), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart())}, extra...)...)
@@ -112,20 +114,19 @@ func consumeAll(t *testing.T, addr string, extra ...kgo.Opt) []int64 {
 	}
 	defer cl.Close()
 	var offsets []int64
-	quiet := time.Now()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(15 * time.Second) // a watchdog that bounds the test, never part of a verdict
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 		fetches := cl.PollFetches(ctx)
 		cancel()
-		got := 0
-		fetches.EachRecord(func(r *kgo.Record) {
-			offsets = append(offsets, r.Offset)
-			got++
+		end := int64(-1) // the high watermark of the partition, once a fetch has reported it
+		fetches.EachPartition(func(p kgo.FetchTopicPartition) {
+			end = p.HighWatermark
+			for _, r := range p.Records {
+				offsets = append(offsets, r.Offset)
+			}
 		})
-		if got > 0 {
-			quiet = time.Now()
-		} else if len(offsets) > 0 && time.Since(quiet) > time.Second {
+		if end == 0 || (end > 0 && len(offsets) > 0 && maxOffset(offsets) >= end-1) {
 			break
 		}
 	}
@@ -133,9 +134,19 @@ func consumeAll(t *testing.T, addr string, extra ...kgo.Opt) []int64 {
 	return offsets
 }
 
+func maxOffset(offsets []int64) int64 {
+	m := offsets[0]
+	for _, o := range offsets {
+		if o > m {
+			m = o
+		}
+	}
+	return m
+}
+
 // Given a compact topic with four records in four batches whose first two share a key, when the logs are compacted, then the
 // superseded record is gone, the others keep their offsets, and a second compaction changes nothing.
-// It runs over the in-memory network in a bubble, where the consumer's quiet window is virtual time. Compaction acts on the cluster's
+// It runs over the in-memory network in a bubble. Compaction acts on the cluster's
 // logs, not on the transport; real-TCP consumption of a log is covered by every test that reads one (logOf).
 func TestCompactingTheLogsKeepsTheLatestRecordOfEachKeyAndEveryOffset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

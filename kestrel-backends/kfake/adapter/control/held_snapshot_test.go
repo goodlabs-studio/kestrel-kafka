@@ -45,6 +45,11 @@ func TestAHeldMetadataRequestIsAnsweredWithTheSnapshotAcquiredBeforeTheLeaderMov
 			t.Fatalf("the backend's own request is not the system under test's: %d requests recorded, want only the client's one", n)
 		}
 
+		// The leader moves once after the snapshot was taken and before the request is handled, so the answer of the request's own
+		// handling (leader old+1) differs from the snapshot (leader old): a response that is the handling's answer and not the
+		// snapshot cannot pass for it.
+		moveLeader(t, h, uint32((oldLeader+1)%3))
+
 		rule := patchRule("held-md", 3, wire.RequestPhase_REQUEST_PHASE_BEFORE_SEND)
 		rule.Action = &wire.RuleAction{Action: &wire.RuleAction_WithholdResponse_{WithholdResponse: &wire.RuleAction_WithholdResponse{
 			ReplaceWithSnapshot: func() *string { s := "frozen"; return &s }()}}}
@@ -68,9 +73,8 @@ func TestAHeldMetadataRequestIsAnsweredWithTheSnapshotAcquiredBeforeTheLeaderMov
 			}
 		}
 
-		moveLeader(t, h, uint32((oldLeader+1)%3))
-		moveLeader(t, h, uint32((oldLeader+2)%3))
-		now := h.metadataAt(addr, 5) // not selected: the rule fired once, so this is the cluster's own answer
+		moveLeader(t, h, uint32((oldLeader+2)%3)) // the second move, while the response is withheld
+		now := h.metadataAt(addr, 5)              // not selected: the rule fired once, so this is the cluster's own answer
 		if now.Topics[0].Partitions[0].Leader == oldLeader {
 			t.Fatalf("the leader moved twice: %d", now.Topics[0].Partitions[0].Leader)
 		}
