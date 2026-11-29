@@ -56,12 +56,12 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
                     + request.advertisedClientHost() + ":" + request.advertisedClientPort()
                     + ": the interposer would forward every connection to itself");
         }
-        if (sameEndpoint(witnessAddress.getHostString(), witnessAddress.getPort(), request.advertisedClientHost(), request.advertisedClientPort())) {
+        if (reachesInterposer(request, witnessAddress.getHostString(), witnessAddress.getPort())) {
             throw new IllegalArgumentException("the witness bootstrap " + witness + " is the interposer's own endpoint "
                     + request.advertisedClientHost() + ":" + request.advertisedClientPort()
                     + ": a witness must never pass through the fault interposer");
         }
-        verifyWitnessListenerIsSeparate(witness, request.advertisedClientHost(), request.advertisedClientPort());
+        verifyWitnessListenerIsSeparate(witness, request);
         int brokerId = Integer.parseInt(options.getOrDefault("broker-id", "0"));
         String release = options.getOrDefault("kafka-release", "unknown");
         return new ProvisionedCluster() {
@@ -123,6 +123,15 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
     }
 
     /**
+     * Whether a connection made to {@code host} and {@code port} arrives at the interposer: it is the endpoint clients are told, or
+     * one the interposer listen address accepts (a wildcard listener accepts every address of this machine on its port).
+     */
+    private static boolean reachesInterposer(ProvisioningRequest request, String host, int port) {
+        return sameEndpoint(host, port, request.advertisedClientHost(), request.advertisedClientPort())
+                || bindsTo(request.listenHost(), request.advertisedClientPort(), host, port);
+    }
+
+    /**
      * Whether an interposer that listens on {@code listenHost} and {@code listenPort} accepts connections made to {@code host} and
      * {@code port}: the same endpoint, or a wildcard listen address and a host of this machine on that port.
      */
@@ -156,7 +165,9 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
      * separation is unknown is not a witness. This reads Kafka's own metadata; it is not a claim about the network between the
      * harness and the cluster.
      */
-    private static void verifyWitnessListenerIsSeparate(String witness, String advertisedHost, int advertisedPort) {
+    private static void verifyWitnessListenerIsSeparate(String witness, ProvisioningRequest request) {
+        String advertisedHost = request.advertisedClientHost();
+        int advertisedPort = request.advertisedClientPort();
         java.util.List<InetSocketAddress> advertised;
         try {
             advertised = MetadataProbe.advertisedBrokers(witness);
@@ -165,7 +176,7 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
                     + " could not be asked to check that it is separate from the interposer: " + e.getMessage(), e);
         }
         for (InetSocketAddress node : advertised) {
-            if (sameEndpoint(node.getHostString(), node.getPort(), advertisedHost, advertisedPort)) {
+            if (reachesInterposer(request, node.getHostString(), node.getPort())) {
                 throw new IllegalArgumentException("the witness listener " + witness + " advertises the interposer's endpoint "
                         + advertisedHost + ":" + advertisedPort + ": a client that used it would pass through the fault interposer");
             }

@@ -65,4 +65,64 @@ class ManagedProvisioningFailureTest {
         assertThat(ManagedKafkaProvisioner.releasingOnFailure(() -> "profile", releases::incrementAndGet)).isEqualTo("profile");
         assertThat(releases).as("a result is returned without releasing anything").hasValue(1);
     }
+
+    private static final String BIND = "driver failed programming external connectivity on endpoint x";
+
+    @Test
+    void aPortBindFailureThatWasReleasedIsTriedAgainWithAFreshAttempt() {
+        java.util.List<Integer> started = new java.util.ArrayList<>();
+        java.util.List<Integer> released = new java.util.ArrayList<>();
+        AtomicInteger created = new AtomicInteger();
+
+        int winner = ManagedKafkaProvisioner.startingWithRetry(3, created::incrementAndGet, attempt -> {
+            started.add(attempt);
+            if (attempt < 3) {
+                throw new IllegalStateException(BIND);
+            }
+        }, released::add);
+
+        assertThat(winner).isEqualTo(3);
+        assertThat(started).containsExactly(1, 2, 3);
+        assertThat(released).as("each failed attempt was released before the next began").containsExactly(1, 2);
+    }
+
+    @Test
+    void aPortBindFailureWhoseReleaseFailedIsNotTriedAgainSoNothingIsLeftBehindBeneathANewAttempt() {
+        AtomicInteger created = new AtomicInteger();
+
+        assertThatThrownBy(() -> ManagedKafkaProvisioner.startingWithRetry(3, created::incrementAndGet, attempt -> {
+                    throw new IllegalStateException(BIND);
+                }, attempt -> {
+                    throw new IllegalArgumentException("the container could not be stopped");
+                }))
+                .isInstanceOf(IllegalStateException.class).hasMessage(BIND)
+                .satisfies(thrown -> assertThat(thrown.getSuppressed()).singleElement()
+                        .extracting(Throwable::getMessage).isEqualTo("the container could not be stopped"));
+
+        assertThat(created).as("no second attempt was made").hasValue(1);
+    }
+
+    @Test
+    void aFailureThatIsNotAPortBindFailureIsNeverTriedAgain() {
+        AtomicInteger created = new AtomicInteger();
+
+        assertThatThrownBy(() -> ManagedKafkaProvisioner.startingWithRetry(3, created::incrementAndGet, attempt -> {
+                    throw new IllegalStateException("the image could not be pulled");
+                }, attempt -> {}))
+                .hasMessage("the image could not be pulled");
+
+        assertThat(created).hasValue(1);
+    }
+
+    @Test
+    void aPortBindFailureOnEveryAttemptEndsInAnErrorNamingTheAttemptsAndKeepingTheLastCause() {
+        AtomicInteger created = new AtomicInteger();
+
+        assertThatThrownBy(() -> ManagedKafkaProvisioner.startingWithRetry(2, created::incrementAndGet, attempt -> {
+                    throw new IllegalStateException(BIND);
+                }, attempt -> {}))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("2 attempts").hasCauseInstanceOf(IllegalStateException.class);
+
+        assertThat(created).hasValue(2);
+    }
 }

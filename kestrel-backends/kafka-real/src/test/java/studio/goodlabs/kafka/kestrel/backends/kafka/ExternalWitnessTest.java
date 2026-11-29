@@ -108,6 +108,41 @@ class ExternalWitnessTest {
     }
 
     @Test
+    void aWitnessListenerAdvertisingAnotherAddressOfAWildcardInterposerOnItsPortIsRefused() {
+        try (ScriptedBroker cluster = new ScriptedBroker()) {
+            int interposerPort = 29_096;
+            cluster.advertise(interposerPort);
+
+            assertThatThrownBy(() -> new ExternalBootstrapProvisioner().provision(new KafkaClusterProvisioner.ProvisioningRequest(
+                            "kestrel.example.invalid", interposerPort, "0.0.0.0",
+                            Map.of("bootstrap", "10.255.255.1:9092", "witness-bootstrap", "127.0.0.1:" + cluster.port(), "kafka-release", "3.9.0"))))
+                    .as("the advertised name is not the metadata address, but the wildcard listener accepts the metadata address")
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("advertises the interposer's endpoint");
+        }
+    }
+
+    @Test
+    void aWitnessBootstrapThatAWildcardInterposerAcceptsIsRefused() {
+        assertThatThrownBy(() -> new ExternalBootstrapProvisioner().provision(new KafkaClusterProvisioner.ProvisioningRequest(
+                        "kestrel.example.invalid", 29_097, "0.0.0.0",
+                        Map.of("bootstrap", "10.255.255.1:9092", "witness-bootstrap", "127.0.0.1:29097", "kafka-release", "3.9.0"))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("witness bootstrap");
+    }
+
+    @Test
+    void aWitnessListenerOnAnotherPortIsNotMistakenForAWildcardInterposer() {
+        try (ScriptedBroker cluster = new ScriptedBroker()) {
+            cluster.advertise(cluster.port());
+
+            ProvisionedCluster provisioned = new ExternalBootstrapProvisioner().provision(new KafkaClusterProvisioner.ProvisioningRequest(
+                    "kestrel.example.invalid", 29_098, "0.0.0.0",
+                    Map.of("bootstrap", "10.255.255.1:9092", "witness-bootstrap", "127.0.0.1:" + cluster.port(), "kafka-release", "3.9.0")));
+
+            assertThat(provisioned.witnessBootstrap()).isEqualTo("127.0.0.1:" + cluster.port());
+        }
+    }
+
+    @Test
     void anInterposerAcceptsConnectionsMadeToItsListenEndpointAndNoOthers() {
         assertThat(ExternalBootstrapProvisioner.bindsTo("127.0.0.1", 9092, "127.0.0.1", 9092)).isTrue();
         assertThat(ExternalBootstrapProvisioner.bindsTo("0.0.0.0", 9092, "127.0.0.1", 9092)).as("wildcard and a local address").isTrue();

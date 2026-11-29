@@ -78,8 +78,12 @@ final class KafkaInterposer implements AutoCloseable {
     private final AtomicInteger unattributed = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
     /** The pump threads still running: closing waits for them, so what they were about to record is recorded before the log closes. */
-    private final java.util.Set<Thread> pumps = ConcurrentHashMap.newKeySet();
+    final java.util.Set<Thread> pumps = ConcurrentHashMap.newKeySet();
     private final Thread acceptor;
+    /** Run by the acceptor between accepting a socket and registering it; a test places a barrier here. */
+    volatile Runnable afterAccept = () -> {};
+    /** How long close() waits for the acceptor and the relay threads before it reports the teardown as incomplete. */
+    volatile java.time.Duration drainBound = java.time.Duration.ofSeconds(5);
 
     /** Reserves the listening port before the cluster exists, because the cluster has to advertise it. */
     static ServerSocket reserve(InetSocketAddress listen) {
@@ -135,6 +139,12 @@ final class KafkaInterposer implements AutoCloseable {
             } catch (IOException e) {
                 return;
             }
+            afterAccept.run();
+            // Accepted while the interposer was closing: it is not part of what close() drains, so it is never registered.
+            if (closed.get()) {
+                closeQuietly(client);
+                return;
+            }
             ConnectionId id = new ConnectionId("conn-" + connectionSequence.incrementAndGet());
             Connection connection = new Connection(id, client);
             accepted.add(id);
@@ -164,30 +174,41 @@ final class KafkaInterposer implements AutoCloseable {
         } catch (IOException ignored) {
             // The listener is going away; there is nothing more to release on it.
         }
+        // The acceptor stops first: a connection it was about to register would otherwise be missing from the set drained below.
+        long deadline = System.nanoTime() + drainBound.toNanos();
+        List<String> incomplete = new ArrayList<>();
+        if (!joinUntil(acceptor, deadline)) {
+            incomplete.add(acceptor.getName());
+        }
         for (Connection connection : List.copyOf(connections.values())) {
             connection.close(ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty());
         }
         // A response held on a connection is discarded when the connection closes, and the thread that was waiting records the
         // terminal ResponseReleased. The session closes its event log next, so the close does not return until those threads are done:
         // otherwise the record could meet a closed log and the trace would lose the end of the hold.
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
         for (Thread pump : List.copyOf(pumps)) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
-                break;
-            }
-            try {
-                pump.join(Math.max(1, remaining / 1_000_000));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+            if (!joinUntil(pump, deadline)) {
+                incomplete.add(pump.getName());
             }
         }
+        if (!incomplete.isEmpty()) {
+            // Not a complete shutdown: what these threads were about to record may be missing from the trace.
+            throw new IllegalStateException("the interposer on port " + server.getLocalPort() + " did not stop within "
+                    + drainBound + "; still running: " + incomplete);
+        }
+    }
+
+    /** Whether {@code thread} ended before {@code deadline} (a {@link System#nanoTime} value); an interrupt is restored and counts as not ended. */
+    private static boolean joinUntil(Thread thread, long deadline) {
         try {
-            acceptor.join(2_000);
+            long remaining = deadline - System.nanoTime();
+            if (remaining > 0) {
+                thread.join(Math.max(1, remaining / 1_000_000));
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        return !thread.isAlive();
     }
 
     /** One response held at P2, resolved exactly once. */

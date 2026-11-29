@@ -80,24 +80,44 @@ public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
         // The two host ports are chosen before the broker exists, because it advertises one of them; another process may take
         // either between the choice and the bind. That is a failure to bind, not a failure of Kafka, so it is tried again with
         // fresh ports, a bounded number of times, and any other failure is reported at once.
-        RuntimeException lastBindFailure = null;
-        for (int attempt = 1; attempt <= START_ATTEMPTS; attempt++) {
+        Started started = startingWithRetry(START_ATTEMPTS, () -> {
             int clientPort = freePort();
             int witnessPort = freePort();
-            GenericContainer<?> container = container(image, request, clientPort, witnessPort);
+            return new Started(container(image, request, clientPort, witnessPort), clientPort, witnessPort);
+        }, attempt -> attempt.container().start(), attempt -> attempt.container().stop());
+        return provisioned(started.container(), image, started.clientPort(), started.witnessPort());
+    }
+
+    /** One attempt to start a broker: its container and the two host ports it was given. */
+    private record Started(GenericContainer<?> container, int clientPort, int witnessPort) {}
+
+    /**
+     * Starts what {@code create} makes, trying again with a fresh one only when the start failed to bind a port and what it
+     * began was released. A failure that is anything else is thrown at once; so is a bind failure whose release also failed, with
+     * that failure attached, because trying again would leave the half-started one behind while another is started.
+     */
+    static <A> A startingWithRetry(int attempts, java.util.function.Supplier<A> create, java.util.function.Consumer<A> start,
+            java.util.function.Consumer<A> release) {
+        RuntimeException lastBindFailure = null;
+        for (int attempt = 1; attempt <= attempts; attempt++) {
+            A candidate = create.get();
+            java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean(true);
             try {
-                startReleasingOnFailure(container::start, container::stop);
+                startReleasingOnFailure(() -> start.accept(candidate), () -> {
+                    released.set(false);
+                    release.accept(candidate);
+                    released.set(true);
+                });
             } catch (RuntimeException e) {
-                if (!isPortBindFailure(e)) {
+                if (!released.get() || !isPortBindFailure(e)) {
                     throw e;
                 }
                 lastBindFailure = e;
                 continue;
             }
-            return provisioned(container, image, clientPort, witnessPort);
+            return candidate;
         }
-        throw new IllegalStateException(
-                "the managed broker could not bind its host ports in " + START_ATTEMPTS + " attempts", lastBindFailure);
+        throw new IllegalStateException("the managed broker could not bind its host ports in " + attempts + " attempts", lastBindFailure);
     }
 
     private static boolean isPortBindFailure(Throwable failure) {
