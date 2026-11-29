@@ -40,6 +40,14 @@ public interface ClusterHandle extends AutoCloseable {
     /** What the session advertises, as it is: never rewritten for a network the specification did not configure. */
     BootstrapEndpoints bootstrapEndpoints();
 
+    /**
+     * Where an independent witness reads the cluster (see {@code ClusterSession#witnessEndpoints()}): empty when the session has no
+     * listener that is never subject to its faults. Fixed when the cluster opened, so it stays readable after {@link #close()}.
+     */
+    default Optional<BootstrapEndpoints> witnessEndpoints() {
+        return Optional.empty();
+    }
+
     /** What this session supports. */
     BackendCapabilities capabilities();
 

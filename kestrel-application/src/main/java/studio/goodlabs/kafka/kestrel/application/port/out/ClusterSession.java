@@ -26,6 +26,16 @@ public interface ClusterSession extends AutoCloseable {
     /** Where the system under test connects, over the ordinary Kafka protocol. */
     BootstrapEndpoints bootstrapEndpoints();
 
+    /**
+     * Where an <em>independent witness</em> reads the cluster: a bootstrap address on a listener that is never subject to the session's
+     * faults, never counted by its rules and never recorded in its events, so what a witness reads of Kafka's own state cannot be
+     * shaped by the mechanism that induced a fault. Empty means the session has no such listener (kfake has one listener, and it is
+     * the system under test's): never an address that is also in {@link #bootstrapEndpoints()}, and never a guess.
+     */
+    default Optional<BootstrapEndpoints> witnessEndpoints() {
+        return Optional.empty();
+    }
+
     /** What this session actually supports. Always a subset of its backend's {@code capabilities()}. */
     BackendCapabilities runtimeCapabilities();
 

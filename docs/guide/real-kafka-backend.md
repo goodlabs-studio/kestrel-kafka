@@ -61,8 +61,8 @@ backend cannot check either from outside. Without a witness listener an independ
 
 The independent read of what Kafka stored must not be visible to a rule, delayed or counted. The managed broker has a
 `WITNESS` listener of its own for that, and a client bootstrapped on it learns only witness addresses, however the cluster's
-metadata changes. In Java, `RealKafkaSessions.witnessBootstrap(session)` gives the address. A remote consumer cannot yet
-discover it for a managed cluster.
+metadata changes. In Java, `RealKafkaSessions.witnessBootstrap(session)` gives the address; a remote consumer reads it from the opened
+session (`Opened.witness_bootstrap_servers`). A scenario run does not return it yet.
 
 ## What is verified
 

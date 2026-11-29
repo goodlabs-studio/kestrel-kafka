@@ -352,6 +352,11 @@ message Opened {
   repeated string capability_ids = 3;
   // Accepted (feature session.security.v1): set only when the session was created with security. Public material only.
   OpenedSecurity security = 4;
+  // Accepted (feature session.witness-endpoints.v1): where an independent witness reads the cluster, on a listener that is never
+  // subject to the session's faults, never counted by its rules and never recorded in its events. Empty when the backend has no such
+  // listener (a simulator with one listener): never an address that is also in bootstrap_servers, and never a guess. A backend-owned
+  // address a harness reads Kafka's own state through; it is not what the workload connects to.
+  repeated string witness_bootstrap_servers = 5;
 }
 
 message Unsupported {

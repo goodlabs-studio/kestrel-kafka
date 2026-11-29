@@ -73,7 +73,7 @@ public final class HostCore {
 
     static final List<String> FEATURES = List.of(
             "sessions.v1", "operations.v1", "idempotency-key.v1", "observation.stream.v1", "await.v1", "finish.v1",
-            "credential.sha-256", "session.security.v1");
+            "credential.sha-256", "session.security.v1", "session.witness-endpoints.v1");
     /** What a host that serves the state witness API adds (B4b): the service and the wire shape of each query kind. */
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
@@ -451,6 +451,7 @@ public final class HostCore {
                 wire.setSecurity(publicSecurity);
             }
             handle.bootstrapEndpoints().addresses().forEach(wire::addBootstrapServers);
+            handle.witnessEndpoints().ifPresent(witness -> witness.addresses().forEach(wire::addWitnessBootstrapServers));
             handle.capabilities().supported().stream().map(CapabilityId::value).sorted().forEach(wire::addCapabilityIds);
             result.setOpened(wire);
         } else if (opening instanceof ClusterOpening.Unsupported unsupported) {

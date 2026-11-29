@@ -143,6 +143,36 @@ func (s *stream) next(wait time.Duration) (*remotev1.SubscribeResponse, error) {
 	}
 }
 
+// C218 over the real sidecar: kfake has one listener, and it is the system under test's, so a session returns no witness address and
+// the host does not make one up; the host says it can carry one (the feature). The Java suite shows the same row with a backend that has
+// such a listener, and the real Kafka backend returns its own.
+func TestC218_aSessionWhoseBackendHasNoListenerNoFaultReachesReturnsNoWitnessAddressAndTheHostAdvertisesThatItCanCarryOne(t *testing.T) {
+	f := newFixture(t)
+	caps, err := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carries := false
+	for _, feature := range caps.GetSupportedFeatures() {
+		carries = carries || feature == "session.witness-endpoints.v1"
+	}
+	if !carries {
+		t.Fatalf("the host does not advertise that it carries a witness address: %v", caps.GetSupportedFeatures())
+	}
+
+	op, err := f.clients.sessions.CreateSession(f.h.principal(), createRequest("k218", f.sess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := op.GetCreateSession().GetOpened()
+	if opened == nil || len(opened.GetBootstrapServers()) != 1 {
+		t.Fatalf("not opened: %v", op)
+	}
+	if len(opened.GetWitnessBootstrapServers()) != 0 {
+		t.Fatalf("kfake has a single listener, so there is no witness address to return, and none may be made up: %v", opened)
+	}
+}
+
 func TestC01_creatingASessionOpensAClusterAndReturnsItsEndpointsAndCapabilities(t *testing.T) {
 	f := newFixture(t)
 	// A port is chosen free and bound later, so another process of a busy machine can take it in between (modules run in parallel in

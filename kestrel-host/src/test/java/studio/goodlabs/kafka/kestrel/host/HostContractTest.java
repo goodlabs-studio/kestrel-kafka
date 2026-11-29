@@ -145,6 +145,21 @@ class HostContractTest {
     }
 
     @Test
+    void c218_aSessionWhoseBackendHasAListenerNoFaultReachesReturnsItsAddressBesideTheBootstrapServersAndOneWithoutReturnsNone() {
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("session.witness-endpoints.v1");
+
+        RemoteProto.Opened plain = open("k1");
+        assertThat(plain.getWitnessBootstrapServersList()).as("a single, interposed listener has no witness, and none is made up").isEmpty();
+
+        backend.witnessAddresses = java.util.List.of("127.0.0.1:19092");
+        RemoteProto.Opened witnessed = open("k2");
+        assertThat(witnessed.getWitnessBootstrapServersList()).containsExactly("127.0.0.1:19092");
+        assertThat(witnessed.getBootstrapServersList()).as("beside the bootstrap servers, never in place of them")
+                .containsExactly("127.0.0.1:9092").doesNotContainAnyElementsOf(witnessed.getWitnessBootstrapServersList());
+    }
+
+    @Test
     void c02_aRetriedCreateWithTheSameKeyAndRequestReturnsTheEstablishedSessionAndCreatesNoSecondOne() {
         RemoteProto.CreateSessionRequest request = RemoteClient.create("k1", SESSION).build();
 

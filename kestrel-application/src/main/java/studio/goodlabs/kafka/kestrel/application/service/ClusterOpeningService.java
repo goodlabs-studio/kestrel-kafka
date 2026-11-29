@@ -146,6 +146,7 @@ public final class ClusterOpeningService implements OpenCluster {
         private final ClusterSession session;
         private final ClusterSessionId id;
         private final BootstrapEndpoints endpoints;
+        private final Optional<BootstrapEndpoints> witnessEndpoints;
         private final BackendCapabilities capabilities;
         private final Optional<ClusterCompatibility> compatibility;
         private final SessionFaultLifecycle lifecycle;
@@ -188,6 +189,7 @@ public final class ClusterOpeningService implements OpenCluster {
             this.session = session;
             this.id = session.id();
             this.endpoints = session.bootstrapEndpoints();
+            this.witnessEndpoints = session.witnessEndpoints();
             this.capabilities = session.runtimeCapabilities();
             this.compatibility = session.effectiveCompatibility();
             this.lifecycle = new SessionFaultLifecycle(session, Duration.ofSeconds(10), time);
@@ -222,6 +224,11 @@ public final class ClusterOpeningService implements OpenCluster {
         @Override
         public BootstrapEndpoints bootstrapEndpoints() {
             return endpoints;
+        }
+
+        @Override
+        public Optional<BootstrapEndpoints> witnessEndpoints() {
+            return witnessEndpoints;
         }
 
         @Override

@@ -83,6 +83,12 @@ final class RealKafkaSession implements ClusterSession {
         return endpoints;
     }
 
+    /** The witness listener: the broker's own address on a listener the interposer is never in front of. */
+    @Override
+    public Optional<BootstrapEndpoints> witnessEndpoints() {
+        return Optional.of(new BootstrapEndpoints(List.of(cluster.witnessBootstrap())));
+    }
+
     @Override
     public BackendCapabilities runtimeCapabilities() {
         return RealKafkaCapabilities.ADVERTISED;
