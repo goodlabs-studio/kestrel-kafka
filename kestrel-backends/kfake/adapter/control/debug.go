@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/session"
 )
 
 // recordedLimit bounds how long the latest-sequence query waits for responses in flight to be recorded. A response that is still not
@@ -24,6 +26,30 @@ const recordedLimit = 10 * time.Second
 //	                                events can be recorded after this answers: a test that needs such an effect waits for that event
 //	                                by identity. 503 if a response is still being written after recordedLimit.
 func (s *Server) DebugHandler() http.Handler {
+	return debugHandler(func(id string) (debugSession, bool) {
+		sess, found := s.reg.Lookup(id)
+		if !found {
+			return nil, false
+		}
+		return liveSession{sess}, true
+	})
+}
+
+// debugSession is what the debug handler needs of a session: the drain of responses that reached a client, and the watermark.
+type debugSession interface {
+	// AwaitRecorded returns once every response that reached a client is recorded, or after limit, and how many were still not.
+	AwaitRecorded(limit time.Duration) int
+	// Latest is the sequence of the last event the recorder holds.
+	Latest() uint64
+}
+
+type liveSession struct{ *session.Session }
+
+func (l liveSession) Latest() uint64 { return l.Recorder().Latest() }
+
+// debugHandler serves the queries over whatever finds a session, so the handler is verified on its own, apart from the transport
+// whose drain it calls.
+func debugHandler(lookup func(id string) (debugSession, bool)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sessions/", func(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(r.URL.Path, "/sessions/")
@@ -39,7 +65,7 @@ func (s *Server) DebugHandler() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			sess, found := s.reg.Lookup(id)
+			sess, found := lookup(id)
 			if !found {
 				http.Error(w, "no such session", http.StatusNotFound)
 				return
@@ -48,19 +74,19 @@ func (s *Server) DebugHandler() http.Handler {
 				http.Error(w, fmt.Sprintf("%d responses are still being written and recorded", n), http.StatusServiceUnavailable)
 				return
 			}
-			fmt.Fprintf(w, "%d\n", sess.Recorder().Latest())
+			fmt.Fprintf(w, "%d\n", sess.Latest())
 			return
 		}
 		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
-		sess, found := s.reg.Lookup(id)
+		sess, found := lookup(id)
 		if !found {
 			http.Error(w, "no such session", http.StatusNotFound)
 			return
 		}
-		fmt.Fprintf(w, "%d\n", sess.Recorder().Latest())
+		fmt.Fprintf(w, "%d\n", sess.Latest())
 	})
 	return mux
 }
