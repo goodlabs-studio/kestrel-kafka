@@ -83,7 +83,8 @@ final class KafkaTraffic
                 BrokerLifecycleContract.MembershipView,
                 AutoCloseable {
 
-    private final SidecarProcess sidecar;
+    /** The sequence of the last event a session recorded, from whichever backend the traffic runs against. */
+    private final java.util.function.ToLongFunction<String> lastRecorded;
     private final Map<String, KafkaProducer<byte[], byte[]>> producers = new ConcurrentHashMap<>();
     /** One committing consumer per session and group: its connections and metadata are made once, like the producer's. */
     private final Map<String, KafkaConsumer<byte[], byte[]>> committers = new ConcurrentHashMap<>();
@@ -97,7 +98,12 @@ final class KafkaTraffic
     private final Map<String, KafkaConsumer<byte[], byte[]>> listers = new ConcurrentHashMap<>();
 
     KafkaTraffic(SidecarProcess sidecar) {
-        this.sidecar = sidecar;
+        this(sidecar::lastRecordedSequence);
+    }
+
+    /** Traffic against a backend that is not the sidecar: {@code lastRecorded} maps a session id to its last recorded sequence. */
+    KafkaTraffic(java.util.function.ToLongFunction<String> lastRecorded) {
+        this.lastRecorded = lastRecorded;
     }
 
     /** One keyed record per key, from an unmodified producer that waits for every acknowledgment. */
@@ -325,7 +331,7 @@ final class KafkaTraffic
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
-        long recorded = sidecar.lastRecordedSequence(session.id().value());
+        long recorded = lastRecorded.applyAsLong(session.id().value());
         if (recorded < 1) {
             throw new AssertionError("nothing was recorded for the idempotent produces");
         }
@@ -484,7 +490,7 @@ final class KafkaTraffic
     }
 
     private void waitForRecordedEvents(ClusterSession session) {
-        if (sidecar.lastRecordedSequence(session.id().value()) < 1) {
+        if (lastRecorded.applyAsLong(session.id().value()) < 1) {
             throw new AssertionError("nothing was recorded for the stimulus");
         }
     }
@@ -531,7 +537,7 @@ final class KafkaTraffic
 
     @Override
     public long lastRecordedSequence(ClusterSession session) {
-        return sidecar.lastRecordedSequence(session.id().value());
+        return lastRecorded.applyAsLong(session.id().value());
     }
 
     @Override
@@ -994,7 +1000,7 @@ final class KafkaTraffic
      * first request, because the session keeps a bounded trace and its start may be gone by the end.
      */
     private ResponsesRecorded.Watch watchRecorded(ClusterSession session) {
-        return ResponsesRecorded.watch(session, () -> sidecar.lastRecordedSequence(session.id().value()));
+        return ResponsesRecorded.watch(session, () -> lastRecorded.applyAsLong(session.id().value()));
     }
 
     private void awaitRecorded(ResponsesRecorded.Watch watch) {

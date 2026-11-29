@@ -39,10 +39,11 @@ final class RequestDecoder {
             short apiKey,
             short version,
             int frameBytes,
-            Optional<Produce> produce) {
+            Optional<Produce> produce,
+            Optional<ProduceRequest> produceRequest) {
 
         static Decoded unattributed(int correlationId, short apiKey, short version, int frameBytes) {
-            return new Decoded(false, correlationId, apiKey, version, frameBytes, Optional.empty());
+            return new Decoded(false, correlationId, apiKey, version, frameBytes, Optional.empty(), Optional.empty());
         }
     }
 
@@ -77,13 +78,14 @@ final class RequestDecoder {
             return Decoded.unattributed(correlationId, apiKeyId, version, frame.length);
         }
         if (api != ApiKeys.PRODUCE) {
-            return new Decoded(true, correlationId, apiKeyId, version, frame.length, Optional.empty());
+            return new Decoded(true, correlationId, apiKeyId, version, frame.length, Optional.empty(), Optional.empty());
         }
         try {
             ByteBuffer body = ByteBuffer.wrap(frame);
             RequestHeader.parse(body);
             ProduceRequest request = (ProduceRequest) AbstractRequest.parseRequest(api, version, body).request;
-            return new Decoded(true, correlationId, apiKeyId, version, frame.length, Optional.of(produce(request.data())));
+            return new Decoded(true, correlationId, apiKeyId, version, frame.length, Optional.of(produce(request.data())),
+                    Optional.of(request));
         } catch (RuntimeException undecodable) {
             // A frame of a known API that does not parse is relayed and left unattributed, never dropped or guessed.
             return Decoded.unattributed(correlationId, apiKeyId, version, frame.length);

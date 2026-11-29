@@ -1,0 +1,197 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.backends.kafka;
+
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.common.TopicPartitionInfo;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
+import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+
+/**
+ * The backend: provisions a real cluster, puts an interposer in front of its client listener and gives the session
+ * the ports of the application over both. Holds no per-test state; every session owns its own cluster, interposer
+ * and event log.
+ */
+final class RealKafkaBackend implements ClusterBackend {
+
+    private static final AtomicLong SESSIONS = new AtomicLong();
+
+    private final KafkaClusterProvisioner provisioner;
+    private final Map<String, String> options;
+    private final String listenHost;
+    private final int port;
+    private final String advertisedHost;
+    private final int startupSeconds;
+    private final int eventRetention;
+
+    RealKafkaBackend(
+            KafkaClusterProvisioner provisioner,
+            Map<String, String> options,
+            String listenHost,
+            int port,
+            String advertisedHost,
+            int startupSeconds,
+            int eventRetention) {
+        this.provisioner = provisioner;
+        this.options = Map.copyOf(options);
+        this.listenHost = listenHost;
+        this.port = port;
+        this.advertisedHost = advertisedHost;
+        this.startupSeconds = startupSeconds;
+        this.eventRetention = eventRetention;
+    }
+
+    @Override
+    public BackendCapabilities capabilities() {
+        return RealKafkaCapabilities.ADVERTISED;
+    }
+
+    @Override
+    public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
+        Set<CapabilityRequirement> all = new LinkedHashSet<>(required);
+        all.addAll(spec.derivedRequirements());
+        Set<CapabilityId> missing = RealKafkaCapabilities.ADVERTISED.missing(all);
+        if (!missing.isEmpty()) {
+            return new PreflightResult.Unsupported(missing, "the kafka backend does not advertise " + missing);
+        }
+        if (spec.brokers() != 1) {
+            return new PreflightResult.Unsupported(Set.of(),
+                    "the kafka backend fronts one broker; " + spec.brokers() + " were asked for (multi-broker is not advertised)");
+        }
+        return new PreflightResult.Supported();
+    }
+
+    @Override
+    public ClusterSession start(ClusterSpecification spec) {
+        if (preflight(spec, Set.of()) instanceof PreflightResult.Unsupported unsupported) {
+            throw new BackendError.CapabilityMissing(unsupported.missing(), unsupported.reason());
+        }
+        ServerSocket reserved = KafkaInterposer.reserve(new InetSocketAddress(listenHost, port));
+        ProvisionedCluster cluster = null;
+        KafkaInterposer interposer = null;
+        ExecutorService delivery = null;
+        EventLog log = null;
+        WitnessState state = null;
+        try {
+            cluster = provisioner.provision(new KafkaClusterProvisioner.ProvisioningRequest(advertisedHost, reserved.getLocalPort(), options));
+            createTopics(cluster.witnessBootstrap(), spec.topics());
+            delivery = Executors.newCachedThreadPool(runnable -> {
+                Thread thread = new Thread(runnable, "kestrel-kafka-events");
+                thread.setDaemon(true);
+                return thread;
+            });
+            log = new EventLog(Clock.systemUTC(), delivery, eventRetention);
+            RuleEngine rules = new RuleEngine();
+            interposer = new KafkaInterposer(reserved, cluster.clientListener(), cluster.brokerId(), log, rules);
+            state = new WitnessState(cluster.witnessBootstrap(), RealKafkaCapabilities.ADVERTISED.supported());
+            return new RealKafkaSession(
+                    new ClusterSessionId("kafka-" + SESSIONS.incrementAndGet()),
+                    new BootstrapEndpoints(List.of(advertisedHost + ":" + reserved.getLocalPort())),
+                    cluster, interposer, log, rules, delivery, state);
+        } catch (RuntimeException failed) {
+            // Whatever started is released, in the reverse order, and the failure is kept as the one that is reported.
+            if (state != null) {
+                state.close();
+            }
+            if (interposer != null) {
+                interposer.close();
+            } else {
+                closeQuietly(reserved);
+            }
+            if (log != null) {
+                log.close();
+            }
+            if (delivery != null) {
+                delivery.shutdownNow();
+            }
+            if (cluster != null) {
+                try {
+                    cluster.close();
+                } catch (RuntimeException closing) {
+                    failed.addSuppressed(closing);
+                }
+            }
+            throw failed;
+        }
+    }
+
+    private void createTopics(String witnessBootstrap, List<TopicSpec> topics) {
+        if (topics.isEmpty()) {
+            return;
+        }
+        Properties config = new Properties();
+        config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, witnessBootstrap);
+        config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, (int) TimeUnit.SECONDS.toMillis(startupSeconds));
+        Duration bound = Duration.ofSeconds(startupSeconds);
+        try (Admin admin = Admin.create(config)) {
+            List<NewTopic> created = new ArrayList<>();
+            for (TopicSpec topic : topics) {
+                created.add(new NewTopic(topic.name(), topic.partitions(), (short) 1).configs(topic.configs()));
+            }
+            admin.createTopics(created).all().get(bound.toSeconds(), TimeUnit.SECONDS);
+            // A topic exists once the controller says so; a client may still meet a partition with no leader. Wait for leaders.
+            long deadline = System.nanoTime() + bound.toNanos();
+            while (true) {
+                boolean ready = true;
+                Map<String, TopicDescription> described =
+                        admin.describeTopics(topics.stream().map(TopicSpec::name).toList()).allTopicNames()
+                                .get(bound.toSeconds(), TimeUnit.SECONDS);
+                for (TopicDescription description : described.values()) {
+                    for (TopicPartitionInfo partition : description.partitions()) {
+                        ready &= partition.leader() != null;
+                    }
+                }
+                if (ready) {
+                    return;
+                }
+                if (System.nanoTime() > deadline) {
+                    throw new BackendError.Timeout("the topics have no leaders after " + bound);
+                }
+                Thread.sleep(100);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BackendError.Cancelled("interrupted while creating the topics");
+        } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
+            throw new BackendError.TransportFailure("the topics could not be created through the witness listener", e);
+        }
+    }
+
+    private static void closeQuietly(ServerSocket socket) {
+        try {
+            socket.close();
+        } catch (java.io.IOException ignored) {
+            // The reservation is being abandoned; nothing more to release.
+        }
+    }
+}

@@ -67,10 +67,10 @@ class KafkaInterposerTest {
             thread.setDaemon(true);
             return thread;
         });
-        log = new EventLog(Clock.systemUTC(), delivery);
+        log = new EventLog(Clock.systemUTC(), delivery, EventLog.DEFAULT_RETENTION);
         rules = new RuleEngine();
         interposer = new KafkaInterposer(
-                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                KafkaInterposer.reserve(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)),
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), broker.port()), 1, log, rules);
         broker.advertise(interposer.port());
         events = Collected.subscribe(log);

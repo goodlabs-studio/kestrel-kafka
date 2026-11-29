@@ -21,6 +21,7 @@ include(
     ":kestrel-backends:inmemory-stub",
     ":kestrel-backends:kfake",
     ":kestrel-backends:kafka-real",
+    ":kestrel-backends:kafka-real-managed",
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
     ":kestrel-tests:determinism",

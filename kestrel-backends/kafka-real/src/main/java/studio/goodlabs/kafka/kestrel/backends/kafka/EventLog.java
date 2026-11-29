@@ -22,8 +22,8 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
  */
 final class EventLog implements AutoCloseable {
 
-    /** How many events are kept for replay. A subscriber that needs an older one is refused, never given a gap. */
-    static final int RETENTION = 65_536;
+    /** How many events are kept for replay unless the session asks for another bound. A subscriber that needs an older one is refused, never given a gap. */
+    static final int DEFAULT_RETENTION = 65_536;
 
     /** Builds an event once its identity, position and time are known. */
     @FunctionalInterface
@@ -33,15 +33,20 @@ final class EventLog implements AutoCloseable {
 
     private final Clock clock;
     private final Executor delivery;
+    private final int retention;
     private final List<ScenarioEvent> retained = new ArrayList<>();
     private final List<Subscription> subscriptions = new ArrayList<>();
     private long next = 1;
     private long oldest = 1;
     private boolean closed;
 
-    EventLog(Clock clock, Executor delivery) {
+    EventLog(Clock clock, Executor delivery, int retention) {
+        if (retention < 1) {
+            throw new IllegalArgumentException("an event log retains at least one event: " + retention);
+        }
         this.clock = clock;
         this.delivery = delivery;
+        this.retention = retention;
     }
 
     /** Records one event; its cause, if any, was recorded before, so it has the lower sequence. */
@@ -55,7 +60,7 @@ final class EventLog implements AutoCloseable {
             long sequence = next++;
             event = factory.create(new EventId("e-" + sequence), sequence, clock.instant());
             retained.add(event);
-            if (retained.size() > RETENTION) {
+            if (retained.size() > retention) {
                 retained.remove(0);
                 oldest++;
             }
@@ -78,7 +83,17 @@ final class EventLog implements AutoCloseable {
             }
             if (position instanceof ReplayPosition.From from) {
                 if (from.sequence() < oldest) {
-                    throw new BackendError.ObservationLost(from.sequence(), oldest);
+                    BackendError.ObservationLost lost = new BackendError.ObservationLost(from.sequence(), oldest);
+                    return subscriber -> {
+                        subscriber.onSubscribe(new Flow.Subscription() {
+                            @Override
+                            public void request(long n) {}
+
+                            @Override
+                            public void cancel() {}
+                        });
+                        subscriber.onError(lost);
+                    };
                 }
                 if (from.sequence() > next) {
                     throw new BackendError.InvalidArgument("sequence " + from.sequence()
@@ -173,7 +188,12 @@ final class EventLog implements AutoCloseable {
                 }
                 draining = true;
             }
-            delivery.execute(this::drain);
+            try {
+                delivery.execute(this::drain);
+            } catch (java.util.concurrent.RejectedExecutionException delivered) {
+                // The session ended and its executor with it: a subscriber that asks for more is served on the caller.
+                drain();
+            }
         }
 
         private void fail(Throwable error) {

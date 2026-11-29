@@ -13,6 +13,10 @@ dependencies {
     // The comparison model and the real-Kafka reference fixture (#26); the differential test is opt-in, see realKafkaConformance.
     testImplementation(project(":kestrel-tests:simulator-conformance"))
     testImplementation(project(":kestrel-backends:inmemory-stub"))
+    // The real Kafka backend (#299, ADR-0021) and its managed provisioner: tests of them and the differential comparison
+    // of the sidecar with real Kafka through it. All of it that needs Docker is tagged real-kafka, like the differential.
+    testImplementation(project(":kestrel-backends:kafka-real"))
+    testImplementation(project(":kestrel-backends:kafka-real-managed"))
     // The cross-client run (CrossClientScenarioTest) starts the remote host over the real sidecar, as the Go suite does.
     testImplementation(project(":kestrel-host"))
     testImplementation(libs.grpc.api)

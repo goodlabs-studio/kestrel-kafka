@@ -70,6 +70,8 @@ final class KafkaInterposer implements AutoCloseable {
     private final Map<ConnectionId, Connection> connections = new ConcurrentHashMap<>();
     private final List<ConnectionId> accepted = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final Map<HoldId, Hold> holds = new ConcurrentHashMap<>();
+    /** The outcome each hold reached, by rule, in the order the holds were made: a release asked again returns what was established. */
+    private final Map<RuleId, List<HoldOutcome>> established = new ConcurrentHashMap<>();
     private final AtomicLong connectionSequence = new AtomicLong();
     private final AtomicLong requestSequence = new AtomicLong();
     private final AtomicLong holdSequence = new AtomicLong();
@@ -77,18 +79,33 @@ final class KafkaInterposer implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread acceptor;
 
-    KafkaInterposer(InetSocketAddress listen, InetSocketAddress upstream, int brokerId, EventLog log, RuleEngine rules) {
+    /** Reserves the listening port before the cluster exists, because the cluster has to advertise it. */
+    static ServerSocket reserve(InetSocketAddress listen) {
+        ServerSocket socket = null;
+        try {
+            socket = new ServerSocket();
+            socket.setReuseAddress(false);
+            socket.bind(listen);
+            return socket;
+        } catch (IOException e) {
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                    // The reservation failed; nothing is left to release.
+                }
+            }
+            throw new BackendError.ResourceExhausted("the interposer cannot listen on " + listen + ": " + e.getMessage());
+        }
+    }
+
+    /** Starts relaying on a port reserved with {@link #reserve}, to the broker at {@code upstream}. */
+    KafkaInterposer(ServerSocket reserved, InetSocketAddress upstream, int brokerId, EventLog log, RuleEngine rules) {
         this.upstream = upstream;
         this.brokerId = brokerId;
         this.log = log;
         this.rules = rules;
-        try {
-            this.server = new ServerSocket();
-            server.setReuseAddress(false);
-            server.bind(listen);
-        } catch (IOException e) {
-            throw new BackendError.ResourceExhausted("the interposer cannot listen on " + listen + ": " + e.getMessage());
-        }
+        this.server = reserved;
         this.acceptor = new Thread(this::acceptLoop, "kestrel-interposer-accept-" + server.getLocalPort());
         acceptor.setDaemon(true);
         acceptor.start();
@@ -126,13 +143,13 @@ final class KafkaInterposer implements AutoCloseable {
 
     /** Releases the responses held by {@code rule}; the outcomes of every hold this resolved. */
     List<HoldOutcome> release(RuleId rule) {
-        List<HoldOutcome> outcomes = new ArrayList<>();
         for (Hold hold : List.copyOf(holds.values())) {
             if (hold.rule.equals(rule)) {
-                hold.resolve(HoldState.RELEASED, HoldCause.RELEASE_REQUESTED).ifPresent(outcomes::add);
+                hold.resolve(HoldState.RELEASED, HoldCause.RELEASE_REQUESTED);
             }
         }
-        return outcomes;
+        // Whatever the holds of the rule reached, now or before: a hold resolves once, and asking again does not change it.
+        return List.copyOf(established.getOrDefault(rule, List.of()));
     }
 
     @Override
@@ -176,8 +193,14 @@ final class KafkaInterposer implements AutoCloseable {
             state = newState;
             cause = newCause;
             holds.remove(id);
+            HoldOutcome outcome = new HoldOutcome(id, request, newState, newCause);
+            established.compute(rule, (key, outcomes) -> {
+                List<HoldOutcome> updated = outcomes == null ? new ArrayList<>() : new ArrayList<>(outcomes);
+                updated.add(outcome);
+                return List.copyOf(updated);
+            });
             notifyAll();
-            return Optional.of(new HoldOutcome(id, request, newState, newCause));
+            return Optional.of(outcome);
         }
 
         synchronized void await(Duration bound) throws InterruptedException {
@@ -211,7 +234,19 @@ final class KafkaInterposer implements AutoCloseable {
             Optional<RequestId> request,
             Optional<EventId> observed,
             List<RuleEngine.Match> sendMatches,
-            List<EventId> matchEvents) {}
+            List<EventId> matchEvents,
+            byte[] syntheticFrame,
+            EventId syntheticCause) {
+
+        Pending(
+                int correlationId,
+                Optional<RequestId> request,
+                Optional<EventId> observed,
+                List<RuleEngine.Match> sendMatches,
+                List<EventId> matchEvents) {
+            this(correlationId, request, observed, sendMatches, matchEvents, null, null);
+        }
+    }
 
     private final class Connection {
         private final ConnectionId id;
@@ -286,11 +321,20 @@ final class KafkaInterposer implements AutoCloseable {
                     Optional.empty()));
             List<RuleEngine.Match> sendMatches = new ArrayList<>();
             List<EventId> sendMatchEvents = new ArrayList<>();
-            for (RuleEngine.Match match : rules.match(decoded, brokerId)) {
+            // Every rule the request matched records its own match first; only then do actions apply, and the first one that
+            // ends the request (a disconnect, a reset, a synthetic answer) is the only one that does.
+            List<RuleEngine.Match> matches = rules.match(decoded, brokerId);
+            List<ScenarioEvent.RuleMatched> matchedEvents = new ArrayList<>();
+            for (RuleEngine.Match match : matches) {
+                var matchedRule = match.armed().rule();
+                matchedEvents.add(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
+                        eventId, sequence, timestamp, matchedRule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
+                        OptionalLong.of(match.armed().arming()))));
+            }
+            for (int index = 0; index < matches.size(); index++) {
+                RuleEngine.Match match = matches.get(index);
+                ScenarioEvent.RuleMatched matched = matchedEvents.get(index);
                 var rule = match.armed().rule();
-                ScenarioEvent.RuleMatched matched = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
-                        eventId, sequence, timestamp, rule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
-                        OptionalLong.of(match.armed().arming())));
                 RuleAction action = rule.action();
                 if (action instanceof RuleAction.Observe) {
                     continue;
@@ -312,6 +356,19 @@ final class KafkaInterposer implements AutoCloseable {
                     close(ConnectionCloseReason.FAULT, Optional.of(requestId), Optional.of(applied.eventId()));
                     return false;
                 }
+                if (rule.phase() == RequestPhase.BEFORE_APPLY && action instanceof RuleAction.ReturnError error) {
+                    // A synthetic response: it is fabricated here and the broker never sees the request. The capability id names
+                    // the origin (ADR-0015 section 5); this is never a response of the broker.
+                    ScenarioEvent.FaultApplied applied = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.FaultApplied(
+                            eventId, sequence, timestamp, rule.id(), requestId, RequestPhase.BEFORE_APPLY, "return-error",
+                            Optional.of(matched.eventId()), OptionalLong.of(match.armed().arming())));
+                    if (decoded.produceRequest().isPresent() && request.produce().get().acks() != 0) {
+                        byte[] answer = ResponseFrames.produceError(
+                                decoded.produceRequest().get(), decoded.correlationId(), error.error().value());
+                        answerSynthetically(decoded, requestId, answer, applied.eventId());
+                    }
+                    return true;
+                }
                 if (rule.phase() == RequestPhase.BEFORE_SEND && action instanceof RuleAction.WithholdResponse) {
                     sendMatches.add(match);
                     sendMatchEvents.add(matched.eventId());
@@ -327,6 +384,46 @@ final class KafkaInterposer implements AutoCloseable {
             }
             forward(frame);
             return true;
+        }
+
+        /** Answers the request with a response made here, in the order the responses of the connection are owed. */
+        private void answerSynthetically(RequestDecoder.Decoded decoded, RequestId requestId, byte[] frame, EventId cause)
+                throws IOException {
+            synchronized (pending) {
+                if (!pending.isEmpty()) {
+                    // Responses of earlier requests are still owed: a connection answers in order, so this one waits behind them.
+                    pending.addLast(new Pending(decoded.correlationId(), Optional.of(requestId), Optional.empty(), List.of(),
+                            List.of(), frame, cause));
+                    return;
+                }
+                writeFrame(client.getOutputStream(), frame);
+            }
+            recordWritten(requestId, frame.length, cause);
+        }
+
+        private void recordWritten(RequestId requestId, int bytes, EventId cause) {
+            log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ResponseWritten(
+                    eventId, sequence, timestamp, requestId, Optional.empty(), Optional.empty(),
+                    OptionalInt.of(bytes), Optional.of(id), Optional.of(cause)));
+        }
+
+        /** Removes the answered entry and writes the synthetic responses that were queued directly behind it. */
+        private void completeAndFlush(Pending answered, OutputStream out) throws IOException {
+            Pending done = answered;
+            while (true) {
+                Pending next;
+                synchronized (pending) {
+                    pending.remove(done);
+                    next = pending.peekFirst();
+                    if (next == null || next.syntheticFrame() == null) {
+                        return;
+                    }
+                    pending.removeFirst();
+                }
+                writeFrame(out, next.syntheticFrame());
+                recordWritten(next.request().get(), next.syntheticFrame().length, next.syntheticCause());
+                done = next;
+            }
         }
 
         private void forward(byte[] frame) throws IOException {
@@ -361,28 +458,30 @@ final class KafkaInterposer implements AutoCloseable {
             int correlationId = ByteBuffer.wrap(frame).getInt(0);
             Pending answered = null;
             synchronized (pending) {
-                var iterator = pending.iterator();
-                while (iterator.hasNext()) {
-                    Pending candidate = iterator.next();
-                    if (candidate.correlationId() == correlationId) {
+                for (Pending candidate : pending) {
+                    if (candidate.correlationId() == correlationId && candidate.syntheticFrame() == null) {
                         answered = candidate;
-                        iterator.remove();
                         break;
                     }
                 }
             }
-            if (answered == null || answered.request().isEmpty()) {
-                // An unattributed request, or a response nothing here asked for: relayed untouched, never recorded as ours.
+            if (answered == null) {
+                // A response nothing here asked for: relayed untouched, never recorded as ours.
                 writeFrame(out, frame);
+                return true;
+            }
+            if (answered.request().isEmpty()) {
+                // An unattributed request: relayed untouched.
+                writeFrame(out, frame);
+                completeAndFlush(answered, out);
                 return true;
             }
             RequestId requestId = answered.request().get();
             EventId cause = answered.observed().get();
             if (answered.sendMatches().isEmpty()) {
                 writeFrame(out, frame);
-                log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ResponseWritten(
-                        eventId, sequence, timestamp, requestId, Optional.empty(), Optional.empty(),
-                        OptionalInt.of(frame.length), Optional.of(id), Optional.of(cause)));
+                recordWritten(requestId, frame.length, cause);
+                completeAndFlush(answered, out);
                 return true;
             }
             RuleEngine.Match match = answered.sendMatches().get(0);
@@ -422,9 +521,8 @@ final class KafkaInterposer implements AutoCloseable {
                 return false;
             }
             writeFrame(out, frame);
-            log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ResponseWritten(
-                    eventId, sequence, timestamp, requestId, Optional.empty(), Optional.empty(),
-                    OptionalInt.of(frame.length), Optional.of(id), Optional.of(applied.eventId())));
+            recordWritten(requestId, frame.length, applied.eventId());
+            completeAndFlush(answered, out);
             return true;
         }
 
