@@ -3,6 +3,7 @@ package observe_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +79,95 @@ func read(t *testing.T, s *recorder.Subscription, n int) []recorder.Event {
 		out = append(out, ev)
 	}
 	return out
+}
+
+// awaitEvents blocks until the recorder holds n events from seq on, by reading them from a subscription at seq. The
+// subscription wakes on the recording itself: there is nothing to poll and no interval to guess.
+func awaitEvents(t *testing.T, h *harness, seq uint64, n int) {
+	t.Helper()
+	s, err := h.rec.Subscribe(recorder.From(seq))
+	if err != nil {
+		t.Fatalf("subscribe from %d: %v", seq, err)
+	}
+	defer s.Close()
+	read(t, s, n)
+}
+
+// IMPLEMENTATION-SENSITIVE, ON PURPOSE. awaitARequestWaitingOnTheEngine reads the goroutine dump: a goroutine whose header names a
+// mutex wait and whose stack passes through requestmatch.(*Engine).observe. That depends on the runtime's dump format and on the
+// engine's function name, and it is not a general pattern for synchronising a test. It is used because the state to establish ("a request
+// is already waiting on the engine's lock while a rule is being armed") has no event, and no production hook may be added to make it
+// observable; the unit that holds the lock is the thing under test. If the format or the name changes, the test fails by its watchdog
+// with a message that says so, never by passing.
+//
+// awaitARequestWaitingOnTheEngine returns once a request is blocked on the engine's lock inside observe: the state in which a
+// rule being armed under that lock has not yet let any request be counted. It waits on that state of the goroutines, not on time,
+// and a request that is not blocked because the engine does not hold its lock while arming never reaches it, so the watchdog
+// (the one bound of this wait) turns that into a failure that says so.
+func awaitARequestWaitingOnTheEngine(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			header, _, _ := strings.Cut(g, "\n")
+			if strings.Contains(header, "Mutex") && strings.Contains(g, "requestmatch.(*Engine).observe") {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no request ever waited on the engine while a rule was being armed: the engine does not hold its lock across the recording of the arming")
+		}
+		runtime.Gosched()
+	}
+}
+
+// armWhileARequestWaits arms r so that its arming does not finish until a request of the traffic already flowing is waiting on the
+// engine, then lets it finish: the interleaving the claim is about, established by the state of the request, never by a delay.
+// It returns the cursor of the rule's RuleArmed.
+func armWhileARequestWaits(t *testing.T, h *harness, r requestmatch.Rule) uint64 {
+	t.Helper()
+	release := make(chan struct{})
+	r.OnArmed = func() error { <-release; return nil }
+	type armed struct {
+		cursor uint64
+		err    error
+	}
+	done := make(chan armed, 1)
+	go func() {
+		cursor, err := h.obs.Arm(r)
+		done <- armed{cursor, err}
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	awaitARequestWaitingOnTheEngine(t)
+	close(release)
+	released = true
+	a := <-done
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	return a.cursor
+}
+
+// awaitProduceRequests blocks until n produce requests have been observed since the start of the session.
+func awaitProduceRequests(t *testing.T, h *harness, n int) {
+	t.Helper()
+	s, err := h.rec.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer s.Close()
+	for seen := 0; seen < n; {
+		if ev := read(t, s, 1)[0]; ev.Kind == recorder.KindRequestObserved && ev.API == produceAPI {
+			seen++
+		}
+	}
 }
 
 func ofKind(events []recorder.Event, k recorder.Kind) []recorder.Event {
@@ -226,19 +316,15 @@ func TestRuleArmedPrecedesTheRulesFirstMatchUnderTraffic(t *testing.T) {
 		close(stop)
 		wg.Wait()
 	}()
-	time.Sleep(50 * time.Millisecond) // let traffic start
+	awaitProduceRequests(t, h, 3) // traffic is flowing before the first rule is armed
 
 	var cursors [10]uint64
 	for i := range cursors {
-		var err error
-		if cursors[i], err = h.obs.Arm(clusterRule(string(rune('a'+i)), 1)); err != nil {
-			t.Fatal(err)
-		}
+		// Each arming is held open until a request is waiting on the engine, so that every rule is armed against traffic that
+		// is at the engine at that moment.
+		cursors[i] = armWhileARequestWaits(t, h, clusterRule(string(rune('a'+i)), 1))
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for h.rec.Latest() < cursors[len(cursors)-1]+30 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitEvents(t, h, cursors[len(cursors)-1], 31) // 30 events after the last arming, which is itself the first
 
 	// From the start of the session, not from a cursor: an event recorded before its rule's
 	// RuleArmed would be invisible to a subscriber that started at the cursor.
@@ -266,7 +352,7 @@ func TestRuleArmedPrecedesTheRulesFirstMatchUnderTraffic(t *testing.T) {
 	}
 }
 
-// Even if arming is slow, no request can be counted against the rule before its RuleArmed is
+// Even while arming is held open with a request waiting, no request is counted against the rule before its RuleArmed is
 // recorded: the engine holds its lock while the arming is recorded.
 func TestRuleArmedPrecedesTheFirstMatchEvenWhenArmingIsSlow(t *testing.T) {
 	h := newHarness(t)
@@ -294,16 +380,10 @@ func TestRuleArmedPrecedesTheFirstMatchEvenWhenArmingIsSlow(t *testing.T) {
 		wg.Wait()
 	}()
 
-	slow := clusterRule("slow", 1)
-	slow.OnArmed = func() error { time.Sleep(300 * time.Millisecond); return nil }
-	cursor, err := h.obs.Arm(slow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(15 * time.Second)
-	for h.rec.Latest() < cursor+5 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// Arming stays open until a request is waiting at the engine: the rule cannot yet count it, and the request is counted
+	// only after the RuleArmed is recorded. No delay stands in for that state.
+	cursor := armWhileARequestWaits(t, h, clusterRule("slow", 1))
+	awaitEvents(t, h, cursor, 6) // 5 events after the arming, which is itself the first
 
 	// From the start of the session: a match recorded before the rule's RuleArmed would be
 	// invisible to a subscriber that began at the cursor.
@@ -483,14 +563,23 @@ func TestRuleIDsArePreservedExactlyAndOverlongOnesAreRefusedAtArming(t *testing.
 		t.Fatalf("a rule id at the limit must be accepted: %v", err)
 	}
 	produce(t, h.client(t), 0)
-
 	before := h.rec.Latest()
 	if _, err := h.obs.Arm(clusterRule(long+"x", 1)); err == nil {
 		t.Fatal("a rule id over the limit was accepted")
 	}
-	if h.rec.Latest() != before {
-		t.Fatal("a refused rule recorded an event")
+	// Arming records its RuleArmed before it returns, so what the refusal must not have recorded is a RuleArmed, read over the events
+	// that came after the watermark. Other events can legitimately follow it (the client's own traffic is recorded on the backend's
+	// schedule), so the plain watermark moving is not evidence that the refused rule recorded anything.
+	refused, err := h.rec.Subscribe(recorder.From(before + 1))
+	if err != nil {
+		t.Fatalf("subscribe from %d: %v", before+1, err)
 	}
+	for h.rec.Latest() >= refused.Position() {
+		if ev := read(t, refused, 1)[0]; ev.Kind == recorder.KindRuleArmed {
+			t.Fatalf("a refused rule recorded %v", ev.Kind)
+		}
+	}
+	refused.Close()
 
 	s, _ := h.rec.Subscribe(recorder.From(cursor))
 	defer s.Close()

@@ -36,9 +36,18 @@ class ModuleCoverageTest {
             // depend on it. It is a library for tests, not a production module.
             "kestrel-tests/backend-contract",
             // The conformance model, catalogue and reference fixture (#26): test infrastructure for the same reason.
-            "kestrel-tests/simulator-conformance");
+            "kestrel-tests/simulator-conformance",
+            // Deterministic time and execution for tests of KESTREL itself (#295): test infrastructure, published by nothing.
+            "kestrel-tests/determinism");
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", ".gradle", ".git", "node_modules");
+
+    /**
+     * Where agent tooling checks out independent copies of this repository ({@code .claude/worktrees/<name>}). Each is another
+     * checkout, not a module of this one, so it is not walked. Only this one directory at the repository root: a module elsewhere
+     * that happens to have a directory of that name is still inspected.
+     */
+    private static final Path AGENT_WORKTREES = Path.of(".claude", "worktrees");
 
     /** The module directories (relative, with '/'; "." is the repository root) that have a Java source under {@code src/main/java}. */
     static Set<String> modulesWithProductionJava(Path root) {
@@ -56,6 +65,9 @@ class ModuleCoverageTest {
                 @Override
                 public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
                     if (!directory.equals(root) && SKIPPED_DIRECTORIES.contains(directory.getFileName().toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    if (root.relativize(directory).equals(AGENT_WORKTREES)) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     entered.accept(directory);
@@ -171,6 +183,19 @@ class ModuleCoverageTest {
         java(root, "placeholder", "src/main/resources");
 
         assertThat(uncovered(root, Set.of(), Set.of())).isEmpty();
+    }
+
+    @Test
+    void independentAgentWorktreesAreNotModulesOfTheCheckoutButRealUnenrolledModulesStillAre(@TempDir Path root) throws IOException {
+        java(root, ".claude/worktrees/other-branch/kestrel-domain", "src/main/java/p");
+        java(root, ".claude/worktrees/other-branch/kestrel-adapters/new-adapter", "src/main/java/p");
+        java(root, "kestrel-domain", "src/main/java/p");
+        java(root, "kestrel-adapters/new-adapter", "src/main/java/p");
+        // the exclusion is that one directory of the root, not any directory of that name anywhere
+        java(root, "kestrel-dist/sneaky/.claude/worktrees/x", "src/main/java/p");
+
+        assertThat(uncovered(root, Set.of("kestrel-domain"), Set.of()))
+                .containsExactly("kestrel-adapters/new-adapter", "kestrel-dist/sneaky/.claude/worktrees/x");
     }
 
     @Test

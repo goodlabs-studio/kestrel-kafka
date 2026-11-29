@@ -152,12 +152,16 @@ public interface ObservationFixture extends BackendContractFixture {
         return boundary;
     }
 
-    /** Waits until {@code probe} has received an event with at least {@code sequence} and returns what it has. */
+    /**
+     * Waits until {@code probe} has received an event with at least {@code sequence} and returns what it has up to it: an event
+     * after the boundary is not part of what the boundary covers, so a caller that compares or counts does so over the same events
+     * whatever trailed in behind it.
+     */
     default List<ScenarioEvent> catchUp(ObservationProbe probe, long sequence) {
         assertThat(probe.awaitSequence(sequence, observationTimeout()))
                 .as("the subscriber must receive everything up to sequence %d", sequence)
                 .isTrue();
-        return probe.events();
+        return probe.events().stream().filter(e -> e.sequence() <= sequence).toList();
     }
 
     /**

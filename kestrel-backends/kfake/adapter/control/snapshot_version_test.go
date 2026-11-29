@@ -11,6 +11,17 @@ import (
 
 func metadataAt(t *testing.T, addr string, version int16) *kmsg.MetadataResponse {
 	t.Helper()
+	return metadataAtVia(t, func(req kmsg.Request, v int16) []byte { return rawExchange(t, addr, req, v) }, version)
+}
+
+// metadataAt is metadataAt on the harness's network.
+func (h *harness) metadataAt(addr string, version int16) *kmsg.MetadataResponse {
+	h.t.Helper()
+	return metadataAtVia(h.t, func(req kmsg.Request, v int16) []byte { return h.rawExchange(addr, req, v) }, version)
+}
+
+func metadataAtVia(t *testing.T, exchange func(kmsg.Request, int16) []byte, version int16) *kmsg.MetadataResponse {
+	t.Helper()
 	req := kmsg.NewPtrMetadataRequest()
 	req.SetVersion(version)
 	topic := kmsg.NewMetadataRequestTopic()
@@ -19,7 +30,7 @@ func metadataAt(t *testing.T, addr string, version int16) *kmsg.MetadataResponse
 	req.Topics = append(req.Topics, topic)
 	resp := kmsg.NewPtrMetadataResponse()
 	resp.SetVersion(version)
-	if err := resp.ReadFrom(rawExchange(t, addr, req, version)); err != nil {
+	if err := resp.ReadFrom(exchange(req, version)); err != nil {
 		t.Fatal(err)
 	}
 	return resp

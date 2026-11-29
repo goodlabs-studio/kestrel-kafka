@@ -289,6 +289,19 @@ public interface HoldContract extends ObservationFixture {
         return await(probe, ScenarioEvent.RequestHoldResolved.class, "the resolution of the hold");
     }
 
+    /**
+     * Exactly one resolution is a claim about the whole trace, so it is judged on the completed trace: the session is closed and
+     * its observation stream awaited to its end, not sampled when the last client call returned. Nothing a hold recorded after the
+     * resolution can be missing from it, and the closing adds no resolution of a hold that is already resolved.
+     */
+    private void assertOneResolution(ClusterSession session, ObservationProbe probe, Object api, String why) {
+        session.close();
+        assertThat(probe.awaitEnd(observationTimeout())).as("%s: the observation ended with the session", api).isTrue();
+        assertThat(probe.error()).as("%s: it completed without error, so the trace is complete", api).isEmpty();
+        assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
+                .as(why, api).hasSize(1);
+    }
+
     private void assertIntact(ObservationProbe probe) {
         ObservationAsserts.assertOrderAndCausality(probe.events());
         EventTrace.snapshot(probe.events()); // refuses a trace that contradicts the hold rules of ADR-0015 section 3a
@@ -371,9 +384,8 @@ public interface HoldContract extends ObservationFixture {
                                 .contains(resolved.connection());
                     }
                 }
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: exactly one resolution", api).hasSize(1);
                 assertThat(held.sequence()).isLessThan(resolved.sequence());
+                assertOneResolution(session, probe, api, "%s: exactly one resolution");
                 assertIntact(probe);
             }
         }
@@ -427,8 +439,6 @@ public interface HoldContract extends ObservationFixture {
                 ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
                 assertThat(resolved.state()).isEqualTo(HoldState.RELEASED);
                 assertThat(resolved.requestId()).isEqualTo(held.requestId());
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: exactly one resolution", api).hasSize(1);
                 if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
                     assertThat(probe.awaitMatching(events -> hasResponseFor(probe, held.requestId()), observationTimeout()))
                             .as("%s: the answer is recorded", api).isTrue();
@@ -444,6 +454,7 @@ public interface HoldContract extends ObservationFixture {
                                 .as("%s: the recorded response reports the error", api).contains(Integer.valueOf(code));
                     }
                 }
+                assertOneResolution(session, probe, api, "%s: exactly one resolution");
                 assertIntact(probe);
             }
         }
@@ -480,13 +491,12 @@ public interface HoldContract extends ObservationFixture {
                             assertThat(o.cause()).isEqualTo(HoldCause.CONNECTION_LOST);
                         });
                 assertThat(effect(session, api)).as("%s: and it processed nothing", api).isEqualTo(none(api));
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: exactly one resolution, whatever came after", api).hasSize(1);
                 assertThat(hasResponseFor(probe, held.requestId()))
                         .as("%s: a discarded request has no response", api).isFalse();
                 assertThat(EventTrace.snapshot(probe.events()).request(held.requestId()).orElseThrow().neverAnswered())
                         .as("%s: the discard is the positive evidence that it was never answered, even in a live prefix", api)
                         .contains(true);
+                assertOneResolution(session, probe, api, "%s: exactly one resolution, whatever came after");
                 assertIntact(probe);
             }
         }
@@ -761,7 +771,7 @@ public interface HoldContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = watch(session);
                 session.faults().arm(rule);
-                long started = System.nanoTime();
+                long started = traffic.nanoTime();
                 HoldTraffic.PendingRequest pending = traffic.start(session, api);
                 ScenarioEvent.FaultApplied held = await(probe, ScenarioEvent.FaultApplied.class, api + ": the hold");
                 assertThat(held.phase()).isEqualTo(RequestPhase.BEFORE_APPLY);
@@ -769,7 +779,7 @@ public interface HoldContract extends ObservationFixture {
 
                 assertThat(pending.awaitOutcome(observationTimeout()))
                         .as("%s: nobody released it, the bound did", api).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                Duration elapsed = Duration.ofNanos(traffic.nanoTime() - started);
                 assertThat(elapsed).as("%s: the client is answered no sooner than the bound", api)
                         .isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
                 assertThat(effect(session, api)).as("%s: applied exactly once after the bound", api).isEqualTo(applied(api));
@@ -787,8 +797,7 @@ public interface HoldContract extends ObservationFixture {
                             assertThat(o.state()).isEqualTo(HoldState.RELEASED);
                             assertThat(o.cause()).isEqualTo(HoldCause.BOUND_EXPIRED);
                         });
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: exactly one resolution", api).hasSize(1);
+                assertOneResolution(session, probe, api, "%s: exactly one resolution");
                 assertIntact(probe);
             }
         }
@@ -814,11 +823,10 @@ public interface HoldContract extends ObservationFixture {
                     assertThat(o.cause()).as("%s: the release came first", api).isEqualTo(HoldCause.RELEASE_REQUESTED);
                 });
                 assertThat(pending.awaitOutcome(observationTimeout())).isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                sleep(BOUND.plus(Duration.ofMillis(300))); // the one wait on a clock: the bound must pass and change nothing
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: the bound passing after a release records nothing more", api).hasSize(1);
+                traffic.elapse(BOUND.plus(Duration.ofMillis(300))); // the one wait on a clock: the bound must pass and change nothing
                 assertThat(resolution(probe).cause()).isEqualTo(HoldCause.RELEASE_REQUESTED);
                 assertThat(effect(session, api)).as("%s: applied once", api).isEqualTo(applied(api));
+                assertOneResolution(session, probe, api, "%s: the bound passing after a release records nothing more");
                 assertIntact(probe);
             }
         }
@@ -843,10 +851,9 @@ public interface HoldContract extends ObservationFixture {
                 ScenarioEvent.RequestHoldResolved resolved = resolution(probe);
                 assertThat(resolved.state()).isEqualTo(HoldState.DISCARDED);
                 assertThat(resolved.cause()).as("%s: the loss came first", api).isEqualTo(HoldCause.CONNECTION_LOST);
-                sleep(BOUND.plus(Duration.ofMillis(300)));
-                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
-                        .as("%s: the bound passing after a discard records nothing more", api).hasSize(1);
+                traffic.elapse(BOUND.plus(Duration.ofMillis(300)));
                 assertThat(effect(session, api)).as("%s: a discarded request is never processed", api).isEqualTo(none(api));
+                assertOneResolution(session, probe, api, "%s: the bound passing after a discard records nothing more");
                 assertIntact(probe);
             }
         }
@@ -865,7 +872,7 @@ public interface HoldContract extends ObservationFixture {
             try (ClusterSession session = createBackend().start(sampleSpec())) {
                 ObservationProbe probe = watch(session);
                 session.faults().arm(rule);
-                long started = System.nanoTime();
+                long started = traffic.nanoTime();
                 HoldTraffic.PendingRequest pending = traffic.start(session, api);
                 ScenarioEvent.ResponseWithheld withheld = await(probe, ScenarioEvent.ResponseWithheld.class, api + ": the withholding");
                 assertThat(effect(session, api)).as("%s: the effect is applied while the response is delayed", api)
@@ -874,7 +881,7 @@ public interface HoldContract extends ObservationFixture {
                 assertThat(pending.awaitOutcome(observationTimeout()))
                         .as("%s: the genuine response is delivered once the bound passes", api)
                         .isEqualTo(HoldTraffic.Outcome.ACKNOWLEDGED);
-                Duration elapsed = Duration.ofNanos(System.nanoTime() - started);
+                Duration elapsed = Duration.ofNanos(traffic.nanoTime() - started);
                 assertThat(elapsed).as("%s: the latency is at least the bound", api).isGreaterThanOrEqualTo(BOUND.minus(TOLERANCE));
                 assertThat(effect(session, api)).as("%s: the effect was applied once", api).isEqualTo(applied(api));
 
@@ -889,15 +896,6 @@ public interface HoldContract extends ObservationFixture {
                         .as("%s: exactly one release", api).hasSize(1);
                 assertIntact(probe);
             }
-        }
-    }
-
-    private static void sleep(Duration d) {
-        try {
-            Thread.sleep(d.toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
         }
     }
 

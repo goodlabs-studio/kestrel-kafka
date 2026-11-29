@@ -26,12 +26,23 @@ import java.util.OptionalInt;
 public interface ObservationTraffic {
 
     /**
-     * The sequence of the last event the backend has recorded for {@code session} (0 if none).
-     * It is read after a stimulus has returned, so every event that stimulus caused is recorded
-     * and its sequence is at most this: the contracts use it as the completion boundary of a
-     * stimulus, and wait for subscribers to reach it, instead of guessing from silence. How a
-     * backend's test class learns it is the backend's business (a control-plane query, a
-     * backend-local accessor).
+     * The sequence of the last event recorded for {@code session} once every <b>response write</b> that reached a client has been
+     * recorded (0 if none): the settled response watermark. Three boundaries are different things and this is only the second:
+     *
+     * <ul>
+     *   <li>the recorder's watermark, the evidence recorded so far, which can be short by the events that conclude a stimulus;
+     *   <li>this, the settled response watermark: a response is visible to its client before its {@code ResponseWritten} is
+     *       recorded (ADR-0006), so an implementation does not answer while a response that was written is still being recorded;
+     *   <li>stimulus completion, that all the evidence of an identified operation is recorded.
+     * </ul>
+     *
+     * <p>This does not establish the third. What a client call causes without a response being written (a connection the
+     * backend closes or resets, a response that is withheld, dropped or retained, a request that is never acknowledged) is not
+     * accounted for by response writes and can be recorded after this returns. A contract that asserts something about such an
+     * operation waits for that operation's own terminal event ({@link ObservationProbe#awaitMatching}), and one that counts
+     * events waits for the event it counts, never for this alone. It must never be approximated with a sleep, a repeated query, a
+     * count that stopped changing or a quiet period. How a backend's test class learns it is the backend's business (a
+     * control-plane query, a backend-local accessor).
      */
     long lastRecordedSequence(ClusterSession session);
 

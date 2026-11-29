@@ -96,9 +96,11 @@ func awaitResponse(tl *tail, id string) {
 // requestEvents counts, for one request id, what the trace recorded of it.
 type requestEvents struct{ observed, applied, written int }
 
-func countFor(tl *tail, id string) requestEvents {
+func countFor(tl *tail, id string) requestEvents { return countForEvents(tl.snapshot(), id) }
+
+func countForEvents(events []*wire.ScenarioEvent, id string) requestEvents {
 	var c requestEvents
-	for _, ev := range tl.snapshot() {
+	for _, ev := range events {
 		switch {
 		case ev.GetRequestObserved() != nil && ev.GetRequestObserved().RequestId == id:
 			c.observed++
@@ -136,11 +138,14 @@ func produceDelay(i int) time.Duration {
 	return 0
 }
 
+// This is the real-time, real-socket search of the race window: the delays sweep the relative timing across real scheduler
+// interleavings, which a bubble cannot do. The explicit interleavings are in pending_fetch_virtual_test.go.
+//
 // Given a parked Fetch, when a rule is armed at the very moment the Fetch is completed (the arming and the Produce that wakes it start
 // together), then whichever order the broker saw them in, the Fetch is answered exactly once: either by the fault alone (code 70, no
 // records, one FaultApplied for that request) or by the data alone (no FaultApplied for it); never both, never two fault answers; and it
 // was observed once. Without include_pending the Fetch is never faulted.
-func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnce(t *testing.T) {
+func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnceOverRealTCP(t *testing.T) {
 	for _, includePending := range []bool{true, false} {
 		t.Run(fmt.Sprintf("include_pending=%v", includePending), func(t *testing.T) {
 			h, cl, addrs := pendingHarness(t)
@@ -159,13 +164,13 @@ func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnce(t *testing
 				go func() {
 					defer wg.Done()
 					<-start
-					time.Sleep(armDelay(i))
+					time.Sleep(armDelay(i)) // real time on purpose: the sweep of the race window is the test (see the comment above the test)
 					armErr = h.tryArmRule(pendingFetchRule(ruleID, 70, includePending, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY))
 				}()
 				go func() {
 					defer wg.Done()
 					<-start
-					time.Sleep(produceDelay(i))
+					time.Sleep(produceDelay(i)) // real time on purpose, as above
 					produceOn(t, producer)
 				}()
 				close(start)
@@ -238,7 +243,7 @@ func TestClosingTheSessionWhileAFetchIsParkedWithAPendingRuleLeavesNothingApplie
 		if got.err == nil && got.topLevel == 70 {
 			t.Fatalf("a fault was delivered after the session closed: %+v", got)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(30 * time.Second): // a watchdog that bounds a hung test, never part of a verdict
 		t.Fatal("the client of the parked Fetch is left waiting by a closed session")
 	}
 	if c := countFor(tl, id); c.applied != 0 {
@@ -261,13 +266,26 @@ func TestAParkedFetchWhoseClientIsGoneIsNotAnsweredTwiceAndTheRuleCountsItOnce(t
 		t.Fatal(err)
 	}
 	produceOn(t, newKgo(t, addrs))
-	time.Sleep(500 * time.Millisecond)
-	c := countFor(tl, id)
+	// No pause stands in for the abandoned Fetch's wake: the live client's Fetch is issued next, the rule's single fire is spent on
+	// exactly one of the two, and once the live Fetch's response is recorded the evidence for both is concluded (a rule spent on the
+	// abandoned Fetch cannot be spent again, and one the live Fetch spent was never spent before it).
+	seen := map[string]bool{id: true}
+	nextResult := parkedFetchAt(newKgo(t, addrs), 0, 1500)
+	nextID := nextFetch(tl, seen)
+	next := <-nextResult
+	awaitResponse(tl, nextID)
+	// The live Fetch's response concludes the live Fetch and nothing else: a record of the abandoned one can still come after it. The
+	// counts are therefore taken over the completed trace of the session, which ends when the session is closed and its recorder has
+	// delivered everything, not over a sample taken when the live Fetch finished.
+	events := h.closeAndCollect("s1", func() {})
+	c := countForEvents(events, id)
 	t.Logf("the abandoned Fetch: %+v", c)
 	if c.applied > 1 || c.written > 1 || c.observed != 1 {
 		t.Fatalf("at most one fault and one response for the abandoned request: %+v", c)
 	}
-	next := <-parkedFetchAt(newKgo(t, addrs), 0, 1500)
+	if n := count(events, isApplied); n != 1 {
+		t.Fatalf("the rule's single fire is applied once in all: %d", n)
+	}
 	if c.applied == 1 {
 		if next.err != nil || next.topLevel != 0 || next.records == 0 {
 			t.Fatalf("the rule's one fault was spent on the abandoned Fetch; the live one is genuine: %+v", next)

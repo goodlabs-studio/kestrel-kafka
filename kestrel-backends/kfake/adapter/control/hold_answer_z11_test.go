@@ -5,6 +5,7 @@ import (
 	"io"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -18,70 +19,74 @@ import (
 // original froze a NOT_LEADER answer for a Produce that was never applied (HoldFaultedResponse skips kfake's handling), moved the
 // leader, let a second client learn it, and released. The victim retries once told, so all four records are stored in order and every
 // Produce after the release reaches the new leader.
+// It runs over the in-memory network in a bubble, so the clients' retry backoffs are virtual time. The hold that answers is exercised
+// over real TCP by TestTheAnswerOfAHeldProduceHasTheFieldsOfTheOriginalFrozenAnswer and the other tests of hold_answer_test.go.
 func TestZ11TheStaleNotLeaderAnswerDoesNotRedirectLaterProducesToTheOldLeader(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(2, nil))
-	moveLeader(t, h, 0)
-	tl := h.follow("s1")
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		started := h.start("s1", vspec(2))
+		moveLeader(t, h, 0)
+		tl := h.follow("s1")
 
-	retrying := func() *kgo.Client {
-		cl, err := kgo.NewClient(kgo.SeedBrokers(started.BootstrapAddresses...), kgo.DisableIdempotentWrite(), kgo.DefaultProduceTopic("t"),
-			kgo.RecordRetries(10), kgo.RetryBackoffFn(func(int) time.Duration { return 50 * time.Millisecond }))
-		if err != nil {
+		retrying := func() *kgo.Client {
+			cl, err := kgo.NewClient(append(h.kgoOpts(), kgo.SeedBrokers(started.BootstrapAddresses...), kgo.DisableIdempotentWrite(), kgo.DefaultProduceTopic("t"),
+				kgo.RecordRetries(10), kgo.RetryBackoffFn(func(int) time.Duration { return 50 * time.Millisecond }))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(cl.Close)
+			return cl
+		}
+		slow, fresh := retrying(), retrying()
+		if err := produce(slow, "warm"); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(cl.Close)
-		return cl
-	}
-	slow, fresh := retrying(), retrying()
-	if err := produce(slow, "warm"); err != nil {
-		t.Fatal(err)
-	}
 
-	h.arm("s1", produceRule("hold", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdAnsweringAction(6)))
-	victim := make(chan error, 1)
-	go func() { victim <- produce(slow, "stale-victim") }()
-	tl.await("the hold is established", isApplied)
+		h.arm("s1", produceRule("hold", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, holdAnsweringAction(6)))
+		victim := make(chan error, 1)
+		go func() { victim <- produce(slow, "stale-victim") }()
+		tl.await("the hold is established", isApplied)
 
-	moveLeader(t, h, 1)
-	if err := produce(fresh, "learn-new-leader"); err != nil {
-		t.Fatal(err)
-	}
-	if got := logOf(t, started.BootstrapAddresses); !reflect.DeepEqual(got, []string{"warm", "learn-new-leader"}) {
-		t.Fatalf("while held, the victim's record is not in the log (it was never applied): %v", got)
-	}
+		moveLeader(t, h, 1)
+		if err := produce(fresh, "learn-new-leader"); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.logOf(started.BootstrapAddresses); !reflect.DeepEqual(got, []string{"warm", "learn-new-leader"}) {
+			t.Fatalf("while held, the victim's record is not in the log (it was never applied): %v", got)
+		}
 
-	released := len(tl.snapshot())
-	h.mustRelease("s1", "hold")
-	select {
-	case err := <-victim:
-		if err != nil {
-			t.Fatalf("the victim of the stale error recovers by retrying: %v", err)
+		released := len(tl.snapshot())
+		h.mustRelease("s1", "hold")
+		select {
+		case err := <-victim:
+			if err != nil {
+				t.Fatalf("the victim of the stale error recovers by retrying: %v", err)
+			}
+		case <-time.After(30 * time.Second): // a watchdog that bounds a hung test, never part of a verdict
+			t.Fatal("the victim is never answered")
 		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the victim is never answered")
-	}
-	if err := produce(fresh, "after-release"); err != nil {
-		t.Fatal(err)
-	}
-	if got := logOf(t, started.BootstrapAddresses); !reflect.DeepEqual(got, []string{"warm", "learn-new-leader", "stale-victim", "after-release"}) {
-		t.Fatalf("all four records, once, in order: %v", got)
-	}
-	// Every Produce after the release (the victim's retry and the later one) reached the new leader; the stale one was the old.
-	var after []int32
-	for _, ev := range tl.snapshot()[released:] {
-		if r := ev.GetRequestObserved(); r != nil && r.ApiKey == 0 {
-			after = append(after, r.Broker)
+		if err := produce(fresh, "after-release"); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if len(after) < 2 {
-		t.Fatalf("the victim's retry and the later Produce were observed: %v", after)
-	}
-	for _, b := range after[len(after)-2:] {
-		if b != 1 {
-			t.Fatalf("Produce requests after the stale answer reach the new leader, got brokers %v", after)
+		if got := h.logOf(started.BootstrapAddresses); !reflect.DeepEqual(got, []string{"warm", "learn-new-leader", "stale-victim", "after-release"}) {
+			t.Fatalf("all four records, once, in order: %v", got)
 		}
-	}
+		// Every Produce after the release (the victim's retry and the later one) reached the new leader; the stale one was the old.
+		var after []int32
+		for _, ev := range tl.snapshot()[released:] {
+			if r := ev.GetRequestObserved(); r != nil && r.ApiKey == 0 {
+				after = append(after, r.Broker)
+			}
+		}
+		if len(after) < 2 {
+			t.Fatalf("the victim's retry and the later Produce were observed: %v", after)
+		}
+		for _, b := range after[len(after)-2:] {
+			if b != 1 {
+				t.Fatalf("Produce requests after the stale answer reach the new leader, got brokers %v", after)
+			}
+		}
+	})
 }
 
 // The frozen answer of the original (ORKA faultedResponseFor) is, for a Produce, an error for every partition with base offset, log append

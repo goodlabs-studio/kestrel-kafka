@@ -3,6 +3,7 @@ package control_test
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -115,7 +116,7 @@ func TestAReleaseOfARetainedResponseBeforeAnyCloseIsWrittenAndTheClientReadsIt(t
 	if ev.Sequence >= written.Sequence {
 		t.Fatalf("the release is recorded before the response it released")
 	}
-	assertNoDeliveryOnATerminatedConnection(t, tl.snapshot())
+	assertNoDeliveryOnATerminatedConnection(t, h.closeAndCollect("s1", func() {}))
 }
 
 // Given a retained response whose peer closed in order, when it is released, then the close was recorded when it was seen, the
@@ -141,7 +142,9 @@ func TestAReleaseAfterThePeerClosedInOrderIsPeerClosedFinWithTheAttemptRecordedA
 	if fmt.Sprint(again.Holds) != fmt.Sprint(first.Holds) {
 		t.Fatalf("a repeated release returns the established outcome: %v %v", again, first)
 	}
-	events := tl.snapshot()
+	// Absence and an exact count are claims about the whole trace: it is read to its end, over the closed session, and not as a
+	// prefix that the follower had received when the release returned.
+	events := h.closeAndCollect("s1", func() {})
 	request := first.Holds[0].RequestId
 	if hasWritten(events, request) {
 		t.Fatalf("no delivery is claimed on a terminated connection: %v", summary(events))
@@ -156,7 +159,7 @@ func TestAReleaseAfterThePeerClosedInOrderIsPeerClosedFinWithTheAttemptRecordedA
 // PEER_CLOSED, because the transport reads the same end of stream for a half close and a close and claims nothing about receipt.
 func TestAHalfClosedPeerMayReadTheAttemptAndTheOutcomeIsStillPeerClosed(t *testing.T) {
 	h, tl, rc, _, _ := retainedResponse(t, retainBoundMillis)
-	if err := rc.conn.CloseWrite(); err != nil {
+	if err := rc.conn.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	tl.await("the half close is observed", isClosed)
@@ -171,10 +174,13 @@ func TestAHalfClosedPeerMayReadTheAttemptAndTheOutcomeIsStillPeerClosed(t *testi
 	if corr, err := rc.response(holdSettle); err != nil || corr != 1 {
 		t.Fatalf("the half-closed peer reads what was written to it: %d %v", corr, err)
 	}
-	if hasWritten(tl.snapshot(), released.Holds[0].RequestId) {
-		t.Fatalf("whatever the peer read, the backend claims no delivery: %v", summary(tl.snapshot()))
+	// Absence is a claim about the whole trace: it is read to its end, over the closed session, not as the prefix the follower had
+	// received when the release returned.
+	events := h.closeAndCollect("s1", func() {})
+	if hasWritten(events, released.Holds[0].RequestId) {
+		t.Fatalf("whatever the peer read, the backend claims no delivery: %v", summary(events))
 	}
-	assertNoDeliveryOnATerminatedConnection(t, tl.snapshot())
+	assertNoDeliveryOnATerminatedConnection(t, events)
 }
 
 // Given a retained response whose peer reset, when it is released, then the outcome is PEER_CLOSED(RST) and nothing was attempted.
@@ -190,10 +196,13 @@ func TestAReleaseAfterThePeerResetIsPeerClosedRstAndNothingIsWritten(t *testing.
 		d.PeerClose == nil || *d.PeerClose != wire.PeerCloseKind_PEER_CLOSE_KIND_RST || d.Attempt != wire.WriteAttempt_WRITE_ATTEMPT_NOT_ATTEMPTED {
 		t.Fatalf("a reset is never written to: %v", released)
 	}
-	if hasWritten(tl.snapshot(), released.Holds[0].RequestId) {
-		t.Fatalf("no delivery after a reset: %v", summary(tl.snapshot()))
+	// Absence is a claim about the whole trace: it is read to its end, over the closed session, not as the prefix the follower had
+	// received when the release returned.
+	events := h.closeAndCollect("s1", func() {})
+	if hasWritten(events, released.Holds[0].RequestId) {
+		t.Fatalf("no delivery after a reset: %v", summary(events))
 	}
-	assertNoDeliveryOnATerminatedConnection(t, tl.snapshot())
+	assertNoDeliveryOnATerminatedConnection(t, events)
 }
 
 // Given a retained response whose socket the broker itself closed (a mutation closes the broker's connections), when it is released,
@@ -213,10 +222,13 @@ func TestAWriteThatFailsOnASocketTheBrokerClosedIsWriteFailedAndNotAPeerClose(t 
 		d.Attempt != wire.WriteAttempt_WRITE_ATTEMPT_FAILED || d.PeerClose != nil || d.ErrorClass == nil || *d.ErrorClass == "" {
 		t.Fatalf("the transport's own socket was closed, so the write failed and says how: %v", released)
 	}
-	if hasWritten(tl.snapshot(), released.Holds[0].RequestId) {
-		t.Fatalf("a failed write is not a ResponseWritten: %v", summary(tl.snapshot()))
+	// Absence is a claim about the whole trace: it is read to its end, over the closed session, not as the prefix the follower had
+	// received when the release returned.
+	events := h.closeAndCollect("s1", func() {})
+	if hasWritten(events, released.Holds[0].RequestId) {
+		t.Fatalf("a failed write is not a ResponseWritten: %v", summary(events))
 	}
-	assertNoDeliveryOnATerminatedConnection(t, tl.snapshot())
+	assertNoDeliveryOnATerminatedConnection(t, events)
 }
 
 // Closing the session with a retained response discards it, records the discard with the cause SESSION_CLOSED before the stream ends,
@@ -249,6 +261,7 @@ func TestTheRetentionBoundDiscardsTheResponseAndALaterReleaseReturnsTheSameDisca
 	h, tl, rc, _, _ := retainedResponse(t, 600)
 	rc.closeGracefully()
 	tl.await("the peer's close", isClosed)
+	h.delivered(tl, "s1")
 	if n := count(tl.snapshot(), isReleased); n != 0 {
 		t.Fatalf("a peer close alone resolves nothing: %v", summary(tl.snapshot()))
 	}
@@ -264,8 +277,11 @@ func TestTheRetentionBoundDiscardsTheResponseAndALaterReleaseReturnsTheSameDisca
 		late.Holds[0].Cause != wire.HoldCause_HOLD_CAUSE_RETENTION_EXPIRED || late.Holds[0].Delivery != nil {
 		t.Fatalf("a release after the bound returns the discard: %v", late)
 	}
-	if hasWritten(tl.snapshot(), r.RequestId) || count(tl.snapshot(), isReleased) != 1 {
-		t.Fatalf("one resolution and nothing written: %v", summary(tl.snapshot()))
+	// Absence is a claim about the whole trace: it is read to its end, over the closed session, not as the prefix the follower had
+	// received when the release returned.
+	events := h.closeAndCollect("s1", func() {})
+	if hasWritten(events, r.RequestId) || count(events, isReleased) != 1 {
+		t.Fatalf("one resolution and nothing written: %v", summary(events))
 	}
 }
 

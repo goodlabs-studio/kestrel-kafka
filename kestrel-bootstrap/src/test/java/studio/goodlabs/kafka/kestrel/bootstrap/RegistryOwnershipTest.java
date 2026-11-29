@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
@@ -194,29 +196,33 @@ class RegistryOwnershipTest {
         };
     }
 
+    /** The shutdown bound of every registry here is measured on this time: it moves only when a test advances it. */
+    private final ManualTimeSource time = new ManualTimeSource();
+
+    private static final Duration BOUND = Duration.ofSeconds(5);
+
     private final ControllableBackend backend = new ControllableBackend();
     private final BackendRegistry registry =
-            BackendRegistry.of(List.of(providing(backend)), Duration.ofSeconds(5));
+            BackendRegistry.of(List.of(providing(backend)), Duration.ofSeconds(5), time);
     private final OpenCluster open = KestrelBootstrap.openCluster(registry, "controllable", Map.of());
     private final ExecutorService threads = Executors.newCachedThreadPool();
 
     @AfterEach
     void stopThreads() {
-        threads.shutdownNow();
+        VirtualWaits.assertQuiescent(threads, time);
     }
 
     private ClusterHandle opened(OpenCluster opener) {
         return opener.open(ClusterRequest.of(SPEC)).opened().orElseThrow();
     }
 
-    private static void awaitUntil(java.util.function.BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError("condition not reached");
-            }
-            Thread.sleep(5);
-        }
+    /**
+     * Returns once {@code shutdown} is blocked waiting for work in flight, within its bound: the time source holds a wait that ends
+     * exactly {@code BOUND} after shutdown began, which is a state of the registry and not a duration. A shutdown that ends
+     * instead did not wait for what it must wait for, and fails the test at once.
+     */
+    private void awaitDraining(Future<?> shutdown) throws Exception {
+        VirtualWaits.blockedUntil(time, time.nanoTime() + BOUND.toNanos(), shutdown, "the shutdown, waiting for work in flight");
     }
 
     // --- sessions are owned, and shutdown releases them ---
@@ -300,7 +306,7 @@ class RegistryOwnershipTest {
         await(backend.startReached);
 
         Future<?> shutdown = threads.submit(registry::close);
-        awaitUntil(registry::isClosed);
+        awaitDraining(shutdown);
         assertThat(shutdown.isDone()).as("shutdown waits for the start in flight").isFalse();
 
         backend.startRelease.countDown();
@@ -313,14 +319,23 @@ class RegistryOwnershipTest {
 
     @Test
     void aStartThatDoesNotFinishWithinTheBoundIsReportedAndTheLateSessionStillClosedOnArrival() throws Exception {
-        BackendRegistry shortBound = BackendRegistry.of(List.of(providing(backend)), Duration.ofMillis(200));
+        BackendRegistry shortBound = BackendRegistry.of(List.of(providing(backend)), Duration.ofMillis(200), time);
         OpenCluster slowOpen = KestrelBootstrap.openCluster(shortBound, "controllable", Map.of());
         backend.startReached = new CountDownLatch(1);
         backend.startRelease = new CountDownLatch(1);
         Future<ClusterOpening> opening = threads.submit(() -> slowOpen.open(ClusterRequest.of(SPEC)));
         await(backend.startReached);
 
-        assertThatThrownBy(shortBound::close)
+        // The shutdown waits exactly its 200 ms for the start in flight, and reports it then and not before.
+        Throwable reported = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(200), () -> {
+            try {
+                shortBound.close();
+                return null;
+            } catch (RegistryShutdownException e) {
+                return e;
+            }
+        });
+        assertThat(reported)
                 .isInstanceOf(RegistryShutdownException.class)
                 .hasSuppressedException(new IllegalStateException(
                         "1 start(s), 0 creation(s) and 0 scenario run(s) did not finish within PT0.2S"));
@@ -350,8 +365,8 @@ class RegistryOwnershipTest {
         await(running);
 
         Future<?> shutdown = threads.submit(registry::close);
-        awaitUntil(registry::isClosed);
-        awaitUntil(() -> backend.closes.get() == 1);
+        awaitDraining(shutdown); // the sessions are released before the shutdown waits for the run
+        assertThat(backend.closes).as("the run's session was closed under it").hasValue(1);
         finish.countDown();
 
         assertThat(run.get(30, TimeUnit.SECONDS)).isInstanceOfSatisfying(ScenarioOutcome.Cancelled.class, cancelled ->
@@ -420,14 +435,17 @@ class RegistryOwnershipTest {
         Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
         await(backend.startReached);
         Future<?> shutdown = threads.submit(registry::close);
-        awaitUntil(registry::isClosed);
+        awaitDraining(shutdown);
         backend.closeReached = new CountDownLatch(1);
         backend.closeRelease = new CountDownLatch(1);
 
         backend.startRelease.countDown();
         await(backend.closeReached);
-        Thread.sleep(200);
-
+        // The late session is being released (its close is blocked) and the start stays counted as in flight until that close has
+        // finished. The shutdown thread is asked for its state, not given a grace period: it is either still inside its bounded wait
+        // for the work in flight, which is what must be observed here, or it has left that wait, which fails the check at once (a
+        // wait that has ended is no longer registered with the time source). Nothing waits for a pause to show a defect.
+        awaitDraining(shutdown);
         assertThat(shutdown.isDone()).as("the late session is still owned and being released").isFalse();
         backend.closeRelease.countDown();
         shutdown.get(30, TimeUnit.SECONDS);
@@ -443,7 +461,7 @@ class RegistryOwnershipTest {
         Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
         await(backend.startReached);
         Future<?> shutdown = threads.submit(registry::close);
-        awaitUntil(registry::isClosed);
+        awaitDraining(shutdown);
         backend.closeFailures.set(1);
 
         backend.startRelease.countDown();
@@ -460,7 +478,7 @@ class RegistryOwnershipTest {
         Future<ClusterOpening> opening = threads.submit(() -> open.open(ClusterRequest.of(SPEC)));
         await(backend.startReached);
         Future<?> shutdown = threads.submit(registry::close);
-        awaitUntil(registry::isClosed);
+        awaitDraining(shutdown);
         backend.closeFailures.set(2);
 
         backend.startRelease.countDown();
@@ -534,11 +552,11 @@ class RegistryOwnershipTest {
         Resource process = new Resource("process", backend.events);
         process.failures.set(1);
         BackendRegistry slow =
-                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5));
+                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5), time);
         Future<?> creation = threads.submit(() -> slow.create("slow", Map.of()));
         await(reached);
         Future<?> shutdown = threads.submit(slow::close);
-        awaitUntil(slow::isClosed);
+        awaitDraining(shutdown);
         assertThat(shutdown.isDone()).as("shutdown waits for the creation in flight").isFalse();
 
         proceed.countDown();
@@ -555,11 +573,11 @@ class RegistryOwnershipTest {
         Resource process = new Resource("process", backend.events);
         process.failures.set(2);
         BackendRegistry slow =
-                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5));
+                BackendRegistry.of(List.of(slowCreating(reached, proceed, process)), Duration.ofSeconds(5), time);
         Future<?> creation = threads.submit(() -> slow.create("slow", Map.of()));
         await(reached);
         Future<?> shutdown = threads.submit(slow::close);
-        awaitUntil(slow::isClosed);
+        awaitDraining(shutdown);
         proceed.countDown();
         assertThatThrownBy(() -> creation.get(30, TimeUnit.SECONDS)).hasRootCauseInstanceOf(BackendError.Closed.class);
 
@@ -574,13 +592,13 @@ class RegistryOwnershipTest {
     @Test
     void aRegistryHasOneScopeForItsLifeAndTwoRegistriesNeverShareOne() {
         ResourceScopeProbe sharedProvider = new ResourceScopeProbe();
-        BackendRegistry first = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5));
+        BackendRegistry first = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5), time);
         first.create("probe", Map.of());
         ResourceScope firstScope = sharedProvider.scope;
         first.create("probe", Map.of());
         assertThat(sharedProvider.scope).isSameAs(firstScope);
 
-        BackendRegistry second = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5));
+        BackendRegistry second = BackendRegistry.of(List.of(sharedProvider), Duration.ofSeconds(5), time);
         second.create("probe", Map.of());
 
         assertThat(sharedProvider.scope).isNotSameAs(firstScope);
@@ -591,7 +609,7 @@ class RegistryOwnershipTest {
     @Test
     void closingOneRegistryDoesNotTouchTheOtherOnesSessions() {
         ControllableBackend otherBackend = new ControllableBackend();
-        BackendRegistry other = BackendRegistry.of(List.of(providing(otherBackend)), Duration.ofSeconds(5));
+        BackendRegistry other = BackendRegistry.of(List.of(providing(otherBackend)), Duration.ofSeconds(5), time);
         ClusterHandle mine = opened(open);
         ClusterHandle theirs = opened(KestrelBootstrap.openCluster(other, "controllable", Map.of()));
 
@@ -648,7 +666,7 @@ class RegistryOwnershipTest {
                 return backend;
             }
         };
-        return BackendRegistry.of(List.of(provider), Duration.ofSeconds(5));
+        return BackendRegistry.of(List.of(provider), Duration.ofSeconds(5), time);
     }
 
     @Test
@@ -684,7 +702,7 @@ class RegistryOwnershipTest {
     void aResourceHandedOverAfterShutdownBeganIsClosedAtOnceAndRefused() {
         Resource late = new Resource("late", backend.events);
         ResourceScopeProbe probe = new ResourceScopeProbe();
-        BackendRegistry closing = BackendRegistry.of(List.of(probe), Duration.ofSeconds(5));
+        BackendRegistry closing = BackendRegistry.of(List.of(probe), Duration.ofSeconds(5), time);
         closing.create("probe", Map.of());
         closing.close();
 

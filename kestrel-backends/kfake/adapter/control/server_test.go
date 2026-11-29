@@ -10,9 +10,11 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"google.golang.org/grpc"
@@ -35,6 +37,9 @@ type harness struct {
 	srv    *control.Server
 	conn   *grpc.ClientConn
 	client wire.KestrelControlClient
+	vnet   *kfake.VirtualNetwork // set when the harness runs on in-memory transports (newVirtualHarness)
+	// controlDialer dials the control server on a harness of in-memory transports; nil when the control server is on a real port.
+	controlDialer func(ctx context.Context, _ string) (net.Conn, error)
 }
 
 func newHarness(t *testing.T, opts control.Options) *harness {
@@ -627,33 +632,56 @@ func TestAnEvictedReplayPositionFailsAtOnceWithBothSequences(t *testing.T) {
 	}
 }
 
-func TestALostControlConnectionReleasesTheSessionsItStarted(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	other, err := grpc.NewClient(h.addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+// newControlConn is another client connection to the control server, on the harness's transport.
+func (h *harness) newControlConn() *grpc.ClientConn {
+	h.t.Helper()
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	target := h.addr
+	if h.controlDialer != nil {
+		opts = append(opts, grpc.WithContextDialer(h.controlDialer))
+		target = "passthrough:///control"
+	}
+	conn, err := grpc.NewClient(target, opts...)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	doomed := wire.NewKestrelControlClient(other)
-	if _, err := doomed.StartSession(context.Background(), &wire.StartSessionRequest{SessionId: "doomed", Spec: spec(1, nil)}); err != nil {
-		t.Fatal(err)
-	}
-	h.start("kept", spec(1, nil))
-	if h.srv.Registry().Open() != 2 {
-		t.Fatalf("expected two sessions, got %d", h.srv.Registry().Open())
-	}
+	return conn
+}
 
-	_ = other.Close() // the client is gone and can no longer release anything
-
-	deadline := time.Now().Add(10 * time.Second)
-	for h.srv.Registry().Open() != 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the session of a lost connection must be released, %d are open", h.srv.Registry().Open())
+// Runs over a real control connection (the server notices a lost TCP connection) and over bufconn in a bubble, where the release
+// has happened by the time every goroutine is blocked.
+func TestALostControlConnectionReleasesTheSessionsItStarted(t *testing.T) {
+	onBothTransports(t, func(t *testing.T, h *harness, mkSpec func(uint32) *wire.ClusterSpec) {
+		other := h.newControlConn()
+		doomed := wire.NewKestrelControlClient(other)
+		if _, err := doomed.StartSession(context.Background(), &wire.StartSessionRequest{SessionId: "doomed", Spec: mkSpec(1)}); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, ok := h.srv.Registry().Lookup("kept"); !ok {
-		t.Fatal("a session of another connection must survive")
-	}
+		h.start("kept", func() *wire.ClusterSpec {
+			s := mkSpec(1)
+			if h.vnet != nil {
+				s.Endpoints = &wire.EndpointSpec{BasePort: 9192} // the virtual network keys listeners by port
+			}
+			return s
+		}())
+		if h.srv.Registry().Open() != 2 {
+			t.Fatalf("expected two sessions, got %d", h.srv.Registry().Open())
+		}
+		tl := h.follow("doomed") // its stream ends when the session is released: an event, not a pause
+
+		_ = other.Close() // the client is gone and can no longer release anything
+
+		tl.awaitDone("the session of the lost connection is released")
+		// The stream ends when the session is closed, a moment before the registry forgets it: Close returns only once the release that
+		// the lost connection began is finished.
+		h.srv.Registry().Close("doomed")
+		if n := h.srv.Registry().Open(); n != 1 {
+			t.Fatalf("the session of a lost connection must be released, %d are open", n)
+		}
+		if _, ok := h.srv.Registry().Lookup("kept"); !ok {
+			t.Fatal("a session of another connection must survive")
+		}
+	})
 }
 
 func TestRetriedAndAbandonedStartsOverTheWire(t *testing.T) {
@@ -680,55 +708,62 @@ func TestRetriedAndAbandonedStartsOverTheWire(t *testing.T) {
 }
 
 // Credit is what makes flow control per event: nothing is taken from the recorder without it.
+// It runs in a bubble over in-memory transports: "nothing arrives without credit" is asserted after quiescence, when no goroutine can
+// still be about to send, rather than after a 300 ms delay. Observe over real gRPC on TCP is exercised by every test that follows a
+// session (TestEventsRecordTheFaultInOrderWithItsCause and the hold tests).
 func TestAnEventIsSentOnlyAgainstCreditAndExactlyAsManyAsGranted(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	h.start("s1", spec(1, nil))
-	for i := 0; i < 5; i++ {
-		if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
-			Rule: produceRule(fmt.Sprintf("r%d", i), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stream := h.observe(ctx, "s1", int64(1), 0)
-	if first, err := stream.Recv(); err != nil || first.GetSubscribed() == nil {
-		t.Fatalf("Subscribed needs no credit: %v (%v)", first, err)
-	}
-
-	received := make(chan *wire.ScenarioEvent, 16)
-	go func() {
-		for {
-			msg, err := stream.Recv()
-			if err != nil {
-				close(received)
-				return
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		h.start("s1", vspec(1))
+		for i := 0; i < 5; i++ {
+			if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
+				Rule: produceRule(fmt.Sprintf("r%d", i), wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, returnError(10))}); err != nil {
+				t.Fatal(err)
 			}
-			received <- msg.GetEvent()
 		}
-	}()
-	select {
-	case ev := <-received:
-		t.Fatalf("an event arrived with no credit granted: %v", ev)
-	case <-time.After(300 * time.Millisecond):
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		stream := h.observe(ctx, "s1", int64(1), 0)
+		if first, err := stream.Recv(); err != nil || first.GetSubscribed() == nil {
+			t.Fatalf("Subscribed needs no credit: %v (%v)", first, err)
+		}
 
-	grant(t, stream, 2)
-	for want := int64(1); want <= 2; want++ {
+		received := make(chan *wire.ScenarioEvent, 16)
+		go func() {
+			for {
+				msg, err := stream.Recv()
+				if err != nil {
+					close(received)
+					return
+				}
+				received <- msg.GetEvent()
+			}
+		}()
+		synctest.Wait() // nothing else can still be on its way: every goroutine is blocked
 		select {
 		case ev := <-received:
-			if ev.Sequence != want {
-				t.Fatalf("expected sequence %d, got %d", want, ev.Sequence)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("event %d never arrived", want)
+			t.Fatalf("an event arrived with no credit granted: %v", ev)
+		default:
 		}
-	}
-	select {
-	case ev := <-received:
-		t.Fatalf("more events than credit: %v", ev)
-	case <-time.After(300 * time.Millisecond):
-	}
+
+		grant(t, stream, 2)
+		for want := int64(1); want <= 2; want++ {
+			select {
+			case ev := <-received:
+				if ev.Sequence != want {
+					t.Fatalf("expected sequence %d, got %d", want, ev.Sequence)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("event %d never arrived", want)
+			}
+		}
+		synctest.Wait()
+		select {
+		case ev := <-received:
+			t.Fatalf("more events than credit: %v", ev)
+		default:
+		}
+	})
 }
 
 func TestASubscriberThatStopsAskingFallsBehindRetentionAndFailsAtTheEvictedEvent(t *testing.T) {

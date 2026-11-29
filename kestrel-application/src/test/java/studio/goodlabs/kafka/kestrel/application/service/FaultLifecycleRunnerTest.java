@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
@@ -43,6 +44,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
  * that never matched, that matched and did not execute, or that executed and was followed by a failed
  * recovery assertion is, and that the rules a run armed are restored however it ends.
  */
+// A watchdog only: on time that never moves by itself a broken wait would otherwise hang the build.
+@org.junit.jupiter.api.Timeout(value = 60, unit = TimeUnit.SECONDS)
 class FaultLifecycleRunnerTest {
 
     private static final KafkaErrorCode MESSAGE_TOO_LARGE = new KafkaErrorCode((short) 10);
@@ -51,7 +54,10 @@ class FaultLifecycleRunnerTest {
 
     private record Answers(List<Optional<KafkaErrorCode>> perRequest) implements WorkloadObservations {}
 
-    private final ScriptedCluster cluster = new ScriptedCluster();
+    /** Every deadline, wait and backend latency of the run is on this time: it moves only when a test advances it. */
+    private final studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time =
+            new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();
+    private final ScriptedCluster cluster = new ScriptedCluster().onTime(time);
 
     private static RequestSelector produce(int nth) {
         return RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(nth, OccurrenceScope.TOPIC_PARTITION));
@@ -112,7 +118,7 @@ class FaultLifecycleRunnerTest {
     }
 
     private ScenarioOutcome run(Scenario scenario, StepScenarioRunner runner) {
-        return new ScenarioExecutionService(cluster, runner).execute(scenario);
+        return new ScenarioExecutionService(cluster, runner.withTimeSource(time)).execute(scenario);
     }
 
     // --- the outcome mapping (ADR-0004 and ADR-0012, decided 2026-11-19) ---
@@ -173,10 +179,13 @@ class FaultLifecycleRunnerTest {
     }
 
     @Test
-    void theDeadlineStillOutranksTheFaultVerdictsOfARunThatTookTooLong() {
+    void theDeadlineStillOutranksTheFaultVerdictsOfARunThatTookTooLong() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch never = new CountDownLatch(1);
         WorkloadDriver slow = endpoints -> {
+            started.countDown();
             try {
-                Thread.sleep(60_000);
+                never.await(); // runs until the run interrupts it at the deadline
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -184,8 +193,13 @@ class FaultLifecycleRunnerTest {
         };
         Scenario scenario = scenario(
                 List.of(new Step.Inject(tooLargeOn("never", 1))), List.of(anyTrace("anything")), Duration.ofMillis(300));
+        long start = time.nanoTime();
 
-        ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(slow));
+        java.util.concurrent.Future<ScenarioOutcome> running = VirtualWaits.start(() -> run(scenario, StepScenarioRunner.withWorkload(slow)));
+        assertThat(started.await(30, TimeUnit.SECONDS)).isTrue();
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(300).toNanos(), running, "the run, waiting for its workload");
+        time.advance(Duration.ofMillis(300));
+        ScenarioOutcome outcome = VirtualWaits.get(running);
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
                 failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
@@ -328,7 +342,7 @@ class FaultLifecycleRunnerTest {
         AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
         Thread run = new Thread(() -> outcome.set(run(scenario, StepScenarioRunner.withWorkload(produces(1)))));
         run.start();
-        awaitOperation("arm:kestrel-wait-1");
+        cluster.awaitOperation("arm:kestrel-wait-1");
 
         run.interrupt();
         run.join(10_000);
@@ -342,35 +356,32 @@ class FaultLifecycleRunnerTest {
         CountDownLatch gate = new CountDownLatch(1);
         try {
             StepScenarioRunner runner = new StepScenarioRunner(
-                    produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofMillis(300));
+                    produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofMillis(300)).withTimeSource(time);
             Scenario scenario = scenario(
                     List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))), List.of(anyTrace("anything")));
             AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
             Thread run = new Thread(() -> outcome.set(run(scenario, runner)));
             run.start();
-            awaitOperation("arm:kestrel-wait-1");
+            cluster.awaitOperation("arm:kestrel-wait-1");
             cluster.disarmGate = gate;
 
-            long start = System.nanoTime();
+            long start = time.nanoTime();
             run.interrupt();
-            run.join(10_000);
+            // The cleanup has its own 300 ms and is blocked on the disarm the backend never answers: one nanosecond inside the
+            // budget the run is still there, and when the budget is spent it ends.
+            long cleanupEnds = start + Duration.ofMillis(300).toNanos();
+            time.awaitWaiterWithDeadline(cleanupEnds);
+            time.advance(Duration.ofMillis(300).minusNanos(1));
+            time.awaitWaiterWithDeadline(cleanupEnds);
+            assertThat(run.isAlive()).as("one nanosecond inside the cleanup budget the run still waits for the disarm").isTrue();
+            time.advance(Duration.ofNanos(1));
+            run.join(30_000); // a watchdog on the join: the budget is spent, so the run ends by itself
 
             assertThat(run.isAlive()).as("the run ended although the backend never answered the disarm").isFalse();
-            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(8));
             assertThat(outcome.get()).isInstanceOf(ScenarioOutcome.Cancelled.class);
         } finally {
             gate.countDown();
         }
     }
 
-    private void awaitOperation(String operation) throws InterruptedException {
-        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < limit) {
-            if (!cluster.sessions.isEmpty() && cluster.only().operations().contains(operation)) {
-                return;
-            }
-            Thread.sleep(5);
-        }
-        throw new AssertionError("the cluster never saw " + operation);
-    }
 }

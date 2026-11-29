@@ -191,7 +191,7 @@ public interface TransactionFaultContract extends ObservationFixture {
                         .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                                 && r.requestId().equals(fault.requestId())
                                 && r.api().equals(KafkaApiKey.of(api)));
-                ObservationAsserts.assertOrderAndCausality(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
 
                 assertThat(traffic.transact(session, needsOffsets(api)).committed())
                         .as("%s: the rule fired once, so the next transaction commits", id).isTrue();

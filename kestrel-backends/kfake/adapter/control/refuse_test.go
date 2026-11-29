@@ -51,7 +51,7 @@ func answered(t *testing.T, addr string) (bool, error) {
 		}
 		t.Fatal(err)
 	}
-	rc := &rawClient{t: t, conn: c.(*net.TCPConn)}
+	rc := &rawClient{t: t, conn: c}
 	t.Cleanup(func() { _ = rc.conn.Close() })
 	// the write may itself fail on a reset connection: that is also "no answer"
 	_, _ = rc.conn.Write(apiVersionsFrame())

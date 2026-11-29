@@ -125,8 +125,11 @@ type TransportObserver interface {
 
 // Transport is the view of one cluster's connections.
 type Transport struct {
-	mu        sync.Mutex
-	conns     map[*tconn]struct{}
+	mu    sync.Mutex
+	conns map[*tconn]struct{}
+	// goneWake is closed, and replaced, each time a connection leaves conns, so that awaitGone sleeps until the live set
+	// changes instead of polling it. Guarded by mu.
+	goneWake  chan struct{}
 	byRequest map[string]*frame
 	snapshots map[string]snapshot // captured responses by name (snapshot.go); guarded by mu
 	// identify returns the identity kfake gave the request its control function is handling (kfake.RequestInfo, KESTREL patch 3).
@@ -139,6 +142,9 @@ type Transport struct {
 
 	// tls, when set, is terminated on each accepted connection, so that the frame view reads plaintext (S7a).
 	tls *tls.Config
+
+	// listen opens the sockets kfake asks for; nil is net.Listen. A component test sets it to an in-memory network (Spec.Network).
+	listen func(network, address string) (net.Listener, error)
 
 	// saslOffered are the mechanisms the cluster's users authenticate with, in a fixed order; nil means no SASL (S7b).
 	saslOffered []string
@@ -200,6 +206,7 @@ type Transport struct {
 func newTransport() *Transport {
 	t := &Transport{
 		conns:     make(map[*tconn]struct{}),
+		goneWake:  make(chan struct{}),
 		byRequest: make(map[string]*frame),
 		lostBound: make(map[string]*frame),
 		ports:     make(map[string]*portState),
@@ -216,6 +223,14 @@ func newTransport() *Transport {
 func (t *Transport) mintConnectionIDLocked() string {
 	t.nextConn++
 	return fmt.Sprintf("conn-%d", t.nextConn)
+}
+
+// notifyGoneLocked wakes the awaitGone calls waiting for the live set to change. It is called with mu held, after a connection left it.
+func (t *Transport) notifyGoneLocked() {
+	if t.goneWake != nil { // a Transport not made by newTransport has no one waiting
+		close(t.goneWake)
+	}
+	t.goneWake = make(chan struct{})
 }
 
 func (t *Transport) mintConnectionID() string {
@@ -251,6 +266,33 @@ func (t *Transport) drainWrites() int {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 	for t.writing > 0 && !t.writeGaveUp {
+		t.writeCond.Wait()
+	}
+	return t.writing
+}
+
+// AwaitRecorded returns once every response that has reached a client's socket has been recorded, or after limit, and reports how
+// many were still being written and recorded then (zero unless the limit expired). A response is visible to its client before its
+// ResponseWritten is recorded: beginWrite runs before the first byte, once every hold, retention and withholding has been passed,
+// and endWrite after the record. So once it returns zero, every response a client can have received is recorded.
+//
+// That is all it establishes. It is a drain of responses on their way to a client, not a completion boundary of a stimulus in
+// general: a request still being processed, or a response held or retained, is not in the count, and this says nothing about them.
+// It answers "has the recorder caught up with what clients have been given", which is the question after a client call returned;
+// a test that waits for the effect of anything else waits for that event by identity. It is the wait Shutdown makes
+// (drainWrites), without the give-up flag Shutdown keeps for itself.
+func (t *Transport) AwaitRecorded(limit time.Duration) int {
+	gaveUp := false // guarded by writeMu
+	giveUp := time.AfterFunc(limit, func() {
+		t.writeMu.Lock()
+		gaveUp = true
+		t.writeCond.Broadcast()
+		t.writeMu.Unlock()
+	})
+	defer giveUp.Stop()
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	for t.writing > 0 && !gaveUp {
 		t.writeCond.Wait()
 	}
 	return t.writing
@@ -325,7 +367,11 @@ func (t *Transport) listenFn(bindHost, advertisedHost string) func(network, addr
 		if err != nil {
 			return nil, err
 		}
-		l, err := net.Listen(network, net.JoinHostPort(bindHost, port))
+		listen := t.listen
+		if listen == nil {
+			listen = net.Listen
+		}
+		l, err := listen(network, net.JoinHostPort(bindHost, port))
 		if err != nil {
 			return nil, err
 		}
@@ -446,7 +492,9 @@ func (l *listener) admit(c net.Conn) (net.Conn, bool) {
 		l.t.mu.Lock()
 		// A connection accepted before an observer was attached (the backend's own probes while the
 		// session starts) is never reported: the stream holds what the system under test did.
-		_, port, _ := net.SplitHostPort(c.LocalAddr().String())
+		// The port is the listener's: a connection's own local address says the same on a socket, and says nothing on an in-memory
+		// connection (Spec.Network), whose brokers would then all share one empty port and no outage or removal could be scoped to one.
+		_, port, _ := net.SplitHostPort(l.Listener.Addr().String())
 		// The id is minted here, before a frame is read, and never handed out again in this session (#120).
 		id := l.t.mintConnectionIDLocked()
 		// The availability gate is checked in the same critical section that registers an admitted connection, so a
@@ -894,11 +942,22 @@ func (c *tconn) Write(p []byte) (int, error) {
 		c.answered(int32(binary.BigEndian.Uint32(p[4:8])))
 		return c.writeThrough(p)
 	}
-	if c.observed {
-		// Only an observed connection records its responses, so only its writes are waited for.
-		c.t.beginWrite()
-		defer c.t.endWrite()
+	// Only an observed connection records its responses, so only its writes are waited for. A response is counted from the moment it
+	// is on its way to the client (begin), not from the moment the backend produced it: one held, retained or dropped has not reached
+	// the client, so it is not a response a client can have seen and the recorder not yet have, and it must not hold up a query about
+	// the others.
+	began := false
+	begin := func() {
+		if c.observed && !began {
+			began = true
+			c.t.beginWrite()
+		}
 	}
+	defer func() {
+		if began {
+			c.t.endWrite()
+		}
+	}()
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))
 	f := c.answered(corr)
 	if f != nil {
@@ -910,6 +969,7 @@ func (c *tconn) Write(p []byte) (int, error) {
 		if obs := c.t.observer(); obs != nil && c.observed {
 			obs.Defect(fmt.Errorf("transport: a response (correlation id %d) was written that cannot be attributed to a request", corr))
 		}
+		begin()
 		return c.writeThrough(p)
 	}
 	if f.holdResponse != nil {
@@ -932,10 +992,12 @@ func (c *tconn) Write(p []byte) (int, error) {
 	}
 	if f.withhold != nil {
 		// The request is applied; the acknowledgment is not written, and the connection is lost.
+		begin() // the client is about to see the connection lost, and the record of why is made first
 		seq := f.withhold()
 		c.closeBecause(&closeCause{requestID: f.requestID, seq: seq, reset: f.withholdReset})
 		return 0, net.ErrClosed
 	}
+	begin() // past every gate: the response is on its way to the client
 	c.t.runBeforeResponse(f)
 	if f.patch != nil && HasCorruption(f.patch.ops) {
 		return c.writeCorrupted(f, p)
@@ -1178,6 +1240,7 @@ func (c *tconn) closeBecause(cause *closeCause) error {
 	// Leaving the live connections and entering the orphans is one step: a request kfake starts handling
 	// at any moment finds its frame in one or the other.
 	delete(c.t.conns, c)
+	c.t.notifyGoneLocked()
 	if c.observed {
 		if ps := c.t.ports[c.port]; ps != nil {
 			ps.stats.Open--
@@ -1729,7 +1792,8 @@ func (t *Transport) CloseConnections(port string) error {
 // closed, so none can arrive), else exactly those of only. It is bounded: a connection that something else was closing is
 // waited for, but not forever.
 func (t *Transport) awaitGone(port string, only []*tconn) error {
-	deadline := time.Now().Add(availabilityBarrier)
+	timer := time.NewTimer(availabilityBarrier)
+	defer timer.Stop()
 	for {
 		t.mu.Lock()
 		left := false
@@ -1748,14 +1812,16 @@ func (t *Transport) awaitGone(port string, only []*tconn) error {
 				}
 			}
 		}
+		wake := t.goneWake
 		t.mu.Unlock()
 		if !left {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-wake:
+		case <-timer.C:
 			return fmt.Errorf("transport: connections of the broker on port %s were still closing after %s", port, availabilityBarrier)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

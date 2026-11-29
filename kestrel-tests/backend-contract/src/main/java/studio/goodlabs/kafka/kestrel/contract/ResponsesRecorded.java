@@ -26,8 +26,6 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
  */
 public final class ResponsesRecorded {
 
-    private static final Duration POLL = Duration.ofMillis(10);
-
     private ResponsesRecorded() {}
 
     /**
@@ -60,48 +58,36 @@ public final class ResponsesRecorded {
          * {@link AssertionError} naming what is missing otherwise.
          */
         public void await(Duration timeout) {
-            ResponsesRecorded.await(() -> {
-                probe.error().ifPresent(e -> {
-                    throw new AssertionError("the observation stream failed while waiting for responses", e);
-                });
-                return probe.events();
-            }, floor, recorded, timeout, POLL);
+            ResponsesRecorded.await(probe, floor, recorded, timeout);
         }
     }
 
     /**
-     * The same wait over any source of the live prefix of the trace; the source is read afresh at each look and
-     * starts after sequence {@code floor}.
+     * Waits on the probe, which wakes on every event it receives and on the end of its stream, for the trace to reach the
+     * backend's last recorded sequence (read before the trace, so a trace that reaches it has seen everything recorded by then)
+     * with every request answered. {@code timeout} is a real-time bound on the test: it ends a wait that no event will end, and
+     * is never read as evidence that a response did not come. A stream that ends first ends the wait at once.
      */
-    static void await(
-            Supplier<List<ScenarioEvent>> events, long floor, LongSupplier recorded, Duration timeout, Duration poll) {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        String why;
-        while (true) {
-            // The boundary is read before the trace, so a trace that reaches it has seen everything recorded by then.
-            long boundary = recorded.getAsLong();
-            List<ScenarioEvent> seen = events.get();
-            long last = seen.isEmpty() ? floor : seen.get(seen.size() - 1).sequence();
-            if (last < boundary) {
-                why = "the observed trace is at sequence " + last + " and the backend has recorded sequence " + boundary;
-            } else {
-                List<String> pending = unanswered(seen);
-                if (pending.isEmpty()) {
-                    return;
-                }
-                why = "no ResponseWritten for " + String.join(", ", pending);
-            }
-            if (System.nanoTime() >= deadline) {
-                throw new AssertionError("the preparation did not settle within " + timeout + ": " + why
-                        + " (a snapshot is a live prefix: this is a fixture failure, not evidence about the backend)");
-            }
-            try {
-                Thread.sleep(poll.toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while waiting for the preparation to settle: " + why, e);
-            }
+    static void await(ObservationProbe probe, long floor, LongSupplier recorded, Duration timeout) {
+        long boundary = recorded.getAsLong();
+        boolean settled = probe.awaitMatching(seen -> why(seen, floor, boundary).isEmpty(), timeout);
+        probe.error().ifPresent(e -> {
+            throw new AssertionError("the observation stream failed while waiting for responses", e);
+        });
+        if (!settled) {
+            throw new AssertionError("the preparation did not settle: " + why(probe.events(), floor, boundary).orElse("its stream ended")
+                    + " (a snapshot is a live prefix: this is a fixture failure, not evidence about the backend)");
         }
+    }
+
+    /** What the trace still lacks of being settled at {@code boundary}, or empty if it lacks nothing. */
+    private static java.util.Optional<String> why(List<ScenarioEvent> seen, long floor, long boundary) {
+        long last = seen.isEmpty() ? floor : seen.get(seen.size() - 1).sequence();
+        if (last < boundary) {
+            return java.util.Optional.of("the observed trace is at sequence " + last + " and the backend has recorded sequence " + boundary);
+        }
+        List<String> pending = unanswered(seen);
+        return pending.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of("no ResponseWritten for " + String.join(", ", pending));
     }
 
     /**

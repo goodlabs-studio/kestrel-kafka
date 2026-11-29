@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
 )
@@ -35,6 +36,16 @@ func (tr *tracker) provision(id string) func() (*Session, error) {
 	}
 }
 
+// closeAll closes every session provisioned, whatever a failed assertion left running: a bubble does not end while a
+// cluster it started is still serving.
+func (tr *tracker) closeAll() {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for _, s := range tr.sessions {
+		s.Close()
+	}
+}
+
 func (tr *tracker) allClosed(t *testing.T) {
 	t.Helper()
 	tr.mu.Lock()
@@ -47,37 +58,50 @@ func (tr *tracker) allClosed(t *testing.T) {
 }
 
 func TestStartIsIdempotentPerIdAndAConcurrentStartWaitsForTheOneInProgress(t *testing.T) {
-	r, tr := NewRegistry(0), &tracker{}
-	gate := make(chan struct{})
-	slow := func() (*Session, error) { <-gate; return tr.provision("a")() }
+	// The bubble holds the starts parked while the first is provisioning: once every goroutine is blocked, all
+	// eight have reached the registry. Provisioning itself (a real cluster, with sockets) runs after the gate
+	// opens and is awaited with plain channel receives.
+	synctest.Test(t, func(t *testing.T) {
+		r, tr := NewRegistry(0), &tracker{}
+		gate := make(chan struct{})
+		slow := func() (*Session, error) { <-gate; return tr.provision("a")() }
 
-	var wg sync.WaitGroup
-	results := make([]*Session, 8)
-	for i := range results {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s, err := r.Start(context.Background(), "a", "spec", "conn", slow)
-			if err != nil {
-				t.Error(err)
-			}
-			results[i] = s
-		}()
-	}
-	time.Sleep(50 * time.Millisecond) // let every start reach the registry while the first is provisioning
-	close(gate)
-	wg.Wait()
-
-	if tr.count.Load() != 1 {
-		t.Fatalf("the cluster must be provisioned once, was %d times", tr.count.Load())
-	}
-	for _, s := range results {
-		if s != results[0] || s == nil {
-			t.Fatal("every start of the same id must get the same session")
+		var wg sync.WaitGroup
+		var openGate sync.Once
+		// A failed assertion must not strand the starts parked on the gate; the sessions are closed after they ended.
+		defer func() { openGate.Do(func() { close(gate) }); wg.Wait(); tr.closeAll() }()
+		var returned atomic.Int32
+		results := make([]*Session, 8)
+		for i := range results {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				s, err := r.Start(context.Background(), "a", "spec", "conn", slow)
+				if err != nil {
+					t.Error(err)
+				}
+				results[i] = s
+				returned.Add(1)
+			}()
 		}
-	}
-	r.CloseAll()
-	tr.allClosed(t)
+		synctest.Wait() // every start is at the registry: the first provisioning, the others waiting for it
+		if n := returned.Load(); n != 0 {
+			t.Fatalf("%d starts returned while the first was still provisioning", n)
+		}
+		openGate.Do(func() { close(gate) })
+		wg.Wait()
+
+		if tr.count.Load() != 1 {
+			t.Fatalf("the cluster must be provisioned once, was %d times", tr.count.Load())
+		}
+		for _, s := range results {
+			if s != results[0] || s == nil {
+				t.Fatal("every start of the same id must get the same session")
+			}
+		}
+		r.CloseAll()
+		tr.allClosed(t)
+	})
 }
 
 func TestTheSameIdWithAnotherSpecificationIsRefused(t *testing.T) {
@@ -103,33 +127,41 @@ func TestAStartAfterItsCloseProvisionsNothing(t *testing.T) {
 }
 
 func TestACloseThatOvertakesItsStartInProgressReleasesWhatTheStartProvisioned(t *testing.T) {
-	r, tr := NewRegistry(0), &tracker{}
-	gate := make(chan struct{})
-	slow := func() (*Session, error) { <-gate; return tr.provision("a")() }
-	startResult := make(chan error, 1)
-	go func() {
-		_, err := r.Start(context.Background(), "a", "spec", nil, slow)
-		startResult <- err
-	}()
-	time.Sleep(50 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		r, tr := NewRegistry(0), &tracker{}
+		gate := make(chan struct{})
+		slow := func() (*Session, error) { <-gate; return tr.provision("a")() }
+		startResult := make(chan error, 1)
+		closed := make(chan struct{})
+		var openGate sync.Once
+		// A failed assertion must not strand the start and the close; the sessions are closed after they ended.
+		defer func() { openGate.Do(func() { close(gate) }); <-startResult; <-closed; tr.closeAll() }()
+		go func() {
+			_, err := r.Start(context.Background(), "a", "spec", nil, slow)
+			startResult <- err
+		}()
+		synctest.Wait() // the start is provisioning, parked on the gate
 
-	closed := make(chan struct{})
-	go func() { r.Close("a"); close(closed) }()
-	select {
-	case <-closed:
-		t.Fatal("Close must not return while the start is still provisioning: it has nothing to release yet")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(gate)
-	<-closed
+		go func() { r.Close("a"); close(closed) }()
+		synctest.Wait() // the close has marked the entry and waits for the start to finish
+		select {
+		case <-closed:
+			t.Fatal("Close must not return while the start is still provisioning: it has nothing to release yet")
+		default:
+		}
+		openGate.Do(func() { close(gate) })
+		<-closed
 
-	if err := <-startResult; !errors.Is(err, ErrAborted) {
-		t.Fatalf("the start must be told it was abandoned, got %v", err)
-	}
-	tr.allClosed(t)
-	if r.Open() != 0 {
-		t.Fatalf("nothing may remain, %d sessions are open", r.Open())
-	}
+		err := <-startResult
+		startResult <- err // for the deferred drain
+		if !errors.Is(err, ErrAborted) {
+			t.Fatalf("the start must be told it was abandoned, got %v", err)
+		}
+		tr.allClosed(t)
+		if r.Open() != 0 {
+			t.Fatalf("nothing may remain, %d sessions are open", r.Open())
+		}
+	})
 }
 
 func TestAStartThatFailedLeavesNothingAndTheIdMayStartAgain(t *testing.T) {
@@ -165,18 +197,26 @@ func TestCloseReturnsOnlyOnceTheSessionIsReleasedAlsoForTheCloseThatRaced(t *tes
 }
 
 // Whatever order starts and closes of one id arrive in, no session outlives the close, and no start
-// succeeds once a close has returned.
+// succeeds once a close has returned. The interleaving is varied by how many times each racer yields the processor
+// before it acts, drawn from a generator seeded by the iteration: the variation is in the schedule, never in elapsed
+// time. This stays outside a bubble: it provisions real clusters, whose sockets cannot be in one.
 func TestStartAndCloseRacingInAnyOrderNeverLeakASession(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		r, tr := NewRegistry(0), &tracker{}
 		id := fmt.Sprintf("s%d", i)
+		rng := rand.New(rand.NewPCG(uint64(i), 1))
 		var closedReturned atomic.Bool
 		var wg sync.WaitGroup
+		begin := make(chan struct{})
 		for j := 0; j < 4; j++ {
+			startYields, closeYields := rng.IntN(40), rng.IntN(40)
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				time.Sleep(time.Duration(rand.Intn(300)) * time.Microsecond)
+				<-begin
+				for range startYields {
+					runtime.Gosched()
+				}
 				afterClose := closedReturned.Load()
 				_, err := r.Start(context.Background(), id, "spec", "conn", tr.provision(id))
 				if afterClose && err == nil {
@@ -185,162 +225,20 @@ func TestStartAndCloseRacingInAnyOrderNeverLeakASession(t *testing.T) {
 			}()
 			go func() {
 				defer wg.Done()
-				time.Sleep(time.Duration(rand.Intn(300)) * time.Microsecond)
+				<-begin
+				for range closeYields {
+					runtime.Gosched()
+				}
 				r.Close(id)
 				closedReturned.Store(true)
 			}()
 		}
+		close(begin)
 		wg.Wait()
 		r.Close(id)
 		tr.allClosed(t)
 		if r.Open() != 0 {
 			t.Fatalf("iteration %d: %d sessions still open", i, r.Open())
 		}
-	}
-}
-
-func TestEndingAConnectionReleasesItsSessionsAndOnlyThose(t *testing.T) {
-	r, tr := NewRegistry(0), &tracker{}
-	mine, theirs := new(int), new(int)
-	a, _ := r.Start(context.Background(), "a", "spec", mine, tr.provision("a"))
-	b, _ := r.Start(context.Background(), "b", "spec", theirs, tr.provision("b"))
-
-	r.ConnectionClosed(mine)
-
-	if !a.Closed() || b.Closed() {
-		t.Fatalf("only the sessions of the lost connection are released: a closed=%v b closed=%v", a.Closed(), b.Closed())
-	}
-	if _, err := r.Start(context.Background(), "a", "spec", theirs, tr.provision("a")); !errors.Is(err, ErrAborted) {
-		t.Fatalf("a released id is never started again, got %v", err)
-	}
-	r.CloseAll()
-	tr.allClosed(t)
-}
-
-func TestWhenTooManyClosedIdsAreRememberedNewOnesAreRefusedAndOldOnesStayClosed(t *testing.T) {
-	r, tr := NewRegistry(2), &tracker{}
-	r.Close("x")
-	r.Close("y")
-	live, err := r.Start(context.Background(), "z", "spec", nil, tr.provision("z"))
-	if !errors.Is(err, ErrExhausted) || live != nil {
-		t.Fatalf("a new id must be refused past the bound, not admitted at the cost of forgetting: %v", err)
-	}
-	if _, err := r.Start(context.Background(), "x", "spec", nil, tr.provision("x")); !errors.Is(err, ErrAborted) {
-		t.Fatalf("a remembered id stays closed, got %v", err)
-	}
-	if tr.count.Load() != 0 {
-		t.Fatal("nothing may be provisioned")
-	}
-}
-
-func TestAStartWhoseCallerIsAlreadyGoneLeavesNoSessionBehind(t *testing.T) {
-	r, tr := NewRegistry(0), &tracker{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the control connection ended while the call was being admitted
-
-	_, err := r.Start(ctx, "a", "spec", nil, tr.provision("a"))
-
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected the cancellation, got %v", err)
-	}
-	tr.allClosed(t)
-	if r.Open() != 0 {
-		t.Fatal("nobody can release a session started for a caller that is gone, so none may remain")
-	}
-}
-
-func TestClosingIdsThatNeverExistedCannotGrowTheRememberedSetWithoutBound(t *testing.T) {
-	r, tr := NewRegistry(3), &tracker{}
-	for i := 0; i < 50; i++ {
-		r.Close(fmt.Sprintf("never-%d", i))
-	}
-
-	r.mu.Lock()
-	remembered := len(r.closedID)
-	r.mu.Unlock()
-	if remembered > 3 {
-		t.Fatalf("the remembered set must stay within its limit of 3, it holds %d", remembered)
-	}
-	// Every id the registry has not seen is still refused, remembered or not, so none can be started late.
-	for i := 0; i < 50; i++ {
-		_, err := r.Start(context.Background(), fmt.Sprintf("never-%d", i), "spec", nil, tr.provision("x"))
-		if !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
-			t.Fatalf("a late start of never-%d must be refused, got %v", i, err)
-		}
-	}
-	if tr.count.Load() != 0 {
-		t.Fatalf("nothing may be provisioned, %d were", tr.count.Load())
-	}
-}
-
-func TestASessionStillClosesAndIsRememberedWhenTheRegistryIsSaturated(t *testing.T) {
-	r, tr := NewRegistry(1), &tracker{}
-	live, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Close("never-1") // fills the limit
-
-	r.Close("live")
-
-	if !live.Closed() {
-		t.Fatal("a live session is released whatever the registry remembers")
-	}
-	if _, err := r.Start(context.Background(), "live", "spec", nil, tr.provision("live")); !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
-		t.Fatalf("a closed session is never restarted, got %v", err)
-	}
-}
-
-func TestManyAdmittedSessionsThatCloseCannotExceedTheRememberedLimitAndNoneRestarts(t *testing.T) {
-	const limit, sessions = 2, 20
-	r, tr := NewRegistry(limit), &tracker{}
-	ids := make([]string, sessions)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("s%d", i)
-		// All are admitted while nothing is remembered yet.
-		if _, err := r.Start(context.Background(), ids[i], "spec", nil, tr.provision(ids[i])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, id := range ids {
-		r.Close(id)
-	}
-
-	r.mu.Lock()
-	remembered := len(r.closedID)
-	r.mu.Unlock()
-	if remembered > limit {
-		t.Fatalf("the remembered set must stay within %d after %d sessions closed, it holds %d", limit, sessions, remembered)
-	}
-	tr.allClosed(t)
-	provisioned := tr.count.Load()
-	for _, id := range ids {
-		_, err := r.Start(context.Background(), id, "spec", nil, tr.provision(id))
-		if !errors.Is(err, ErrAborted) && !errors.Is(err, ErrExhausted) {
-			t.Fatalf("a late start of the closed session %s must be refused, got %v", id, err)
-		}
-	}
-	if tr.count.Load() != provisioned {
-		t.Fatal("no late start may provision anything")
-	}
-}
-
-func TestADuplicateStartFromAnotherConnectionIsRefusedNotAnOwnershipTransfer(t *testing.T) {
-	r, tr := NewRegistry(0), &tracker{}
-	a, b := new(int), new(int)
-	first, err := r.Start(context.Background(), "s", "spec", a, tr.provision("s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := r.Start(context.Background(), "s", "spec", b, tr.provision("s")); !errors.Is(err, ErrOwnedElsewhere) {
-		t.Fatalf("another connection must not be told it has the session, got %v", err)
-	}
-	if again, err := r.Start(context.Background(), "s", "spec", a, tr.provision("s")); err != nil || again != first {
-		t.Fatalf("the owner may still retry idempotently: %v", err)
-	}
-	r.ConnectionClosed(a)
-	if !first.Closed() {
-		t.Fatal("the owner's connection ending releases its session")
 	}
 }

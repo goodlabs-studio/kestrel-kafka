@@ -33,7 +33,7 @@ public interface ResponseWrittenEventContract extends ObservationFixture {
 
             probe.awaitFirst(ScenarioEvent.ResponseWritten.class, observationTimeout())
                     .orElseThrow(() -> new AssertionError("no ResponseWritten was delivered"));
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
         }
     }
 
@@ -66,7 +66,7 @@ public interface ResponseWrittenEventContract extends ObservationFixture {
                     .satisfiesAnyOf(
                             e -> assertThat(e).isEmpty(),
                             e -> assertThat(e).contains(action.error()));
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
         }
     }
 }

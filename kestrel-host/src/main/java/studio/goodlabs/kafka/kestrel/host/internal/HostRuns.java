@@ -173,20 +173,15 @@ final class HostRuns {
     void stream(String runId, java.util.OptionalLong after, io.grpc.stub.ServerCallStreamObserver<RemoteProto.RunEvent> call) {
         Run run = find(runId);
         long first = run.openStream(after);
-        boolean[] cancelled = {false};
-        call.setOnCancelHandler(() -> {
-            synchronized (cancelled) {
-                cancelled[0] = true;
-            }
-        });
+        ReadyGate gate = new ReadyGate();
+        call.setOnCancelHandler(gate::cancel);
+        call.setOnReadyHandler(gate::ready);
         Thread streamer = new Thread(() -> {
             long next = first;
             try {
                 while (true) {
-                    synchronized (cancelled) {
-                        if (cancelled[0]) {
-                            return;
-                        }
+                    if (gate.cancelled()) {
+                        return;
                     }
                     RemoteProto.RunEvent event = run.awaitEvent(next, 100);
                     if (event == null) {
@@ -196,13 +191,8 @@ final class HostRuns {
                         call.onCompleted();
                         return;
                     }
-                    while (!call.isReady()) {
-                        synchronized (cancelled) {
-                            if (cancelled[0]) {
-                                return;
-                            }
-                        }
-                        Thread.sleep(2);
+                    if (!gate.awaitReady(call::isReady)) {
+                        return;
                     }
                     call.onNext(event);
                     next++;

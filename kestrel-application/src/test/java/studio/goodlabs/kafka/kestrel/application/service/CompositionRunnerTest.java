@@ -16,6 +16,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
 import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
@@ -57,6 +59,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  * conditions over witnesses, bounded repetition, external barriers, and a result for every step. Each test is a
  * Given/When/Then of the baseline's D8 families (B02, B04, B05, B06, B07, B11, B12, B16).
  */
+// A watchdog only: on time that never moves by itself a broken wait would otherwise hang the build.
+@Timeout(value = 60, unit = TimeUnit.SECONDS)
 class CompositionRunnerTest {
 
     private static final ClusterSpecification SPEC =
@@ -72,7 +76,10 @@ class CompositionRunnerTest {
         WITH_STATE = Set.copyOf(all);
     }
 
-    private final ScriptedCluster cluster = new ScriptedCluster(WITH_STATE);
+    /** Every deadline, wait and backend latency of the run is on this time: it moves only when a test advances it. */
+    private final studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time =
+            new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();
+    private final ScriptedCluster cluster = new ScriptedCluster(WITH_STATE).onTime(time);
     private final StepProgress progress = StepProgress.create();
 
     // --- building blocks ---
@@ -125,7 +132,7 @@ class CompositionRunnerTest {
     }
 
     private ScenarioResult run(Scenario scenario, StepScenarioRunner runner) {
-        return new ScenarioExecutionService(cluster, runner).run(scenario, progress);
+        return new ScenarioExecutionService(cluster, runner.withTimeSource(time)).run(scenario, progress);
     }
 
     private static RequestSelector produce(int nth) {
@@ -168,7 +175,7 @@ class CompositionRunnerTest {
     // --- D8.B04: a barrier makes one branch wait for the other ---
 
     @Test
-    void aBarrierHoldsEveryBranchUntilAllHaveArrived() {
+    void aBarrierHoldsEveryBranchUntilAllHaveArrived() throws Exception {
         List<String> order = Collections.synchronizedList(new ArrayList<>());
         cluster.stateScript = request -> {
             order.add(((StateQuery.PartitionOffsets) request.query()).partitions().iterator().next().topic());
@@ -178,15 +185,50 @@ class CompositionRunnerTest {
         Step slow = new Step.Mutate(new ClusterMutation.MoveLeader(T, new BrokerId(0)));
         cluster.mutationMillis = 150;
 
-        ScenarioResult result = run(scenario(
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(scenario(
                         parallel(Step.JoinPolicy.WAIT_ALL,
                                 branch("a", slow, offsets("first", "t"), new Step.Barrier("go")),
                                 branch("b", new Step.Barrier("go"), offsets("second", "u")))),
-                StepScenarioRunner.withoutWorkload());
+                StepScenarioRunner.withoutWorkload()));
+        // a is inside its slow step for exactly the backend's 150 ms, and b is held at the barrier until a has arrived.
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(150).toNanos(), running, "the slow step of branch a");
+        time.advance(Duration.ofMillis(150));
+        ScenarioResult result = VirtualWaits.get(running);
 
         assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
         assertThat(order).as("b took its witness only after a had taken its own").containsExactly("t", "u");
         assertThat(statusOf(result, "1.b.1")).isEqualTo(StepStatus.COMPLETED);
+    }
+
+    /**
+     * A branch held at a barrier waits for exactly the scenario's deadline, no sooner and no later: its wait is registered at that
+     * deadline (the partner is still inside a slow step, so nothing else ends the wait), and the clock reaching it fails the scenario
+     * as exceeded naming the barrier.
+     */
+    @Test
+    void aBranchHeldAtABarrierWaitsForExactlyTheScenarioDeadline() throws Exception {
+        cluster.stateScript = request -> endsAt(((StateQuery.PartitionOffsets) request.query()).partitions().iterator().next().topic(), 1);
+        cluster.mutationMillis = 500; // branch a is still inside its step when the 400 ms deadline passes
+
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(scenario(Duration.ofMillis(400),
+                        parallel(Step.JoinPolicy.WAIT_ALL,
+                                branch("a", new Step.Mutate(new ClusterMutation.MoveLeader(T, new BrokerId(0))), new Step.Barrier("go")),
+                                branch("b", new Step.Barrier("go")))),
+                StepScenarioRunner.withoutWorkload()));
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(400).toNanos(), running, "branch b, held at the barrier");
+        // Both waits exist before the clock moves: branch a's step must be registered at its own deadline too, or an advance that came
+        // first would be measured from a clock it had already passed. Neither registration depends on the other.
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(500).toNanos(), running, "branch a, inside its slow step");
+        // One advance carries the clock through the barrier's deadline (400 ms) and on to the end of branch a's step (500 ms), each at
+        // its own logical time and in order; what the held branch does between them is not assumed.
+        time.advance(Duration.ofMillis(500));
+        ScenarioResult result = VirtualWaits.get(running);
+
+        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+        assertThat(statusOf(result, "1.b.1")).as("the held branch did not pass its barrier").isNotEqualTo(StepStatus.COMPLETED);
     }
 
     // --- D8.B12: the first failure cancels what is still running under fail-fast ---
@@ -230,14 +272,19 @@ class CompositionRunnerTest {
     }
 
     @Test
-    void theMostDecisiveFailureIsReportedWhateverBranchEndedFirst() {
+    void theMostDecisiveFailureIsReportedWhateverBranchEndedFirst() throws Exception {
         // Branch a: the deadline passes (Failed). Branch b: an infrastructure error. Under WAIT_ALL the precedence is fixed.
         cluster.stateScript = request -> new StateSnapshot(request.query(), new StateAnswer.Unavailable("moving"), OptionalLong.empty(),
                 ConsistencyGuarantee.UNORDERED, "scripted cluster");
 
-        ScenarioResult result = run(scenario(Duration.ofMillis(400),
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(scenario(Duration.ofMillis(400),
                         parallel(Step.JoinPolicy.WAIT_ALL, branch("a", new Step.WaitFor(produce(99))), failingBranch2("b"))),
-                StepScenarioRunner.withWorkload(produces(1)));
+                StepScenarioRunner.withWorkload(produces(1))));
+        // b has failed at once; a waits for its deadline, and the verdict is chosen only when both have ended.
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(400).toNanos(), running, "branch a, waiting for a request");
+        time.advance(Duration.ofMillis(400));
+        ScenarioResult result = VirtualWaits.get(running);
 
         assertThat(result.outcome()).as("an infrastructure error outranks a failed scenario: the verdict cannot be trusted")
                 .isInstanceOf(ScenarioOutcome.InfrastructureError.class);
@@ -256,7 +303,7 @@ class CompositionRunnerTest {
                 branch("a", new Step.WaitFor(produce(99))), branch("b", new Step.WaitFor(produce(98)))));
         Thread runner = new Thread(() -> result.set(run(scenario, StepScenarioRunner.withWorkload(produces(1)))));
         runner.start();
-        awaitOperation("arm:kestrel-wait-2");
+        cluster.awaitOperation("arm:kestrel-wait-2");
 
         runner.interrupt();
         runner.join(15_000);
@@ -269,33 +316,14 @@ class CompositionRunnerTest {
         assertThat(branchThreads()).as("no branch thread outlives the run").isZero();
     }
 
-    private static long branchThreads() {
-        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        long alive;
-        do {
-            alive = Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith("kestrel-branch")).filter(Thread::isAlive).count();
-        } while (alive > 0 && System.nanoTime() < end && sleep());
-        return alive;
-    }
-
-    private static boolean sleep() {
-        try {
-            Thread.sleep(10);
-            return true;
-        } catch (InterruptedException e) {
-            return false;
+    /** The branch threads still alive, after each has been given the chance to end (joined, not polled for). */
+    private static long branchThreads() throws InterruptedException {
+        List<Thread> branches = Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.getName().startsWith("kestrel-branch")).toList();
+        for (Thread branch : branches) {
+            branch.join(TimeUnit.SECONDS.toMillis(5)); // a watchdog on the join, which returns the moment the thread ends
         }
-    }
-
-    private void awaitOperation(String operation) throws InterruptedException {
-        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < end) {
-            if (!cluster.sessions.isEmpty() && cluster.only().operations().contains(operation)) {
-                return;
-            }
-            Thread.sleep(5);
-        }
-        throw new AssertionError("the cluster was never asked to " + operation);
+        return branches.stream().filter(Thread::isAlive).count();
     }
 
     // --- D8.B05: a conditional by evidence ---
@@ -406,31 +434,59 @@ class CompositionRunnerTest {
                 invalid -> assertThat(invalid.detail()).contains("ready").contains("signal"));
         assertThat(cluster.sessions).as("refused before any backend was asked").isEmpty();
 
-        CountDownLatch released = new CountDownLatch(1);
+        Object monitor = new Object();
+        boolean[] given = new boolean[1];
+        // A source of signals that honours the bound it is given, measured on the run's time.
         ExternalSignals signals = (name, max) -> {
             assertThat(name).isEqualTo("ready");
-            return released.await(max.toMillis(), TimeUnit.MILLISECONDS);
+            synchronized (monitor) {
+                long limit = time.nanoTime() + max.toNanos();
+                while (!given[0]) {
+                    long left = limit - time.nanoTime();
+                    if (left <= 0) {
+                        return false;
+                    }
+                    time.waitUntil(monitor, limit);
+                }
+                return true;
+            }
         };
-        AtomicReference<ScenarioResult> result = new AtomicReference<>();
-        Thread runner = new Thread(() -> result.set(run(scenario, StepScenarioRunner.withoutWorkload().withSignals(signals))));
-        runner.start();
-        Thread.sleep(100);
-        assertThat(result.get()).as("still waiting for the signal").isNull();
-        released.countDown();
-        runner.join(10_000);
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running =
+                VirtualWaits.start(() -> run(scenario, StepScenarioRunner.withoutWorkload().withSignals(signals)));
+        // The run asks the source for its first slice of the wait (200 ms at most) and is not done: it waits for the signal.
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(200).toNanos(), running, "the source of signals");
+        synchronized (monitor) {
+            given[0] = true;
+            monitor.notifyAll();
+        }
 
-        assertThat(result.get().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(VirtualWaits.get(running).outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
     }
 
     @Test
-    void aSignalThatNeverComesIsADeadlineFailureNeverAPass() {
+    void aSignalThatNeverComesIsADeadlineFailureNeverAPass() throws Exception {
+        Object monitor = new Object();
+        // A source that never gives the signal, and answers "not yet" when the bound it is given has passed on the run's time.
         ExternalSignals never = (name, max) -> {
-            Thread.sleep(max.toMillis());
+            synchronized (monitor) {
+                long limit = time.nanoTime() + max.toNanos();
+                long left;
+                while ((left = limit - time.nanoTime()) > 0) {
+                    time.waitUntil(monitor, limit);
+                }
+            }
             return false;
         };
 
-        ScenarioResult result = run(scenario(Duration.ofMillis(300), new Step.AwaitSignal("ready")),
-                StepScenarioRunner.withoutWorkload().withSignals(never));
+        // The deadline is the one slice the run asks the source for (200 ms at most), so the slice and the deadline end together
+        // and nothing is waited for again once the time has been advanced.
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(
+                scenario(Duration.ofMillis(200), new Step.AwaitSignal("ready")), StepScenarioRunner.withoutWorkload().withSignals(never)));
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(200).toNanos(), running, "the source of signals");
+        time.advance(Duration.ofMillis(200));
+        ScenarioResult result = VirtualWaits.get(running);
 
         assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
                 failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));

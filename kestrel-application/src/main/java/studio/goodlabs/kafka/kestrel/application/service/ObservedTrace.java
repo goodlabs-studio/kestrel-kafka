@@ -33,10 +33,22 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     static final class Signal {
         final Lock lock;
         final Condition changed;
+        /** The time of the execution that owns this signal: every wait on it measures against this. */
+        final TimeSource time;
 
         Signal(Lock lock) {
+            this(lock, TimeSource.system());
+        }
+
+        Signal(Lock lock, TimeSource time) {
             this.lock = lock;
             this.changed = lock.newCondition();
+            this.time = time;
+        }
+
+        /** Waits on {@link #changed} until {@code deadlineNanos} on {@link #time}; the caller holds {@link #lock}. */
+        void awaitUntil(long deadlineNanos) throws InterruptedException {
+            time.awaitUntil(lock, changed, deadlineNanos);
         }
 
         void signal() {
@@ -82,18 +94,18 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     }
 
     private void awaitEstablished() {
-        long limit = System.nanoTime() + ESTABLISH_NANOS;
+        long limit = signal.time.nanoTime() + ESTABLISH_NANOS;
         signal.lock.lock();
         try {
             while (subscription == null && failure == null) {
-                long remaining = limit - System.nanoTime();
+                long remaining = limit - signal.time.nanoTime();
                 if (remaining <= 0) {
                     failure = new IllegalStateException("the observation subscription was not established within 30 seconds");
                     signal.changed.signalAll();
                     return;
                 }
                 try {
-                    signal.changed.awaitNanos(remaining);
+                    signal.awaitUntil(limit);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     failure = new IllegalStateException("interrupted while the observation subscription was being established");

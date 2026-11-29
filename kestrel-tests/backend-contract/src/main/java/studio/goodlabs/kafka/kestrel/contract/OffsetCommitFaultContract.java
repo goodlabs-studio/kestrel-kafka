@@ -237,7 +237,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
                             .as("%s: the response written for that commit reports the error for the partition", id)
                             .anyMatch(e -> e.error().value() == code);
                 }
-                ObservationAsserts.assertOrderAndCausality(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
 
                 assertThat(commitAndSettle(traffic, session, probe, GROUP, 12).acknowledged())
                         .as("%s: the rule fires once, so the next commit is acknowledged", id).isTrue();
@@ -317,7 +317,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
                             .as("%s: the response recorded for that commit reports the substituted code", id)
                             .hasValueSatisfying(e -> assertThat((int) e.value()).isEqualTo(code));
                 }
-                ObservationAsserts.assertOrderAndCausality(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
                 committed(session, GROUP).ifPresent(offset -> assertThat(offset)
                         .as("%s: the commit was applied, so the committed offset is the one it carried", id)
                         .hasValue(9L));
@@ -376,7 +376,7 @@ public interface OffsetCommitFaultContract extends ObservationFixture {
                             .map(e -> ((ScenarioEvent.RuleMatched) e).ruleId()))
                     .as("both rules matched, and the one that applied nothing is visible, never silent")
                     .containsExactlyInAnyOrder(earlier.id(), later.id());
-            ObservationAsserts.assertOrderAndCausality(trace);
+            ObservationAsserts.assertCausalityOfWindow(session, trace);
             committed(session, GROUP).ifPresent(offset ->
                     assertThat(offset).as("the failed commit was not applied").isEmpty());
             assertThat(commitAndSettle(traffic, session, probe, GROUP, 7).acknowledged())

@@ -13,7 +13,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
  * <p>A request is <em>started</em> and not awaited: a held request does not answer, so the client waits in the
  * background, and the contract decides when to look at what the client came to know.
  */
-public interface HoldTraffic {
+public interface HoldTraffic extends TrafficClock {
 
     /** The APIs a hold is driven on: the two whose effect a state witness can show. */
     enum Api {

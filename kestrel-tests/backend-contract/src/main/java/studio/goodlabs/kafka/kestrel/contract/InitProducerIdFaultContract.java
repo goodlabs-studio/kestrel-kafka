@@ -220,7 +220,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
     }
 
     /** The backend side every scenario shares: the rule fired once, on one InitProducerId request, matched once and nowhere else. */
-    private void assertFiredOnceOnAnInitProducerId(String id, FaultRule rule, List<ScenarioEvent> trace) {
+    private void assertFiredOnceOnAnInitProducerId(ClusterSession session, String id, FaultRule rule, List<ScenarioEvent> trace) {
         List<ScenarioEvent.FaultApplied> applied = trace.stream()
                 .filter(e -> e instanceof ScenarioEvent.FaultApplied f && f.ruleId().equals(rule.id()))
                 .map(e -> (ScenarioEvent.FaultApplied) e)
@@ -238,7 +238,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                         && r.requestId().equals(fault.requestId())
                         && r.api().equals(KnownKafkaIds.INIT_PRODUCER_ID));
-        ObservationAsserts.assertOrderAndCausality(trace);
+        ObservationAsserts.assertCausalityOfWindow(session, trace);
     }
 
     @Test
@@ -263,7 +263,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
                 // backend did: whether the rule matched, whether it applied, and how often the client asked.
                 List<ScenarioEvent> trace = settled(traffic, session, probe);
                 String backendSaw = describe(trace);
-                assertFiredOnceOnAnInitProducerId(id, rule, trace);
+                assertFiredOnceOnAnInitProducerId(session, id, rule, trace);
                 assertThat(outcome.ok()).as("%s: the client retries a retriable error by itself and is answered; %s", id, backendSaw).isTrue();
                 assertRecoveredAfterTheAnswer(id, rule, code, trace, backendSaw);
 
@@ -295,7 +295,7 @@ public interface InitProducerIdFaultContract extends ObservationFixture {
 
                 List<ScenarioEvent> trace = settled(traffic, session, probe);
                 String backendSaw = describe(trace);
-                assertFiredOnceOnAnInitProducerId(id, rule, trace);
+                assertFiredOnceOnAnInitProducerId(session, id, rule, trace);
                 assertThat(outcome.errorCode())
                         .as("%s: a record appended after the answer was handled is not failed with it; %s", id, backendSaw).isEmpty();
                 assertThat(outcome.ok()).as("%s: the client re-initialised and the record is acknowledged; %s", id, backendSaw).isTrue();

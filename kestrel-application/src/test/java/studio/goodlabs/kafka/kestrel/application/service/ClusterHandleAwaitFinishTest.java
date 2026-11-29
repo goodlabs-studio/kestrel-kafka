@@ -5,12 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.in.AwaitQuery;
 import studio.goodlabs.kafka.kestrel.application.port.in.Awaited;
@@ -26,6 +26,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 
 /**
  * ADR-0014 amendment P1 to P4, as acceptance scenarios over the handle: one canonical await by position, and a
@@ -41,10 +43,18 @@ class ClusterHandleAwaitFinishTest {
 
     private final ScriptedCluster cluster = new ScriptedCluster();
     private final ExecutorService threads = Executors.newCachedThreadPool();
+    /** Every wait of the handle and every latency of the backend is on this time: it moves only when a test advances it. */
+    private final ManualTimeSource time = new ManualTimeSource();
     private ClusterHandle handle;
 
+    @BeforeEach
+    void virtualTime() {
+        cluster.useTime(time);
+        cluster.deliveryLagMillis = 0;
+    }
+
     private ClusterHandle open() {
-        handle = new ClusterOpeningService(cluster, CompatibilityRegistry.knowingNothing(), DRAIN)
+        handle = new ClusterOpeningService(cluster, CompatibilityRegistry.knowingNothing(), DRAIN, time)
                 .open(ClusterRequest.of(SPEC))
                 .opened()
                 .orElseThrow();
@@ -69,6 +79,7 @@ class ClusterHandleAwaitFinishTest {
         for (ScriptedCluster.Session s : cluster.sessions) {
             s.close();
         }
+        VirtualWaits.assertQuiescent(threads, time);
     }
 
     private static AwaitQuery fromStartOf(EventMatch.Type type) {
@@ -78,12 +89,18 @@ class ClusterHandleAwaitFinishTest {
     // ---- finish --------------------------------------------------------------------------------
 
     @Test
-    void givenABackendThatEstablishesASubscriptionLate_whenTheTraceIsFinished_thenTheClusterIsNotClosedUntilTheSubscriptionIsEstablished() {
+    void givenABackendThatEstablishesASubscriptionLate_whenTheTraceIsFinished_thenTheClusterIsNotClosedUntilTheSubscriptionIsEstablished()
+            throws Exception {
         open();
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
         cluster.subscribeLatencyMillis = 300; // the subscription is registered long after the call that asked for it returned
+        long start = time.nanoTime();
 
-        FinishedTrace finished = handle.finish();
+        Future<FinishedTrace> finishing = VirtualWaits.start(handle::finish);
+        time.awaitWaiterWithDeadline(start + Duration.ofMillis(300).toNanos()); // the backend's own 300 ms before it registers
+        assertThat(session().isClosed()).as("nothing is released while the subscription is not yet established").isFalse();
+        time.advance(Duration.ofMillis(300));
+        FinishedTrace finished = VirtualWaits.get(finishing);
 
         assertThat(finished).as("a subscription that the backend registered after the close would be answered NotFound")
                 .isInstanceOfSatisfying(FinishedTrace.Complete.class,
@@ -108,37 +125,37 @@ class ClusterHandleAwaitFinishTest {
     @Test
     void givenNoEventYet_whenItArrivesDuringTheWait_thenAwaitReturnsIt() throws Exception {
         open();
-        CountDownLatch waiting = new CountDownLatch(1);
-        Future<Awaited> pending = threads.submit(() -> {
-            waiting.countDown();
-            return handle.events().await(fromStartOf(EventMatch.Type.REQUEST_OBSERVED), LONG);
-        });
-        waiting.await();
-        Thread.sleep(50);
+        long start = time.nanoTime();
+        Future<Awaited> pending = VirtualWaits.start(() -> handle.events().await(fromStartOf(EventMatch.Type.REQUEST_OBSERVED), LONG));
+        time.awaitWaiterWithDeadline(start + LONG.toNanos()); // the await is blocked, with its own bound
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
 
-        assertThat(pending.get(10, TimeUnit.SECONDS)).isInstanceOf(Awaited.Matched.class);
+        assertThat(VirtualWaits.get(pending)).isInstanceOf(Awaited.Matched.class);
     }
 
     @Test
-    void givenAPositionPastTheEarlierEvents_whenAwaitStarts_thenOnlyLaterEventsCount() {
+    void givenAPositionPastTheEarlierEvents_whenAwaitStarts_thenOnlyLaterEventsCount() throws Exception {
         open();
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
         long next = session().recordedEvents().size() + 1L;
 
-        Awaited result = handle.events()
+        Awaited result = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(200), () -> handle.events()
                 .await(new AwaitQuery(ReplayPosition.from(next), EventMatch.ofType(EventMatch.Type.REQUEST_OBSERVED)),
-                        Duration.ofMillis(200));
+                        Duration.ofMillis(200)));
 
         assertThat(result).as("the earlier request is before the position").isInstanceOf(Awaited.TimedOut.class);
     }
 
     @Test
-    void givenNothingMatches_whenTheBoundPasses_thenTimedOutSaysNothingAboutAbsence() {
+    void givenNothingMatches_whenTheBoundPasses_thenTimedOutSaysNothingAboutAbsence() throws Exception {
         open();
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
 
-        Awaited result = handle.events().await(fromStartOf(EventMatch.Type.FAULT_APPLIED), Duration.ofMillis(200));
+        // The backend replays the recorded event to the subscription before the await starts waiting, so the wait has looked at it
+        // before its time is up and nothing delivered later can wake it while the bound is measured.
+        cluster.replayInline = true;
+        Awaited result = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(200),
+                () -> handle.events().await(fromStartOf(EventMatch.Type.FAULT_APPLIED), Duration.ofMillis(200)));
 
         assertThat(result).isInstanceOfSatisfying(Awaited.TimedOut.class, timedOut ->
                 assertThat(timedOut.lastObserved())
@@ -182,21 +199,18 @@ class ClusterHandleAwaitFinishTest {
     @Test
     void givenAWaitInFlight_whenTheHandleCloses_thenItReturnsClosedWithAPosition() throws Exception {
         open();
-        CountDownLatch waiting = new CountDownLatch(1);
-        Future<Awaited> pending = threads.submit(() -> {
-            waiting.countDown();
-            return handle.events().await(fromStartOf(EventMatch.Type.FAULT_APPLIED), LONG);
-        });
-        waiting.await();
-        Thread.sleep(50);
+        long start = time.nanoTime();
+        Future<Awaited> pending = VirtualWaits.start(() -> handle.events().await(fromStartOf(EventMatch.Type.FAULT_APPLIED), LONG));
+        time.awaitWaiterWithDeadline(start + LONG.toNanos());
         handle.close();
 
-        assertThat(pending.get(10, TimeUnit.SECONDS)).isInstanceOf(Awaited.Closed.class);
+        assertThat(VirtualWaits.get(pending)).isInstanceOf(Awaited.Closed.class);
     }
 
     @Test
     void givenAWaitInFlight_whenTheCallerIsInterrupted_thenItIsCancelledAndTheFlagSurvives() throws Exception {
         open();
+        long start = time.nanoTime();
         Future<Boolean> pending = threads.submit(() -> {
             try {
                 handle.events().await(fromStartOf(EventMatch.Type.FAULT_APPLIED), LONG);
@@ -205,7 +219,7 @@ class ClusterHandleAwaitFinishTest {
                 return Thread.currentThread().isInterrupted();
             }
         });
-        Thread.sleep(100);
+        time.awaitWaiterWithDeadline(start + LONG.toNanos()); // blocked in the await: the interrupt cancels a wait, not a start
         threads.shutdownNow();
 
         assertThat(pending.get(10, TimeUnit.SECONDS)).as("cancelled, with the interrupt flag kept").isTrue();
@@ -304,12 +318,12 @@ class ClusterHandleAwaitFinishTest {
     }
 
     @Test
-    void givenAStreamThatNeverCompletes_whenFinishDrains_thenItIsNoCompletionNeverComplete() {
+    void givenAStreamThatNeverCompletes_whenFinishDrains_thenItIsNoCompletionNeverComplete() throws Exception {
         open();
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
         cluster.neverComplete = true;
 
-        FinishedTrace finished = handle.finish();
+        FinishedTrace finished = VirtualWaits.endingExactlyAt(time, DRAIN, handle::finish);
 
         assertThat(finished).isInstanceOfSatisfying(FinishedTrace.Incomplete.class, incomplete ->
                 assertThat(incomplete.reason()).isEqualTo(FinishedTrace.Reason.NO_COMPLETION));
@@ -344,15 +358,17 @@ class ClusterHandleAwaitFinishTest {
         open();
         session().request(KnownKafkaIds.PRODUCE, "t", 0);
         cluster.neverComplete = true;
-        ClusterHandle slow = new ClusterOpeningService(cluster, CompatibilityRegistry.knowingNothing(), Duration.ofSeconds(30))
+        Duration drain = Duration.ofMinutes(5);
+        ClusterHandle slow = new ClusterOpeningService(cluster, CompatibilityRegistry.knowingNothing(), drain, time)
                 .open(ClusterRequest.of(SPEC))
                 .opened()
                 .orElseThrow();
+        long start = time.nanoTime();
         Future<Object[]> pending = threads.submit(() -> {
             FinishedTrace finished = slow.finish();
             return new Object[] {finished, Thread.currentThread().isInterrupted()};
         });
-        Thread.sleep(200);
+        time.awaitWaiterWithDeadline(start + drain.toNanos()); // draining: the backend never completes the trace
         threads.shutdownNow();
 
         Object[] result = pending.get(10, TimeUnit.SECONDS);

@@ -17,6 +17,7 @@ include(
     ":kestrel-backends:kfake",
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
+    ":kestrel-tests:determinism",
     ":kestrel-tests:kfake-backend",
     ":kestrel-tests:remote-go",
     ":kestrel-tests:simulator-conformance",

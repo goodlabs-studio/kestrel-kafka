@@ -164,7 +164,7 @@ public interface ConnectionIdentityContract extends ObservationFixture {
 
     @Test
     default void whereRequestsDoNotAdvertiseConnectionIdentityNoRequestNamesOne() {
-        absence(ObservationCapabilities.REQUEST_CONNECTION, ObservationCapabilities.REQUEST_OBSERVED, events ->
+        absence(ObservationCapabilities.REQUEST_CONNECTION, ObservationCapabilities.REQUEST_OBSERVED, ScenarioEvent.RequestObserved.class, events ->
                 events.stream()
                         .filter(ScenarioEvent.RequestObserved.class::isInstance)
                         .map(ScenarioEvent.RequestObserved.class::cast)
@@ -174,7 +174,7 @@ public interface ConnectionIdentityContract extends ObservationFixture {
 
     @Test
     default void whereResponsesDoNotAdvertiseConnectionIdentityNoResponseNamesOne() {
-        absence(ObservationCapabilities.RESPONSE_CONNECTION, ObservationCapabilities.RESPONSE_WRITTEN, events ->
+        absence(ObservationCapabilities.RESPONSE_CONNECTION, ObservationCapabilities.RESPONSE_WRITTEN, ScenarioEvent.ResponseWritten.class, events ->
                 events.stream()
                         .filter(ScenarioEvent.ResponseWritten.class::isInstance)
                         .map(ScenarioEvent.ResponseWritten.class::cast)
@@ -184,7 +184,7 @@ public interface ConnectionIdentityContract extends ObservationFixture {
 
     @Test
     default void whereClosesDoNotAdvertiseConnectionIdentityNoCloseNamesOne() {
-        absence(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, ObservationCapabilities.CONNECTION_CLOSED, events ->
+        absence(ObservationCapabilities.CONNECTION_CLOSED_CONNECTION, ObservationCapabilities.CONNECTION_CLOSED, ScenarioEvent.ConnectionClosed.class, events ->
                 events.stream()
                         .filter(ScenarioEvent.ConnectionClosed.class::isInstance)
                         .map(ScenarioEvent.ConnectionClosed.class::cast)
@@ -195,8 +195,14 @@ public interface ConnectionIdentityContract extends ObservationFixture {
     /**
      * Absent stays absent: a backend that does not advertise {@code field} reports no connection on
      * the events of {@code eventType}, whatever traffic it handles, instead of a default.
+     *
+     * <p>The absence is judged over the <b>completed</b> trace: the session is closed after the traffic and the observation stream is
+     * consumed to its end, so no event of the stimulus can still be on its way, and what the trace holds is checked to include
+     * events of the type under test, so that "none names a connection" is never true of a trace that has none of them. No connection
+     * identity is needed to know the stimulus is over, which would defeat the point of a backend that has none.
      */
-    private void absence(CapabilityId field, CapabilityId eventType, java.util.function.ToLongFunction<List<ScenarioEvent>> named) {
+    private void absence(CapabilityId field, CapabilityId eventType, Class<? extends ScenarioEvent> type,
+            java.util.function.ToLongFunction<List<ScenarioEvent>> named) {
         Assumptions.assumeFalse(
                 createBackend().capabilities().supports(field), field + " is advertised, so the opposite promise does not apply");
         Assumptions.assumeTrue(
@@ -204,17 +210,25 @@ public interface ConnectionIdentityContract extends ObservationFixture {
         requireObservation();
         ObservationTraffic traffic = requireTraffic();
 
-        try (ClusterSession session = createBackend().start(sampleSpec())) {
+        ClusterSession session = createBackend().start(sampleSpec());
+        try {
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
 
             runClients(session, probe, traffic);
-            long boundary = traffic.lastRecordedSequence(session);
-            List<ScenarioEvent> events = catchUp(probe, boundary);
+            session.close();
+            assertThat(probe.awaitEnd(observationTimeout()))
+                    .as("closing the session ends the observation stream once everything recorded is delivered").isTrue();
+            assertThat(probe.error()).as("the stream ended in order").isEmpty();
+            List<ScenarioEvent> events = probe.events();
 
-            assertThat(events).as("the stimulus was observed").isNotEmpty();
+            assertThat(events.stream().filter(type::isInstance).count())
+                    .as("the stimulus produced %s events, so the absence below is not true of an empty set", type.getSimpleName())
+                    .isPositive();
             assertThat(named.applyAsLong(events))
                     .as("%s is not advertised, so no event of its type may name a connection", field)
                     .isZero();
+        } finally {
+            session.close();
         }
     }
 

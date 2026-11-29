@@ -438,24 +438,32 @@ public interface RetainedResponseContract extends ObservationFixture {
             requireEvidence(api);
             RetentionTraffic traffic = requireRetentionTraffic();
             FaultRule rule = retaining(api, "close-" + api, BOUND);
+            java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
             ClusterSession session = createBackend().start(sampleSpec());
-            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
-            Retained held = new Retained(session, probe, traffic, api, rule, observationTimeout());
-            held.peer.close();
-            held.awaitCloseRecorded(probe, observationTimeout());
+            try {
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+                Retained held = new Retained(session, probe, traffic, api, rule, observationTimeout());
+                held.peer.close();
+                held.awaitCloseRecorded(probe, observationTimeout());
 
-            session.close();
+                session.close();
+                closed.set(true);
 
-            assertThat(probe.awaitEnd(observationTimeout())).as("%d: the stream ends once the session is closed", api).isTrue();
-            assertThat(probe.error()).isEmpty();
-            ScenarioEvent.ResponseReleased released = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the discard");
-            assertThat(released.state()).as("%d: closing discards what nobody released", api).isEqualTo(HoldState.DISCARDED);
-            assertThat(released.cause()).isEqualTo(HoldCause.SESSION_CLOSED);
-            assertThat(released.delivery()).as("%d: nothing was written, so nothing is claimed", api).isEmpty();
-            assertThat(hasResponseFor(probe.events(), released.requestId())).isFalse();
-            assertThat(releases(probe.events())).hasSize(1);
-            EventTrace.completed(probe.events());
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+                assertThat(probe.awaitEnd(observationTimeout())).as("%d: the stream ends once the session is closed", api).isTrue();
+                assertThat(probe.error()).isEmpty();
+                ScenarioEvent.ResponseReleased released = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the discard");
+                assertThat(released.state()).as("%d: closing discards what nobody released", api).isEqualTo(HoldState.DISCARDED);
+                assertThat(released.cause()).isEqualTo(HoldCause.SESSION_CLOSED);
+                assertThat(released.delivery()).as("%d: nothing was written, so nothing is claimed", api).isEmpty();
+                assertThat(hasResponseFor(probe.events(), released.requestId())).isFalse();
+                assertThat(releases(probe.events())).hasSize(1);
+                EventTrace.completed(probe.events());
+                ObservationAsserts.assertOrderAndCausality(probe.events());
+            } finally {
+                if (!closed.get()) {
+                    session.close(); // a failed assertion must not leave the session, and what it scheduled, behind
+                }
+            }
         }
     }
 
@@ -473,6 +481,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 held.peer.close();
                 held.awaitCloseRecorded(probe, observationTimeout());
 
+                traffic.letPass(SHORT_BOUND); // a double that simulates time lets the bound pass; a real backend does it by itself
                 ScenarioEvent.ResponseReleased dropped = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the bound passes");
 
                 assertThat(dropped.state()).as("%d: the response is dropped when the bound passes", api).isEqualTo(HoldState.DISCARDED);

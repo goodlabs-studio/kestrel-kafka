@@ -140,7 +140,7 @@ public interface PendingRequestContract extends ObservationFixture {
                             .orElseThrow(() -> new AssertionError(id + ": the faulted request has no recorded response"));
                     assertThat(written.causedBy()).as("%s: attributed to the fault", id).contains(applied.eventId());
                 }
-                ObservationAsserts.assertOrderAndCausality(probe.events());
+                ObservationAsserts.assertCausalityOfWindow(session, probe.events());
 
                 // The rule that did not ask acts on the Fetch that arrives after it; the next one is the cluster's own.
                 assertThat(traffic.startFetch(session).await(Duration.ofSeconds(20)).topLevelCode())

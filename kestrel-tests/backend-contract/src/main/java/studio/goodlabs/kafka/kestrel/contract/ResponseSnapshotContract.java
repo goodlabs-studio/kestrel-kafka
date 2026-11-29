@@ -141,7 +141,7 @@ public interface ResponseSnapshotContract extends ObservationFixture {
                         .as("%s: the response recorded for that request is attributed to the fault", id)
                         .isEqualTo(1);
             }
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
         }
     }
 
@@ -322,9 +322,13 @@ public interface ResponseSnapshotContract extends ObservationFixture {
 
             java.util.concurrent.CompletableFuture<ResponsePatchContract.MetadataAnswer> inFlight =
                     java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0));
-            assertThatThrownBy(() -> inFlight.get(ReadHoldContract.QUIET.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS))
-                    .as("the requester is not answered while its response is withheld")
-                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            // The request has reached the withholding boundary when the backend records that the rule was applied to it; no time is
+            // waited for that. The client's own side is then asked, not timed: its request has not been answered.
+            ScenarioEvent.FaultApplied withheld = probe.awaitFirst(ScenarioEvent.FaultApplied.class,
+                            e -> e.ruleId().equals(held.id()), observationTimeout())
+                    .orElseThrow(() -> new AssertionError("the response was never withheld"));
+            assertThat(withheld.phase()).isEqualTo(RequestPhase.BEFORE_SEND);
+            assertThat(inFlight.isDone()).as("the requester is not answered while its response is withheld").isFalse();
 
             int first = (old + 1) % 3;
             int second = (old + 2) % 3;
@@ -335,6 +339,7 @@ public interface ResponseSnapshotContract extends ObservationFixture {
             }
             assertThat(traffic.metadata(session, 0).leader())
                     .as("a request nobody selected is answered at once with the cluster as it is now").isEqualTo(second);
+            assertThat(inFlight.isDone()).as("the withheld requester is still not answered").isFalse();
 
             session.faults().release(held.id());
             ResponsePatchContract.MetadataAnswer answer = inFlight.get(15, java.util.concurrent.TimeUnit.SECONDS);

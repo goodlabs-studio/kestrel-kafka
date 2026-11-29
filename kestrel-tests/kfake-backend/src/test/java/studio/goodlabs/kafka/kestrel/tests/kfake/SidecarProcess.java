@@ -90,11 +90,19 @@ final class SidecarProcess implements AutoCloseable {
         return channel;
     }
 
-    /** The sequence of the last event the sidecar recorded for the session (test support, not the protocol). */
+    /**
+     * The sequence of the last event the sidecar recorded for the session (test support, not the protocol), answered once every
+     * response that has reached a client of the session has been recorded: the sidecar waits for the responses it has written to
+     * be recorded (its own write accounting, the wait a shutdown makes). That is the settled response watermark, not a stimulus-completion
+     * boundary: a connection the sidecar closed or reset, a request still being processed, a response held, retained or withheld, or
+     * a request never acknowledged is not counted and can be recorded after it answers. A test that needs such an effect waits for
+     * that event by identity. A response
+     * still unrecorded after the sidecar's bound is an error here, never a short boundary.
+     */
     long lastRecordedSequence(String sessionId) {
         try {
             HttpResponse<String> response = http.send(
-                    HttpRequest.newBuilder(URI.create("http://" + debugAddress + "/sessions/" + sessionId + "/latest")).build(),
+                    HttpRequest.newBuilder(URI.create("http://" + debugAddress + "/sessions/" + sessionId + "/settled")).build(),
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("no latest sequence for " + sessionId + ": " + response.body());

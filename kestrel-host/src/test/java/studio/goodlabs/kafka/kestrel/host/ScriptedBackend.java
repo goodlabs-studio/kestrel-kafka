@@ -51,6 +51,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  */
 final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
+    /**
+     * The time this backend stamps its events with. Nothing the host does or a test asserts reads a stamp, so a fixed clock makes
+     * every event stream identical from one run to the next; a test that needs stamps to move gives it a clock that does.
+     */
+    volatile java.time.Clock clock = java.time.Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), java.time.ZoneOffset.UTC);
+
     static final Set<CapabilityId> ADVERTISED =
             Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED);
 
@@ -386,7 +392,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 long seq = log.size() + 1;
                 EventId applied = new EventId("e" + seq);
                 log.add(new ScenarioEvent.FaultApplied(
-                        applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_APPLY, "hold-request",
+                        applied, seq, clock.instant(), new RuleId(rule), request, RequestPhase.BEFORE_APPLY, "hold-request",
                         Optional.of(matched), stamp(new RuleId(rule))));
                 Held held = new Held(new RuleId(rule), request, false);
                 held.cause = applied;
@@ -404,12 +410,12 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 long seq = log.size() + 1;
                 EventId applied = new EventId("e" + seq);
                 log.add(new ScenarioEvent.FaultApplied(
-                        applied, seq, Instant.now(), new RuleId(rule), request, RequestPhase.BEFORE_SEND, "withhold-response",
+                        applied, seq, clock.instant(), new RuleId(rule), request, RequestPhase.BEFORE_SEND, "withhold-response",
                         Optional.of(matched), stamp(new RuleId(rule))));
                 Held held = new Held(new RuleId(rule), request, true);
                 EventId withheld = new EventId("e" + (seq + 1));
                 log.add(new ScenarioEvent.ResponseWithheld(
-                        withheld, seq + 1, Instant.now(), held.id, held.rule, request, Optional.of(applied), stamp(held.rule)));
+                        withheld, seq + 1, clock.instant(), held.id, held.rule, request, Optional.of(applied), stamp(held.rule)));
                 held.cause = withheld;
                 holds.add(held);
                 lock.notifyAll();
@@ -470,10 +476,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             long seq = log.size() + 1;
             if (held.response) {
                 log.add(new ScenarioEvent.ResponseReleased(
-                        new EventId("e" + seq), seq, Instant.now(), held.id, held.request, state, cause, Optional.of(held.cause), delivery));
+                        new EventId("e" + seq), seq, clock.instant(), held.id, held.request, state, cause, Optional.of(held.cause), delivery));
             } else {
                 log.add(new ScenarioEvent.RequestHoldResolved(
-                        new EventId("e" + seq), seq, Instant.now(), held.id, held.rule, held.request,
+                        new EventId("e" + seq), seq, clock.instant(), held.id, held.rule, held.request,
                         new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("conn-1"), state, cause,
                         Optional.of(held.cause), stampArming(held.arming)));
             }
@@ -501,7 +507,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             synchronized (lock) {
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.ConnectionClosed(
-                        new EventId("e" + seq), seq, Instant.now(), reason,
+                        new EventId("e" + seq), seq, clock.instant(), reason,
                         Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId(connection)),
                         Optional.empty()));
                 lock.notifyAll();
@@ -521,7 +527,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 EventId armedEvent = connectionArmedEvents.get(new RuleId(rule));
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.ConnectionClosed(
-                        new EventId("e" + seq), seq, Instant.now(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED,
+                        new EventId("e" + seq), seq, clock.instant(), studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.REFUSED,
                         Optional.empty(), Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("refused-" + seq)),
                         Optional.of(armedEvent)));
                 lock.notifyAll();
@@ -534,7 +540,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 EventId armedEvent = connectionArmedEvents.get(new RuleId(rule));
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.ConnectionStalled(
-                        new EventId("e" + seq), seq, Instant.now(), new RuleId(rule),
+                        new EventId("e" + seq), seq, clock.instant(), new RuleId(rule),
                         Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("stalled-" + seq)),
                         Optional.of(armedEvent)));
                 lock.notifyAll();
@@ -562,7 +568,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                 EventId matched = recordMatched(rule);
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.FaultApplied(
-                        new EventId("e" + seq), seq, Instant.now(), new RuleId(rule), new RequestId("r" + requests), phase, actionKind,
+                        new EventId("e" + seq), seq, clock.instant(), new RuleId(rule), new RequestId("r" + requests), phase, actionKind,
                         Optional.of(matched), stamp(new RuleId(rule))));
                 lock.notifyAll();
             }
@@ -574,13 +580,13 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             EventId observed = new EventId("e" + seq);
             // The request is bound to a connection, as a request a hold can hold must be (a resolution names it).
             log.add(new ScenarioEvent.RequestObserved(
-                    observed, seq, Instant.now(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
+                    observed, seq, clock.instant(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
                     Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
                     Optional.of(new studio.goodlabs.kafka.kestrel.domain.event.ConnectionId("conn-1")), Optional.empty()));
             long matchedSeq = seq + 1;
             EventId matched = new EventId("e" + matchedSeq);
             log.add(new ScenarioEvent.RuleMatched(
-                    matched, matchedSeq, Instant.now(), new RuleId(rule), request, "cluster", Optional.of(observed), stamp(new RuleId(rule))));
+                    matched, matchedSeq, clock.instant(), new RuleId(rule), request, "cluster", Optional.of(observed), stamp(new RuleId(rule))));
             return matched;
         }
 
@@ -601,7 +607,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             synchronized (lock) {
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.RequestObserved(
-                        new EventId("e" + seq), seq, Instant.now(), new RequestId("r" + (++requests)), KafkaApiKey.of(api),
+                        new EventId("e" + seq), seq, clock.instant(), new RequestId("r" + (++requests)), KafkaApiKey.of(api),
                         (short) version, 1, List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(),
                         java.util.OptionalInt.empty(), false, Optional.empty(), details, Optional.empty()));
                 lock.notifyAll();
@@ -618,7 +624,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             synchronized (lock) {
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.RequestObserved(
-                        new EventId("e" + seq), seq, Instant.now(), new RequestId("acks" + seq), KafkaApiKey.of(0), (short) 9, 1,
+                        new EventId("e" + seq), seq, clock.instant(), new RequestId("acks" + seq), KafkaApiKey.of(0), (short) 9, 1,
                         List.of(), false, Optional.empty(), Optional.empty(), Optional.empty(), java.util.OptionalInt.empty(), false,
                         Optional.empty(), java.util.OptionalInt.of(acks), Optional.empty()));
                 lock.notifyAll();
@@ -630,7 +636,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             synchronized (lock) {
                 long seq = log.size() + 1;
                 log.add(new ScenarioEvent.RequestObserved(
-                        new EventId("e" + seq), seq, Instant.now(), new RequestId("big" + seq), KafkaApiKey.of(0), (short) 9, 1,
+                        new EventId("e" + seq), seq, clock.instant(), new RequestId("big" + seq), KafkaApiKey.of(0), (short) 9, 1,
                         List.of(new studio.goodlabs.kafka.kestrel.domain.event.PartitionReference(
                                 new studio.goodlabs.kafka.kestrel.domain.event.TopicReference.Resolved("x".repeat(bytes)), 0)),
                         false, Optional.empty()));
@@ -647,7 +653,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                                 7L, (short) 1, Optional.empty(), List.of(), false))
                         : Optional.empty();
                 log.add(new ScenarioEvent.RequestObserved(
-                        new EventId("e" + seq), seq, Instant.now(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
+                        new EventId("e" + seq), seq, clock.instant(), request, KafkaApiKey.of(0), (short) 9, 1, List.of(), false,
                         identity, Optional.empty(), Optional.empty(), Optional.empty()));
                 lock.notifyAll();
             }
@@ -717,7 +723,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         armed.put(rule.id(), rule);
                         armings.merge(rule.id(), 1, Integer::sum);
                         long seq = log.size() + 1;
-                        log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, Instant.now(), rule.id(), Optional.empty(), stamp(rule.id())));
+                        log.add(new ScenarioEvent.RuleArmed(new EventId("e" + seq), seq, clock.instant(), rule.id(), Optional.empty(), stamp(rule.id())));
                         lock.notifyAll();
                         return new ArmedRule(rule.id(), OptionalLong.of(seq));
                     }
@@ -753,7 +759,7 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
                         long seq = log.size() + 1;
                         EventId event = new EventId("e" + seq);
                         connectionArmedEvents.put(rule.id(), event);
-                        log.add(new ScenarioEvent.RuleArmed(event, seq, Instant.now(), rule.id(), Optional.empty(), OptionalLong.empty()));
+                        log.add(new ScenarioEvent.RuleArmed(event, seq, clock.instant(), rule.id(), Optional.empty(), OptionalLong.empty()));
                         lock.notifyAll();
                         return new ArmedRule(rule.id(), OptionalLong.of(seq));
                     }

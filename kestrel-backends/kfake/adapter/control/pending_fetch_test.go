@@ -207,16 +207,24 @@ func TestAPendingRuleIsNotSpentOnAFetchWhoseClientHasGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tl := h.follow("s1")
 	_ = parkedFetch(gone)
-	h.collectUntil("s1", isFetchObserved)
+	parked := tl.await("the parked Fetch is observed", isFetchObserved).GetRequestObserved()
 	if _, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1",
 		Rule: pendingFetchRule("late", 70, true, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY)}); err != nil {
 		t.Fatal(err)
 	}
 	gone.Close()
-	time.Sleep(500 * time.Millisecond) // the broker notices the closed connection
+	// The broker has noticed the closed connection when it records that the connection ended: a real kernel close is what this
+	// twin keeps real, and the notice is an event of the trace, not a pause.
+	tl.await("the broker notices the closed connection", func(ev *wire.ScenarioEvent) bool {
+		return ev.GetConnectionClosed() != nil && ev.GetConnectionClosed().GetConnectionId() == parked.GetConnectionId()
+	})
 	produceToT(t, addrs)
-	time.Sleep(500 * time.Millisecond) // the parked Fetch wakes
+	// Whether the parked Fetch has woken yet is not an event the trace records for a client that is gone, so nothing here waits for
+	// it: the assertion below holds either way (a Fetch of the live client that arrives first is the rule's first occurrence, and
+	// the gone one is then offered a spent rule), and it is the virtual-network twin, TestAPendingRuleIsNotSpentOnAFetchWhoseClientHasGoneOnTheVirtualNetwork,
+	// that makes the wake happen before the live Fetch and fails if the rule is spent on it.
 
 	live, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RequestRetries(0), kgo.MaxVersions(kversion.V3_0_0()))
 	if err != nil {

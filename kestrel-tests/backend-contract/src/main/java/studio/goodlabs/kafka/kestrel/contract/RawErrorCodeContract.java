@@ -198,7 +198,7 @@ public interface RawErrorCodeContract extends BackendContractFixture, Observatio
         assertThat(written.error()).as("%s: the recorded response of the first request carries the code", id).hasValue(KafkaErrorCode.of(code));
         assertThat(written.causedBy()).as("%s: the response is caused by the fault", id).hasValue(applied.get(0).eventId());
         assertThat(exchanges.get(1).written().error()).as("%s: the recorded response of the second request is successful", id).isEmpty();
-        ObservationAsserts.assertOrderAndCausality(trace);
+        ObservationAsserts.assertCausalityOfWindow(session, trace);
     }
 
     /** An InitProducerId request of the trace and the response recorded for it, if one is. */

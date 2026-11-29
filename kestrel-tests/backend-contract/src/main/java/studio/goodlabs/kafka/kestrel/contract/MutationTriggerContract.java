@@ -91,7 +91,7 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
     }
 
     @Test
-    default void theNthRequestTriggersAMoveThatCompletesAfterItsResponseAndIsRecordedOnce() {
+    default void theNthRequestTriggersAMoveThatCompletesBeforeItsResponseIsWrittenAndIsRecordedOnce() {
         List<CapabilityId> advertised = advertisedTriggers();
         Assumptions.assumeFalse(advertised.isEmpty(), "no mutation trigger is advertised");
         requireObservation();
@@ -141,7 +141,12 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                         new RuleAction.ApplyMutation(mutation));
                 assertThat(FaultCapabilities.required(rule)).as("the rule built for %s needs that capability", id).contains(capability);
                 ArmedRule armed = session.faults().arm(rule);
-                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+                // From the start of the session, not from the arming cursor (ADR-0006: that is the sequence of RuleArmed, not the
+                // start of a causally complete trace). The reads above are requests on the wire, and the response to one can be
+                // recorded after the arming, so a window that begins there can hold a response whose request it does not. The
+                // causality check below is the strict one, and it needs the whole trace; the trigger is identified by the rule's
+                // FaultApplied, never by assuming nothing else was in flight.
+                ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
 
                 if (api == 0) {
                     for (int i = 1; i <= 2; i++) {
@@ -220,8 +225,16 @@ public interface MutationTriggerContract extends ClusterMutationContract, Observ
                 assertThat(sender.start(session, 28).awaitAnswered(java.time.Duration.ofSeconds(10)))
                         .as("a TxnOffsetCommit of another group is answered natively").isTrue();
             }
-            assertThat(probe.awaitFirst(ScenarioEvent.FaultApplied.class, java.time.Duration.ofSeconds(1)))
-                    .as("a rule for another group is not matched by this group's requests, so it never fires").isEmpty();
+            // Absence is judged over concluded evidence, not over a silence: both requests are first recorded as answered (a
+            // ResponseWritten for each TxnOffsetCommit), so a fault that was going to be applied to either has been recorded by
+            // then (ADR-0006: a request's FaultApplied precedes its response).
+            assertThat(probe.awaitMatching(events -> ObservationAsserts.distinctAnsweredRequests(events, new KafkaApiKey((short) 28)) >= 2, observationTimeout()))
+                    .as("both requests are recorded as answered; the stream ended with %s", probe.error()).isTrue();
+            assertThat(probe.error()).as("the observation stream is intact").isEmpty();
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
+            assertThat(probe.events())
+                    .as("a rule for another group is not matched by this group's requests, so it never fires")
+                    .noneMatch(e -> e instanceof ScenarioEvent.FaultApplied || e instanceof ScenarioEvent.RuleMatched);
             assertThat(coordinators.coordinatorOf(session, TXN_OFFSET_COMMIT_GROUP_ID)).as("nothing moved").isEqualTo(before);
         }
     }

@@ -33,7 +33,7 @@ public interface RuleMatchedEventContract extends ObservationFixture {
             ScenarioEvent.RuleMatched matched = probe.awaitFirst(ScenarioEvent.RuleMatched.class, observationTimeout())
                     .orElseThrow(() -> new AssertionError("no RuleMatched was delivered"));
             assertThat(matched.ruleId()).isEqualTo(rule.id());
-            ObservationAsserts.assertOrderAndCausality(probe.events());
+            ObservationAsserts.assertCausalityOfWindow(session, probe.events());
         }
     }
 
@@ -65,7 +65,7 @@ public interface RuleMatchedEventContract extends ObservationFixture {
                     .toList();
             assertThat(matches).extracting(ScenarioEvent.RuleMatched::ruleId).containsExactlyInAnyOrder(first.id(), second.id());
             assertThat(matches).extracting(ScenarioEvent.RuleMatched::requestId).containsOnly(matches.get(0).requestId());
-            ObservationAsserts.assertOrderAndCausality(events);
+            ObservationAsserts.assertCausalityOfWindow(session, events);
         }
     }
 }

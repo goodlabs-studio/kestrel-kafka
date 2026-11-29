@@ -175,7 +175,7 @@ public interface ListOffsetsFaultContract extends ObservationFixture {
                         .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
                                 && r.requestId().equals(fault.requestId())
                                 && r.api().equals(KnownKafkaIds.LIST_OFFSETS));
-                ObservationAsserts.assertOrderAndCausality(trace);
+                ObservationAsserts.assertCausalityOfWindow(session, trace);
 
                 assertThat(traffic.list(session).ok()).as("%s: the rule fired once, so the next request is answered", id).isTrue();
             }

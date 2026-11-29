@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -180,34 +181,46 @@ func TestAClientClosingItsConnectionIsRecordedAsThePeerWithoutACause(t *testing.
 	}
 }
 
+// Over the in-memory network inside a bubble, so that the absence of a record is established without a real three-second poll. The
+// disconnect on a real socket is covered by TestADisconnectAfterApplyAppliesTheRequestAndLosesItsAcknowledgment and
+// TestAnIdempotentProducerRecoversFromALostAcknowledgmentWithoutADuplicate.
 func TestADisconnectBeforeApplyIsRecordedAsClosedByTheFaultThatClosedIt(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	h.arm("s1", produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, disconnect()))
-	if err := produce(newProducer(t, started.BootstrapAddresses), "x"); err == nil {
-		t.Fatal("the produce must fail")
-	}
-
-	events := h.collectUntil("s1", untilConnectionClosed)
-
-	closed := events[len(events)-1]
-	if closed.GetConnectionClosed().Reason != wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT {
-		t.Fatalf("a fault closed it: %v", closed)
-	}
-	if cause := causeOf(t, events, closed); cause.GetFaultApplied() == nil {
-		t.Fatalf("the close names the fault, got %v", cause)
-	}
-	if id := closed.GetConnectionClosed().RequestId; id == nil || *id != produceRequestID(t, events) {
-		t.Fatalf("the close is tied to the request the fault hit: %v", closed)
-	}
-	for _, ev := range events {
-		if ev.GetResponseWritten() != nil && ev.GetResponseWritten().RequestId == produceRequestID(t, events) {
-			t.Fatalf("a request that was disconnected before apply has no response: %v", ev)
+	synctest.Test(t, func(t *testing.T) {
+		h := newVirtualHarness(t, control.Options{})
+		started := h.start("s1", vspec(1))
+		h.arm("s1", produceRule("r1", wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, disconnect()))
+		if err := produce(h.newProducer(started.BootstrapAddresses), "x"); err == nil {
+			t.Fatal("the produce must fail")
 		}
-	}
-	if values := logOf(t, started.BootstrapAddresses); len(values) != 0 {
-		t.Fatalf("a disconnect before apply must leave no record, the log holds %v", values)
-	}
+
+		events := h.collectUntil("s1", untilConnectionClosed)
+
+		closed := events[len(events)-1]
+		if closed.GetConnectionClosed().Reason != wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_FAULT {
+			t.Fatalf("a fault closed it: %v", closed)
+		}
+		if cause := causeOf(t, events, closed); cause.GetFaultApplied() == nil {
+			t.Fatalf("the close names the fault, got %v", cause)
+		}
+		if id := closed.GetConnectionClosed().RequestId; id == nil || *id != produceRequestID(t, events) {
+			t.Fatalf("the close is tied to the request the fault hit: %v", closed)
+		}
+		for _, ev := range events {
+			if ev.GetResponseWritten() != nil && ev.GetResponseWritten().RequestId == produceRequestID(t, events) {
+				t.Fatalf("a request that was disconnected before apply has no response: %v", ev)
+			}
+		}
+		if values := h.logOf(started.BootstrapAddresses); len(values) != 0 {
+			t.Fatalf("a disconnect before apply must leave no record, the log holds %v", values)
+		}
+		// Non-vacuity: see TestAResetBeforeApplyLeavesNoRecord.
+		if err := produce(h.newProducer(started.BootstrapAddresses), "later"); err != nil {
+			t.Fatalf("the rule fired once: %v", err)
+		}
+		if values := h.logOf(started.BootstrapAddresses); len(values) != 1 || values[0] != "later" {
+			t.Fatalf("the log holds only what was produced after the disconnect: %v", values)
+		}
+	})
 }
 
 func TestADisconnectAfterApplyAppliesTheRequestAndLosesItsAcknowledgment(t *testing.T) {

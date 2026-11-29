@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.EventId;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestId;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import java.util.List;
 import java.util.Optional;
 
@@ -71,6 +73,73 @@ final class ObservationAsserts {
             assertTypedCause(event, cause);
             assertPositionInRequest(delivered, i);
         }
+    }
+
+    /**
+     * The causality of a window that begins mid-session, such as a subscription from a rule's arming cursor (ADR-0006: that
+     * cursor is the sequence of {@code RuleArmed}, not the start of a causally complete trace). An event in the window can name a
+     * cause before it, and whether that cause exists, is of the right kind and belongs to the right request is established
+     * only by the events before the window, never by what is missing from it: an identifier proves nothing about a position,
+     * and the absence of a request's observation from a window is not evidence that it came earlier.
+     *
+     * <p>So the window is checked against {@code complete}, the trace from the start of the session up to the window's end,
+     * which the caller collected independently. The window must be exactly the tail of that trace, and the whole of it must pass
+     * the strict check. A cause that is in neither fails, as does one of the wrong type or request.
+     */
+    static void assertWindowWithinCausalTrace(List<ScenarioEvent> complete, List<ScenarioEvent> window) {
+        if (window.isEmpty()) {
+            return;
+        }
+        int offset = complete.size() - window.size();
+        assertThat(offset).as("the trace from the start of the session is at least as long as the window").isGreaterThanOrEqualTo(0);
+        for (int i = 0; i < window.size(); i++) {
+            ScenarioEvent expected = complete.get(offset + i);
+            ScenarioEvent actual = window.get(i);
+            assertThat(actual)
+                    .as("the window is the tail of the trace from the start: event %d of it must be, in every field (its cause, "
+                            + "its request, its type and its payload, not only its identity), the one replayed there", i)
+                    .isEqualTo(expected);
+        }
+        assertOrderAndCausality(complete);
+    }
+
+    /**
+     * The causality of {@code window} (a subscription from an arming cursor), checked against the trace of the session from its
+     * start, which this collects through a second subscription and waits for by sequence, not by time.
+     */
+    static void assertCausalityOfWindow(ClusterSession session, List<ScenarioEvent> window) {
+        if (window.isEmpty()) {
+            return;
+        }
+        long last = window.get(window.size() - 1).sequence();
+        ObservationProbe fromStart = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+        {
+            assertThat(fromStart.awaitSequence(last, java.time.Duration.ofSeconds(30)))
+                    .as("the trace from the start of the session reaches sequence %d; it ended with %s", last, fromStart.error())
+                    .isTrue();
+            List<ScenarioEvent> complete =
+                    fromStart.events().stream().filter(e -> e.sequence() <= last).toList();
+            assertWindowWithinCausalTrace(complete, window);
+        }
+    }
+
+    /**
+     * How many distinct requests of {@code api} have been both observed and answered in {@code events}. A boundary that waits for
+     * N answered requests is met by N different requests: a second response record of one request, or the response of a request
+     * whose observation is not in these events, does not count.
+     */
+    static long distinctAnsweredRequests(List<ScenarioEvent> events, studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey api) {
+        java.util.Set<studio.goodlabs.kafka.kestrel.domain.event.RequestId> observed = new java.util.HashSet<>();
+        for (ScenarioEvent e : events) {
+            if (e instanceof ScenarioEvent.RequestObserved r && r.api().equals(api)) {
+                observed.add(r.requestId());
+            }
+        }
+        return events.stream()
+                .filter(e -> e instanceof ScenarioEvent.ResponseWritten w && observed.contains(w.requestId()))
+                .map(e -> ((ScenarioEvent.ResponseWritten) e).requestId())
+                .distinct()
+                .count();
     }
 
     /** What each event is caused by (ADR-0006), not merely that it names some earlier event. */

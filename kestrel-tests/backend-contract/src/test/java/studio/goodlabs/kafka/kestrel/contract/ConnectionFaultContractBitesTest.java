@@ -13,6 +13,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
@@ -33,8 +34,12 @@ class ConnectionFaultContractBitesTest {
      */
     private static ConnectionFaultContract contractFor(
             ObservingBackend.ConnectionFlaw flaw, Set<CapabilityId> advertised, java.time.Duration lag) {
-        ObservingBackend backend =
-                new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withConnectionFlaw(flaw);
+        // Time is the test's: the double simulates the stall bounds on a clock that moves only when a client "waits" for a reply
+        // or the late observer below lets it, so no test here waits for a bound of real time.
+        ManualTimeSource time = new ManualTimeSource();
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
+                .withConnectionFlaw(flaw)
+                .withVirtualTime(time);
         return new ConnectionFaultContract() {
             @Override
             public ClusterBackend createBackend() {
@@ -53,7 +58,7 @@ class ConnectionFaultContractBitesTest {
 
             @Override
             public Optional<ConnectionTraffic> connectionTraffic() {
-                return Optional.of(lag.isZero() ? backend.connectionTraffic() : late(backend.connectionTraffic(), lag));
+                return Optional.of(lag.isZero() ? backend.connectionTraffic() : late(backend.connectionTraffic(), lag, time));
             }
         };
     }
@@ -66,7 +71,12 @@ class ConnectionFaultContractBitesTest {
                 continue;
             }
             try {
-                method.invoke(contract);
+                try {
+                    method.invoke(contract);
+                } finally {
+                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
+                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+                }
             } catch (InvocationTargetException e) {
                 if (!(e.getCause() instanceof TestAbortedException)) {
                     failed.add(method.getName());
@@ -111,10 +121,29 @@ class ConnectionFaultContractBitesTest {
             "stallOutputWritesUpToTheBoundaryAndHoldsTheRestUntilTheBound", "stallInputReadsUpToTheBoundaryAndNoFurther",
             "aBlackholeStopsBothDirectionsAtTheirBoundaries");
 
-    private static ConnectionTraffic late(ConnectionTraffic real, java.time.Duration lag) {
+    private static ConnectionTraffic late(ConnectionTraffic real, java.time.Duration lag, ManualTimeSource time) {
         java.time.Duration look = ConnectionFaultContract.STALL_BOUND.dividedBy(3);
-        return session -> {
-            ConnectionTraffic.Connection connection = real.connect(session);
+        return new ConnectionTraffic() {
+            @Override
+            public long nanoTime() {
+                return real.nanoTime();
+            }
+
+            @Override
+            public java.time.Instant now() {
+                return real.now();
+            }
+
+            @Override
+            public Connection connect(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
+                return lateConnection(real.connect(session), lag, look, time);
+            }
+        };
+    }
+
+    private static ConnectionTraffic.Connection lateConnection(
+            ConnectionTraffic.Connection connection, java.time.Duration lag, java.time.Duration look, ManualTimeSource time) {
+        {
             return new ConnectionTraffic.Connection() {
                 @Override
                 public boolean answered() {
@@ -129,12 +158,8 @@ class ConnectionFaultContractBitesTest {
                 @Override
                 public ConnectionTraffic.Reply awaitReply(java.time.Duration wait) {
                     if (wait.equals(look)) {
-                        try {
-                            Thread.sleep(lag.toMillis());
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            throw new IllegalStateException(e);
-                        }
+                        // The test thread is scheduled late: the whole lag passes before it looks, as it would on a loaded host.
+                        time.advance(lag);
                     }
                     return connection.awaitReply(wait);
                 }
@@ -149,7 +174,7 @@ class ConnectionFaultContractBitesTest {
                     connection.close();
                 }
             };
-        };
+        }
     }
 
     private static List<String> lateFailures(ObservingBackend.ConnectionFlaw flaw) throws IllegalAccessException {
@@ -161,7 +186,12 @@ class ConnectionFaultContractBitesTest {
                 continue;
             }
             try {
-                method.invoke(contract);
+                try {
+                    method.invoke(contract);
+                } finally {
+                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
+                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+                }
             } catch (InvocationTargetException e) {
                 outcomes.add(method.getName() + ": " + e.getCause().getClass().getSimpleName());
             }

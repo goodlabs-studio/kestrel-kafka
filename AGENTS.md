@@ -27,11 +27,12 @@ Use targeted verification during development and full required verification befo
 
 - Follow BDD: observable acceptance criteria, failing tests, implementation, refactoring.
 - Design coherent public Java and remote APIs before implementing slices.
-- Java owns orchestration and semantic contracts; backend-local execution stays local.
-- Preserve backend independence. No ORKA-specific logic in KESTREL.
+- All work follows clean architecture and ports and adapters: dependencies point inward, the core owns ports, adapters implement them.
+- Java owns orchestration and semantic contracts; backend-local execution stays local. Preserve backend independence; no ORKA-specific logic in KESTREL.
 - Advertise only contract-verified capabilities. Unsupported operations must fail explicitly.
 - Never fabricate evidence, weaken assertions or convert non-passing outcomes into passes.
 - Assert on recorded evidence, not test-thread scheduling.
+- **Deterministic tests:** Control time and asynchronous execution wherever feasible; synchronize on explicit state transitions, not elapsed time. Use real time and I/O only to verify intrinsic integration behaviour or bound test execution. See `docs/development/test-determinism.md`.
 - Inspect existing reference implementations before reinventing mechanisms or escalating backend limitations.
 - Deliver complete behavioural capabilities. Continue independent work; escalate material architectural, compatibility or product decisions.
 
@@ -40,7 +41,7 @@ Use targeted verification during development and full required verification befo
 - Branches: `<issue-number>-<slug>`.
 - Commits: Conventional Commits (`feat:`, `fix:`, `chore:`) with `Refs #<n>` or `Closes #<n>` as a footer; Release Please reads them.
 - PR titles are Conventional Commit subjects (`feat: ...`); the title becomes the squash commit and CI checks it.
-- Preserve accepted ADRs and update affected decisions, implementation statuses and contracts together.
+- Preserve accepted ADRs; update affected decisions, implementation statuses, contracts and developer documentation (`docs/`, published by `kestrel-docs`) together.
 - Never merge into target branches, tag or publish without authorization. A release is made only by a person merging the Release Please PR.
 
 ## Read when relevant
@@ -50,6 +51,7 @@ Use targeted verification during development and full required verification befo
 - `docs/policy/API_DESIGN.md` — public API changes.
 - `docs/policy/DEVELOPMENT_METHOD.md` — BDD requirements.
 - `docs/development/ai-workflow.md` — agent autonomy and review gates.
+- `docs/development/test-determinism.md` — time, scheduling and completion in tests.
 - `docs/adr/README.md` — authoritative decisions and implementation status.
 - `docs/ARCHITECTURE.md` — architecture and implementation navigation.
 - `docs/RELEASING.md` — distribution and release procedures.

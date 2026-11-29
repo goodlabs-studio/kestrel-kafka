@@ -27,7 +27,7 @@ class RetainedResponseContractBitesTest {
     private static final int RETENTION = 128;
 
     private static RetainedResponseContract contractFor(ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withRetentionFlaw(flaw);
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withRetentionFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
         return new RetainedResponseContract() {
             @Override
             public ClusterBackend createBackend() {
@@ -59,7 +59,12 @@ class RetainedResponseContractBitesTest {
                 continue;
             }
             try {
-                method.invoke(contract);
+                try {
+                    method.invoke(contract);
+                } finally {
+                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
+                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+                }
             } catch (InvocationTargetException e) {
                 if (!(e.getCause() instanceof TestAbortedException)) {
                     failed.add(method.getName());

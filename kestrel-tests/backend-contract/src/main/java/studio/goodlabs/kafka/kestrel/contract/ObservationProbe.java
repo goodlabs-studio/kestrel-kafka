@@ -32,14 +32,24 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     private static final Duration ESTABLISH_TIMEOUT = Duration.ofSeconds(10);
 
     private final List<ScenarioEvent> events = new CopyOnWriteArrayList<>();
+    /** Every change of what the probe can be asked about (an event, an error, the end, the subscription) is made known here. */
+    private final Object changed = new Object();
     private final long initialDemand;
     private final java.util.concurrent.CountDownLatch subscribed = new java.util.concurrent.CountDownLatch(1);
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
     private volatile boolean completed;
+    /** What the backend says about having nothing more to deliver, if it can say it (a double does; a real backend cannot). */
+    /** Counts every change of what the probe can be asked about, so a wait cannot miss one that happens as it is about to wait. */
+    private long changes;
 
     private ObservationProbe(long initialDemand) {
         this.initialDemand = initialDemand;
+    }
+
+    /** A probe attached to nothing, whose callbacks the caller drives: for the tests of the probe itself. */
+    static ObservationProbe unattached(long demand) {
+        return new ObservationProbe(demand);
     }
 
     /** Subscribes with unbounded demand. */
@@ -64,8 +74,12 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     @Override
     public void onSubscribe(Flow.Subscription subscription) {
-        this.subscription = subscription;
-        subscribed.countDown();
+        synchronized (changed) {
+            this.subscription = subscription;
+            subscribed.countDown();
+            changes++;
+            changed.notifyAll();
+        }
         if (initialDemand > 0) {
             subscription.request(initialDemand);
         }
@@ -73,17 +87,29 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     @Override
     public void onNext(ScenarioEvent event) {
-        events.add(event);
+        synchronized (changed) {
+            events.add(event);
+            changes++;
+            changed.notifyAll();
+        }
     }
 
     @Override
     public void onError(Throwable throwable) {
-        error = throwable;
+        synchronized (changed) {
+            error = throwable;
+            changes++;
+            changed.notifyAll();
+        }
     }
 
     @Override
     public void onComplete() {
-        completed = true;
+        synchronized (changed) {
+            completed = true;
+            changes++;
+            changed.notifyAll();
+        }
     }
 
     /**
@@ -178,19 +204,39 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return events.stream().filter(type::isInstance).map(type::cast).findFirst();
     }
 
-    private static boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
+    /**
+     * Waits until {@code condition} holds, woken by the callbacks that change what it looks at, not by polling. The
+     * {@code timeout} is a real-time watchdog that bounds the test: it is never evidence that something did not happen, and
+     * a contract that asserts absence waits for an event that concludes the stimulus (see {@link #awaitMatching}). The
+     * condition runs with the probe's monitor held, so it must not block.
+     */
+    private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
-        while (System.nanoTime() < deadline) {
-            if (condition.getAsBoolean()) {
-                return true;
+        while (true) {
+            long seen;
+            synchronized (changed) {
+                if (condition.getAsBoolean()) {
+                    return true;
+                }
+                seen = changes;
             }
-            try {
-                Thread.sleep(2);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return condition.getAsBoolean();
+            synchronized (changed) {
+                if (condition.getAsBoolean()) {
+                    return true;
+                }
+                long left = deadline - System.nanoTime();
+                if (left <= 0) {
+                    return false;
+                }
+                if (changes == seen) {
+                    try {
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(changed, left);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return condition.getAsBoolean();
+                    }
+                }
             }
         }
-        return condition.getAsBoolean();
     }
 }

@@ -57,6 +57,7 @@ public final class ClusterOpeningService implements OpenCluster {
     private final CompatibilityGate compatibility;
     private final ClusterGate gate = new ClusterGate();
     private final Duration finishDrain;
+    private final TimeSource time;
 
     public ClusterOpeningService(ClusterBackend backend, CompatibilityRegistry registry) {
         this(backend, registry, DEFAULT_FINISH_DRAIN);
@@ -64,6 +65,12 @@ public final class ClusterOpeningService implements OpenCluster {
 
     /** @param finishDrain how long a handle's {@code finish()} waits for its trace to complete after the release */
     public ClusterOpeningService(ClusterBackend backend, CompatibilityRegistry registry, Duration finishDrain) {
+        this(backend, registry, finishDrain, TimeSource.system());
+    }
+
+    /** {@code time} is the time of every handle this service opens: awaits, the finish drain and the fault waits measure against it. */
+    public ClusterOpeningService(ClusterBackend backend, CompatibilityRegistry registry, Duration finishDrain, TimeSource time) {
+        this.time = Objects.requireNonNull(time, "time");
         this.backend = Objects.requireNonNull(backend, "backend");
         this.compatibility = new CompatibilityGate(Objects.requireNonNull(registry, "registry"));
         this.finishDrain = Objects.requireNonNull(finishDrain, "finishDrain");
@@ -99,7 +106,7 @@ public final class ClusterOpeningService implements OpenCluster {
             if (opening instanceof ClusterGate.Opening.Stopped stopped) {
                 return unopened(stopped.outcome());
             }
-            return new ClusterOpening.Opened(OpenHandle.of(((ClusterGate.Opening.Ready) opening).session(), finishDrain));
+            return new ClusterOpening.Opened(OpenHandle.of(((ClusterGate.Opening.Ready) opening).session(), finishDrain, time));
         } catch (BackendError e) {
             return unopened(ClusterGate.failed(e, ClusterGate.Stage.PREFLIGHT));
         }
@@ -168,20 +175,23 @@ public final class ClusterOpeningService implements OpenCluster {
         private final ClusterEvents events = this::awaitEvent;
         private volatile boolean closed;
 
-        private OpenHandle(ClusterSession session, Duration finishDrain) {
+        private final TimeSource time;
+
+        private OpenHandle(ClusterSession session, Duration finishDrain, TimeSource time) {
+            this.time = time;
             this.finishDrain = finishDrain;
             this.session = session;
             this.id = session.id();
             this.endpoints = session.bootstrapEndpoints();
             this.capabilities = session.runtimeCapabilities();
             this.compatibility = session.effectiveCompatibility();
-            this.lifecycle = new SessionFaultLifecycle(session);
+            this.lifecycle = new SessionFaultLifecycle(session, Duration.ofSeconds(10), time);
         }
 
         /** A session that cannot be read as it opens is released, never left with nobody to close it. */
-        static OpenHandle of(ClusterSession session, Duration finishDrain) {
+        static OpenHandle of(ClusterSession session, Duration finishDrain, TimeSource time) {
             try {
-                return new OpenHandle(session, finishDrain);
+                return new OpenHandle(session, finishDrain, time);
             } catch (RuntimeException | Error e) {
                 try {
                     session.close();
@@ -269,11 +279,11 @@ public final class ClusterOpeningService implements OpenCluster {
             ClusterSession live = open();
             long limit;
             try {
-                limit = Math.addExact(System.nanoTime(), bound.toNanos());
+                limit = Math.addExact(time.nanoTime(), bound.toNanos());
             } catch (ArithmeticException tooLong) {
                 limit = Long.MAX_VALUE;
             }
-            AwaitSubscriber waiter = new AwaitSubscriber(query);
+            AwaitSubscriber waiter = new AwaitSubscriber(query, time);
             live.observations().events(query.from()).subscribe(waiter);
             try {
                 return waiter.awaitResult(limit);
@@ -285,6 +295,7 @@ public final class ClusterOpeningService implements OpenCluster {
         /** One await's subscription: reads from the position until a match, a failure, the end of the stream or the bound. */
         private static final class AwaitSubscriber implements Flow.Subscriber<ScenarioEvent> {
             private final AwaitQuery query;
+            private final TimeSource time;
             private final ReentrantLock lock = new ReentrantLock();
             private final Condition changed = lock.newCondition();
             private Flow.Subscription subscription;
@@ -294,8 +305,9 @@ public final class ClusterOpeningService implements OpenCluster {
             private Throwable failure;
             private boolean completed;
 
-            AwaitSubscriber(AwaitQuery query) {
+            AwaitSubscriber(AwaitQuery query, TimeSource time) {
                 this.query = query;
+                this.time = time;
                 this.expected = query.from() instanceof ReplayPosition.From from ? from.sequence() : -1;
             }
 
@@ -398,12 +410,12 @@ public final class ClusterOpeningService implements OpenCluster {
                         if (completed) {
                             return new Awaited.Closed(position());
                         }
-                        long remaining = limit - System.nanoTime();
+                        long remaining = limit - time.nanoTime();
                         if (remaining <= 0) {
                             return new Awaited.TimedOut(position());
                         }
                         try {
-                            changed.awaitNanos(remaining);
+                            time.awaitUntil(lock, changed, limit);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             throw new BackendError.Cancelled("the await was interrupted");
@@ -431,7 +443,7 @@ public final class ClusterOpeningService implements OpenCluster {
                     finished = new FinishedTrace.Incomplete(FinishedTrace.Reason.CLOSED_BEFORE_FINISH, List.of());
                     return finished;
                 }
-                ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock());
+                ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock(), time);
                 ObservedTrace trace = ObservedTrace.subscribe(session, signal);
                 try {
                     close();
@@ -451,19 +463,19 @@ public final class ClusterOpeningService implements OpenCluster {
         private FinishedTrace drain(ObservedTrace trace, ObservedTrace.Signal signal) {
             long limit;
             try {
-                limit = Math.addExact(System.nanoTime(), finishDrain.toNanos());
+                limit = Math.addExact(time.nanoTime(), finishDrain.toNanos());
             } catch (ArithmeticException tooLong) {
                 limit = Long.MAX_VALUE;
             }
             signal.lock.lock();
             try {
                 while (trace.failure().isEmpty() && !trace.isComplete()) {
-                    long remaining = limit - System.nanoTime();
+                    long remaining = limit - time.nanoTime();
                     if (remaining <= 0) {
                         return new FinishedTrace.Incomplete(FinishedTrace.Reason.NO_COMPLETION, trace.events());
                     }
                     try {
-                        signal.changed.awaitNanos(remaining);
+                        signal.awaitUntil(limit);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return new FinishedTrace.Incomplete(FinishedTrace.Reason.CANCELLED, trace.events());
