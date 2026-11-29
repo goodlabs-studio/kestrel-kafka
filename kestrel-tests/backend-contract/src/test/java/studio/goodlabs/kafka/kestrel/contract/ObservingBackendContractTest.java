@@ -33,8 +33,22 @@ class ObservingBackendContractTest implements CoreBackendContract, HonestyContra
 
     private static final int RETENTION = 64;
 
+    /**
+     * Time is the test's: every bound of the double (a stall, a hold, a retention, a transaction) is on a clock that moves only when
+     * a client waits on it, so no contract here waits for a bound of real time. The same contracts pass in real time against the
+     * real sidecar (the kfake backend test), which is where elapsed real time is the thing being verified.
+     */
+    private final studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time =
+            new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();
+
     private final ObservingBackend backend = new ObservingBackend(
-            retentionCapabilities(), RETENTION, ObservingBackend.Flaw.NONE);
+                    retentionCapabilities(), RETENTION, ObservingBackend.Flaw.NONE)
+            .withVirtualTime(time);
+
+    @org.junit.jupiter.api.AfterEach
+    void nothingOutlivesTheTest() {
+        backend.assertNoOutstandingVirtualWork();
+    }
 
     /** Everything the double does, and the retention of a response across a peer close, which a test class proves by implementing its contract. */
     static Set<CapabilityId> retentionCapabilities() {

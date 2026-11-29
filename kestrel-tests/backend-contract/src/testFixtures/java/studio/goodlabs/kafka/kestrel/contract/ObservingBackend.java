@@ -3468,25 +3468,24 @@ public final class ObservingBackend implements ClusterBackend {
                     return; // a closed session owns no work
                 }
                 studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
-                outstandingBounds.incrementAndGet();
-                Runnable counted = () -> {
-                    try {
-                        task.run();
-                    } finally {
-                        outstandingBounds.decrementAndGet();
-                        conclusionMayHaveChanged();
-                    }
-                };
                 if (time != null) {
-                    scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", counted));
+                    // On a clock the test controls a bound fires only when a client advances it, never while a subscriber waits, so
+                    // it is not work that can record something in the meantime and does not count against a conclusion.
+                    scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run));
                 } else {
+                    outstandingBounds.incrementAndGet();
                     if (boundTimer == null) {
                         boundTimer = new java.util.Timer("observing-bound", true);
                     }
                     boundTimer.schedule(new java.util.TimerTask() {
                         @Override
                         public void run() {
-                            counted.run();
+                            try {
+                                task.run();
+                            } finally {
+                                outstandingBounds.decrementAndGet();
+                                conclusionMayHaveChanged();
+                            }
                         }
                     }, millis);
                 }

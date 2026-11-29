@@ -12,8 +12,8 @@ public interface ObservationConclusion {
 
     /**
      * True only if no subscription will receive anything more unless something new is stimulated: nothing deliverable is waiting
-     * on a subscriber's demand and no work that could record more (a bound still running, a delivery still on its way) is
-     * outstanding. A subscription that is stuck, because an event it needs was never recorded, has nothing more to receive, and
+     * on a subscriber's demand and no work that could record more (a real timer still running, a delivery still on its way) is
+     * outstanding. A bound on a clock the test controls does not count: it fires only when a client advances that clock. A subscription that is stuck, because an event it needs was never recorded, has nothing more to receive, and
      * that is what a flawed double that loses an event looks like.
      */
     boolean concluded();
