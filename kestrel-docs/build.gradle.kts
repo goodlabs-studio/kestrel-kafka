@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // The documentation build (#242). One entry point, `./gradlew docs`, and nothing generated is checked in:
 //

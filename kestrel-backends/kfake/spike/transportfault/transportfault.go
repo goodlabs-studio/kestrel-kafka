@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // Package transportfault is spike code. It injects response-level faults into a kfake
 // cluster by wrapping the cluster's listener (kfake.ListenFn), which is a public hook.

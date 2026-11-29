@@ -1,7 +1,7 @@
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 """MkDocs hook: links from the repository's own documents to anything that is not a page point at the repository.
 

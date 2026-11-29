@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // The comparison contract of ADR-0009 as code (the result record and the verdict function), the validated
 // fidelity catalogue, and the real-Kafka reference fixture. Everything here is Docker-free except

@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // Package session is one KESTREL session on the kfake backend: a cluster, a recorder, and the
 // rules armed on them. It turns a rule into the three things the request engine needs (a

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # A pull request title must be a Conventional Commit subject: it becomes the squash-merge subject that Release Please reads
 # (docs/RELEASING.md). Usage: check-pr-title.sh "<title>"

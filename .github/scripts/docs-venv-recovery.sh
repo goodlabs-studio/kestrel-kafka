@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # Regression test: the MkDocs virtual environment is recreated AND reinstalled when it is deleted, although every other
 # Gradle output of the documentation build is still there. Extra arguments are passed to Gradle.

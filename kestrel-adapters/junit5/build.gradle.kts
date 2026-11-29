@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // The JUnit 5 driving adapter (ADR-0008, A). Optional: nothing in the core depends on it, and it holds no
 // scenario engine, outcome logic or backend knowledge; it translates a test's scenario into a call to the

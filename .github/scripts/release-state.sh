@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # What the release workflow may do next, from the releases that exist.
 #

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # Uploads the verified assets to the DRAFT release of a tag, checks what the draft now holds, adds the release gates to the notes
 # Release Please wrote, and only then publishes the draft, which creates the tag at the commit the draft targets. Any failure leaves

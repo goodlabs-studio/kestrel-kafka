@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // kestrel-backend-kfake-sidecar (ADR-0008, C): the kfake sidecar as platform-classified artifacts, one
 // jar per supported platform holding the executable at a fixed resource path. The consumer declares the

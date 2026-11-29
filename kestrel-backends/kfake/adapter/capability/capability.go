@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // Package capability is the one place the kfake backend decides what it advertises, and what a
 // fault rule needs. It mirrors the Java side's capability vocabulary (ADR-0004, ADR-0006): ids

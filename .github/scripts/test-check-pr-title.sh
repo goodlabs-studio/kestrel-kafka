@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # The PR title check accepts Conventional Commit subjects and refuses everything else.
 cd "$(dirname "$0")" || exit 1

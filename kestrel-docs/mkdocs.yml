@@ -1,7 +1,7 @@
-# -- KESTREL License ---------------------------------------
+# -- LICENSE HEADER -------------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
-# -- End KESTREL License -----------------------------------
+# -- END LICENSE HEADER ---------------------------------------
 
 # KESTREL documentation site (#242). Built by `./gradlew docs`; see kestrel-docs/README.md.
 # docs_dir is the staged tree (the repository's docs/, the pages of kestrel-docs/site and the generated references),

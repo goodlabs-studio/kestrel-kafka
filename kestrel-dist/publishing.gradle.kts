@@ -1,7 +1,7 @@
-// -- KESTREL License --------------------------------------
+// -- LICENSE HEADER ------------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
-// -- End KESTREL License ----------------------------------
+// -- END LICENSE HEADER --------------------------------------
 
 // Shared by the four artifacts (ADR-0008, #31): POM metadata, the local staging repository, and the rules
 // that keep every archive reproducible and carrying its version and licence. Nothing is published from here.
