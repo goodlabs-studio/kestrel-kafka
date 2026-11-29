@@ -563,6 +563,16 @@ func TestRuleIDsArePreservedExactlyAndOverlongOnesAreRefusedAtArming(t *testing.
 		t.Fatalf("a rule id at the limit must be accepted: %v", err)
 	}
 	produce(t, h.client(t), 0)
+	// The client has its answer, but the response is recorded on the backend's own schedule, so the watermark is read only once the
+	// produce's ResponseWritten has been recorded: a late response recorded after it would be mistaken for the refused rule's event.
+	await, err := h.rec.Subscribe(recorder.From(cursor))
+	if err != nil {
+		t.Fatalf("subscribe from %d: %v", cursor, err)
+	}
+	for answered := false; !answered; {
+		answered = read(t, await, 1)[0].Kind == recorder.KindResponseWritten
+	}
+	await.Close()
 
 	before := h.rec.Latest()
 	if _, err := h.obs.Arm(clusterRule(long+"x", 1)); err == nil {

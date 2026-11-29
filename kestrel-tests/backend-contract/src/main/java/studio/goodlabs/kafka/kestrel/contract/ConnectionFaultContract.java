@@ -544,9 +544,9 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(rule);
+            long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
+            Instant sentAt = traffic.now();
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
-                Instant sentAt = traffic.now();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 6, "a response held back after 6 bytes");
@@ -575,8 +575,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("fragment-output", new ConnectionAction.FragmentOutput(chunk, gap, PACE_BOUND)));
+            long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply first = connection.awaitReply(gap.dividedBy(2));
                 assertThat(first.complete()).as("the answer is not in at once: it comes in pieces").isFalse();
@@ -604,8 +604,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("throttle-output", new ConnectionAction.ThrottleOutput(whole, PACE_BOUND)));
+            long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
                 connection.send();
                 assertThat(connection.awaitReply(Duration.ofMillis(100)).complete()).as("a throttled answer takes about a second").isFalse();
                 assertThat(responsesOf(probe)).as("a response not yet fully written is not recorded as written").isEmpty();
@@ -631,8 +631,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
             watch(session);
             // At this rate the whole answer takes four seconds; the bound is under one.
             session.faults().armConnection(stall("throttle-released", new ConnectionAction.ThrottleOutput(Math.max(1, whole / 4), PACE_RELEASE_BOUND)));
+            long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply reply = connection.awaitReply(Duration.ofSeconds(10));
                 long elapsed = Duration.ofNanos(traffic.nanoTime() - sent).toMillis();
@@ -697,8 +697,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(stall("blackhole", new ConnectionAction.Blackhole(frame, 0, STALL_BOUND)));
+            long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a blackhole");
@@ -723,8 +723,8 @@ public interface ConnectionFaultContract extends ObservationFixture {
         ClusterSession session = createBackend().start(sampleSpec());
         ObservationProbe probe = watch(session);
         session.faults().armConnection(stall("stall-until-close", new ConnectionAction.StopReading(Duration.ofSeconds(60))));
+        long sent = traffic.nanoTime(); // before the connect: a bound that starts at accept cannot start earlier than this
         try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-            long sent = traffic.nanoTime();
             connection.send();
             assertHeld(connection.awaitReply(STALL_BOUND.dividedBy(3)), sent, Duration.ofSeconds(60), 0,
                     "a stall with a long bound");
