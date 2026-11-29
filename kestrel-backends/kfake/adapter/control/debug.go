@@ -17,11 +17,12 @@ const recordedLimit = 10 * time.Second
 //	GET /sessions/<id>/latest   ->  the sequence of the last event the session's recorder holds (0 if none), now. A watermark and
 //	                                nothing more: it says nothing about work still in progress.
 //	GET /sessions/<id>/settled  ->  the same, once every response that has reached a client has been recorded. A response is visible
-//	                                to its client before its ResponseWritten is recorded, so after a client call has returned this is
-//	                                a sequence at or after everything that call caused. It does not wait for, and says nothing about,
-//	                                a request still being processed or a response held or retained (those have not reached a
-//	                                client): a test that needs such an effect waits for that event by identity. 503 if a response is
-//	                                still being written after recordedLimit.
+//	                                to its client before its ResponseWritten is recorded, so this is the settled response watermark:
+//	                                the recorder has caught up with the responses clients were given. It is not a stimulus-completion
+//	                                barrier. A connection closed or reset by the backend, a request still being processed, a response
+//	                                held, retained, withheld or dropped, or a request never acknowledged is not counted, and their
+//	                                events can be recorded after this answers: a test that needs such an effect waits for that event
+//	                                by identity. 503 if a response is still being written after recordedLimit.
 func (s *Server) DebugHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/sessions/", func(w http.ResponseWriter, r *http.Request) {

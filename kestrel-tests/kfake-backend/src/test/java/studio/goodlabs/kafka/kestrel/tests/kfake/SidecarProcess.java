@@ -93,9 +93,10 @@ final class SidecarProcess implements AutoCloseable {
     /**
      * The sequence of the last event the sidecar recorded for the session (test support, not the protocol), answered once every
      * response that has reached a client of the session has been recorded: the sidecar waits for the responses it has written to
-     * be recorded (its own write accounting, the wait a shutdown makes). After a client call has returned that is a boundary at or
-     * after everything the call caused. It is not a completion boundary of a request still being processed, or of a response held
-     * or retained, which have not reached a client: a test that needs such an effect waits for that event by identity. A response
+     * be recorded (its own write accounting, the wait a shutdown makes). That is the settled response watermark, not a stimulus-completion
+     * boundary: a connection the sidecar closed or reset, a request still being processed, a response held, retained or withheld, or
+     * a request never acknowledged is not counted and can be recorded after it answers. A test that needs such an effect waits for
+     * that event by identity. A response
      * still unrecorded after the sidecar's bound is an error here, never a short boundary.
      */
     long lastRecordedSequence(String sessionId) {

@@ -2,10 +2,13 @@ package studio.goodlabs.kafka.kestrel.host.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -16,6 +19,18 @@ import org.junit.jupiter.api.Test;
 class ReadyGateTest {
 
     private static final long WATCHDOG_MS = 10_000;
+
+    private final List<Thread> workers = new ArrayList<>();
+
+    /** Whatever a failed assertion left running is interrupted and must end, so no test leaves a thread behind. */
+    @AfterEach
+    void endWorkers() throws InterruptedException {
+        for (Thread worker : workers) {
+            worker.interrupt();
+            worker.join(WATCHDOG_MS);
+            assertThat(worker.isAlive()).as("%s ended", worker.getName()).isFalse();
+        }
+    }
 
     private static void join(Thread t) throws InterruptedException {
         t.join(WATCHDOG_MS);
@@ -50,6 +65,7 @@ class ReadyGateTest {
                 Thread.currentThread().interrupt();
             }
         }, "sender");
+        workers.add(sender);
         sender.start();
         waitUntilWaiting(sender);
         assertThat(returned).as("delivery stops while the transport is not ready").isFalse();
@@ -75,6 +91,7 @@ class ReadyGateTest {
                 Thread.currentThread().interrupt();
             }
         }, "sender");
+        workers.add(sender);
         sender.start();
         waitUntilWaiting(sender);
 
@@ -109,6 +126,7 @@ class ReadyGateTest {
                 Thread.currentThread().interrupt();
             }
         }, "sender");
+        workers.add(sender);
         sender.start();
         assertThat(checked.await(WATCHDOG_MS, TimeUnit.MILLISECONDS)).isTrue();
 
