@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Shared conventions for every leaf module. Container directories
 // (kestrel-adapters, kestrel-backends, kestrel-tests) get no Java plugin.
@@ -79,11 +81,12 @@ subprojects {
     }
 }
 
-// Source license headers (ADR-0020). Spotless enforces the two-line SPDX header only; it is not a formatter here.
-// The canonical text is gradle/license-header/header.txt, rendered with each language's comment prefix. Targets are the
-// files git tracks (so agent worktrees and build output are never touched; stage a new file for spotlessApply/Check to see
-// it). Excluded on purpose: the vendored BSD-3 kfake (keeps its own notices), generated *.pb.go (regenerated from
-// remote.proto, which carries the header), gradlew*, and zero-length files (there is nothing to place a header before).
+// Source license headers (ADR-0020). Spotless is used only to keep one managed block in every first-party source file: it is
+// not a formatter here. The block's content is the lines of gradle/license-header/header.txt; the build renders it with each
+// language's comment prefix. Targets are the files git tracks (so agent worktrees and build output are never touched; stage a
+// new file for spotlessApply/Check to see it). Excluded on purpose: the vendored BSD-3 kfake (keeps its own notices),
+// generated *.pb.go (regenerated from remote.proto, which carries the block), gradlew*, and zero-length files (there is
+// nothing to place a header before).
 val licenseHeaderLines = file("gradle/license-header/header.txt").readLines().filter { it.isNotBlank() }
 val trackedFiles: List<File> = providers.exec {
     commandLine("git", "ls-files", "-z")
@@ -95,13 +98,46 @@ val trackedFiles: List<File> = providers.exec {
 
 fun tracked(vararg extensions: String): List<File> = trackedFiles.filter { f -> extensions.any { f.name.endsWith(it) } }
 
-// Spotless replaces what precedes the delimiter, so the delimiter is the first line that is neither one of KESTREL's two
-// canonical header lines nor a line of someone else's: any other leading line, including another SPDX notice, is content and
-// is kept below the header. Lines matching skipLines (a shebang, a Python encoding declaration) stay above it, as the
-// interpreter requires. A file with nothing after its header has no delimiter and fails explicitly rather than being edited.
+// Kept in an object so the Spotless step built below captures nothing of this script and Gradle can fingerprint it.
+object KestrelLicense {
+    // The managed block: an opening marker line, the content lines, a closing marker line, each behind the language's comment
+    // prefix and both markers padded with dashes to one width (at least 60, more if a content line is longer).
+    private fun licenseBlock(prefix: String, header: List<String>): List<String> {
+        val body = header.map { "$prefix $it" }
+        val width = maxOf(60, body.maxOf { it.length + 1 })
+        fun marker(title: String) = "$prefix -- $title ".padEnd(width, '-')
+        return listOf(marker("KESTREL License")) + body + listOf(marker("End KESTREL License"))
+    }
+
+    // Insert the block, or replace the existing one in its entirety, keeping everything outside it as it is. The markers are
+    // recognized by anchored patterns, whatever the number of dashes and whatever lies between them. A file with two blocks, an
+    // unpaired marker or a closing marker before the opening one is refused, never repaired. A new block goes at the top, below
+    // any leading line matching skipLines (a shebang, a Python encoding declaration), which the interpreter requires first.
+    fun withLicenseBlock(raw: String, prefix: String, skipLines: Regex?, header: List<String>): String {
+        val open = Regex("^" + Regex.escape("$prefix -- KESTREL License ") + "-+$")
+        val close = Regex("^" + Regex.escape("$prefix -- End KESTREL License ") + "-+$")
+        val lines = raw.split('\n')
+        val opens = lines.indices.filter { open.matches(lines[it]) }
+        val closes = lines.indices.filter { close.matches(lines[it]) }
+        require(opens.size <= 1 && closes.size <= 1) {
+            "more than one KESTREL license block (opening markers at lines ${opens.map { it + 1 }}, closing at ${closes.map { it + 1 }})"
+        }
+        require(opens.size == closes.size) { "an unpaired KESTREL license marker (${opens.size} opening, ${closes.size} closing)" }
+        val block = licenseBlock(prefix, header)
+        if (opens.isEmpty()) {
+            val skipped = lines.takeWhile { skipLines?.containsMatchIn(it) == true }.size
+            val rest = lines.drop(skipped)
+            val gap = if (rest.firstOrNull() == "") emptyList() else listOf("")
+            return (lines.take(skipped) + block + gap + rest).joinToString("\n")
+        }
+        require(opens[0] < closes[0]) { "the closing KESTREL license marker (line ${closes[0] + 1}) comes before the opening one (line ${opens[0] + 1})" }
+        return (lines.take(opens[0]) + block + lines.drop(closes[0] + 1)).joinToString("\n")
+    }
+}
+
 // PEP 263: an encoding declaration only counts on line 1, or on line 2 behind a shebang. skipLines keeps those in place; a
 // declaration on line 2 behind an ordinary comment cannot be kept in place by it, so the file is refused, not displaced.
-// (A Spotless custom step cannot be fingerprinted by Gradle, hence a task the Python header tasks depend on.)
+// (Spotless's custom step cannot be fingerprinted by Gradle, hence a task the Python header tasks depend on.)
 val pythonEncoding = Regex("^[ \t\u000c]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+")
 val refuseDisplacedPythonEncoding by tasks.registering {
     val python = tracked(".py")
@@ -118,14 +154,17 @@ val refuseDisplacedPythonEncoding by tasks.registering {
 }
 tasks.configureEach { if (name.startsWith("spotlessPythonHeader")) dependsOn(refuseDisplacedPythonEncoding) }
 
+// The step's state is the prefix, the skip pattern and the template lines, so Gradle's up-to-date check sees a change to
+// header.txt and every file is reconsidered at once.
 fun headerFormat(name: String, prefix: String, files: List<File>, skipLines: String? = null) {
     spotless {
         format(name) {
             target(files)
-            val lines = licenseHeaderLines.map { "$prefix $it" }
-            val canonical = lines.joinToString("|") { "(?:" + Regex.escape(it) + "\$)" }
-            val config = licenseHeader(lines.joinToString("\n", postfix = "\n\n"), "^(?!$canonical).")
-            if (skipLines != null) config.skipLinesMatching(skipLines)
+            val state = ArrayList<String>(listOf(prefix, skipLines ?: "") + licenseHeaderLines)
+            addStep(com.diffplug.spotless.FormatterStep.create("kestrelLicenseBlock", state) { st ->
+                val skip = st[1].takeIf { it.isNotEmpty() }?.let { Regex(it) }
+                com.diffplug.spotless.FormatterFunc { raw -> KestrelLicense.withLicenseBlock(raw, st[0], skip, st.drop(2)) }
+            })
             lineEndings = com.diffplug.spotless.LineEnding.UNIX
         }
     }
