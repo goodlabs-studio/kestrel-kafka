@@ -20,6 +20,7 @@ include(
     ":kestrel-dist:kestrel-backend-kfake-sidecar",
     ":kestrel-backends:inmemory-stub",
     ":kestrel-backends:kfake",
+    ":kestrel-backends:kafka-real",
     ":kestrel-tests:architecture",
     ":kestrel-tests:backend-contract",
     ":kestrel-tests:determinism",
