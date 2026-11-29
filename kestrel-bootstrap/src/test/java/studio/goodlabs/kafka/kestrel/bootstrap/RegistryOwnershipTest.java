@@ -441,10 +441,10 @@ class RegistryOwnershipTest {
 
         backend.startRelease.countDown();
         await(backend.closeReached);
-        // The late session is being released (the close is blocked) and the start is no longer in flight. The shutdown thread is
-        // asked for its state, not given a grace period: it is either still inside its bounded wait for the work in flight, which is
-        // what must be observed here, or it has returned, which the assertion below turns into a failure. Nothing waits for a pause
-        // to show a defect; a shutdown that returned around the late session cannot be in that wait.
+        // The late session is being released (its close is blocked) and the start stays counted as in flight until that close has
+        // finished. The shutdown thread is asked for its state, not given a grace period: it is either still inside its bounded wait
+        // for the work in flight, which is what must be observed here, or it has left that wait, which fails the check at once (a
+        // wait that has ended is no longer registered with the time source). Nothing waits for a pause to show a defect.
         awaitDraining(shutdown);
         assertThat(shutdown.isDone()).as("the late session is still owned and being released").isFalse();
         backend.closeRelease.countDown();

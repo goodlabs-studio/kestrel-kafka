@@ -114,7 +114,7 @@ class TlsContractBitesTest {
                     served.put(session.id().value(), swap.certificateChainPem());
                 };
                 return (ClusterSession) java.lang.reflect.Proxy.newProxyInstance(
-                        ClusterSession.class.getClassLoader(), session instanceof ObservationConclusion ? new Class<?>[] {ClusterSession.class, ObservationConclusion.class} : new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                        ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
                             if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
                                 return port;
                             }

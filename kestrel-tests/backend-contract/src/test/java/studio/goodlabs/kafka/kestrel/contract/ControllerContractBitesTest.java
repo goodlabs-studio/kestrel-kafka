@@ -80,7 +80,7 @@ class ControllerContractBitesTest {
                 Cluster cluster = new Cluster();
                 clusters.put(session.id().value(), cluster);
                 return (ClusterSession) Proxy.newProxyInstance(
-                        ClusterSession.class.getClassLoader(), session instanceof ObservationConclusion ? new Class<?>[] {ClusterSession.class, ObservationConclusion.class} : new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                        ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
                             try {
                                 if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
                                     ClusterMutationPort delegate = session.mutations();

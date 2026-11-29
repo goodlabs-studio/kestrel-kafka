@@ -40,9 +40,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     private volatile Throwable error;
     private volatile boolean completed;
     /** What the backend says about having nothing more to deliver, if it can say it (a double does; a real backend cannot). */
-    private volatile ObservationConclusion conclusion;
-    /** The registration with the backend for being told that a conclusion may have become true; released when the stream ends. */
-    private volatile AutoCloseable conclusionRegistration;
     /** Counts every change of what the probe can be asked about, so a wait cannot miss one that happens as it is about to wait. */
     private long changes;
 
@@ -63,10 +60,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     /** Subscribes requesting only {@code demand} events; the rest are requested with {@link #request}. */
     public static ObservationProbe subscribe(ClusterSession session, ReplayPosition position, long demand) {
         ObservationProbe probe = new ObservationProbe(demand);
-        if (session instanceof ObservationConclusion backend) {
-            probe.conclusion = backend;
-            probe.conclusionRegistration = backend.onPossibleConclusion(probe::wake);
-        }
         session.observations().events(position).subscribe(probe);
         if (position instanceof ReplayPosition.Live) {
             if (!probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
@@ -77,23 +70,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
             probe.awaitEstablishedOrEnded(ESTABLISH_TIMEOUT);
         }
         return probe;
-    }
-
-    private void wake() {
-        synchronized (changed) {
-            changes++;
-            changed.notifyAll();
-        }
-    }
-
-    /**
-     * The backend has established that it will deliver nothing more to this subscription: everything recorded was delivered and
-     * nothing that could record more is outstanding. A wait for something that is not here then ends at once, because it can no
-     * longer arrive; a backend that cannot say so never ends a wait this way.
-     */
-    private boolean nothingMoreWillArrive() {
-        ObservationConclusion backend = conclusion;
-        return backend != null && backend.concluded();
     }
 
     @Override
@@ -118,21 +94,8 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         }
     }
 
-    private void releaseConclusionRegistration() {
-        AutoCloseable registration = conclusionRegistration;
-        conclusionRegistration = null;
-        if (registration != null) {
-            try {
-                registration.close();
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
-            }
-        }
-    }
-
     @Override
     public void onError(Throwable throwable) {
-        releaseConclusionRegistration();
         synchronized (changed) {
             error = throwable;
             changes++;
@@ -142,7 +105,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     @Override
     public void onComplete() {
-        releaseConclusionRegistration();
         synchronized (changed) {
             completed = true;
             changes++;
@@ -186,7 +148,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** Waits until at least {@code count} events have arrived. False on timeout. */
     public boolean awaitEvents(int count, Duration timeout) {
-        return await(() -> events.size() >= count || error != null || completed, timeout, true) && events.size() >= count;
+        return await(() -> events.size() >= count || error != null || completed, timeout) && events.size() >= count;
     }
 
     /** The sequence of the last event received, or 0 if none. */
@@ -197,7 +159,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** Waits until an event with at least {@code sequence} has arrived, or the stream ended. False unless it arrived. */
     public boolean awaitSequence(long sequence, Duration timeout) {
-        return await(() -> lastSequence() >= sequence || error != null || completed, timeout, true)
+        return await(() -> lastSequence() >= sequence || error != null || completed, timeout)
                 && lastSequence() >= sequence;
     }
 
@@ -208,7 +170,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * response with this, and never takes silence for its absence.
      */
     public boolean awaitMatching(java.util.function.Predicate<List<ScenarioEvent>> condition, Duration timeout) {
-        return await(() -> condition.test(events()) || error != null || completed, timeout, true) && condition.test(events());
+        return await(() -> condition.test(events()) || error != null || completed, timeout) && condition.test(events());
     }
 
     /** Waits until the subscription has ended, normally or with a failure. False on timeout. */
@@ -218,7 +180,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** The first delivered event of {@code type}, waiting for it; empty on timeout or when the stream ended without one. */
     public <T extends ScenarioEvent> Optional<T> awaitFirst(Class<T> type, Duration timeout) {
-        await(() -> first(type).isPresent() || error != null || completed, timeout, true);
+        await(() -> first(type).isPresent() || error != null || completed, timeout);
         return first(type);
     }
 
@@ -230,7 +192,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      */
     public <T extends ScenarioEvent> Optional<T> awaitFirst(
             Class<T> type, java.util.function.Predicate<T> matching, Duration timeout) {
-        await(() -> first(type, matching).isPresent() || error != null || completed, timeout, true);
+        await(() -> first(type, matching).isPresent() || error != null || completed, timeout);
         return first(type, matching);
     }
 
@@ -249,15 +211,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * condition runs with the probe's monitor held, so it must not block.
      */
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
-        return await(condition, timeout, false);
-    }
-
-    /**
-     * {@code arrival}: the wait is for an event to arrive, so a backend that says nothing more will arrive (and only such a
-     * backend: see {@link ObservationConclusion}) ends it. The waits for the subscription to be established, for the stream to end
-     * and for a subscription to be made are never ended this way.
-     */
-    private boolean await(java.util.function.BooleanSupplier condition, Duration timeout, boolean arrival) {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (true) {
             long seen;
@@ -266,13 +219,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
                     return true;
                 }
                 seen = changes;
-            }
-            // Asked of the backend outside the probe's monitor: the backend delivers to the probe while holding its own lock, so
-            // asking it with the monitor held would take the two in the opposite order.
-            if (arrival && nothingMoreWillArrive()) {
-                synchronized (changed) {
-                    return condition.getAsBoolean();
-                }
             }
             synchronized (changed) {
                 if (condition.getAsBoolean()) {

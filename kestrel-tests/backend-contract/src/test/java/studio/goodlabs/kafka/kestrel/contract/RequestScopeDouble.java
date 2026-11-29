@@ -121,9 +121,6 @@ final class RequestScopeDouble implements ClusterBackend {
             int flawApi) {
         this.flawApi = flawApi;
         this.inner = new ObservingBackend(advertised, 256, ObservingBackend.Flaw.NONE);
-        if (brokerFlaw != BrokerFlaw.NONE || rawFlaw != RawFlaw.NONE || moveFlaw != MoveFlaw.NONE || composeFlaw != ComposeFlaw.NONE) {
-            inner.withConclusiveObservation(); // a flawed double driven by one test thread: it can only fail the contract sooner
-        }
         this.brokerFlaw = brokerFlaw;
         this.rawFlaw = rawFlaw;
         this.moveFlaw = moveFlaw;
@@ -146,7 +143,7 @@ final class RequestScopeDouble implements ClusterBackend {
         Model model = new Model(inner.scribe(session));
         models.put(session.id().value(), model);
         return (ClusterSession) Proxy.newProxyInstance(
-                ClusterSession.class.getClassLoader(), session instanceof ObservationConclusion ? new Class<?>[] {ClusterSession.class, ObservationConclusion.class} : new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
                     try {
                         if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
                             ClusterMutationPort delegate = session.mutations();
