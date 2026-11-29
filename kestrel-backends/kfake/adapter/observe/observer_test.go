@@ -93,6 +93,13 @@ func awaitEvents(t *testing.T, h *harness, seq uint64, n int) {
 	read(t, s, n)
 }
 
+// IMPLEMENTATION-SENSITIVE, ON PURPOSE. awaitARequestWaitingOnTheEngine reads the goroutine dump: a goroutine whose header names a
+// mutex wait and whose stack passes through requestmatch.(*Engine).observe. That depends on the runtime's dump format and on the
+// engine's function name, and it is not a general pattern for synchronising a test. It is used because the state to establish ("a request
+// is already waiting on the engine's lock while a rule is being armed") has no event, and no production hook may be added to make it
+// observable; the unit that holds the lock is the thing under test. If the format or the name changes, the test fails by its watchdog
+// with a message that says so, never by passing.
+//
 // awaitARequestWaitingOnTheEngine returns once a request is blocked on the engine's lock inside observe: the state in which a
 // rule being armed under that lock has not yet let any request be counted. It waits on that state of the goroutines, not on time,
 // and a request that is not blocked because the engine does not hold its lock while arming never reaches it, so the watchdog

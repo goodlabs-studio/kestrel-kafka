@@ -96,9 +96,11 @@ func awaitResponse(tl *tail, id string) {
 // requestEvents counts, for one request id, what the trace recorded of it.
 type requestEvents struct{ observed, applied, written int }
 
-func countFor(tl *tail, id string) requestEvents {
+func countFor(tl *tail, id string) requestEvents { return countForEvents(tl.snapshot(), id) }
+
+func countForEvents(events []*wire.ScenarioEvent, id string) requestEvents {
 	var c requestEvents
-	for _, ev := range tl.snapshot() {
+	for _, ev := range events {
 		switch {
 		case ev.GetRequestObserved() != nil && ev.GetRequestObserved().RequestId == id:
 			c.observed++
@@ -272,12 +274,16 @@ func TestAParkedFetchWhoseClientIsGoneIsNotAnsweredTwiceAndTheRuleCountsItOnce(t
 	nextID := nextFetch(tl, seen)
 	next := <-nextResult
 	awaitResponse(tl, nextID)
-	c := countFor(tl, id)
+	// The live Fetch's response concludes the live Fetch and nothing else: a record of the abandoned one can still come after it. The
+	// counts are therefore taken over the completed trace of the session, which ends when the session is closed and its recorder has
+	// delivered everything, not over a sample taken when the live Fetch finished.
+	events := h.closeAndCollect("s1", func() {})
+	c := countForEvents(events, id)
 	t.Logf("the abandoned Fetch: %+v", c)
 	if c.applied > 1 || c.written > 1 || c.observed != 1 {
 		t.Fatalf("at most one fault and one response for the abandoned request: %+v", c)
 	}
-	if n := count(tl.snapshot(), isApplied); n != 1 {
+	if n := count(events, isApplied); n != 1 {
 		t.Fatalf("the rule's single fire is applied once in all: %d", n)
 	}
 	if c.applied == 1 {

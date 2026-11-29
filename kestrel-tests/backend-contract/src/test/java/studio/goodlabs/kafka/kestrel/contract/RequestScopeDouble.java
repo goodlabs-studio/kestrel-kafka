@@ -121,6 +121,9 @@ final class RequestScopeDouble implements ClusterBackend {
             int flawApi) {
         this.flawApi = flawApi;
         this.inner = new ObservingBackend(advertised, 256, ObservingBackend.Flaw.NONE);
+        if (brokerFlaw != BrokerFlaw.NONE || rawFlaw != RawFlaw.NONE || moveFlaw != MoveFlaw.NONE || composeFlaw != ComposeFlaw.NONE) {
+            inner.withConclusiveObservation(); // a flawed double driven by one test thread: it can only fail the contract sooner
+        }
         this.brokerFlaw = brokerFlaw;
         this.rawFlaw = rawFlaw;
         this.moveFlaw = moveFlaw;

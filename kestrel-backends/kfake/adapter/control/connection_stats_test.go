@@ -100,7 +100,7 @@ func TestNoConnectionEscapesAnOutageWhateverTheInterleavingOfAcceptsAndTheTransi
 			var stop, down atomic.Bool
 			var wg sync.WaitGroup
 			first := make(chan struct{}, dialers)
-			late := make(chan struct{}, 1<<12) // an attempt that began after the transition returned has ended
+			late := make(chan struct{}, 1<<12)                // an attempt that began after the transition returned has ended
 			t.Cleanup(func() { stop.Store(true); wg.Wait() }) // a failed assertion must not leave dialers running (a bubble would deadlock)
 			for i := 0; i < dialers; i++ {
 				wg.Add(1)

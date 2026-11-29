@@ -441,11 +441,11 @@ class RegistryOwnershipTest {
 
         backend.startRelease.countDown();
         await(backend.closeReached);
-        // Kept real, on purpose: this asserts that something does NOT happen (a shutdown that returns around a late session still
-        // being released), and the transition it would take is made by another thread with no event to wait for. The grace only
-        // gives a defective shutdown the time to show it; a correct one passes at any duration, so nothing depends on it.
-        Thread.sleep(200);
-
+        // The late session is being released (the close is blocked) and the start is no longer in flight. The shutdown thread is
+        // asked for its state, not given a grace period: it is either still inside its bounded wait for the work in flight, which is
+        // what must be observed here, or it has returned, which the assertion below turns into a failure. Nothing waits for a pause
+        // to show a defect; a shutdown that returned around the late session cannot be in that wait.
+        awaitDraining(shutdown);
         assertThat(shutdown.isDone()).as("the late session is still owned and being released").isFalse();
         backend.closeRelease.countDown();
         shutdown.get(30, TimeUnit.SECONDS);

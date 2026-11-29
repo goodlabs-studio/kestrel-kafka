@@ -13,10 +13,16 @@ type fakeSession struct {
 	latest      uint64
 	outstanding int
 	drained     []time.Duration
+	// recordedByTheDrain, when set, is the watermark once the drain has finished: what the recorder holds after the responses that
+	// were being recorded are recorded. A handler that read the watermark before draining answers the old one.
+	recordedByTheDrain uint64
 }
 
 func (f *fakeSession) AwaitRecorded(limit time.Duration) int {
 	f.drained = append(f.drained, limit)
+	if f.outstanding == 0 && f.recordedByTheDrain != 0 {
+		f.latest = f.recordedByTheDrain
+	}
 	return f.outstanding
 }
 
@@ -52,10 +58,10 @@ func TestLatestReadsTheWatermarkWithoutDraining(t *testing.T) {
 
 // settled drains before it answers, with the bound the handler states, and answers the watermark once nothing is outstanding.
 func TestSettledDrainsBeforeAnsweringTheWatermark(t *testing.T) {
-	s := &fakeSession{latest: 9}
+	s := &fakeSession{latest: 9, recordedByTheDrain: 12} // a response is recorded while the drain runs
 	rec := get(handlerOver(map[string]*fakeSession{"s1": s}), "/sessions/s1/settled")
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "9" {
-		t.Fatalf("settled = %d %q, want 200 \"9\"", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "12" {
+		t.Fatalf("settled = %d %q, want 200 \"12\": the watermark read after the drain, not before it", rec.Code, rec.Body.String())
 	}
 	if len(s.drained) != 1 || s.drained[0] != recordedLimit {
 		t.Fatalf("settled drained %v, want exactly one drain bounded by %v", s.drained, recordedLimit)

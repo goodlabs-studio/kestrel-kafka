@@ -1,12 +1,16 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 /**
- * What a backend that runs inside the test (a double) can say about its own observation: that it has nothing more to deliver. A
- * subscriber waiting for an event that a flawed double never records ends its wait the moment that is established, instead of
- * after a real-time bound: absence is concluded over concluded evidence, not over a silence that has lasted long enough.
+ * What a double that is driven by one test thread can say about its own observation: that nothing more will be delivered. A wait for
+ * an event that is not there ends at once when it does, instead of after a real-time bound.
  *
- * <p>A backend that cannot say so (a real one, whose recording is out of process) does not implement this, and its waits keep their
- * bound, which only ever ends a test.
+ * <p>This is an explicit, narrow claim and not a property of any backend that happens to be idle. A backend that is idle is not a
+ * backend whose stimulus is complete: another thread can be about to release a request, advance a controlled clock or close the
+ * session. So a backend implements it only for an arrangement in which the stimulus of every wait is made by the waiting thread
+ * and has returned before the wait (a double with a deliberate flaw in a contract self-test, which can only fail the contract
+ * sooner this way), and a correct backend, a real one, or one that another actor drives, never concludes early: its waits keep
+ * their bound, which only ever ends a test. Only waits for the arrival of an event use it; waits for the subscription to be
+ * established or to end do not.
  */
 public interface ObservationConclusion {
 

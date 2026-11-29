@@ -394,6 +394,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the retention contract. */
     public ObservingBackend withRetentionFlaw(RetentionFlaw retentionFlaw) {
         this.retentionFlaw = retentionFlaw;
+        if (retentionFlaw != null && !retentionFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -572,6 +575,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the API version ceiling contract. */
     public ObservingBackend withCeilingFlaw(CeilingFlaw ceilingFlaw) {
         this.ceilingFlaw = ceilingFlaw;
+        if (ceilingFlaw != null && !ceilingFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -727,6 +733,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the controller delegation contract. */
     public ObservingBackend withDelegationFlaw(DelegationFlaw delegationFlaw) {
         this.delegationFlaw = delegationFlaw;
+        if (delegationFlaw != null && !delegationFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -847,6 +856,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the mutation trigger contract. */
     public ObservingBackend withTriggerFlaw(TriggerFlaw triggerFlaw) {
         this.triggerFlaw = triggerFlaw;
+        if (triggerFlaw != null && !triggerFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -858,12 +870,18 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the response snapshot contract. */
     public ObservingBackend withSnapshotFlaw(SnapshotFlaw snapshotFlaw) {
         this.snapshotFlaw = snapshotFlaw;
+        if (snapshotFlaw != null && !snapshotFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
     /** This double, with this deliberate departure from the response patch contract. */
     public ObservingBackend withPatchFlaw(PatchFlaw patchFlaw) {
         this.patchFlaw = patchFlaw;
+        if (patchFlaw != null && !patchFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -936,6 +954,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the frame corruption contract. */
     public ObservingBackend withCorruptionFlaw(CorruptionFlaw corruptionFlaw) {
         this.corruptionFlaw = corruptionFlaw;
+        if (corruptionFlaw != null && !corruptionFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -980,6 +1001,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the advertised host contract. */
     public ObservingBackend withHostFlaw(HostFlaw hostFlaw) {
         this.hostFlaw = hostFlaw;
+        if (hostFlaw != null && !hostFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1004,6 +1028,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the topic limit contract. */
     public ObservingBackend withLimitFlaw(LimitFlaw limitFlaw) {
         this.limitFlaw = limitFlaw;
+        if (limitFlaw != null && !limitFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1118,6 +1145,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the partial error contract. */
     public ObservingBackend withPartialFlaw(PartialFlaw partialFlaw) {
         this.partialFlaw = partialFlaw;
+        if (partialFlaw != null && !partialFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1151,6 +1181,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the administration fault contract. */
     public ObservingBackend withAdminFlaw(AdminFlaw adminFlaw) {
         this.adminFlaw = adminFlaw;
+        if (adminFlaw != null && !adminFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1192,6 +1225,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the rule lifetime contract. */
     public ObservingBackend withLifetimeFlaw(LifetimeFlaw lifetimeFlaw) {
         this.lifetimeFlaw = lifetimeFlaw;
+        if (lifetimeFlaw != null && !lifetimeFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1234,6 +1270,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the close-broker-connections contract. */
     public ObservingBackend withCloseFlaw(CloseFlaw closeFlaw) {
         this.closeFlaw = closeFlaw;
+        if (closeFlaw != null && !closeFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1262,6 +1301,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the broker availability contract. */
     public ObservingBackend withAvailabilityFlaw(AvailabilityFlaw availabilityFlaw) {
         this.availabilityFlaw = availabilityFlaw;
+        if (availabilityFlaw != null && !availabilityFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1281,6 +1323,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the connection fault contract. */
     public ObservingBackend withConnectionFlaw(ConnectionFlaw connectionFlaw) {
         this.connectionFlaw = connectionFlaw;
+        if (connectionFlaw != null && !connectionFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1347,6 +1392,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the pending-request contract. */
     public ObservingBackend withPendingFlaw(PendingFlaw pendingFlaw) {
         this.pendingFlaw = pendingFlaw;
+        if (pendingFlaw != null && !pendingFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1368,6 +1416,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the hold contract. */
     public ObservingBackend withHoldFlaw(HoldFlaw holdFlaw) {
         this.holdFlaw = holdFlaw;
+        if (holdFlaw != null && !holdFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1446,12 +1497,27 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the OffsetCommit fault contract. */
     public ObservingBackend withCommitFlaw(CommitFlaw commitFlaw) {
         this.commitFlaw = commitFlaw;
+        if (commitFlaw != null && !commitFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
     private final Set<CapabilityId> advertised;
     private final int retention;
     private final Flaw flaw;
+    /**
+     * Whether this double concludes an observation by itself ({@link ObservationConclusion}). Off for a flawless double, so that a
+     * correct implementation can never fail because it was momentarily idle; on for a double with a deliberate flaw, whose contract
+     * self-test is driven by one thread and which can only fail sooner.
+     */
+    private volatile boolean conclusive;
+
+    /** This double concludes its observation by itself: for a test driven by one thread whose every stimulus has returned before it waits. */
+    public ObservingBackend withConclusiveObservation() {
+        this.conclusive = true;
+        return this;
+    }
     private final boolean asynchronousDelivery;
     private final StateFlaw stateFlaw;
     /** The state every session shares when the double is flawed that way. */
@@ -1477,6 +1543,7 @@ public final class ObservingBackend implements ClusterBackend {
         this.retention = retention;
         this.flaw = flaw;
         this.asynchronousDelivery = asynchronousDelivery;
+        this.conclusive = flaw != Flaw.NONE || stateFlaw != StateFlaw.NONE;
         this.stateFlaw = stateFlaw;
     }
 
@@ -1524,6 +1591,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the transaction visibility contract. */
     public ObservingBackend withTxnFlaw(TxnFlaw txnFlaw) {
         this.txnFlaw = txnFlaw;
+        if (txnFlaw != null && !txnFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1562,6 +1632,9 @@ public final class ObservingBackend implements ClusterBackend {
     /** This double, with this deliberate departure from the transaction state contract. */
     public ObservingBackend withTxnStateFlaw(TxnStateFlaw txnStateFlaw) {
         this.txnStateFlaw = txnStateFlaw;
+        if (txnStateFlaw != null && !txnStateFlaw.name().equals("NONE")) {
+            this.conclusive = true;
+        }
         return this;
     }
 
@@ -1944,14 +2017,17 @@ public final class ObservingBackend implements ClusterBackend {
         private int nextSequenceOfProducer;
         private volatile long lastSequence;
         /** Work that can still record something: bounds not yet run and deliveries not yet made. Read without the lock. */
-        private final java.util.concurrent.atomic.AtomicInteger outstandingBounds = new java.util.concurrent.atomic.AtomicInteger();
+        private final OutstandingWork outstandingBounds = new OutstandingWork();
         private final java.util.concurrent.atomic.AtomicInteger deliveriesInFlight = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.List<Runnable> conclusionListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 
         @Override
         public boolean concluded() {
+            if (!conclusive) {
+                return false; // a double that is not a flawed one never concludes by itself
+            }
             synchronized (lock) {
-                return outstandingBounds.get() == 0
+                return (closed || outstandingBounds.none())
                         && deliveriesInFlight.get() == 0
                         && subscriptions.stream().noneMatch(Subscription::hasDeliverableEventWaitingForDemand);
             }
@@ -2803,7 +2879,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 scheduledWork.forEach(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource.Handle::cancel);
                 scheduledWork.clear();
-                outstandingBounds.set(0); // a closed session owns no work and records nothing more
+                outstandingBounds.abandonAll(); // a closed session owns no work and records nothing more
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
@@ -3517,7 +3593,7 @@ public final class ObservingBackend implements ClusterBackend {
                     // it is not work that can record something in the meantime and does not count against a conclusion.
                     scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run));
                 } else {
-                    outstandingBounds.incrementAndGet();
+                    outstandingBounds.begin();
                     if (boundTimer == null) {
                         boundTimer = new java.util.Timer("observing-bound", true);
                     }
@@ -3527,7 +3603,9 @@ public final class ObservingBackend implements ClusterBackend {
                             try {
                                 task.run();
                             } finally {
-                                outstandingBounds.decrementAndGet();
+                                // a task that was already running when the session closed (which cannot be interrupted) finishes
+                                // after the count was abandoned: OutstandingWork never goes below zero
+                                outstandingBounds.finish();
                                 conclusionMayHaveChanged();
                             }
                         }
