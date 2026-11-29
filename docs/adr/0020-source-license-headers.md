@@ -10,13 +10,13 @@ KESTREL is licensed under Apache-2.0 (`LICENSE`). No source file carried a notic
 
 ## Decision
 
-1. **Every first-party source file carries one managed license block, and nothing else of the notice:** an opening marker line, the content lines, and a closing marker line, in the file's comment syntax, both markers padded with dashes to one width (60 characters, more only if a content line is longer):
+1. **Every first-party source file carries one managed license header block, and nothing else of the notice:** an opening marker line, the content lines, and a closing marker line, in the file's comment syntax, both markers padded with dashes to one width (63 characters, more only if a content line is longer):
 
     ```
-    // -- KESTREL License ---------------------------------------
+    // -- LICENSE HEADER ------------------------------------------
     // SPDX-FileCopyrightText: 2026 GoodLabs Studio
     // SPDX-License-Identifier: Apache-2.0
-    // -- End KESTREL License -----------------------------------
+    // -- END LICENSE HEADER --------------------------------------
     ```
 
     A script or Python file uses `#`. The licence text stays in the root `LICENSE`. The content lines are the lines of `gradle/license-header/header.txt`, the one place to change them. In a script the block follows the shebang; in Go a blank line follows it so it never becomes part of a package comment. The year is the fixed `2026` for every file and is not updated; a different policy for files created later is not decided (see Not decided).
@@ -24,7 +24,7 @@ KESTREL is licensed under Apache-2.0 (`LICENSE`). No source file carried a notic
 3. **Enforced by Spotless, used for the block only.** One Spotless step per language does no other formatting. `./gradlew spotlessApply` inserts a missing block or replaces an existing one in its entirety with the current template, and leaves everything outside the block as it is; `./gradlew spotlessCheck` verifies it. Only tracked files are seen, so a new file is staged before either task sees it.
     - The markers are recognized by anchored patterns, whatever the number of trailing dashes and whatever lies between them. A file with two blocks, an unpaired marker, or a closing marker before the opening one is refused with a message, never repaired. Only the block is managed: another SPDX or copyright notice outside it is content and is kept.
     - A new block goes at the top. A shebang, and a Python encoding declaration on line 1 or on line 2 behind a shebang, stay first, as the interpreter requires, and a script gets no shebang it did not have. A Python file whose line-2 encoding declaration follows an ordinary comment is refused (the `refuseDisplacedPythonEncoding` task), since a block would move the declaration where Python ignores it; the declaration goes on line 1, or on line 2 behind a shebang.
-    - Only the current template is known. A file with the earlier two-line header and no markers was migrated once, by a script that is not kept, and is not recognized any more.
+    - Only the current form is known. Files with the earlier two-line header, and then with a differently titled block, were migrated by scripts that are not kept, and neither form is recognized any more.
     - Exclusions are decided on the path inside the repository.
 4. **Not given a header, deliberately:**
     - `kestrel-backends/kfake/third_party/kfake` is upstream BSD-3-Clause code of Travis Bischel (franz-go) and keeps its own `LICENSE` and the patch record `PATCHES.md`. Its notices are never edited.
