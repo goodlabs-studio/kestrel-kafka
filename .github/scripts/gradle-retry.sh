@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 # Runs the Gradle wrapper with the given arguments. If the build fails ONLY because a dependency could not be resolved,
 # runs it once more with --refresh-dependencies; any other failure is final.

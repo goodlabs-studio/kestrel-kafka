@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Package requestmatch gives the kfake backend one definition of "a Kafka request": a
 // request identity, the entities (topic-partitions) it addresses, and occurrence counting

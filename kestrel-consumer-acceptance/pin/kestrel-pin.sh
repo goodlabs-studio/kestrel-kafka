@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 # kestrel-pin.sh: obtain KESTREL by a version and a SHA-256 from an archive of the staged repository (#122).
 #

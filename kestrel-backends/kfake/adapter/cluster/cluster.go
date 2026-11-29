@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Package cluster runs one kfake cluster for one session and is, with requestmatch, the only
 // code that touches kfake and franz-go. Everything above it speaks KESTREL's vocabulary.

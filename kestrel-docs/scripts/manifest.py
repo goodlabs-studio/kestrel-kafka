@@ -1,5 +1,7 @@
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 """Writes a sorted `<sha256>  <path>` manifest of a directory tree, to compare two builds of the site."""
 import hashlib

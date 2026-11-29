@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Deterministic time and execution for tests of KESTREL itself (docs/development/test-determinism.md).
 // Test-only: nothing published depends on it.

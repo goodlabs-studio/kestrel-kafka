@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Package admission is an executable reference model of the remote-control admission protocol
 // proposed in docs/design/remote-control-foundation.md (#130). It is design validation, not

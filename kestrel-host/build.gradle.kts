@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile

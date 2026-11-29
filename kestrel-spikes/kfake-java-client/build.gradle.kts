@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Spike for issue #3: an unmodified Java Kafka client against a kfake cluster over TCP.
 // Opt-in (see settings.gradle.kts); needs Go on the PATH to build the spike broker.

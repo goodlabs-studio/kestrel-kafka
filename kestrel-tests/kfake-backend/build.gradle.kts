@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // The production kfake backend, tested as a consumer would meet it: the Go sidecar is built and
 // launched as a process, reached through the gRPC adapter, and held to the backend contract suite

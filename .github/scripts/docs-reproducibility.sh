@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 # Builds the documentation site twice from scratch and fails if the two sites are not byte-for-byte equal.
 #

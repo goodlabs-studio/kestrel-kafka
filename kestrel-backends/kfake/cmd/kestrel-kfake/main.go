@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Command kestrel-kfake runs the kfake-based KESTREL backend as a sidecar process: it serves the
 // control protocol (ADR-0010) and hosts one kfake cluster per session.

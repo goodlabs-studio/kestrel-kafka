@@ -1,5 +1,7 @@
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 """Checks the code samples of the documentation, offline, before the site is built (#267).
 

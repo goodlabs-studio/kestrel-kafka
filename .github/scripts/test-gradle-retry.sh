@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 # Tests gradle-retry.sh against a fake wrapper that prints Gradle's real report layout. A genuine resolution failure is
 # retried once with --refresh-dependencies and a recovery passes; every other failure is final and never retried, in

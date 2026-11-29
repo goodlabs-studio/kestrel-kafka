@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // The consumer acceptance of ADR-0014 (F): a separate project that depends only on the artifacts the
 // release would publish, opens a cluster through the public API, runs an unmodified Apache Kafka

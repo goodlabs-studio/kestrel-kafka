@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Package recorder is the backend-local event recorder specified by ADR-0006. Every event a
 // session observes is recorded through it, and every subscriber reads from it.

@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // kestrel-core (ADR-0008, B): the domain, the application, the composition root and the compatibility
 // registry, assembled into ONE published jar. The internal Gradle modules keep their boundaries (and

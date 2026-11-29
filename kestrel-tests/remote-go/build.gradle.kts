@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // The Go consumer of the remote API (ADR-0017 section 4, B1): committed generated stubs of kestrel.remote.v1 (`remotev1/`) and
 // the Go suite of the shared consumer contract (`conformance/`), which uses only those generated bindings and plain Go

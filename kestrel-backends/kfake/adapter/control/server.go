@@ -1,5 +1,7 @@
+// -- KESTREL License --------------------------------------
 // SPDX-FileCopyrightText: 2026 GoodLabs Studio
 // SPDX-License-Identifier: Apache-2.0
+// -- End KESTREL License ----------------------------------
 
 // Package control serves the KESTREL control protocol (ADR-0010) on top of the kfake backend.
 // It is the only package that knows the generated wire types: everything below it speaks the

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# -- KESTREL License ---------------------------------------
 # SPDX-FileCopyrightText: 2026 GoodLabs Studio
 # SPDX-License-Identifier: Apache-2.0
+# -- End KESTREL License -----------------------------------
 
 # Acceptance scenarios of the release flow (docs/RELEASING.md), run against a fake gh that keeps a draft release, its assets and
 # its tags in a directory. They prove release-state.sh and release-publish.sh decide as the scenarios say, not GitHub's behaviour.
