@@ -10,6 +10,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 
 /**
  * Whether an external cluster's witness listener is separate from the interposer is decided by endpoint identity and by what the
@@ -68,6 +71,54 @@ class ExternalWitnessTest {
                     request("127.0.0.1", 29_094, "127.0.0.1:" + cluster.port()));
 
             assertThat(provisioned.witnessBootstrap()).isEqualTo("127.0.0.1:" + cluster.port());
+        }
+    }
+
+    private static KafkaClusterProvisioner.ProvisioningRequest requestWithUpstream(
+            String advertisedHost, int advertisedPort, String listenHost, String bootstrap) {
+        return new KafkaClusterProvisioner.ProvisioningRequest(advertisedHost, advertisedPort, listenHost,
+                Map.of("bootstrap", bootstrap, "witness-bootstrap", "127.0.0.1:1", "kafka-release", "3.9.0"));
+    }
+
+    @Test
+    void anUpstreamThatIsTheInterposersOwnEndpointIsRefusedBeforeAnythingRelaysSoItCannotForwardToItself() {
+        ExternalBootstrapProvisioner provisioner = new ExternalBootstrapProvisioner();
+
+        assertThatThrownBy(() -> provisioner.provision(requestWithUpstream("127.0.0.1", 29_095, "127.0.0.1", "127.0.0.1:29095")))
+                .as("the same host and port").isInstanceOf(IllegalArgumentException.class).hasMessageContaining("forward every connection to itself");
+        assertThatThrownBy(() -> provisioner.provision(requestWithUpstream("127.0.0.1", 29_095, "127.0.0.1", "localhost:29095")))
+                .as("another name for the same address").isInstanceOf(IllegalArgumentException.class).hasMessageContaining("to itself");
+        assertThatThrownBy(() -> provisioner.provision(requestWithUpstream("interposer.example.invalid", 29_095, "0.0.0.0", "127.0.0.1:29095")))
+                .as("a wildcard listen address accepts connections made to any address of this machine on that port")
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("to itself");
+    }
+
+    @Test
+    void anExternalBackendWhoseUpstreamIsItsOwnListenerIsRefusedWhenItStartsAndLeavesItsPortFree() throws Exception {
+        int port = freePort();
+        ClusterBackend backend = new RealKafkaBackendProvider().create(Map.of(
+                "bootstrap", "127.0.0.1:" + port, "witness-bootstrap", "127.0.0.1:1", "kafka-release", "3.9.0", "interposer-port", String.valueOf(port)));
+
+        assertThatThrownBy(() -> backend.start(new ClusterSpecification(1, java.util.List.of(), KafkaTarget.of(3, 9))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("to itself");
+
+        try (java.net.ServerSocket again = new java.net.ServerSocket(port)) {
+            assertThat(again.isBound()).as("the reservation was released by the failed start").isTrue();
+        }
+    }
+
+    @Test
+    void anInterposerAcceptsConnectionsMadeToItsListenEndpointAndNoOthers() {
+        assertThat(ExternalBootstrapProvisioner.bindsTo("127.0.0.1", 9092, "127.0.0.1", 9092)).isTrue();
+        assertThat(ExternalBootstrapProvisioner.bindsTo("0.0.0.0", 9092, "127.0.0.1", 9092)).as("wildcard and a local address").isTrue();
+        assertThat(ExternalBootstrapProvisioner.bindsTo("127.0.0.1", 9092, "127.0.0.1", 9093)).as("another port").isFalse();
+        assertThat(ExternalBootstrapProvisioner.bindsTo("127.0.0.1", 9092, "127.0.0.2", 9092)).as("another address, no wildcard").isFalse();
+        assertThat(ExternalBootstrapProvisioner.bindsTo("0.0.0.0", 9092, "10.255.255.1", 9092)).as("a wildcard does not reach other machines").isFalse();
+    }
+
+    private static int freePort() throws java.io.IOException {
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            return socket.getLocalPort();
         }
     }
 

@@ -86,9 +86,8 @@ public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
             int witnessPort = freePort();
             GenericContainer<?> container = container(image, request, clientPort, witnessPort);
             try {
-                container.start();
+                startReleasingOnFailure(container::start, container::stop);
             } catch (RuntimeException e) {
-                container.stop();
                 if (!isPortBindFailure(e)) {
                     throw e;
                 }
@@ -139,13 +138,7 @@ public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
     private ProvisionedCluster provisioned(GenericContainer<?> container, String image, int clientPort, int witnessPort) {
         String witness = "127.0.0.1:" + witnessPort;
         String release = release(image);
-        String profile;
-        try {
-            profile = profile(image, witness);
-        } catch (RuntimeException e) {
-            container.stop();
-            throw e;
-        }
+        String profile = releasingOnFailure(() -> profile(image, witness), container::stop);
         return new ProvisionedCluster() {
             @Override
             public InetSocketAddress clientListener() {
@@ -177,6 +170,31 @@ public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
                 container.stop();
             }
         };
+    }
+
+    /**
+     * Starts what is being provisioned and releases it when the start fails. The failure that stopped the start is the one thrown:
+     * a release that fails as well is attached to it as suppressed and never put in its place.
+     */
+    static void startReleasingOnFailure(Runnable start, Runnable release) {
+        releasingOnFailure(() -> {
+            start.run();
+            return null;
+        }, release);
+    }
+
+    /** The result of {@code action}, or, when it fails, its failure after {@code release} was attempted (a failed release is suppressed). */
+    static <T> T releasingOnFailure(java.util.function.Supplier<T> action, Runnable release) {
+        try {
+            return action.get();
+        } catch (RuntimeException failure) {
+            try {
+                release.run();
+            } catch (RuntimeException releaseFailure) {
+                failure.addSuppressed(releaseFailure);
+            }
+            throw failure;
+        }
     }
 
     static String release(String image) {

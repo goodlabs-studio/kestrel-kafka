@@ -41,10 +41,18 @@ public interface KafkaClusterProvisioner {
      */
     ProvisionedCluster provision(ProvisioningRequest request);
 
-    /** What a session asks of a provisioner. */
-    record ProvisioningRequest(String advertisedClientHost, int advertisedClientPort, Map<String, String> options) {
+    /**
+     * What a session asks of a provisioner. {@code advertisedClientHost} and {@code advertisedClientPort} are what clients are told
+     * to connect to; {@code listenHost} is the address the interposer binds on the same port, which may differ (a wildcard, say).
+     */
+    record ProvisioningRequest(String advertisedClientHost, int advertisedClientPort, String listenHost, Map<String, String> options) {
         public ProvisioningRequest {
             options = Map.copyOf(options);
+        }
+
+        /** A request whose interposer binds the address it advertises. */
+        public ProvisioningRequest(String advertisedClientHost, int advertisedClientPort, Map<String, String> options) {
+            this(advertisedClientHost, advertisedClientPort, advertisedClientHost, options);
         }
     }
 }

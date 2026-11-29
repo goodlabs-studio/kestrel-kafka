@@ -135,7 +135,7 @@ final class RealKafkaBackend implements ClusterBackend {
         EventLog log = null;
         WitnessState state = null;
         try {
-            cluster = provisioner.provision(new KafkaClusterProvisioner.ProvisioningRequest(advertisedHost, reserved.getLocalPort(), options));
+            cluster = provisioner.provision(new KafkaClusterProvisioner.ProvisioningRequest(advertisedHost, reserved.getLocalPort(), listenHost, options));
             createTopics(cluster.witnessBootstrap(), spec.topics());
             delivery = Executors.newCachedThreadPool(runnable -> {
                 Thread thread = new Thread(runnable, "kestrel-kafka-events");

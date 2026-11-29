@@ -77,6 +77,8 @@ final class KafkaInterposer implements AutoCloseable {
     private final AtomicLong holdSequence = new AtomicLong();
     private final AtomicInteger unattributed = new AtomicInteger();
     private final AtomicBoolean closed = new AtomicBoolean();
+    /** The pump threads still running: closing waits for them, so what they were about to record is recorded before the log closes. */
+    private final java.util.Set<Thread> pumps = ConcurrentHashMap.newKeySet();
     private final Thread acceptor;
 
     /** Reserves the listening port before the cluster exists, because the cluster has to advertise it. */
@@ -164,6 +166,22 @@ final class KafkaInterposer implements AutoCloseable {
         }
         for (Connection connection : List.copyOf(connections.values())) {
             connection.close(ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty());
+        }
+        // A response held on a connection is discarded when the connection closes, and the thread that was waiting records the
+        // terminal ResponseReleased. The session closes its event log next, so the close does not return until those threads are done:
+        // otherwise the record could meet a closed log and the trace would lose the end of the hold.
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        for (Thread pump : List.copyOf(pumps)) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                pump.join(Math.max(1, remaining / 1_000_000));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
         try {
             acceptor.join(2_000);
@@ -262,9 +280,7 @@ final class KafkaInterposer implements AutoCloseable {
         }
 
         void start() {
-            Thread requests = new Thread(this::pumpRequests, "kestrel-interposer-" + id + "-requests");
-            requests.setDaemon(true);
-            requests.start();
+            pump("kestrel-interposer-" + id + "-requests", this::pumpRequests).start();
         }
 
         private void pumpRequests() {
@@ -272,9 +288,7 @@ final class KafkaInterposer implements AutoCloseable {
                 Socket upstreamSocket = new Socket();
                 upstreamSocket.connect(upstream, 10_000);
                 broker = upstreamSocket;
-                Thread responses = new Thread(this::pumpResponses, "kestrel-interposer-" + id + "-responses");
-                responses.setDaemon(true);
-                responses.start();
+                pump("kestrel-interposer-" + id + "-responses", this::pumpResponses).start();
                 InputStream in = client.getInputStream();
                 while (true) {
                     byte[] frame = readFrame(in);
@@ -546,6 +560,20 @@ final class KafkaInterposer implements AutoCloseable {
                 // The session ended first; its end is the record.
             }
         }
+    }
+
+    /** A daemon thread for one pump of a connection, tracked until it ends. */
+    private Thread pump(String name, Runnable body) {
+        Thread thread = new Thread(() -> {
+            try {
+                body.run();
+            } finally {
+                pumps.remove(Thread.currentThread());
+            }
+        }, name);
+        thread.setDaemon(true);
+        pumps.add(thread);
+        return thread;
     }
 
     private static void closeQuietly(Socket socket) {

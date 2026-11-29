@@ -48,6 +48,14 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
         String witness = required(options, "witness-bootstrap");
         InetSocketAddress client = address(bootstrap);
         InetSocketAddress witnessAddress = address(witness);
+        // The interposer forwards to the client listener: if that is the interposer's own endpoint, every connection it accepts opens
+        // another to itself, until threads and sockets run out. It is refused before anything relays.
+        if (bindsTo(request.listenHost(), request.advertisedClientPort(), client.getHostString(), client.getPort())
+                || sameEndpoint(client.getHostString(), client.getPort(), request.advertisedClientHost(), request.advertisedClientPort())) {
+            throw new IllegalArgumentException("the bootstrap " + bootstrap + " is the interposer's own endpoint "
+                    + request.advertisedClientHost() + ":" + request.advertisedClientPort()
+                    + ": the interposer would forward every connection to itself");
+        }
         if (sameEndpoint(witnessAddress.getHostString(), witnessAddress.getPort(), request.advertisedClientHost(), request.advertisedClientPort())) {
             throw new IllegalArgumentException("the witness bootstrap " + witness + " is the interposer's own endpoint "
                     + request.advertisedClientHost() + ":" + request.advertisedClientPort()
@@ -110,6 +118,33 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
             }
             return false;
         } catch (java.net.UnknownHostException unresolvable) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether an interposer that listens on {@code listenHost} and {@code listenPort} accepts connections made to {@code host} and
+     * {@code port}: the same endpoint, or a wildcard listen address and a host of this machine on that port.
+     */
+    static boolean bindsTo(String listenHost, int listenPort, String host, int port) {
+        if (listenPort != port) {
+            return false;
+        }
+        if (sameEndpoint(listenHost, listenPort, host, port)) {
+            return true;
+        }
+        try {
+            if (!java.net.InetAddress.getByName(listenHost).isAnyLocalAddress()) {
+                return false;
+            }
+            for (java.net.InetAddress candidate : java.net.InetAddress.getAllByName(host)) {
+                if (candidate.isAnyLocalAddress() || candidate.isLoopbackAddress()
+                        || java.net.NetworkInterface.getByInetAddress(candidate) != null) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (java.io.IOException unresolvable) {
             return false;
         }
     }
