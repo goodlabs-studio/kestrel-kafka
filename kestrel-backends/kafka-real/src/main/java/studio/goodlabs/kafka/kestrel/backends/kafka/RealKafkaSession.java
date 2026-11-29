@@ -44,6 +44,7 @@ final class RealKafkaSession implements ClusterSession {
     private final ExecutorService delivery;
     private final WitnessState state;
     private final Optional<ClusterCompatibility> effective;
+    private final Cleanup cleanup;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     RealKafkaSession(
@@ -55,7 +56,8 @@ final class RealKafkaSession implements ClusterSession {
             RuleEngine rules,
             ExecutorService delivery,
             WitnessState state,
-            Optional<ClusterCompatibility> effective) {
+            Optional<ClusterCompatibility> effective,
+            Cleanup cleanup) {
         this.id = id;
         this.endpoints = endpoints;
         this.cluster = cluster;
@@ -65,6 +67,18 @@ final class RealKafkaSession implements ClusterSession {
         this.delivery = delivery;
         this.state = state;
         this.effective = effective;
+        this.cleanup = cleanup;
+    }
+
+    /** How a session releases what it owns: the cluster last, and never skipped because an earlier release failed. */
+    static Cleanup cleanupOf(
+            KafkaInterposer interposer, WitnessState state, EventLog log, ExecutorService delivery, ProvisionedCluster cluster) {
+        return new Cleanup()
+                .add("cluster", cluster::close)
+                .add("event delivery", delivery::shutdown)
+                .add("event log", log::close)
+                .add("witness state", state::close)
+                .add("interposer", interposer::close);
     }
 
     /** The compatibility the running cluster really presents: its release as the provisioner states it and the API versions the broker reports. */
@@ -179,29 +193,14 @@ final class RealKafkaSession implements ClusterSession {
         }
     }
 
+    /**
+     * Releases everything, each step on its own: a step that throws never keeps the cluster from being stopped. A close that failed
+     * leaves what failed still owned and says so; closing again retries exactly that, and releases nothing twice.
+     */
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        RuntimeException failure = null;
-        try {
-            interposer.close();
-        } catch (RuntimeException e) {
-            failure = e;
-        }
-        state.close();
-        log.close();
-        delivery.shutdown();
-        try {
-            cluster.close();
-        } catch (RuntimeException e) {
-            if (failure == null) {
-                failure = e;
-            } else {
-                failure.addSuppressed(e);
-            }
-        }
+        closed.set(true);
+        RuntimeException failure = cleanup.run();
         if (failure != null) {
             throw failure;
         }

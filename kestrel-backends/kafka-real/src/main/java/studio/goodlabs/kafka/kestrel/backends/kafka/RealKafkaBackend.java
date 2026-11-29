@@ -155,29 +155,30 @@ final class RealKafkaBackend implements ClusterBackend {
             return new RealKafkaSession(
                     new ClusterSessionId("kafka-" + SESSIONS.incrementAndGet()),
                     new BootstrapEndpoints(List.of(advertisedHost + ":" + reserved.getLocalPort())),
-                    cluster, interposer, log, rules, delivery, state, effective);
+                    cluster, interposer, log, rules, delivery, state, effective,
+                    RealKafkaSession.cleanupOf(interposer, state, log, delivery, cluster));
         } catch (RuntimeException failed) {
-            // Whatever started is released, in the reverse order, and the failure is kept as the one that is reported.
-            if (state != null) {
-                state.close();
-            }
-            if (interposer != null) {
-                interposer.close();
-            } else {
-                closeQuietly(reserved);
-            }
-            if (log != null) {
-                log.close();
+            // Whatever started is released, each step on its own so that none keeps another from running, and the failure that
+            // stopped the start stays the one that is reported: a failed release is attached to it, never put in its place.
+            Cleanup started = new Cleanup().add("port reservation", () -> closeQuietly(reserved));
+            if (cluster != null) {
+                started.add("cluster", cluster::close);
             }
             if (delivery != null) {
-                delivery.shutdownNow();
+                started.add("event delivery", delivery::shutdownNow);
             }
-            if (cluster != null) {
-                try {
-                    cluster.close();
-                } catch (RuntimeException closing) {
-                    failed.addSuppressed(closing);
-                }
+            if (log != null) {
+                started.add("event log", log::close);
+            }
+            if (state != null) {
+                started.add("witness state", state::close);
+            }
+            if (interposer != null) {
+                started.add("interposer", interposer::close);
+            }
+            RuntimeException release = started.run();
+            if (release != null && release != failed) {
+                failed.addSuppressed(release);
             }
             throw failed;
         }

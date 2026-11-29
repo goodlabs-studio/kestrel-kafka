@@ -48,10 +48,12 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
         String witness = required(options, "witness-bootstrap");
         InetSocketAddress client = address(bootstrap);
         InetSocketAddress witnessAddress = address(witness);
-        if (witnessAddress.getPort() == request.advertisedClientPort()) {
-            throw new IllegalArgumentException("the witness bootstrap " + witness
-                    + " is the interposer's own port: a witness must never pass through the fault interposer");
+        if (sameEndpoint(witnessAddress.getHostString(), witnessAddress.getPort(), request.advertisedClientHost(), request.advertisedClientPort())) {
+            throw new IllegalArgumentException("the witness bootstrap " + witness + " is the interposer's own endpoint "
+                    + request.advertisedClientHost() + ":" + request.advertisedClientPort()
+                    + ": a witness must never pass through the fault interposer");
         }
+        verifyWitnessListenerIsSeparate(witness, request.advertisedClientHost(), request.advertisedClientPort());
         int brokerId = Integer.parseInt(options.getOrDefault("broker-id", "0"));
         String release = options.getOrDefault("kafka-release", "unknown");
         return new ProvisionedCluster() {
@@ -85,6 +87,54 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
                 // The operator owns the cluster: nothing was started, so nothing is stopped.
             }
         };
+    }
+
+    /**
+     * Whether two host and port pairs are the same endpoint: the same port and either the same host name or a host name that
+     * resolves to an address the other does. A port alone says nothing (two hosts may use one port), and a name alone does not
+     * either (two names can reach one address); an endpoint that cannot be resolved is compared by name only.
+     */
+    static boolean sameEndpoint(String hostA, int portA, String hostB, int portB) {
+        if (portA != portB) {
+            return false;
+        }
+        if (hostA.equalsIgnoreCase(hostB)) {
+            return true;
+        }
+        try {
+            java.util.Set<java.net.InetAddress> a = java.util.Set.of(java.net.InetAddress.getAllByName(hostA));
+            for (java.net.InetAddress candidate : java.net.InetAddress.getAllByName(hostB)) {
+                if (a.contains(candidate)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (java.net.UnknownHostException unresolvable) {
+            return false;
+        }
+    }
+
+    /**
+     * Reads which brokers the cluster advertises on the witness listener, from the answer to a Metadata request on that listener,
+     * without following it. A witness listener that advertises the interposer's address would send every client that bootstrapped on
+     * it through the faults after its first answer, so it is refused. A listener that cannot be asked is refused too: a witness whose
+     * separation is unknown is not a witness. This reads Kafka's own metadata; it is not a claim about the network between the
+     * harness and the cluster.
+     */
+    private static void verifyWitnessListenerIsSeparate(String witness, String advertisedHost, int advertisedPort) {
+        java.util.List<InetSocketAddress> advertised;
+        try {
+            advertised = MetadataProbe.advertisedBrokers(witness);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("the witness listener " + witness
+                    + " could not be asked to check that it is separate from the interposer: " + e.getMessage(), e);
+        }
+        for (InetSocketAddress node : advertised) {
+            if (sameEndpoint(node.getHostString(), node.getPort(), advertisedHost, advertisedPort)) {
+                throw new IllegalArgumentException("the witness listener " + witness + " advertises the interposer's endpoint "
+                        + advertisedHost + ":" + advertisedPort + ": a client that used it would pass through the fault interposer");
+            }
+        }
     }
 
     private static String required(Map<String, String> options, String key) {

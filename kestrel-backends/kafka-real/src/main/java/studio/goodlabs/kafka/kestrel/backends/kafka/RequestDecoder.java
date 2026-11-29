@@ -47,12 +47,17 @@ final class RequestDecoder {
         }
     }
 
-    /** What a Produce request carries that a rule or an observation uses. */
+    /**
+     * What a Produce request carries that a rule or an observation uses. {@code partitions} is what an observation event lists, cut to
+     * {@link #EVENT_LIST_BOUND}; {@code matchable} is <em>every</em> partition the request addresses, which is what a rule selects
+     * against: the bound of an observation never decides which requests a fault applies to.
+     */
     record Produce(
             short acks,
             List<PartitionReference> partitions,
             boolean partitionsTruncated,
-            ProducerIdentity producer) {
+            ProducerIdentity producer,
+            List<PartitionReference> matchable) {
 
         OptionalInt acksValue() {
             return OptionalInt.of(acks);
@@ -94,6 +99,7 @@ final class RequestDecoder {
 
     private static Produce produce(ProduceRequestData data) {
         List<PartitionReference> partitions = new ArrayList<>();
+        List<PartitionReference> every = new ArrayList<>();
         List<ProducerIdentity.ProducedBatch> batches = new ArrayList<>();
         boolean partitionsTruncated = false;
         boolean batchesTruncated = false;
@@ -107,6 +113,7 @@ final class RequestDecoder {
                     : new TopicReference.Resolved(topic.name());
             for (ProduceRequestData.PartitionProduceData partition : topic.partitionData()) {
                 PartitionReference partitionReference = new PartitionReference(reference, partition.index());
+                every.add(partitionReference);
                 if (partitions.size() < EVENT_LIST_BOUND) {
                     partitions.add(partitionReference);
                 } else {
@@ -130,7 +137,7 @@ final class RequestDecoder {
         }
         ProducerIdentity identity = new ProducerIdentity(
                 producerId, producerEpoch, Optional.ofNullable(data.transactionalId()), batches, batchesTruncated);
-        return new Produce(data.acks(), partitions, partitionsTruncated, identity);
+        return new Produce(data.acks(), partitions, partitionsTruncated, identity, List.copyOf(every));
     }
 
     private RequestDecoder() {}

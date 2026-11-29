@@ -216,6 +216,12 @@ class LostAckRetryDifferentialTest {
             throw new IllegalStateException("the producer did not recover and was not acknowledged for every record", e);
         }
 
+        // The hold of the original request must have reached its terminal state, observed and not assumed: a response that is still
+        // held could yet be released and delivered, and the trace would then not show it suppressed.
+        Optional<ScenarioEvent.ResponseWithheld> held = probe.awaitFirst(ScenarioEvent.ResponseWithheld.class, BOUND);
+        if (held.isPresent()) {
+            probe.awaitFirst(ScenarioEvent.ResponseReleased.class, r -> r.requestId().equals(held.get().requestId()), BOUND);
+        }
         // Everything the producer's two sends caused is recorded once the sequence reaches the last one recorded.
         boolean eventsComplete = probe.awaitSequence(lastRecorded.getAsLong(), BOUND);
         List<ScenarioEvent> events = probe.events();
@@ -228,37 +234,11 @@ class LostAckRetryDifferentialTest {
 
     private static LostAckRetry.Facts facts(
             List<ScenarioEvent> events, List<Long> acked, long initialEnd, long end, PhysicalLogScan.Result scan, boolean eventsComplete) {
-        List<ScenarioEvent.RequestObserved> produces = events.stream()
-                .filter(e -> e instanceof ScenarioEvent.RequestObserved)
-                .map(e -> (ScenarioEvent.RequestObserved) e)
-                .filter(r -> r.api().equals(KnownKafkaIds.PRODUCE))
-                .toList();
-        Optional<ScenarioEvent.RequestObserved> firstProduce = produces.stream().findFirst();
-        boolean idempotent = firstProduce.flatMap(ScenarioEvent.RequestObserved::producer).map(ProducerIdentity::declared).orElse(false);
-        Optional<ScenarioEvent.ResponseWithheld> withheld = events.stream()
-                .filter(e -> e instanceof ScenarioEvent.ResponseWithheld).map(e -> (ScenarioEvent.ResponseWithheld) e).findFirst();
-        boolean neverWritten = withheld.isPresent() && events.stream().noneMatch(e -> e instanceof ScenarioEvent.ResponseWritten w
-                && w.requestId().equals(withheld.get().requestId()));
-        Optional<ProducerIdentity> firstIdentity = firstProduce.flatMap(ScenarioEvent.RequestObserved::producer);
-        boolean retried = false;
-        boolean sameIdentity = false;
-        for (ScenarioEvent.RequestObserved candidate : produces.stream().skip(1).toList()) {
-            boolean answered = events.stream().anyMatch(e -> e instanceof ScenarioEvent.ResponseWritten w
-                    && w.requestId().equals(candidate.requestId()));
-            if (answered && candidate.producer().isPresent() && firstIdentity.isPresent()) {
-                ProducerIdentity retry = candidate.producer().get();
-                ProducerIdentity original = firstIdentity.get();
-                if (retry.declared() && retry.producerId() == original.producerId()
-                        && retry.producerEpoch() == original.producerEpoch() && retry.batches().equals(original.batches())) {
-                    retried = true;
-                    sameIdentity = true;
-                    break;
-                }
-            }
-        }
+        // Correlated by request and cause, and the hold has to be terminal: see LostAckEvidence.
+        LostAckEvidence.Result evidence = LostAckEvidence.of(events);
         boolean progressed = acked.size() == LostAckRetry.VALUES.size();
-        return new LostAckRetry.Facts(idempotent, withheld.isPresent(), neverWritten, retried, sameIdentity, acked, progressed,
-                initialEnd, end, scan, eventsComplete);
+        return new LostAckRetry.Facts(evidence.idempotentProducerObserved(), evidence.responseWithheld(), evidence.withheldNeverWritten(),
+                evidence.retried(), evidence.retrySameIdentity(), acked, progressed, initialEnd, end, scan, eventsComplete);
     }
 
     private static Properties producerConfig(String bootstrap) {

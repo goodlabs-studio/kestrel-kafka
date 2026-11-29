@@ -79,6 +79,12 @@ final class RuleEngine {
             if (selector.api().value() != request.apiKey()) {
                 continue;
             }
+            // A rule that acts on a response cannot select a request that has none (a Produce with acks=0): such a request is neither
+            // counted nor matched by it, so it never consumes the occurrence the rule was written for.
+            if (candidate.rule.phase() == studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND
+                    && request.produce().map(p -> p.acks() == 0).orElse(false)) {
+                continue;
+            }
             List<String> keys = scopeKeys(candidate, request, brokerId);
             for (String key : keys) {
                 int count = candidate.counts.merge(key, 1, Integer::sum);
@@ -102,7 +108,7 @@ final class RuleEngine {
                 return List.of();
             }
             List<String> keys = new ArrayList<>();
-            for (PartitionReference partition : request.produce().get().partitions()) {
+            for (PartitionReference partition : request.produce().get().matchable()) {
                 if (!(partition.topic() instanceof TopicReference.Resolved topic)
                         || !topic.name().equals(selector.topic().get())
                         || selector.partition().isPresent() && selector.partition().get() != partition.partition()) {

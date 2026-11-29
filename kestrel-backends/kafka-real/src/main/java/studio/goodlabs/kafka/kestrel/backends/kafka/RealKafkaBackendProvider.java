@@ -69,7 +69,7 @@ public final class RealKafkaBackendProvider implements BackendProvider {
                         + selected + "'; allowed: " + allowed);
             }
         }
-        int port = parse(config, "interposer-port", 0);
+        int port = parse(config, "interposer-port", 0, 0, 65_535);
         if (selected.equals(ExternalBootstrapProvisioner.NAME) && port == 0) {
             throw new IllegalArgumentException("an external cluster advertises a fixed interposer address: set 'interposer-port'");
         }
@@ -80,23 +80,25 @@ public final class RealKafkaBackendProvider implements BackendProvider {
                 listenHost,
                 port,
                 config.getOrDefault("interposer-advertised-host", listenHost),
-                parse(config, "startup-timeout", 240),
-                parse(config, "event-retention", EventLog.DEFAULT_RETENTION));
+                parse(config, "startup-timeout", 240, 1, 3_600),
+                parse(config, "event-retention", EventLog.DEFAULT_RETENTION, 1, 10_000_000));
     }
 
-    private static int parse(Map<String, String> config, String key, int fallback) {
+    /** A number within its range, refused here, before any cluster, container or port exists, and never when it is first used. */
+    private static int parse(Map<String, String> config, String key, int fallback, int min, int max) {
         String value = config.get(key);
         if (value == null) {
             return fallback;
         }
+        int parsed;
         try {
-            int parsed = Integer.parseInt(value);
-            if (parsed < 0) {
-                throw new IllegalArgumentException("option '" + key + "' is not negative: " + value);
-            }
-            return parsed;
+            parsed = Integer.parseInt(value);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("option '" + key + "' is a number: " + value);
         }
+        if (parsed < min || parsed > max) {
+            throw new IllegalArgumentException("option '" + key + "' is between " + min + " and " + max + ": " + value);
+        }
+        return parsed;
     }
 }

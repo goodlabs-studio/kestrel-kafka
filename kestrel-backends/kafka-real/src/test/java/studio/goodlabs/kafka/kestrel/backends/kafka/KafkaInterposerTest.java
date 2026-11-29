@@ -227,6 +227,42 @@ class KafkaInterposerTest {
     }
 
     @Test
+    void aFaultOnThePartitionBeyondTheObservationBoundIsAppliedWhileTheObservationIsTruncated() throws Exception {
+        // 65 partitions in one request; an event lists the first 64. The rule names the 65th, and a bound on what is observed
+        // must never decide what a fault applies to.
+        rules.arm(new FaultRule(new RuleId("last"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 64, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KnownKafkaIds.REQUEST_TIMED_OUT)));
+
+        byte[] answer;
+        try (java.net.Socket socket = new java.net.Socket()) {
+            socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), interposer.port()), 5_000);
+            socket.setSoTimeout(15_000);
+            socket.getOutputStream().write(ProduceFrames.framed(77, 65, (short) 1));
+            socket.getOutputStream().flush();
+            answer = KafkaInterposer.readFrame(socket.getInputStream());
+        }
+
+        assertThat(answer).as("the request was answered").isNotNull();
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(answer);
+        var accessor = new org.apache.kafka.common.protocol.ByteBufferAccessor(buffer);
+        var header = new org.apache.kafka.common.message.ResponseHeaderData(
+                accessor, org.apache.kafka.common.protocol.ApiKeys.PRODUCE.responseHeaderVersion(ProduceFrames.VERSION));
+        assertThat(header.correlationId()).isEqualTo(77);
+        var response = new org.apache.kafka.common.message.ProduceResponseData(accessor, ProduceFrames.VERSION);
+        assertThat(response.responses().iterator().next().partitionResponses()).hasSize(65)
+                .allSatisfy(p -> assertThat(p.errorCode()).as("the fault was applied to the request").isEqualTo((short) 7));
+
+        ScenarioEvent.RequestObserved observed = events.awaitFirst(ScenarioEvent.RequestObserved.class,
+                r -> r.api().equals(KnownKafkaIds.PRODUCE)).orElseThrow();
+        assertThat(observed.partitions()).as("an event lists only the bound").hasSize(RequestDecoder.EVENT_LIST_BOUND);
+        assertThat(observed.partitionsTruncated()).as("and says it was cut").isTrue();
+        ScenarioEvent.FaultApplied applied = events.awaitFirst(ScenarioEvent.FaultApplied.class, f -> true).orElseThrow();
+        assertThat(applied.requestId()).isEqualTo(observed.requestId());
+        assertThat(broker.log()).as("the broker never saw the request").isEmpty();
+    }
+
+    @Test
     void aFrameIsReadWhateverTheChunkingOfTheStream() throws Exception {
         byte[] payload = {1, 2, 3, 4, 5};
         byte[] wire = {0, 0, 0, 5, 1, 2, 3, 4, 5, 0, 0, 0, 1, 9};
