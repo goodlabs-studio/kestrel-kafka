@@ -218,9 +218,9 @@ class CompositionRunnerTest {
                                 branch("b", new Step.Barrier("go")))),
                 StepScenarioRunner.withoutWorkload()));
         VirtualWaits.blockedUntil(time, start + Duration.ofMillis(400).toNanos(), running, "branch b, held at the barrier");
-        time.advance(Duration.ofMillis(400));
-        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(500).toNanos(), running, "the slow step of branch a");
-        time.advance(Duration.ofMillis(100));
+        // One advance carries the clock through the barrier's deadline (400 ms) and on to the end of branch a's step (500 ms), each at
+        // its own logical time and in order; what the held branch does between them is not assumed.
+        time.advance(Duration.ofMillis(500));
         ScenarioResult result = VirtualWaits.get(running);
 
         assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
