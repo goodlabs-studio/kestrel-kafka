@@ -201,6 +201,33 @@ class CompositionRunnerTest {
         assertThat(statusOf(result, "1.b.1")).isEqualTo(StepStatus.COMPLETED);
     }
 
+    /**
+     * A branch held at a barrier waits for exactly the scenario's deadline, no sooner and no later: its wait is registered at that
+     * deadline (the partner is still inside a slow step, so nothing else ends the wait), and the clock reaching it fails the scenario
+     * as exceeded naming the barrier.
+     */
+    @Test
+    void aBranchHeldAtABarrierWaitsForExactlyTheScenarioDeadline() throws Exception {
+        cluster.stateScript = request -> endsAt(((StateQuery.PartitionOffsets) request.query()).partitions().iterator().next().topic(), 1);
+        cluster.mutationMillis = 500; // branch a is still inside its step when the 400 ms deadline passes
+
+        long start = time.nanoTime();
+        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(scenario(Duration.ofMillis(400),
+                        parallel(Step.JoinPolicy.WAIT_ALL,
+                                branch("a", new Step.Mutate(new ClusterMutation.MoveLeader(T, new BrokerId(0))), new Step.Barrier("go")),
+                                branch("b", new Step.Barrier("go")))),
+                StepScenarioRunner.withoutWorkload()));
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(400).toNanos(), running, "branch b, held at the barrier");
+        time.advance(Duration.ofMillis(400));
+        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(500).toNanos(), running, "the slow step of branch a");
+        time.advance(Duration.ofMillis(100));
+        ScenarioResult result = VirtualWaits.get(running);
+
+        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+        assertThat(statusOf(result, "1.b.1")).as("the held branch did not pass its barrier").isNotEqualTo(StepStatus.COMPLETED);
+    }
+
     // --- D8.B12: the first failure cancels what is still running under fail-fast ---
 
     private Step.Branch failingBranch() {

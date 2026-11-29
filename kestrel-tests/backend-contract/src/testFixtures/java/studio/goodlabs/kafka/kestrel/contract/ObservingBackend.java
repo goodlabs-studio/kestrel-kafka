@@ -2811,6 +2811,27 @@ public final class ObservingBackend implements ClusterBackend {
                     delivery.shutdown();
                 }
             }
+            awaitDeliveryTerminated();
+        }
+
+        /**
+         * The delivery executor of an asynchronous double has ended when the session is closed: a thread that outlives its session
+         * would deliver into the next test. Awaited outside the session's lock, which a delivery in progress needs; the bound is
+         * a watchdog, and a delivery that does not end is a failure naming it.
+         */
+        private void awaitDeliveryTerminated() {
+            if (delivery == null) {
+                return;
+            }
+            try {
+                if (!delivery.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                    delivery.shutdownNow();
+                    throw new AssertionError("the delivery executor of session " + id.value() + " did not terminate when it was closed");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while the delivery executor of session " + id.value() + " ended", e);
+            }
         }
 
         // --- the recorder ---
