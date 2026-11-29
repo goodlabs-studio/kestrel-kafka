@@ -504,9 +504,11 @@ public interface ConnectionFaultContract extends ObservationFixture {
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             ObservationProbe probe = watch(session);
             session.faults().armConnection(rule);
+            // A broker that stops reading starts its bound when the connection is accepted, before the request exists, so the
+            // earliest instant it can have started is the client beginning to connect: that is the stamp the bound is measured from.
+            long sent = traffic.nanoTime();
+            Instant sentAt = traffic.now();
             try (ConnectionTraffic.Connection connection = traffic.connect(session)) {
-                long sent = traffic.nanoTime();
-                Instant sentAt = traffic.now();
                 connection.send();
                 ConnectionTraffic.Reply held = connection.awaitReply(STALL_BOUND.dividedBy(3));
                 assertHeld(held, sent, STALL_BOUND, 0, "a broker that stopped reading");
