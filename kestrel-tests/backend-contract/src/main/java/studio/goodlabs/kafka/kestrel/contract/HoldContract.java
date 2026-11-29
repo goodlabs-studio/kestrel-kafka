@@ -297,6 +297,7 @@ public interface HoldContract extends ObservationFixture {
     private void assertOneResolution(ClusterSession session, ObservationProbe probe, Object api, String why) {
         session.close();
         assertThat(probe.awaitEnd(observationTimeout())).as("%s: the observation ended with the session", api).isTrue();
+        assertThat(probe.error()).as("%s: it completed without error, so the trace is complete", api).isEmpty();
         assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                 .as(why, api).hasSize(1);
     }

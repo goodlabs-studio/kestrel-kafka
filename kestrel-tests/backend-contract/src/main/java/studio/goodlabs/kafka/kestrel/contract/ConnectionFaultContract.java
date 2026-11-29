@@ -731,6 +731,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
 
             session.close();
             assertThat(probe.awaitEnd(observationTimeout())).as("the close ends the trace: a stall never blocks it").isTrue();
+            assertThat(probe.error()).as("the observation stream completed without error").isEmpty();
             List<ScenarioEvent> closes = probe.events().stream()
                     .filter(e -> e instanceof ScenarioEvent.ConnectionClosed c && c.reason() == ConnectionCloseReason.SHUTDOWN)
                     .toList();
