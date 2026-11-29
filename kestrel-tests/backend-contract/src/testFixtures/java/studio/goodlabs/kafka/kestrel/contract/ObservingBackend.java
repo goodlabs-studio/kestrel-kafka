@@ -4242,9 +4242,17 @@ public final class ObservingBackend implements ClusterBackend {
                     heldMetadata.put(held.id(), released);
                     // The withholding is established, and recorded as such, before the requester waits: that is what a client of
                     // the contract waits for, not a period of silence.
+                    RequestId request = new RequestId("req-withheld-" + held.id().value());
+                    EventId observed = eventId(record(seq -> new ScenarioEvent.RequestObserved(
+                            eventId(seq), seq, wallNow(), request, KnownKafkaIds.METADATA, (short) 9, 0, List.of(), false,
+                            Optional.empty(), Optional.empty(), Optional.empty(),
+                            java.util.OptionalInt.of(100), false,
+                            named(ObservationCapabilities.REQUEST_CONNECTION, connections), Optional.empty())));
+                    EventId matched = eventId(record(seq -> new ScenarioEvent.RuleMatched(
+                            eventId(seq), seq, wallNow(), held.id(), request, "scope", Optional.of(observed), stamp(held.id()))));
                     record(seq -> new ScenarioEvent.FaultApplied(
-                            eventId(seq), seq, wallNow(), held.id(), new RequestId("req-held-" + seq), RequestPhase.BEFORE_SEND,
-                            "withhold-response", Optional.empty(), stamp(held.id())));
+                            eventId(seq), seq, wallNow(), held.id(), request, RequestPhase.BEFORE_SEND,
+                            "withhold-response", Optional.of(matched), stamp(held.id())));
                     try {
                         released.await(30, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
