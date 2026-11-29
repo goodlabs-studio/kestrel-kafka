@@ -68,8 +68,17 @@ class FidelityCatalogueTest {
 
     @Test
     void aClaimBeyondUnverifiedWithoutARetainedResultIsRefused() throws IOException {
-        // the second scenario is Unverified and has no result: calling it Reproduced is a claim nobody produced
-        assertThat(problems(with(catalogue(), 2, 10, "Reproduced"))).anyMatch(p -> p.contains("claimed with no retained result"));
+        // an Unverified scenario has no result: calling it Reproduced is a claim nobody produced
+        List<String> lines = catalogue();
+        int unverified = -1;
+        for (int row = 1; row < lines.size(); row++) {
+            if (lines.get(row).split("	", -1)[10].equals("Unverified")) {
+                unverified = row;
+                break;
+            }
+        }
+        assertThat(unverified).as("the catalogue still has a scenario nobody has verified").isPositive();
+        assertThat(problems(with(lines, unverified, 10, "Reproduced"))).anyMatch(p -> p.contains("claimed with no retained result"));
     }
 
     @Test

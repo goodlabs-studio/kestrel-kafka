@@ -57,8 +57,9 @@ public final class FidelityCatalogue {
             if (!ID.matcher(id).matches()) {
                 problems.add(id + ": not a stable scenario identifier");
             }
-            if (!seen.add(id)) {
-                problems.add(id + ": listed twice");
+            // A scenario keeps one identity across variants; a row is one scenario in one variant.
+            if (!seen.add(id + "#" + c[13])) {
+                problems.add(id + ": listed twice for variant " + c[13]);
             }
             for (int i = 1; i < c.length; i++) {
                 if (c[i].isBlank()) {
