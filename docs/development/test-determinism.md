@@ -128,6 +128,8 @@ Individually justified real-time waits that remain in Java: `EndpointsContract.a
 
 Not legitimate: a sleep that lets a goroutine "get there", a `time.After` that asserts nothing happened, a polling loop where an event exists, a tolerance widened until a flake stops. A test that needs one of these needs an explicit synchronization point first.
 
+Go: every `time.Sleep` in the kfake tests was audited. All but eleven run inside a `testing/synctest` bubble, where they are virtual and are the stimulus (a bound passing one nanosecond early and on time). The eleven real ones decide no verdict: load pacing of a stress producer (`recorder_test` 50 µs, `close_connections_test` 1 ms and 5 ms, `recovery_test` 1 ms, `connection_stats_test` 1 ms), the settling pauses of a benchmark (`recorder_test` 50 ms and 20 ms, which are not part of `go test` without `-bench`), the real-time sweep of the race window that is the test (`pending_fetch_races_test`, two sleeps), and the two real-TCP twins of the bound tests (`hold_bound_test`, whose exact forms run virtually). Real read deadlines in the real-TCP stall, pace and TLS twins are the bound of a hung test (`holdSettle` and similar), never evidence of absence.
+
 No automated scanner rejects `Thread.sleep` or `time.Sleep` wholesale: virtual sleeps inside a bubble, integration timing measurements and watchdogs are all correct. Review catches the rest, and the mutation rule in section 7 is the check that a negative assertion means something.
 
 ## 10. Future extension (accelerated scenario execution, #296)
