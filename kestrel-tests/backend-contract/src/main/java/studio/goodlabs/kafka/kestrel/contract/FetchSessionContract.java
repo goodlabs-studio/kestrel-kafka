@@ -38,6 +38,13 @@ public interface FetchSessionContract extends ObservationFixture {
 
             traffic.sendFetches(session, fetches);
 
+            // The Fetches the assertions below count are awaited as such: the settled response watermark does not cover a Fetch
+            // that was in flight when the consumer closed, so their observation is waited for, not assumed from the boundary.
+            assertThat(probe.awaitMatching(
+                            seen -> seen.stream().filter(e -> e instanceof ScenarioEvent.RequestObserved r && r.api().equals(FETCH))
+                                    .count() >= fetches,
+                            observationTimeout()))
+                    .as("%d Fetch requests are observed", fetches).isTrue();
             long boundary = traffic.lastRecordedSequence(session);
             assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
             List<FetchSession> sessions = probe.events().stream()

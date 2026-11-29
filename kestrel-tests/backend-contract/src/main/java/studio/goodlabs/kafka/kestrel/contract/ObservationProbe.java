@@ -39,6 +39,10 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
     private volatile boolean completed;
+    /** What the backend says about having nothing more to deliver, if it can say it (a double does; a real backend cannot). */
+    private volatile ObservationConclusion conclusion;
+    /** Counts every change of what the probe can be asked about, so a wait cannot miss one that happens as it is about to wait. */
+    private long changes;
 
     private ObservationProbe(long initialDemand) {
         this.initialDemand = initialDemand;
@@ -57,6 +61,10 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     /** Subscribes requesting only {@code demand} events; the rest are requested with {@link #request}. */
     public static ObservationProbe subscribe(ClusterSession session, ReplayPosition position, long demand) {
         ObservationProbe probe = new ObservationProbe(demand);
+        if (session instanceof ObservationConclusion backend) {
+            probe.conclusion = backend;
+            backend.onPossibleConclusion(probe::wake);
+        }
         session.observations().events(position).subscribe(probe);
         if (position instanceof ReplayPosition.Live) {
             if (!probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
@@ -69,11 +77,29 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return probe;
     }
 
+    private void wake() {
+        synchronized (changed) {
+            changes++;
+            changed.notifyAll();
+        }
+    }
+
+    /**
+     * The backend has established that it will deliver nothing more to this subscription: everything recorded was delivered and
+     * nothing that could record more is outstanding. A wait for something that is not here then ends at once, because it can no
+     * longer arrive; a backend that cannot say so never ends a wait this way.
+     */
+    private boolean nothingMoreWillArrive() {
+        ObservationConclusion backend = conclusion;
+        return backend != null && backend.concluded();
+    }
+
     @Override
     public void onSubscribe(Flow.Subscription subscription) {
         synchronized (changed) {
             this.subscription = subscription;
             subscribed.countDown();
+            changes++;
             changed.notifyAll();
         }
         if (initialDemand > 0) {
@@ -85,6 +111,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public void onNext(ScenarioEvent event) {
         synchronized (changed) {
             events.add(event);
+            changes++;
             changed.notifyAll();
         }
     }
@@ -93,6 +120,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public void onError(Throwable throwable) {
         synchronized (changed) {
             error = throwable;
+            changes++;
             changed.notifyAll();
         }
     }
@@ -101,6 +129,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public void onComplete() {
         synchronized (changed) {
             completed = true;
+            changes++;
             changed.notifyAll();
         }
     }
@@ -205,20 +234,38 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      */
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
-        synchronized (changed) {
-            while (!condition.getAsBoolean()) {
+        while (true) {
+            long seen;
+            synchronized (changed) {
+                if (condition.getAsBoolean()) {
+                    return true;
+                }
+                seen = changes;
+            }
+            // Asked of the backend outside the probe's monitor: the backend delivers to the probe while holding its own lock, so
+            // asking it with the monitor held would take the two in the opposite order.
+            if (nothingMoreWillArrive()) {
+                synchronized (changed) {
+                    return condition.getAsBoolean();
+                }
+            }
+            synchronized (changed) {
+                if (condition.getAsBoolean()) {
+                    return true;
+                }
                 long left = deadline - System.nanoTime();
                 if (left <= 0) {
                     return false;
                 }
-                try {
-                    java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(changed, left);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return condition.getAsBoolean();
+                if (changes == seen) {
+                    try {
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(changed, left);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return condition.getAsBoolean();
+                    }
                 }
             }
-            return true;
         }
     }
 }

@@ -157,6 +157,19 @@ public interface FrameCorruptionContract extends ObservationFixture {
                         .orElseThrow(() -> new AssertionError(id + ": no FaultApplied was recorded"));
                 assertThat(applied.ruleId()).isEqualTo(rule.id());
                 assertThat(applied.phase()).as("%s: it names its phase", id).isEqualTo(RequestPhase.BEFORE_SEND);
+                // What concludes the spoiled request is awaited by its identity: a truncated frame ends in the loss of its connection,
+                // which is not a response write and is not covered by the settled response watermark; a whole frame ends in the
+                // response written for it. Both are caused by the fault.
+                boolean endsInTheLossOfTheConnection = mode == ResponsePatch.CorruptFrame.Mode.TRUNCATE;
+                assertThat(probe.awaitMatching(seen -> seen.stream().anyMatch(e -> endsInTheLossOfTheConnection
+                                        ? e instanceof ScenarioEvent.ConnectionClosed c
+                                                && c.requestId().equals(Optional.of(applied.requestId()))
+                                                && c.causedBy().equals(Optional.of(applied.eventId()))
+                                        : e instanceof ScenarioEvent.ResponseWritten w
+                                                && w.requestId().equals(applied.requestId())
+                                                && w.causedBy().equals(Optional.of(applied.eventId()))),
+                                observationTimeout()))
+                        .as("%s: the spoiled request's conclusion is recorded; subscription error %s", id, probe.error()).isTrue();
                 long boundary = traffic.lastRecordedSequence(session);
                 assertThat(probe.awaitSequence(boundary, observationTimeout()))
                         .as("%s: the trace is delivered; subscription error %s", id, probe.error()).isTrue();

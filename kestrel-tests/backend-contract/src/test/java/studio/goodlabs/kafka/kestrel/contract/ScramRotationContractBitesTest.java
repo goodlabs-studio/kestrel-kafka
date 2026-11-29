@@ -96,7 +96,7 @@ class ScramRotationContractBitesTest {
                 }
                 stores.put(session.id().value(), store);
                 return (ClusterSession) Proxy.newProxyInstance(
-                        ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                        ClusterSession.class.getClassLoader(), session instanceof ObservationConclusion ? new Class<?>[] {ClusterSession.class, ObservationConclusion.class} : new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
                             try {
                                 if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
                                     ClusterMutationPort delegate = session.mutations();

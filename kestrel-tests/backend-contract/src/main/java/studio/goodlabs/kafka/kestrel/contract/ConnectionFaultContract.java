@@ -328,8 +328,16 @@ public interface ConnectionFaultContract extends ObservationFixture {
         return events.stream().filter(e -> !e.timestamp().isBefore(sent) && e.timestamp().isBefore(end)).toList();
     }
 
-    private static void assertAfterBound(ConnectionTraffic traffic, long sentNanos, String what) {
-        assertThat(Duration.ofNanos(traffic.nanoTime() - sentNanos).plus(Duration.ofMillis(300)))
+    /**
+     * The held bytes were released no earlier than the bound, judged exactly on when the last of them arrived (the reader's own
+     * stamp, on the traffic's clock) and not on when the test thread resumed: no allowance is added for the observer's lateness,
+     * because a backend that released early arrives early whatever the test thread does afterwards, and a late resumption can
+     * only make the thread's reading larger, never the arrival's.
+     */
+    private static void assertAfterBound(ConnectionTraffic.Reply reply, long sentNanos, String what) {
+        assertThat(reply.arrivals()).as(what + ": the reply that ended the hold has arrivals recorded").isNotEmpty();
+        long lastArrival = reply.arrivals().get(reply.arrivals().size() - 1).nanos();
+        assertThat(Duration.ofNanos(lastArrival - sentNanos))
                 .as(what + ": nothing moved before the release bound")
                 .isGreaterThanOrEqualTo(STALL_BOUND);
     }
@@ -506,7 +514,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("after the bound the request is read and answered").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
-                assertAfterBound(traffic, sent, "stop-reading");
+                assertAfterBound(reply, sent, "stop-reading");
                 assertThat(probe.awaitMatching(e -> requestsOf(probe).size() == 1 && responsesOf(probe).size() == 1,
                                 observationTimeout()))
                         .as("once released the request and its response are recorded").isTrue();
@@ -544,7 +552,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the rest arrives after the bound").isTrue();
                 assertThat(reply.bytes()).as("the whole frame").isEqualTo(whole);
-                assertAfterBound(traffic, sent, "stall-output");
+                assertAfterBound(reply, sent, "stall-output");
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 1, observationTimeout()))
                         .as("the response is recorded once it is written").isTrue();
                 assertThat(recordedWithinBound(responsesOf(probe), sentAt))
@@ -664,7 +672,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
 
                 ConnectionTraffic.Reply second = restOf(connection, held);
                 assertThat(second.complete()).as("it is read and answered after the bound").isTrue();
-                assertAfterBound(traffic, sent, "stall-input");
+                assertAfterBound(second, sent, "stall-input");
                 assertThat(probe.awaitMatching(e -> responsesOf(probe).size() == 2, observationTimeout()))
                         .as("the second request is concluded: its observation is in the trace").isTrue();
                 List<ScenarioEvent.RequestObserved> requests = requestsOf(probe);
@@ -697,7 +705,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                 ConnectionTraffic.Reply reply = restOf(connection, held);
                 assertThat(reply.complete()).as("the first answer arrives after the bound").isTrue();
                 assertThat(reply.bytes()).isEqualTo(whole);
-                assertAfterBound(traffic, sent, "blackhole");
+                assertAfterBound(reply, sent, "blackhole");
                 ConnectionTraffic.Reply next = connection.awaitReply(Duration.ofSeconds(10));
                 assertThat(next.complete()).as("so does the answer to the request that was not read").isTrue();
             }

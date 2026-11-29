@@ -209,7 +209,17 @@ public interface ConnectionIdentityContract extends ObservationFixture {
 
             runClients(session, probe, traffic);
             long boundary = traffic.lastRecordedSequence(session);
-            List<ScenarioEvent> events = catchUp(probe, boundary);
+            catchUp(probe, boundary);
+            if (eventType.equals(ObservationCapabilities.CONNECTION_CLOSED)) {
+                // A close is recorded when the connection ends, which trails the responses the boundary covers: the absence of a
+                // named close is concluded over the closes that were recorded, never over their not having arrived yet.
+                assertThat(probe.awaitMatching(
+                                seen -> seen.stream().filter(ScenarioEvent.ConnectionClosed.class::isInstance).count() >= CLIENTS,
+                                observationTimeout()))
+                        .as("each of the %d clients' connections is recorded as closed before absence is judged", CLIENTS)
+                        .isTrue();
+            }
+            List<ScenarioEvent> events = probe.events();
 
             assertThat(events).as("the stimulus was observed").isNotEmpty();
             assertThat(named.applyAsLong(events))

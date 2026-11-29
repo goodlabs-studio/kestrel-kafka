@@ -1911,7 +1911,7 @@ public final class ObservingBackend implements ClusterBackend {
         return new Scribe((Session) session);
     }
 
-    private final class Session implements ClusterSession {
+    private final class Session implements ClusterSession, ObservationConclusion {
 
         private final ClusterSessionId id;
         private final Object lock = new Object();
@@ -1922,7 +1922,32 @@ public final class ObservingBackend implements ClusterBackend {
         private long connections; // the last connection number given out
         private long current; // the connection the next request arrives on, 0 when there is none
         private int nextSequenceOfProducer;
-        private long lastSequence;
+        private volatile long lastSequence;
+        /** Work that can still record something: bounds not yet run and deliveries not yet made. Read without the lock. */
+        private final java.util.concurrent.atomic.AtomicInteger outstandingBounds = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger deliveriesInFlight = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.List<Runnable> conclusionListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        @Override
+        public boolean concluded() {
+            synchronized (lock) {
+                return outstandingBounds.get() == 0
+                        && deliveriesInFlight.get() == 0
+                        && subscriptions.stream().noneMatch(Subscription::hasDeliverableEventWaitingForDemand);
+            }
+        }
+
+        @Override
+        public AutoCloseable onPossibleConclusion(Runnable listener) {
+            conclusionListeners.add(listener);
+            return () -> conclusionListeners.remove(listener);
+        }
+
+        private void conclusionMayHaveChanged() {
+            for (Runnable listener : conclusionListeners) {
+                listener.run();
+            }
+        }
         private boolean closed;
         private final List<FaultRule> armedRules = new ArrayList<>();
 
@@ -2758,6 +2783,7 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 scheduledWork.forEach(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource.Handle::cancel);
                 scheduledWork.clear();
+                outstandingBounds.set(0); // a closed session owns no work and records nothing more
                 for (Subscription subscription : List.copyOf(subscriptions)) {
                     subscription.drain();
                 }
@@ -2786,6 +2812,7 @@ public final class ObservingBackend implements ClusterBackend {
                     retained.remove(0);
                 }
                 if (delivery != null) {
+                    deliveriesInFlight.incrementAndGet();
                     delivery.execute(this::deliverLater);
                 } else {
                     for (Subscription subscription : List.copyOf(subscriptions)) {
@@ -2804,17 +2831,21 @@ public final class ObservingBackend implements ClusterBackend {
                 })
                 : null;
 
+        /**
+         * Delivery on a thread of its own, after the recording: the record is visible to a client that asks before the
+         * subscribers have it, which is what an asynchronous backend does. No time is waited to make that so; the hand-off to
+         * another thread is the asynchrony, and what a test needs of the interleaving it establishes with the evidence it awaits.
+         */
         private void deliverLater() {
             try {
-                Thread.sleep(2);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            synchronized (lock) {
-                for (Subscription subscription : List.copyOf(subscriptions)) {
-                    subscription.drain();
+                synchronized (lock) {
+                    for (Subscription subscription : List.copyOf(subscriptions)) {
+                        subscription.drain();
+                    }
                 }
+            } finally {
+                deliveriesInFlight.decrementAndGet();
+                conclusionMayHaveChanged();
             }
         }
 
@@ -2861,6 +2892,11 @@ public final class ObservingBackend implements ClusterBackend {
             private long demand;
             private boolean ended;
             private boolean draining;
+
+            /** An event this subscriber could be given is waiting only for it to ask: it will arrive when it does. */
+            boolean hasDeliverableEventWaitingForDemand() {
+                return !ended && demand == 0 && find(needed).isPresent();
+            }
 
             Subscription(Flow.Subscriber<? super ScenarioEvent> subscriber, long needed) {
                 this.subscriber = subscriber;
@@ -3432,13 +3468,27 @@ public final class ObservingBackend implements ClusterBackend {
                     return; // a closed session owns no work
                 }
                 studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+                outstandingBounds.incrementAndGet();
+                Runnable counted = () -> {
+                    try {
+                        task.run();
+                    } finally {
+                        outstandingBounds.decrementAndGet();
+                        conclusionMayHaveChanged();
+                    }
+                };
                 if (time != null) {
-                    scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", task::run));
+                    scheduledWork.add(time.schedule(java.time.Duration.ofMillis(millis), "a bound of the double", counted));
                 } else {
                     if (boundTimer == null) {
                         boundTimer = new java.util.Timer("observing-bound", true);
                     }
-                    boundTimer.schedule(task, millis);
+                    boundTimer.schedule(new java.util.TimerTask() {
+                        @Override
+                        public void run() {
+                            counted.run();
+                        }
+                    }, millis);
                 }
             }
         }
