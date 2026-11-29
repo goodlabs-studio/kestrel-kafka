@@ -90,7 +90,9 @@ func TestAnExplicitReleaseBeforeTheBoundWinsAndTheBoundThenDoesNothing(t *testin
 	if corr, err := rc.response(holdSettle); err != nil || corr != 1 {
 		t.Fatalf("answered: %d %v", corr, err)
 	}
-	time.Sleep(bound + 300*time.Millisecond) // the one place that waits for time: the bound must pass without an effect
+	// Real time on purpose: the bound is a real timer over real sockets, and its firing after a release leaves no event of its own to
+	// wait for (an absence). The exact, event-concluded form of this claim is TestAnExplicitReleaseOneNanosecondBeforeTheBoundWinsAndTheBoundThenDoesNothing.
+	time.Sleep(bound + 300*time.Millisecond)
 	resolved := tl.await("the resolution", isHoldResolved).GetRequestHoldResolved()
 	if resolved.Cause != wire.HoldCause_HOLD_CAUSE_RELEASE_REQUESTED {
 		t.Fatalf("the explicit release decided: %v", resolved)
@@ -120,6 +122,7 @@ func TestTheLossOfTheConnectionBeforeTheBoundDiscardsATimedHold(t *testing.T) {
 	if resolved.State != wire.HoldState_HOLD_STATE_DISCARDED || resolved.Cause != wire.HoldCause_HOLD_CAUSE_CONNECTION_LOST {
 		t.Fatalf("the loss came first and discards: %v", resolved)
 	}
+	// Real time on purpose, as above; exact form: TestTheLossOfTheConnectionOneNanosecondBeforeTheBoundDiscardsATimedHold.
 	time.Sleep(bound + 300*time.Millisecond)
 	if n := count(tl.snapshot(), isHoldResolved); n != 1 {
 		t.Fatalf("the bound passing after a discard records nothing more, got %d", n)

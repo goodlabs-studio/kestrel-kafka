@@ -238,6 +238,46 @@ func (tl *tail) await(what string, match func(*wire.ScenarioEvent) bool) *wire.S
 	}
 }
 
+// awaitDone returns once the stream has ended (the session it follows is released), and fails if it ended with an error.
+func (tl *tail) awaitDone(what string) {
+	tl.t.Helper()
+	deadline := time.AfterFunc(holdSettle, func() { // a bound on a hung test, not a verdict
+		tl.mu.Lock()
+		tl.err = errors.New("timed out")
+		tl.cond.Broadcast()
+		tl.mu.Unlock()
+	})
+	defer deadline.Stop()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for !tl.done && tl.err == nil {
+		tl.cond.Wait()
+	}
+	if tl.err != nil {
+		tl.t.Fatalf("%s: the stream failed: %v", what, tl.err)
+	}
+}
+
+// awaitCount returns once n events for which match holds have been recorded and delivered.
+func (tl *tail) awaitCount(what string, n int, match func(*wire.ScenarioEvent) bool) {
+	tl.t.Helper()
+	deadline := time.AfterFunc(holdSettle, func() { // a bound on a hung test, not a verdict
+		tl.mu.Lock()
+		tl.err = errors.New("timed out")
+		tl.cond.Broadcast()
+		tl.mu.Unlock()
+	})
+	defer deadline.Stop()
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for count(tl.events, match) < n {
+		if tl.done || tl.err != nil {
+			tl.t.Fatalf("%s: %d recorded, want %d (%v); trace: %v", what, count(tl.events, match), n, tl.err, summary(tl.events))
+		}
+		tl.cond.Wait()
+	}
+}
+
 func summary(events []*wire.ScenarioEvent) []string {
 	var out []string
 	for _, ev := range events {
@@ -323,19 +363,26 @@ func highWatermarkWith(t *testing.T, addrs []string, extra ...kgo.Opt) int64 {
 	return resp.(*kmsg.ListOffsetsResponse).Topics[0].Partitions[0].Offset
 }
 
-// awaitHighWatermark polls until the partition end offset is want.
+// awaitHighWatermark returns once the partition end offset is want. It never polls: while the log is short of want it parks a Fetch
+// at the end offset, which the broker answers when data arrives (an event of the broker), and reads the end offset again. The
+// Fetch's own wait is only the bound on a test that would otherwise hang.
 func awaitHighWatermark(t *testing.T, addrs []string, want int64, what string) {
 	t.Helper()
-	deadline := time.Now().Add(holdSettle)
+	var cl *kgo.Client
 	for {
 		got := highWatermark(t, addrs)
 		if got == want {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: the end offset is %d, want %d", what, got, want)
+		if got > want {
+			t.Fatalf("%s: the end offset is %d, past %d", what, got, want)
 		}
-		time.Sleep(10 * time.Millisecond)
+		if cl == nil {
+			cl = newKgo(t, addrs)
+		}
+		if r := <-parkedFetchAt(cl, got, int32((holdSettle*2/3)/time.Millisecond)); r.err != nil || r.records == 0 {
+			t.Fatalf("%s: the end offset is %d, want %d, and nothing arrived: %+v", what, got, want, r)
+		}
 	}
 }
 
@@ -367,9 +414,8 @@ func TestAHeldProduceIsNotAppliedUntilReleasedAndAReleaseIsRepeatable(t *testing
 	if got := highWatermark(t, addrs); got != 0 {
 		t.Fatalf("a held request is not applied: the end offset is %d", got)
 	}
-	if _, err := rc.response(300 * time.Millisecond); err == nil {
-		t.Fatal("the client got a response while its request was held")
-	}
+	// That the client got no response while the request was held is concluded below from the trace, not from a silence: the response
+	// is written after the resolution that the release records (resolved.Sequence < written.Sequence), and the request is unapplied.
 
 	first := h.mustRelease("s1", "hold")
 	second := h.mustRelease("s1", "hold")
@@ -468,15 +514,9 @@ func TestTheLossIsDetectedWhileAnotherRequestIsPipelinedBehindTheHeldOne(t *test
 	h, tl, rc, addrs, _ := heldProduce(t)
 	rc.send(rawProduceFrame(2, "behind"))
 	// Both frames must be read by the broker before the connection is lost, or the second is simply never read.
-	deadline := time.Now().Add(holdSettle)
-	for count(tl.snapshot(), func(ev *wire.ScenarioEvent) bool {
+	tl.awaitCount("both Produce requests are observed", 2, func(ev *wire.ScenarioEvent) bool {
 		return ev.GetRequestObserved() != nil && ev.GetRequestObserved().ApiKey == 0
-	}) < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the pipelined request was never observed: %v", summary(tl.snapshot()))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
 
 	rc.reset()
 
@@ -732,9 +772,8 @@ func TestAWithheldResponseIsNotSeenUntilReleasedButItsEffectIsAppliedOnce(t *tes
 	h, tl, rc, addrs := heldResponse(t)
 
 	awaitHighWatermark(t, addrs, 1, "the effect of a withheld response is applied")
-	if _, err := rc.response(300 * time.Millisecond); err == nil {
-		t.Fatal("the client received the response of a withheld request")
-	}
+	// That the client got no response while it was withheld is concluded below from the trace, not from a silence: the response is
+	// written after the release that the trace records (released.Sequence < written.Sequence).
 	resp := h.mustRelease("s1", "withhold")
 	again := h.mustRelease("s1", "withhold")
 	if len(resp.Holds) != 1 || resp.Holds[0].State != wire.HoldState_HOLD_STATE_RELEASED ||
@@ -832,7 +871,7 @@ func TestClosingTheSessionWithAWithheldResponseDropsItAndDoesNotHang(t *testing.
 			released.GetResponseReleased().Cause != wire.HoldCause_HOLD_CAUSE_SESSION_CLOSED {
 			t.Fatalf("the close drops and records the withheld response: %v", summary(events))
 		}
-	case <-time.After(holdSettle):
+	case <-time.After(holdSettle): // a watchdog that bounds a hung test, never part of a verdict
 		t.Fatal("closing the session hung on a withheld response")
 	}
 }
@@ -1176,15 +1215,19 @@ func TestAReleaseAfterAReArmResolvesOnlyTheHoldsOfTheNewArming(t *testing.T) {
 		t.Fatalf("the new arming's request is answered: %d %v", corr, err)
 	}
 	awaitHighWatermark(t, addrs, 1, "only the new arming's request was applied")
-	if _, err := old.response(300 * time.Millisecond); err == nil {
-		t.Fatal("the earlier arming's request was released by a release of the new arming")
-	}
+	// The earlier arming's request was not released by it: the release named one hold (above), and the earlier request, whose
+	// answer can only follow its application, is unapplied (the end offset below).
 	if got := highWatermark(t, addrs); got != 1 {
 		t.Fatalf("the earlier request is still held and unapplied: the end offset is %d", got)
 	}
 
 	// It is resolved at the session's end, once.
 	events := h.closeAndCollect("s1", func() {})
+	// The session's end closes the earlier request's connection, so this read ends (with the close, not with a pause) and it never
+	// carried a response: the earlier request was not released by the new arming's release.
+	if corr, err := old.response(holdSettle); err == nil {
+		t.Fatalf("the earlier arming's request was answered (correlation %d)", corr)
+	}
 	var discards int
 	for _, ev := range events {
 		if r := ev.GetRequestHoldResolved(); r != nil && r.RequestId == oldHold.RequestId {

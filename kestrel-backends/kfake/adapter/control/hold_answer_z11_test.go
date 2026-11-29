@@ -62,7 +62,7 @@ func TestZ11TheStaleNotLeaderAnswerDoesNotRedirectLaterProducesToTheOldLeader(t 
 			if err != nil {
 				t.Fatalf("the victim of the stale error recovers by retrying: %v", err)
 			}
-		case <-time.After(30 * time.Second):
+		case <-time.After(30 * time.Second): // a watchdog that bounds a hung test, never part of a verdict
 			t.Fatal("the victim is never answered")
 		}
 		if err := produce(fresh, "after-release"); err != nil {

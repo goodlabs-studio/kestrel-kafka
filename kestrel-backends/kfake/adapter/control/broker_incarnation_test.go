@@ -10,6 +10,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/control"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
@@ -57,71 +58,76 @@ func itoa(n int) string {
 
 // Given the native controller (the last broker), when it is removed, then the lowest surviving broker is the controller everywhere a
 // client reads it, the controller serves controller requests itself, the move is recorded once and names both brokers, and the
-// connections of the removed broker closed with BROKER_REMOVED.
+// connections of the removed broker closed with BROKER_REMOVED. It runs over real TCP and, with the absence of a second move
+// asserted over a trace delivered through the end of the stimulus, over the virtual network.
 func TestRemovingTheNativeControllerMovesItToTheLowestSurvivingBrokerAndRecordsIt(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(3, nil))
-	tl := h.follow("s1")
-	addrs := started.BootstrapAddresses
-	if got := metadataOf(t, addrs[0]).ControllerID; got != 2 {
-		t.Fatalf("premise: the controller is the last broker: %d", got)
-	}
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addrs[2]), kgo.RequestRetries(0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cl.Close()
-	if _, err := kmsg.NewPtrApiVersionsRequest().RequestWith(context.Background(), cl); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := removeBroker(t, h, 2); err != nil {
-		t.Fatalf("the controller can be removed: %v", err)
-	}
-	for _, via := range addrs[:2] {
-		md := metadataOf(t, via)
-		if md.ControllerID != 0 || len(md.Brokers) != 2 {
-			t.Fatalf("via %s: controller %d with %d brokers, want 0 with 2", via, md.ControllerID, len(md.Brokers))
+	onBothTransports(t, func(t *testing.T, h *harness, mkSpec func(uint32) *wire.ClusterSpec) {
+		started := h.start("s1", mkSpec(3))
+		tl := h.follow("s1")
+		addrs := started.BootstrapAddresses
+		if got := h.metadataOf(addrs[0]).ControllerID; got != 2 {
+			t.Fatalf("premise: the controller is the last broker: %d", got)
 		}
-	}
-	moved := tl.await("the controller move", isControllerMoved).GetControllerMoved()
-	if moved.GetFromBroker() != 2 || moved.GetToBroker() != 0 {
-		t.Fatalf("the event names the broker that left and the one chosen: %v", moved)
-	}
-	tl.await("the removed broker's connection closing", func(ev *wire.ScenarioEvent) bool {
-		return ev.GetConnectionClosed().GetReason() == wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
+		cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(addrs[2]), kgo.RequestRetries(0)}, h.kgoOpts()...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		if _, err := kmsg.NewPtrApiVersionsRequest().RequestWith(context.Background(), cl); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := removeBroker(t, h, 2); err != nil {
+			t.Fatalf("the controller can be removed: %v", err)
+		}
+		for _, via := range addrs[:2] {
+			md := h.metadataOf(via)
+			if md.ControllerID != 0 || len(md.Brokers) != 2 {
+				t.Fatalf("via %s: controller %d with %d brokers, want 0 with 2", via, md.ControllerID, len(md.Brokers))
+			}
+		}
+		moved := tl.await("the controller move", isControllerMoved).GetControllerMoved()
+		if moved.GetFromBroker() != 2 || moved.GetToBroker() != 0 {
+			t.Fatalf("the event names the broker that left and the one chosen: %v", moved)
+		}
+		tl.await("the removed broker's connection closing", func(ev *wire.ScenarioEvent) bool {
+			return ev.GetConnectionClosed().GetReason() == wire.ConnectionCloseReason_CONNECTION_CLOSE_REASON_BROKER_REMOVED
+		})
+		if got := h.createTopicAt(addrs[0], "after-move"); got != 0 {
+			t.Fatalf("the new controller serves controller requests itself: %d", got)
+		}
+		if got := h.createTopicAt(addrs[1], "refused-at-ordinary"); got != 41 {
+			t.Fatalf("a broker that is not the controller answers NOT_CONTROLLER: %d", got)
+		}
+		// The move is recorded by the mutation, which has returned; every event recorded since is delivered before the count.
+		h.delivered(tl, "s1")
+		if n := count(tl.snapshot(), isControllerMoved); n != 1 {
+			t.Fatalf("one move, one event: %d", n)
+		}
 	})
-	if got := createTopicAt(t, addrs[0], "after-move"); got != 0 {
-		t.Fatalf("the new controller serves controller requests itself: %d", got)
-	}
-	if got := createTopicAt(t, addrs[1], "refused-at-ordinary"); got != 41 {
-		t.Fatalf("a broker that is not the controller answers NOT_CONTROLLER: %d", got)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if n := count(tl.snapshot(), isControllerMoved); n != 1 {
-		t.Fatalf("one move, one event: %d", n)
-	}
 }
 
 // The negative controls: removing a broker that is not the controller moves nothing and records nothing, and the last broker, which
 // has no successor, is still refused.
 func TestRemovingAnOrdinaryBrokerMovesNoControllerAndTheLastBrokerCannotBeRemoved(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(2, nil))
-	tl := h.follow("s1")
-	if err := removeBroker(t, h, 0); err != nil {
-		t.Fatal(err)
-	}
-	if got := metadataOf(t, started.BootstrapAddresses[1]).ControllerID; got != 1 {
-		t.Fatalf("the controller stayed: %d", got)
-	}
-	if err := removeBroker(t, h, 1); err == nil {
-		t.Fatal("the last broker cannot be removed")
-	}
-	time.Sleep(100 * time.Millisecond)
-	if n := count(tl.snapshot(), isControllerMoved); n != 0 {
-		t.Fatalf("nothing moved, nothing is recorded: %d", n)
-	}
+	onBothTransports(t, func(t *testing.T, h *harness, mkSpec func(uint32) *wire.ClusterSpec) {
+		started := h.start("s1", mkSpec(2))
+		tl := h.follow("s1")
+		if err := removeBroker(t, h, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.metadataOf(started.BootstrapAddresses[1]).ControllerID; got != 1 {
+			t.Fatalf("the controller stayed: %d", got)
+		}
+		if err := removeBroker(t, h, 1); err == nil {
+			t.Fatal("the last broker cannot be removed")
+		}
+		// Both mutations have returned: whatever they record is recorded, and the tail has everything recorded through here.
+		h.delivered(tl, "s1")
+		if n := count(tl.snapshot(), isControllerMoved); n != 0 {
+			t.Fatalf("nothing moved, nothing is recorded: %d", n)
+		}
+	})
 }
 
 // Given a broker added again under the id of one that was removed, when the add asks for a new endpoint, then the broker listens on

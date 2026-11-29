@@ -3,8 +3,11 @@ package control_test
 import (
 	"context"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
@@ -39,7 +42,8 @@ func newVirtualHarness(t *testing.T, opts control.Options) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, srv: srv, addr: "bufconn", conn: conn, client: wire.NewKestrelControlClient(conn), vnet: network}
+	h := &harness{t: t, srv: srv, addr: "bufconn", conn: conn, client: wire.NewKestrelControlClient(conn), vnet: network,
+		controlDialer: func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }}
 	t.Cleanup(func() {
 		_ = h.conn.Close()
 		g.Stop()
@@ -184,4 +188,38 @@ func (h *harness) logOf(addrs []string) []string {
 	var values []string
 	consumer.PollRecords(ctx, 100).EachRecord(func(r *kgo.Record) { values = append(values, string(r.Value)) })
 	return values
+}
+
+// onBothTransports runs one behaviour over real TCP and over the virtual network in a synctest bubble. mkSpec is the cluster spec of
+// the transport (the virtual network keys its listeners by port, so it pins them). A test written once over the harness's
+// network-aware helpers states the same claim on both, and only the virtual run can assert a bound or an absence exactly.
+func onBothTransports(t *testing.T, body func(t *testing.T, h *harness, mkSpec func(brokers uint32) *wire.ClusterSpec)) {
+	t.Helper()
+	t.Run("real-tcp", func(t *testing.T) {
+		body(t, newHarness(t, control.Options{}), func(brokers uint32) *wire.ClusterSpec { return spec(brokers, nil) })
+	})
+	t.Run("virtual-network", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			body(t, newVirtualHarness(t, control.Options{}), vspec)
+		})
+	})
+}
+
+// delivered returns once the tail has received every event that had been recorded when it was called. The watermark is the
+// recorder's (the session's /latest), so this is a state of the trace, not a pause: an absence asserted over the tail afterwards is
+// asserted over evidence that is complete up to that point.
+func (h *harness) delivered(tl *tail, id string) {
+	h.t.Helper()
+	rec := debugGet(h, "/sessions/"+id+"/latest")
+	if rec.Code != 200 {
+		h.t.Fatalf("latest = %d %q", rec.Code, rec.Body.String())
+	}
+	through, err := strconv.ParseUint(strings.TrimSpace(rec.Body.String()), 10, 64)
+	if err != nil {
+		h.t.Fatalf("latest %q: %v", rec.Body.String(), err)
+	}
+	if through == 0 {
+		return
+	}
+	tl.await("the trace delivered through "+strconv.FormatUint(through, 10), func(ev *wire.ScenarioEvent) bool { return uint64(ev.GetSequence()) >= through })
 }

@@ -162,13 +162,13 @@ func TestArmingARuleAsAParkedFetchCompletesAnswersTheFetchExactlyOnceOverRealTCP
 				go func() {
 					defer wg.Done()
 					<-start
-					time.Sleep(armDelay(i))
+					time.Sleep(armDelay(i)) // real time on purpose: the sweep of the race window is the test (see the comment above the test)
 					armErr = h.tryArmRule(pendingFetchRule(ruleID, 70, includePending, wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY))
 				}()
 				go func() {
 					defer wg.Done()
 					<-start
-					time.Sleep(produceDelay(i))
+					time.Sleep(produceDelay(i)) // real time on purpose, as above
 					produceOn(t, producer)
 				}()
 				close(start)
@@ -241,7 +241,7 @@ func TestClosingTheSessionWhileAFetchIsParkedWithAPendingRuleLeavesNothingApplie
 		if got.err == nil && got.topLevel == 70 {
 			t.Fatalf("a fault was delivered after the session closed: %+v", got)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(30 * time.Second): // a watchdog that bounds a hung test, never part of a verdict
 		t.Fatal("the client of the parked Fetch is left waiting by a closed session")
 	}
 	if c := countFor(tl, id); c.applied != 0 {
@@ -264,13 +264,22 @@ func TestAParkedFetchWhoseClientIsGoneIsNotAnsweredTwiceAndTheRuleCountsItOnce(t
 		t.Fatal(err)
 	}
 	produceOn(t, newKgo(t, addrs))
-	time.Sleep(500 * time.Millisecond)
+	// No pause stands in for the abandoned Fetch's wake: the live client's Fetch is issued next, the rule's single fire is spent on
+	// exactly one of the two, and once the live Fetch's response is recorded the evidence for both is concluded (a rule spent on the
+	// abandoned Fetch cannot be spent again, and one the live Fetch spent was never spent before it).
+	seen := map[string]bool{id: true}
+	nextResult := parkedFetchAt(newKgo(t, addrs), 0, 1500)
+	nextID := nextFetch(tl, seen)
+	next := <-nextResult
+	awaitResponse(tl, nextID)
 	c := countFor(tl, id)
 	t.Logf("the abandoned Fetch: %+v", c)
 	if c.applied > 1 || c.written > 1 || c.observed != 1 {
 		t.Fatalf("at most one fault and one response for the abandoned request: %+v", c)
 	}
-	next := <-parkedFetchAt(newKgo(t, addrs), 0, 1500)
+	if n := count(tl.snapshot(), isApplied); n != 1 {
+		t.Fatalf("the rule's single fire is applied once in all: %d", n)
+	}
 	if c.applied == 1 {
 		if next.err != nil || next.topLevel != 0 || next.records == 0 {
 			t.Fatalf("the rule's one fault was spent on the abandoned Fetch; the live one is genuine: %+v", next)

@@ -203,19 +203,15 @@ func TestClosingTheClusterReleasesItsPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
+	// Close returns after the listeners are closed, and closing a listening socket releases its port at once (no connection was
+	// ever made, so nothing lingers): the ports are free when it returns, with nothing to poll for. The in-memory form is
+	// TestClosingTheClusterReleasesItsPortsAtOnceOnTheVirtualNetwork; this one keeps the operating system's own release real.
 	for i := 0; i < 2; i++ {
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(base+i)))
-			if err == nil {
-				l.Close()
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("port %d was not released: %v", base+i, err)
-			}
-			time.Sleep(20 * time.Millisecond)
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(base+i)))
+		if err != nil {
+			t.Fatalf("port %d was not released by Close: %v", base+i, err)
 		}
+		l.Close()
 	}
 }
 

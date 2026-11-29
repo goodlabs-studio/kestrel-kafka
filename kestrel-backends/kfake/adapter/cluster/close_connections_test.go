@@ -199,6 +199,8 @@ func TestAHoldOnAConnectionTheMutationClosedIsLost(t *testing.T) {
 //
 // dial opens a connection to addr; the sleeps are the pace of the load that the calls are interleaved with, not a wait for anything:
 // the loops are started, and the first connection of each attempted, before the first call is made (signalled, not slept for).
+// Over real TCP they stay real because the interleaving of the accepts with the calls is the operating system's, which is what that
+// run exists to cross; in the bubble they are virtual pauses that let the clock move.
 func noConnectionAdmittedBeforeTheCallEscapes(t *testing.T, c *Cluster, dial func(addr string) (net.Conn, error)) {
 	t.Helper()
 	closes := &closeLog{}

@@ -27,18 +27,17 @@ func reset() *wire.RuleAction {
 type readEnds struct {
 	mu   sync.Mutex
 	errs []error
+	wake chan struct{} // closed by the next add, for a waiter that found nothing yet
 }
 
 func (r *readEnds) add(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.errs = append(r.errs, err)
-}
-
-func (r *readEnds) snapshot() []error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]error(nil), r.errs...)
+	if r.wake != nil {
+		close(r.wake)
+		r.wake = nil
+	}
 }
 
 type recordingConn struct {
@@ -75,20 +74,31 @@ func recordingProducer(t *testing.T, addrs []string, ends *readEnds) *kgo.Client
 	return cl
 }
 
-// lastEnd waits for a read error that is not the client's own close and returns it.
+// lastEnd waits for a read error that is not the client's own close and returns it. It waits for the read to end (the recording
+// connection signals each end), not for a period; the 5 s is only the bound on a test that would hang.
 func lastEnd(t *testing.T, ends *readEnds) error {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, err := range ends.snapshot() {
+	watchdog := time.NewTimer(5 * time.Second)
+	defer watchdog.Stop()
+	for {
+		ends.mu.Lock()
+		for _, err := range ends.errs {
 			if !errors.Is(err, net.ErrClosed) {
+				ends.mu.Unlock()
 				return err
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		if ends.wake == nil {
+			ends.wake = make(chan struct{})
+		}
+		wake := ends.wake
+		ends.mu.Unlock()
+		select {
+		case <-wake:
+		case <-watchdog.C:
+			t.Fatal("the connection never ended on the client's side")
+		}
 	}
-	t.Fatal("the connection never ended on the client's side")
-	return nil
 }
 
 func TestAResetEndsTheConnectionWithoutACleanEndOfStreamWhereACloseDoes(t *testing.T) {

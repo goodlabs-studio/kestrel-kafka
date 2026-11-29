@@ -11,6 +11,17 @@ import (
 
 func createTopicAt(t *testing.T, addr, topic string) int16 {
 	t.Helper()
+	return createTopicVia(t, func(req kmsg.Request, version int16) []byte { return rawExchange(t, addr, req, version) }, topic)
+}
+
+// createTopicAt is createTopicAt on the harness's network.
+func (h *harness) createTopicAt(addr, topic string) int16 {
+	h.t.Helper()
+	return createTopicVia(h.t, func(req kmsg.Request, version int16) []byte { return h.rawExchange(addr, req, version) }, topic)
+}
+
+func createTopicVia(t *testing.T, exchange func(kmsg.Request, int16) []byte, topic string) int16 {
+	t.Helper()
 	req := kmsg.NewPtrCreateTopicsRequest()
 	req.SetVersion(4) // a version the raw header can carry; the delegated copy is sent at a flexible one
 	req.TimeoutMillis = 5000
@@ -19,7 +30,7 @@ func createTopicAt(t *testing.T, addr, topic string) int16 {
 	req.Topics = append(req.Topics, ct)
 	resp := kmsg.NewPtrCreateTopicsResponse()
 	resp.SetVersion(4)
-	if err := resp.ReadFrom(rawExchange(t, addr, req, 4)); err != nil {
+	if err := resp.ReadFrom(exchange(req, 4)); err != nil {
 		t.Fatal(err)
 	}
 	return resp.Topics[0].ErrorCode

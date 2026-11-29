@@ -50,6 +50,17 @@ func setPartitionError(topic string, partition, code int32) *patch {
 // metadataOf asks the broker at addr for the metadata of topic t by hand (version 5) and returns what it answered.
 func metadataOf(t *testing.T, addr string) *kmsg.MetadataResponse {
 	t.Helper()
+	return metadataVia(t, func(req kmsg.Request, version int16) []byte { return rawExchange(t, addr, req, version) })
+}
+
+// metadataOf is metadataOf on the harness's network.
+func (h *harness) metadataOf(addr string) *kmsg.MetadataResponse {
+	h.t.Helper()
+	return metadataVia(h.t, func(req kmsg.Request, version int16) []byte { return h.rawExchange(addr, req, version) })
+}
+
+func metadataVia(t *testing.T, exchange func(kmsg.Request, int16) []byte) *kmsg.MetadataResponse {
+	t.Helper()
 	req := kmsg.NewPtrMetadataRequest()
 	req.SetVersion(5)
 	topic := kmsg.NewMetadataRequestTopic()
@@ -58,7 +69,7 @@ func metadataOf(t *testing.T, addr string) *kmsg.MetadataResponse {
 	req.Topics = append(req.Topics, topic)
 	resp := kmsg.NewPtrMetadataResponse()
 	resp.SetVersion(5)
-	if err := resp.ReadFrom(rawExchange(t, addr, req, 5)); err != nil {
+	if err := resp.ReadFrom(exchange(req, 5)); err != nil {
 		t.Fatal(err)
 	}
 	return resp

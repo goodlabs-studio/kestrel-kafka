@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"context"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -73,52 +74,87 @@ func TestConnectionStatsCountAdmittedRefusedAndOpenConnectionsAndSurviveRestorat
 // Given clients dialling a broker without pause, when it is made unavailable, then no connection admitted before the gate
 // closed survives the transition: once it returns Open is zero and stays zero while the broker is unavailable, however the
 // accepts and the transition interleaved. It is meant to run under the race detector.
+//
+// The race is between the accepts and the transition, so the real-TCP run keeps real parallel dialers; the dialers' one-millisecond
+// pause is the pace of that load (and, on the virtual network, a virtual pause that lets the bubble advance), not a wait for
+// anything. What the test waits for are states: every dialer has made its first attempt before the transition, and a number of
+// attempts that began after the transition returned have ended (each is refused by the gate), counted, never timed.
 func TestNoConnectionEscapesAnOutageWhateverTheInterleavingOfAcceptsAndTheTransition(t *testing.T) {
-	h := newHarness(t, control.Options{})
-	started := h.start("s1", spec(1, nil))
-	if err := produce(newProducer(t, started.BootstrapAddresses), "warm"); err != nil {
-		t.Fatal(err)
-	}
-	addr := started.BootstrapAddresses[0]
+	onBothTransports(t, func(t *testing.T, h *harness, mkSpec func(uint32) *wire.ClusterSpec) {
+		started := h.start("s1", mkSpec(1))
+		if err := produce(h.newProducer(started.BootstrapAddresses), "warm"); err != nil {
+			t.Fatal(err)
+		}
+		addr := started.BootstrapAddresses[0]
+		dial := func() (net.Conn, error) {
+			if h.vnet != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				return h.vnet.DialContext(ctx, "tcp", addr)
+			}
+			return net.DialTimeout("tcp", addr, time.Second)
+		}
 
-	for round := 0; round < 5; round++ {
-		var stop atomic.Bool
-		var wg sync.WaitGroup
-		for i := 0; i < 16; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				var held []net.Conn
-				defer func() {
-					for _, c := range held {
-						c.Close()
+		const dialers, lateAttempts = 16, 32
+		for round := 0; round < 5; round++ {
+			var stop, down atomic.Bool
+			var wg sync.WaitGroup
+			first := make(chan struct{}, dialers)
+			late := make(chan struct{}, 1<<12) // an attempt that began after the transition returned has ended
+			t.Cleanup(func() { stop.Store(true); wg.Wait() }) // a failed assertion must not leave dialers running (a bubble would deadlock)
+			for i := 0; i < dialers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					var held []net.Conn
+					defer func() {
+						for _, c := range held {
+							c.Close()
+						}
+					}()
+					firstAttempt := true
+					for !stop.Load() {
+						afterTransition := down.Load()
+						if c, err := dial(); err == nil {
+							held = append(held, c)
+						}
+						if afterTransition {
+							select {
+							case late <- struct{}{}:
+							default:
+							}
+						}
+						if firstAttempt {
+							firstAttempt = false
+							first <- struct{}{}
+						}
+						time.Sleep(time.Millisecond) // the pace of the load
 					}
 				}()
-				for !stop.Load() {
-					if c, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
-						held = append(held, c)
-					}
-					time.Sleep(time.Millisecond)
-				}
-			}()
+			}
+			for i := 0; i < dialers; i++ {
+				<-first
+			}
+			if err := h.setAvailability(t, 0, wire.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE); err != nil {
+				t.Fatal(err)
+			}
+			down.Store(true)
+			if got := h.connectionStats(t, 0); got.open != 0 {
+				t.Fatalf("round %d: a connection admitted before the gate closed escaped the cleanup: %+v", round, got)
+			}
+			for i := 0; i < lateAttempts; i++ {
+				<-late
+			}
+			if got := h.connectionStats(t, 0); got.open != 0 {
+				t.Fatalf("round %d: a connection was admitted while the broker was unavailable: %+v", round, got)
+			}
+			stop.Store(true)
+			wg.Wait()
+			if err := h.setAvailability(t, 0, wire.BrokerAvailability_BROKER_AVAILABILITY_AVAILABLE); err != nil {
+				t.Fatal(err)
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
-		if err := h.setAvailability(t, 0, wire.BrokerAvailability_BROKER_AVAILABILITY_UNAVAILABLE); err != nil {
-			t.Fatal(err)
-		}
-		if got := h.connectionStats(t, 0); got.open != 0 {
-			t.Fatalf("round %d: a connection admitted before the gate closed escaped the cleanup: %+v", round, got)
-		}
-		time.Sleep(30 * time.Millisecond)
-		if got := h.connectionStats(t, 0); got.open != 0 {
-			t.Fatalf("round %d: a connection was admitted while the broker was unavailable: %+v", round, got)
-		}
-		stop.Store(true)
-		wg.Wait()
-		if err := h.setAvailability(t, 0, wire.BrokerAvailability_BROKER_AVAILABILITY_AVAILABLE); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 }
 
 // A witness of connection stats for a broker the cluster does not have is refused, never an empty entry.

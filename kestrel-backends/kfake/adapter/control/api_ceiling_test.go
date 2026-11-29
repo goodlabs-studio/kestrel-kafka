@@ -19,13 +19,27 @@ import (
 // advertises) and returns the body of the answer, past its correlation id.
 func rawExchange(t *testing.T, addr string, req kmsg.Request, version int16) []byte {
 	t.Helper()
+	return rawExchangeVia(t, func(a string) (net.Conn, error) { return net.DialTimeout("tcp", a, 5*time.Second) }, addr, req, version)
+}
+
+// rawExchange is rawExchange on the harness's network.
+func (h *harness) rawExchange(addr string, req kmsg.Request, version int16) []byte {
+	h.t.Helper()
+	if h.vnet == nil {
+		return rawExchange(h.t, addr, req, version)
+	}
+	return rawExchangeVia(h.t, func(a string) (net.Conn, error) { return h.vnet.DialContext(context.Background(), "tcp", a) }, addr, req, version)
+}
+
+func rawExchangeVia(t *testing.T, dial func(string) (net.Conn, error), addr string, req kmsg.Request, version int16) []byte {
+	t.Helper()
 	body := req.AppendTo(nil)
 	frame := binary.BigEndian.AppendUint16(nil, uint16(req.Key()))
 	frame = binary.BigEndian.AppendUint16(frame, uint16(version))
 	frame = binary.BigEndian.AppendUint32(frame, 77)
 	frame = binary.BigEndian.AppendUint16(frame, 0xffff) // a null client id
 	frame = append(frame, body...)
-	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	c, err := dial(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
