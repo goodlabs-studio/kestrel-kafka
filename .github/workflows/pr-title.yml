@@ -1,3 +1,8 @@
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 name: pr-title
 
 # The title of a pull request becomes the subject of its squash-merge commit, which Release Please reads to propose the next

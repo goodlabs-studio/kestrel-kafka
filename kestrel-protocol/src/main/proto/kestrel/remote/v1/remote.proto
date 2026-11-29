@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // KESTREL remote control API, version 1 (ADR-0017, B1 walking skeleton, #54).
 //
 // This is the CONSUMER contract: what a test written in any language uses, through plain generated bindings, to open

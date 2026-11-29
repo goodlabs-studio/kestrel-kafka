@@ -26,6 +26,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 - [ADR-0017](adr/0017-remote-control-api.md): The remote control API (`kestrel.remote.v1`, Experimental)
 - [ADR-0018](adr/0018-kfake-extension-strategy.md): The kfake extension strategy and its individually authorised patches
 - [ADR-0019](adr/0019-documentation-toolchain.md): The documentation toolchain
+- [ADR-0020](adr/0020-source-license-headers.md): Source license headers
 
 ## Context
 

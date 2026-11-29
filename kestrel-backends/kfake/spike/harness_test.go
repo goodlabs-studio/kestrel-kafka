@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Package spike holds the executable evidence for the kfake feasibility spike (issue #3).
 // Each test states which KESTREL need it probes and what verdict it supports; the verdicts
 // are collected in docs/spikes/kfake-feasibility.md. This is exploratory code, not the

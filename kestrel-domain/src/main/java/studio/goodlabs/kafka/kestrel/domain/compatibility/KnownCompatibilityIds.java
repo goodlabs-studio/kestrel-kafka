@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 package studio.goodlabs.kafka.kestrel.domain.compatibility;
 
 /** Ids the registry and the first scenarios refer to. Not a catalog: ids are open, and these are named only where code uses them. */

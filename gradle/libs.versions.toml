@@ -7,6 +7,7 @@ slf4j = "2.0.16"
 grpc = "1.68.1"
 protobuf = "3.25.5"
 protobuf-plugin = "0.9.4"
+spotless = "7.0.2"
 annotations-api = "6.0.53"
 snakeyaml = "2.3"
 apiguardian = "1.1.2"
@@ -39,3 +40,4 @@ apiguardian = { module = "org.apiguardian:apiguardian-api", version.ref = "apigu
 
 [plugins]
 protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

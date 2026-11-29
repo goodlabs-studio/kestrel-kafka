@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // The only module with protobuf and gRPC on its classpath. The schema lives in kestrel-protocol and
 // is compiled here by Gradle (protoc and the gRPC plugin are fetched as pinned Maven artifacts, so
 // nothing is installed locally and no generated source is checked in). Consumers of the published

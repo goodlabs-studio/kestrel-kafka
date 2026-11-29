@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Package boundaries enforces, in CI, the import rules of the Go backend (#12). They are source
 // rules, so they are checked by reading imports rather than by convention:
 //

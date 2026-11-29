@@ -24,6 +24,12 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 - `:kestrel-tests:backend-contract:test` takes about 14 minutes (the bites tests of each contract wait out their timeouts per deliberate flaw). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
 - A Go change under `kestrel-backends/kfake` is checked first with `go test ./adapter/... -count=1` and `go vet ./...` in that directory; do not run `gofmt -w adapter` over the tree (it reformats test files this change does not own): format only the files you edited.
 
+## License headers
+
+- `./gradlew spotlessApply` inserts a missing license header block, or replaces an existing one in full, with the template in `gradle/license-header/header.txt`; `./gradlew spotlessCheck` verifies it (ADR-0020). To change the notice, edit `header.txt`, then run in this order: `./gradlew spotlessApply`; `./gradlew :kestrel-tests:remote-go:generateRemoteBindings` (Spotless leaves the generated `*.pb.go` files alone; they take the block from `remote.proto`); `./gradlew build`. Every covered file is rewritten at once, in one mechanical commit. Spotless sees only files git tracks: `git add` a new source file first, or both tasks ignore it.
+- A file with a duplicate, unpaired or reversed `LICENSE HEADER` marker, a block that is not at the top of the file (below a shebang or encoding line) or has a line inside it without the comment prefix, or a Python file whose line-2 encoding declaration follows an ordinary comment, is refused with a message: fix the file by hand, then rerun. Do not edit the text between the markers; `spotlessApply` overwrites it.
+- Once the follow-up that adds `.git-blame-ignore-revs` (the squash commit of the header change) has merged, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once to hide it from blame.
+
 ## Pins
 
 - A pin is built from a committed revision: `writePinManifest` refuses a dirty tree (`-Pkestrel.pin.allowDirty` exists for a local experiment and never for a pin).

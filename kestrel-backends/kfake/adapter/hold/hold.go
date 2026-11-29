@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Package hold is the resolution contract of ADR-0015 section 3a as a state machine with nothing of Kafka or
 // kfake in it. A hold is a request delayed before it is applied (KindRequest) or a response retained after
 // its request was processed (KindResponse); either ends in exactly one terminal state:

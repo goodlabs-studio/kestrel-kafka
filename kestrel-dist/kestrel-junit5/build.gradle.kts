@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // kestrel-junit5 (ADR-0008, A and B): the optional JUnit 5 driving adapter, published as its own artifact so
 // JUnit never reaches the core or a consumer that does not use it. It brings kestrel-core and JUnit's API and
 // chooses no backend: the consumer declares the backend and the sidecar of their platform.

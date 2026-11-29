@@ -19,7 +19,7 @@ Before standalone Go builds/tests or after backend schema changes:
 ./gradlew :kestrel-backends:kfake:generateGoWire
 ```
 
-On Windows, pin tasks may require `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`. Read `docs/development/runbook.md` before constructing build, pin or integration procedures.
+On Windows, pin tasks may require `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`. Read `docs/development/runbook.md` before constructing build, pin or integration procedures. `./gradlew spotlessApply` repairs SPDX headers; never edit third-party notices.
 
 Use targeted verification during development and full required verification before review readiness.
 

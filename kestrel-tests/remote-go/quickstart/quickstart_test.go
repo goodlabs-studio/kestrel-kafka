@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Package quickstart is the complete, self-contained remote-control example of the documentation: one file that starts a
 // KESTREL host, runs one scenario against it from Go and judges the verdict. It uses only the generated kestrel.remote.v1
 // bindings, grpc and franz-go, none of the conformance suite's fixtures, so it can be copied into a Go module of your own

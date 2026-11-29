@@ -1,5 +1,14 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Shared conventions for every leaf module. Container directories
 // (kestrel-adapters, kestrel-backends, kestrel-tests) get no Java plugin.
+
+plugins {
+    alias(libs.plugins.spotless)
+}
 
 val javaRelease = providers.gradleProperty("kestrel.javaRelease").get().toInt()
 val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
@@ -71,3 +80,109 @@ subprojects {
         "testRuntimeOnly"(catalog.findLibrary("junit-platform-launcher").get())
     }
 }
+
+// Source license headers (ADR-0020). Spotless is used only to keep one managed block in every first-party source file: it is
+// not a formatter here. The block's content is the lines of gradle/license-header/header.txt; the build renders it with each
+// language's comment prefix. Targets are the files git tracks (so agent worktrees and build output are never touched; stage a
+// new file for spotlessApply/Check to see it). Excluded on purpose: the vendored BSD-3 kfake (keeps its own notices),
+// generated *.pb.go (regenerated from remote.proto, which carries the block), gradlew*, and zero-length files (there is
+// nothing to place a header before).
+val licenseHeaderLines = file("gradle/license-header/header.txt").readLines().filter { it.isNotBlank() }
+val trackedFiles: List<File> = providers.exec {
+    commandLine("git", "ls-files", "-z")
+    workingDir = rootDir
+}.standardOutput.asText.get().split(Char(0)).filter { it.isNotEmpty() }.map { rootDir.resolve(it) }
+    .filter { it.isFile && it.length() > 0 }
+    // Exclusions are decided on the path inside the repository, never on where the repository is checked out.
+    .filter { val rel = "/" + it.relativeTo(rootDir).invariantSeparatorsPath; !rel.contains("/third_party/") && !rel.endsWith(".pb.go") }
+
+fun tracked(vararg extensions: String): List<File> = trackedFiles.filter { f -> extensions.any { f.name.endsWith(it) } }
+
+// Kept in an object so the Spotless step built below captures nothing of this script and Gradle can fingerprint it.
+object LicenseHeader {
+    // The managed block: an opening marker line, the content lines, a closing marker line, each behind the language's comment
+    // prefix and both markers padded with dashes to one width (at least 63, more if a content line is longer).
+    private fun licenseBlock(prefix: String, header: List<String>): List<String> {
+        val body = header.map { "$prefix $it" }
+        val width = maxOf(63, body.maxOf { it.length + 1 })
+        fun marker(title: String) = "$prefix -- $title ".padEnd(width, '-')
+        return listOf(marker("LICENSE HEADER")) + body + listOf(marker("END LICENSE HEADER"))
+    }
+
+    // Insert the block, or replace the existing one in its entirety, keeping everything outside it as it is. The markers are
+    // recognized by anchored patterns, whatever the number of dashes and whatever lies between them. The block belongs at the
+    // top, below any leading line matching skipLines (a shebang, a Python encoding declaration), which the interpreter requires
+    // first. A file with two blocks, an unpaired marker, a closing marker before the opening one, a block anywhere else (a text
+    // block or fixture that merely contains the marker lines) or a line inside the block without the comment prefix is refused,
+    // never repaired, so no source outside a genuine header is ever rewritten.
+    fun withLicenseBlock(raw: String, prefix: String, skipLines: Regex?, header: List<String>): String {
+        val open = Regex("^" + Regex.escape("$prefix -- LICENSE HEADER ") + "-+$")
+        val close = Regex("^" + Regex.escape("$prefix -- END LICENSE HEADER ") + "-+$")
+        val lines = raw.split('\n')
+        val opens = lines.indices.filter { open.matches(lines[it]) }
+        val closes = lines.indices.filter { close.matches(lines[it]) }
+        require(opens.size <= 1 && closes.size <= 1) {
+            "more than one license header block (opening markers at lines ${opens.map { it + 1 }}, closing at ${closes.map { it + 1 }})"
+        }
+        require(opens.size == closes.size) { "an unpaired license header marker (${opens.size} opening, ${closes.size} closing)" }
+        val block = licenseBlock(prefix, header)
+        val skipped = lines.takeWhile { skipLines?.containsMatchIn(it) == true }.size
+        if (opens.isEmpty()) {
+            val rest = lines.drop(skipped)
+            val gap = if (rest.firstOrNull() == "") emptyList() else listOf("")
+            return (lines.take(skipped) + block + gap + rest).joinToString("\n")
+        }
+        require(opens[0] < closes[0]) { "the closing license header marker (line ${closes[0] + 1}) comes before the opening one (line ${opens[0] + 1})" }
+        require(opens[0] == skipped) {
+            "the license header block starts at line ${opens[0] + 1}, not at the top of the file (line ${skipped + 1}); " +
+                "move it there, or remove the marker lines if they are not a header"
+        }
+        val unprefixed = (opens[0] + 1 until closes[0]).filter { lines[it] != prefix && !lines[it].startsWith("$prefix ") }
+        require(unprefixed.isEmpty()) { "lines ${unprefixed.map { it + 1 }} inside the license header block do not start with \"$prefix\"" }
+        return (lines.take(opens[0]) + block + lines.drop(closes[0] + 1)).joinToString("\n")
+    }
+}
+
+// PEP 263: an encoding declaration only counts on line 1, or on line 2 behind a shebang. skipLines keeps those in place; a
+// declaration on line 2 behind an ordinary comment cannot be kept in place by it, so the file is refused, not displaced. The one
+// pattern serves both the guard and the skip, so they cannot disagree about what a declaration is (leading blanks included).
+// (Spotless's custom step cannot be fingerprinted by Gradle, hence a task the Python header tasks depend on.)
+val pythonEncoding = Regex("^[ \t\u000c]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+")
+val refuseDisplacedPythonEncoding by tasks.registering {
+    val python = tracked(".py")
+    doLast {
+        val displaced = python.filter { f ->
+            val head = f.useLines { it.take(2).toList() }
+            head.size == 2 && pythonEncoding.containsMatchIn(head[1]) && !head[0].startsWith("#!") && !pythonEncoding.containsMatchIn(head[0])
+        }.map { it.relativeTo(rootDir).invariantSeparatorsPath }
+        check(displaced.isEmpty()) {
+            "An encoding declaration on line 2 follows an ordinary comment in $displaced; a license header would move it below " +
+                "line 2, where Python ignores it. Put the declaration on line 1, or on line 2 behind a shebang."
+        }
+    }
+}
+tasks.configureEach { if (name.startsWith("spotlessPythonHeader")) dependsOn(refuseDisplacedPythonEncoding) }
+
+// The step's state is the prefix, the skip pattern and the template lines, so Gradle's up-to-date check sees a change to
+// header.txt and every file is reconsidered at once.
+fun headerFormat(name: String, prefix: String, files: List<File>, skipLines: String? = null) {
+    spotless {
+        format(name) {
+            target(files)
+            val state = ArrayList<String>(listOf(prefix, skipLines ?: "") + licenseHeaderLines)
+            addStep(com.diffplug.spotless.FormatterStep.create("licenseHeaderBlock", state) { st ->
+                val skip = st[1].takeIf { it.isNotEmpty() }?.let { Regex(it) }
+                com.diffplug.spotless.FormatterFunc { raw -> LicenseHeader.withLicenseBlock(raw, st[0], skip, st.drop(2)) }
+            })
+            lineEndings = com.diffplug.spotless.LineEnding.UNIX
+        }
+    }
+}
+
+headerFormat("javaHeader", "//", tracked(".java"))
+headerFormat("kotlinScriptHeader", "//", tracked(".kts"))
+headerFormat("goHeader", "//", tracked(".go"))
+headerFormat("protoHeader", "//", tracked(".proto"))
+headerFormat("shellHeader", "#", tracked(".sh"), skipLines = "^#!.*")
+headerFormat("yamlHeader", "#", tracked(".yml", ".yaml"))
+headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^#!.*|" + pythonEncoding.pattern)

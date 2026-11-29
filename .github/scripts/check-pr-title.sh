@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 # A pull request title must be a Conventional Commit subject: it becomes the squash-merge subject that Release Please reads
 # (docs/RELEASING.md). Usage: check-pr-title.sh "<title>"
 set -uo pipefail

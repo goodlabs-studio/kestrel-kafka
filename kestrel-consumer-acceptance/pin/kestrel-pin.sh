@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 # kestrel-pin.sh: obtain KESTREL by a version and a SHA-256 from an archive of the staged repository (#122).
 #
 # This is what a consuming CI job vendors. It needs bash, tar, a SHA-256 tool (sha256sum or shasum) and a Java

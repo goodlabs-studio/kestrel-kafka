@@ -1,3 +1,8 @@
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 name: release
 
 # Merging the release PR that Release Please maintains is the one human authorization of a release. Everything after it is

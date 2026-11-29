@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 # What the release workflow may do next, from the releases that exist.
 #
 #   release-state.sh outstanding   prints outstanding=<tag> for the draft release that is waiting to be published, or

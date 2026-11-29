@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 # Builds the documentation site twice from scratch and fails if the two sites are not byte-for-byte equal.
 #
 # `./gradlew docs` writes kestrel-docs/build/docs/site-manifest.txt (the SHA-256 of every file of the site). Each

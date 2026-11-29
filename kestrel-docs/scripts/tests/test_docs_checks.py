@@ -1,3 +1,8 @@
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 """Regression tests of the documentation checks themselves (#267): the guarantees that make a code sample on a page
 the file CI runs, and a link on a page a link that resolves. They run in `./gradlew docs` (task docsTest), so a change
 that weakens a check fails the documentation build.

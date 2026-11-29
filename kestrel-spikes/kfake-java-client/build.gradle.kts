@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // Spike for issue #3: an unmodified Java Kafka client against a kfake cluster over TCP.
 // Opt-in (see settings.gradle.kts); needs Go on the PATH to build the spike broker.
 dependencies {

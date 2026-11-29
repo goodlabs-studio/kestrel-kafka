@@ -1,3 +1,8 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
 // The documentation build (#242). One entry point, `./gradlew docs`, and nothing generated is checked in:
 //
 //  * Java reference: Javadoc over the packages kestrel-dist/package-classification.txt designates public, split

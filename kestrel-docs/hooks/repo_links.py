@@ -1,3 +1,8 @@
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+
 """MkDocs hook: links from the repository's own documents to anything that is not a page point at the repository.
 
 The documents under docs/ were written to be read in a checkout, so some of them link to source files, modules
