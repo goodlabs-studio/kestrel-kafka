@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -42,6 +43,7 @@ final class RealKafkaSession implements ClusterSession {
     private final RuleEngine rules;
     private final ExecutorService delivery;
     private final WitnessState state;
+    private final Optional<ClusterCompatibility> effective;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     RealKafkaSession(
@@ -52,7 +54,8 @@ final class RealKafkaSession implements ClusterSession {
             EventLog log,
             RuleEngine rules,
             ExecutorService delivery,
-            WitnessState state) {
+            WitnessState state,
+            Optional<ClusterCompatibility> effective) {
         this.id = id;
         this.endpoints = endpoints;
         this.cluster = cluster;
@@ -61,6 +64,13 @@ final class RealKafkaSession implements ClusterSession {
         this.rules = rules;
         this.delivery = delivery;
         this.state = state;
+        this.effective = effective;
+    }
+
+    /** The compatibility the running cluster really presents: its release as the provisioner states it and the API versions the broker reports. */
+    @Override
+    public Optional<ClusterCompatibility> effectiveCompatibility() {
+        return effective;
     }
 
     @Override

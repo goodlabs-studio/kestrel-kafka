@@ -80,25 +80,34 @@ class FidelityCatalogueVariantsTest {
     }
 
     @Test
-    void anUnverifiedScenarioHasNoCellWhateverItDeclares() throws IOException {
+    void anUnverifiedVariantHasNoCellWhateverItDeclaresWhileAVerifiedOneOfTheSameScenarioDoes() throws IOException {
         List<FidelityCatalogue.Cell> cells = FidelityCatalogue.verifiedCells(catalogue(), retained());
 
-        assertThat(cells).extracting(FidelityCatalogue.Cell::scenario).doesNotContain("connection.refuse", "produce.before-apply-disconnect");
+        assertThat(cells).extracting(FidelityCatalogue.Cell::scenario).doesNotContain("connection.refuse");
+        assertThat(cells).filteredOn(cell -> cell.scenario().equals("produce.lost-ack-retry")).extracting(FidelityCatalogue.Cell::variant)
+                .as("the withhold variant is verified, the after-apply variant of the same scenario is not")
+                .containsExactly("withhold-before-send");
+        assertThat(cells).extracting(FidelityCatalogue.Cell::scenario).contains("produce.before-apply-disconnect");
     }
 
     @Test
     void twoVariantsOfOneScenarioAreTwoRowsButTheSameVariantTwiceIsRefused() throws IOException {
         List<String> lines = new ArrayList<>(catalogue());
+
+        assertThat(FidelityCatalogue.rollUp(lines)).filteredOn(r -> r.scenario().equals("produce.lost-ack-retry")).singleElement()
+                .satisfies(r -> assertThat(r.byVariant()).containsEntry("withhold-before-send", FidelityClass.REPRODUCED)
+                        .containsEntry("disconnect-after-apply", FidelityClass.UNVERIFIED));
+        assertThat(FidelityCatalogue.problems(lines, advertised(), retained())).as("two variants are not a duplicate").isEmpty();
+
         String[] lost = row(lines, "produce.lost-ack-retry");
-        String[] other = lost.clone();
-        other[13] = "disconnect-after-apply";
-        other[10] = "Unverified";
-        other[11] = "-";
-        lines.add(String.join("\t", other));
+        String[] third = lost.clone();
+        third[13] = "a-third-variant";
+        third[10] = "Unverified";
+        third[11] = "-";
+        lines.add(String.join("	", third));
+        assertThat(FidelityCatalogue.problems(lines, advertised(), retained())).as("a third variant is a third row").isEmpty();
 
-        assertThat(FidelityCatalogue.problems(lines, advertised(), retained())).as("a second variant is not a duplicate").isEmpty();
-
-        lines.add(String.join("\t", other));
+        lines.add(String.join("	", third));
         assertThat(FidelityCatalogue.problems(lines, advertised(), retained())).anyMatch(p -> p.contains("listed twice for variant"));
     }
 

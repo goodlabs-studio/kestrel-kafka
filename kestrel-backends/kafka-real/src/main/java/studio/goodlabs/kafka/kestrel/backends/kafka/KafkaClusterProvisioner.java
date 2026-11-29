@@ -23,6 +23,16 @@ public interface KafkaClusterProvisioner {
     java.util.Set<String> options();
 
     /**
+     * What can be said about the cluster this provisioner would bring up, before it exists: the id of its broker and the Kafka
+     * release it runs, as the options state them. Empty when the release is not known without starting it, and then nothing is
+     * presented (ADR-0007): a release is never guessed. Starts nothing.
+     */
+    java.util.Optional<Presentation> presentation(Map<String, String> options);
+
+    /** The broker a cluster will have and its Kafka release, as a major.minor.patch string such as {@code 3.9.0}. */
+    record Presentation(int brokerId, String kafkaRelease) {}
+
+    /**
      * Provisions the cluster for one session. The cluster's client listener must advertise
      * {@code request.advertisedClientHost():request.advertisedClientPort()}, the interposer's address, so that a client
      * that bootstrapped through the interposer stays on it after metadata discovery.

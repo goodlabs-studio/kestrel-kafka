@@ -33,6 +33,15 @@ final class ExternalBootstrapProvisioner implements KafkaClusterProvisioner {
     }
 
     @Override
+    public java.util.Optional<Presentation> presentation(Map<String, String> options) {
+        String release = options.get("kafka-release");
+        if (release == null || !release.matches("\\d+\\.\\d+(\\.\\d+)?")) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of(new Presentation(Integer.parseInt(options.getOrDefault("broker-id", "0")), release));
+    }
+
+    @Override
     public ProvisionedCluster provision(ProvisioningRequest request) {
         Map<String, String> options = request.options();
         String bootstrap = required(options, "bootstrap");

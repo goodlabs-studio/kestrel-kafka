@@ -24,6 +24,13 @@ errors (so a remote `recovery` assertion), multi-broker clusters, broker restart
 A synthetic error is made by the interposer, never by the broker: its capability id says so, and a scenario must not
 treat it as a broker-originated error.
 
+## What Kafka it presents
+
+Before anything starts, the backend promises the release it was told (the image tag for `managed`, `kafka-release` for
+`external`) and nothing else; a release it was not told, or more than one broker, is refused. A scenario that needs an API
+version or a feature is therefore refused until the broker runs. The running session reports what the broker itself
+states for each API, cut to what the interposer can read, and a version outside that is never claimed.
+
 ## Selecting it
 
 | Option | Meaning |
@@ -52,8 +59,9 @@ discover it for a managed cluster.
 
 ## What is verified
 
-One fault scenario is compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant
-`withhold-before-send`, on Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the recorded configuration. That says nothing
-about other Kafka releases, clients or faults; see the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) and
+Two fault scenarios are compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant
+`withhold-before-send`, and `produce.before-apply-disconnect`, on Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the
+recorded configuration. The other declared variant of the first, `disconnect-after-apply`, is not comparable (the
+interposer has no such phase) and stays Unverified. That says nothing about other Kafka releases, clients or faults; see the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) and
 ADR-0009. To run the real-Kafka tests: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (needs Docker, fails
 without it, never part of `build`).

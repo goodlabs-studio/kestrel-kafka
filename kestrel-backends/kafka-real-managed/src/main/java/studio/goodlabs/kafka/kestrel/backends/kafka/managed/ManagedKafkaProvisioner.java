@@ -65,6 +65,12 @@ public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
     }
 
     @Override
+    public java.util.Optional<Presentation> presentation(Map<String, String> options) {
+        String release = release(options.getOrDefault("kafka-image", DEFAULT_IMAGE));
+        return release.equals("unknown") ? java.util.Optional.empty() : java.util.Optional.of(new Presentation(1, release));
+    }
+
+    @Override
     public ProvisionedCluster provision(ProvisioningRequest request) {
         if (!DockerClientFactory.instance().isDockerAvailable()) {
             throw new IllegalStateException(

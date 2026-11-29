@@ -28,6 +28,12 @@ import org.apache.kafka.common.TopicPartitionInfo;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.CompatibilityResolution;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
+import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.application.port.out.PreflightResult;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -91,6 +97,32 @@ final class RealKafkaBackend implements ClusterBackend {
         return new PreflightResult.Supported();
     }
 
+    /**
+     * The compatibility this backend can present before it starts anything (ADR-0007): the release the provisioner states and
+     * nothing else. The API versions and features of the broker are not known until it runs, so they are not promised; a
+     * requirement on them is indeterminate and the scenario is refused, never run on a guess. A release that is not known, or
+     * more than one broker, is not presented at all.
+     */
+    @Override
+    public CompatibilityResolution resolveCompatibility(ClusterSpecification spec, Set<CompatibilityRequirement> brokerRequirements) {
+        if (spec.brokers() != 1) {
+            return new CompatibilityResolution.Unsupported(
+                    "the kafka backend fronts one broker; " + spec.brokers() + " were asked for");
+        }
+        var presentation = provisioner.presentation(options);
+        if (presentation.isEmpty()) {
+            return new CompatibilityResolution.Unsupported("the Kafka release of the cluster is not known without starting it: "
+                    + "set 'kafka-release' (external) or use an image with a release tag (managed)");
+        }
+        return new CompatibilityResolution.Presents(new ClusterCompatibility(Map.of(
+                new BrokerId(presentation.get().brokerId()), CompatibilityProfile.ofRelease(release(presentation.get().kafkaRelease())))));
+    }
+
+    static KafkaRelease release(String majorMinorPatch) {
+        String[] parts = majorMinorPatch.split("\\.");
+        return new KafkaRelease(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+    }
+
     @Override
     public ClusterSession start(ClusterSpecification spec) {
         if (preflight(spec, Set.of()) instanceof PreflightResult.Unsupported unsupported) {
@@ -114,10 +146,16 @@ final class RealKafkaBackend implements ClusterBackend {
             RuleEngine rules = new RuleEngine();
             interposer = new KafkaInterposer(reserved, cluster.clientListener(), cluster.brokerId(), log, rules);
             state = new WitnessState(cluster.witnessBootstrap(), RealKafkaCapabilities.ADVERTISED.supported());
+            // What the cluster really supports, asked of the broker itself on the witness listener, never of the interposer.
+            var effective = cluster.kafkaRelease().matches("\\d+\\.\\d+(\\.\\d+)?")
+                    ? java.util.Optional.of(new ClusterCompatibility(Map.of(new BrokerId(cluster.brokerId()),
+                            new CompatibilityProfile(release(cluster.kafkaRelease()),
+                                    ApiVersionsProbe.read(cluster.witnessBootstrap()), Map.of()))))
+                    : java.util.Optional.<ClusterCompatibility>empty();
             return new RealKafkaSession(
                     new ClusterSessionId("kafka-" + SESSIONS.incrementAndGet()),
                     new BootstrapEndpoints(List.of(advertisedHost + ":" + reserved.getLocalPort())),
-                    cluster, interposer, log, rules, delivery, state);
+                    cluster, interposer, log, rules, delivery, state, effective);
         } catch (RuntimeException failed) {
             // Whatever started is released, in the reverse order, and the failure is kept as the one that is reported.
             if (state != null) {

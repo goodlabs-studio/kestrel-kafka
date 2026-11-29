@@ -56,6 +56,7 @@ final class ScriptedBroker implements AutoCloseable {
     private final AtomicLong producerIds = new AtomicLong(1000);
     private final List<Socket> sockets = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean closed;
+    private volatile boolean advertiseUnknownApi;
 
     ScriptedBroker() {
         try {
@@ -70,6 +71,11 @@ final class ScriptedBroker implements AutoCloseable {
 
     int port() {
         return server.getLocalPort();
+    }
+
+    /** Also advertises an API key no Kafka client library knows, as a newer broker would. */
+    void advertiseUnknownApi() {
+        advertiseUnknownApi = true;
     }
 
     /** The port the scripted broker tells clients to use: the interposer's, so a client never bypasses it. */
@@ -131,6 +137,9 @@ final class ScriptedBroker implements AutoCloseable {
                             .setApiKey(supported.id)
                             .setMinVersion(supported.oldestVersion())
                             .setMaxVersion(supported == ApiKeys.PRODUCE ? (short) Math.min(9, supported.latestVersion()) : supported.latestVersion()));
+                }
+                if (advertiseUnknownApi) {
+                    data.apiKeys().add(new ApiVersionsResponseData.ApiVersion().setApiKey((short) 9999).setMinVersion((short) 0).setMaxVersion((short) 5));
                 }
                 return frame(api, version, correlationId, data);
             }
