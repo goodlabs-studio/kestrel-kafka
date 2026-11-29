@@ -16,6 +16,8 @@ include(
     ":kestrel-docs",
     ":kestrel-dist:kestrel-core",
     ":kestrel-dist:kestrel-backend-kfake",
+    ":kestrel-dist:kestrel-backend-kafka",
+    ":kestrel-dist:kestrel-backend-kafka-managed",
     ":kestrel-dist:kestrel-junit5",
     ":kestrel-dist:kestrel-backend-kfake-sidecar",
     ":kestrel-backends:inmemory-stub",

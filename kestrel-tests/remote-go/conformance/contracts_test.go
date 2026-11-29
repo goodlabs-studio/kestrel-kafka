@@ -145,13 +145,29 @@ func (s *stream) next(wait time.Duration) (*remotev1.SubscribeResponse, error) {
 
 func TestC01_creatingASessionOpensAClusterAndReturnsItsEndpointsAndCapabilities(t *testing.T) {
 	f := newFixture(t)
-	req := createRequest("k1", f.sess)
-	port := freePort(t)
-	req.Specification.Endpoints = &remotev1.EndpointSpec{BindHost: "127.0.0.1", AdvertisedHost: "127.0.0.1", BasePort: port}
-
-	op, err := f.clients.sessions.CreateSession(f.h.principal(), req)
-	if err != nil {
-		t.Fatal(err)
+	// A port is chosen free and bound later, so another process of a busy machine can take it in between (modules run in parallel in
+	// CI): "address already in use" from the backend is that race and nothing about the contract, and a fresh port is tried. Any other
+	// outcome, and the fifth collision in a row, is reported as it is.
+	var port uint32
+	var op *remotev1.Operation
+	for attempt := 1; ; attempt++ {
+		key := "k1"
+		if attempt > 1 {
+			// the earlier attempt's outcome is remembered under its key: a new attempt is a new request
+			key = "k1-attempt-" + itoa(uint32(attempt))
+		}
+		req := createRequest(key, f.sess)
+		port = freePort(t)
+		req.Specification.Endpoints = &remotev1.EndpointSpec{BindHost: "127.0.0.1", AdvertisedHost: "127.0.0.1", BasePort: port}
+		var err error
+		op, err = f.clients.sessions.CreateSession(f.h.principal(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt < 5 && strings.Contains(op.String(), "address already in use") {
+			continue
+		}
+		break
 	}
 	opened := op.GetCreateSession().GetOpened()
 	if op.GetState() != remotev1.OperationState_SUCCEEDED || opened == nil {
