@@ -110,9 +110,11 @@ object LicenseHeader {
     }
 
     // Insert the block, or replace the existing one in its entirety, keeping everything outside it as it is. The markers are
-    // recognized by anchored patterns, whatever the number of dashes and whatever lies between them. A file with two blocks, an
-    // unpaired marker or a closing marker before the opening one is refused, never repaired. A new block goes at the top, below
-    // any leading line matching skipLines (a shebang, a Python encoding declaration), which the interpreter requires first.
+    // recognized by anchored patterns, whatever the number of dashes and whatever lies between them. The block belongs at the
+    // top, below any leading line matching skipLines (a shebang, a Python encoding declaration), which the interpreter requires
+    // first. A file with two blocks, an unpaired marker, a closing marker before the opening one, a block anywhere else (a text
+    // block or fixture that merely contains the marker lines) or a line inside the block without the comment prefix is refused,
+    // never repaired, so no source outside a genuine header is ever rewritten.
     fun withLicenseBlock(raw: String, prefix: String, skipLines: Regex?, header: List<String>): String {
         val open = Regex("^" + Regex.escape("$prefix -- LICENSE HEADER ") + "-+$")
         val close = Regex("^" + Regex.escape("$prefix -- END LICENSE HEADER ") + "-+$")
@@ -124,19 +126,26 @@ object LicenseHeader {
         }
         require(opens.size == closes.size) { "an unpaired license header marker (${opens.size} opening, ${closes.size} closing)" }
         val block = licenseBlock(prefix, header)
+        val skipped = lines.takeWhile { skipLines?.containsMatchIn(it) == true }.size
         if (opens.isEmpty()) {
-            val skipped = lines.takeWhile { skipLines?.containsMatchIn(it) == true }.size
             val rest = lines.drop(skipped)
             val gap = if (rest.firstOrNull() == "") emptyList() else listOf("")
             return (lines.take(skipped) + block + gap + rest).joinToString("\n")
         }
         require(opens[0] < closes[0]) { "the closing license header marker (line ${closes[0] + 1}) comes before the opening one (line ${opens[0] + 1})" }
+        require(opens[0] == skipped) {
+            "the license header block starts at line ${opens[0] + 1}, not at the top of the file (line ${skipped + 1}); " +
+                "move it there, or remove the marker lines if they are not a header"
+        }
+        val unprefixed = (opens[0] + 1 until closes[0]).filter { lines[it] != prefix && !lines[it].startsWith("$prefix ") }
+        require(unprefixed.isEmpty()) { "lines ${unprefixed.map { it + 1 }} inside the license header block do not start with \"$prefix\"" }
         return (lines.take(opens[0]) + block + lines.drop(closes[0] + 1)).joinToString("\n")
     }
 }
 
 // PEP 263: an encoding declaration only counts on line 1, or on line 2 behind a shebang. skipLines keeps those in place; a
-// declaration on line 2 behind an ordinary comment cannot be kept in place by it, so the file is refused, not displaced.
+// declaration on line 2 behind an ordinary comment cannot be kept in place by it, so the file is refused, not displaced. The one
+// pattern serves both the guard and the skip, so they cannot disagree about what a declaration is (leading blanks included).
 // (Spotless's custom step cannot be fingerprinted by Gradle, hence a task the Python header tasks depend on.)
 val pythonEncoding = Regex("^[ \t\u000c]*#.*?coding[:=][ \t]*[-_.a-zA-Z0-9]+")
 val refuseDisplacedPythonEncoding by tasks.registering {
@@ -176,4 +185,4 @@ headerFormat("goHeader", "//", tracked(".go"))
 headerFormat("protoHeader", "//", tracked(".proto"))
 headerFormat("shellHeader", "#", tracked(".sh"), skipLines = "^#!.*")
 headerFormat("yamlHeader", "#", tracked(".yml", ".yaml"))
-headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^(#!.*|#.*coding[:=].*)\$")
+headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^#!.*|" + pythonEncoding.pattern)

@@ -26,8 +26,8 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 
 ## License headers
 
-- `./gradlew spotlessApply` inserts a missing license header block, or replaces an existing one in full, with the template in `gradle/license-header/header.txt`; `./gradlew spotlessCheck` verifies it (ADR-0020). To change the notice, edit `header.txt` and run `spotlessApply`: every covered file is rewritten at once. Spotless sees only files git tracks: `git add` a new source file first, or both tasks ignore it.
-- A file with a duplicate, unpaired or reversed `LICENSE HEADER` marker, or a Python file whose line-2 encoding declaration follows an ordinary comment, is refused with a message: fix the file by hand, then rerun. Do not edit the text between the markers; `spotlessApply` overwrites it.
+- `./gradlew spotlessApply` inserts a missing license header block, or replaces an existing one in full, with the template in `gradle/license-header/header.txt`; `./gradlew spotlessCheck` verifies it (ADR-0020). To change the notice, edit `header.txt`, then run in this order: `./gradlew spotlessApply`; `./gradlew :kestrel-tests:remote-go:generateRemoteBindings` (Spotless leaves the generated `*.pb.go` files alone; they take the block from `remote.proto`); `./gradlew build`. Every covered file is rewritten at once, in one mechanical commit. Spotless sees only files git tracks: `git add` a new source file first, or both tasks ignore it.
+- A file with a duplicate, unpaired or reversed `LICENSE HEADER` marker, a block that is not at the top of the file (below a shebang or encoding line) or has a line inside it without the comment prefix, or a Python file whose line-2 encoding declaration follows an ordinary comment, is refused with a message: fix the file by hand, then rerun. Do not edit the text between the markers; `spotlessApply` overwrites it.
 - Once the follow-up that adds `.git-blame-ignore-revs` (the squash commit of the header change) has merged, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once to hide it from blame.
 
 ## Pins
