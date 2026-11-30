@@ -564,7 +564,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 CountDownLatch go = new CountDownLatch(1);
                 Thread release = new Thread(() -> {
                     try {
-                        go.await();
+                        RunWaits.await(go);
                         outcome.set(session.faults().release(rule.id()));
                     } catch (Throwable t) {
                         failure.set(t);
@@ -572,7 +572,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 });
                 Thread close = new Thread(() -> {
                     try {
-                        go.await();
+                        RunWaits.await(go);
                         held.peer.close();
                     } catch (Throwable t) {
                         failure.set(t);

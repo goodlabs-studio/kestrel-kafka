@@ -43,6 +43,7 @@ class LogicalDeadlineDriverTest {
                 .withVirtualTime(time)
                 .withLogicalObservationDeadlines();
         final ThreadGroup group = new ThreadGroup("driver-test-run");
+        final RunWaits waits = RunWaits.open(group);
         final AtomicBoolean busy = new AtomicBoolean();
         final AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
         final AtomicReference<Observed> observed = new AtomicReference<>();
@@ -52,7 +53,7 @@ class LogicalDeadlineDriverTest {
 
         void start(java.util.function.Consumer<ClusterSession> beforeWaiting) {
             invoker = new Thread(group, () -> {
-                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, busy::get);
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, busy::get, waits);
                         ClusterSession session = backend.start(SPEC)) {
                     driver.set(d);
                     driverUp.countDown();
@@ -80,6 +81,7 @@ class LogicalDeadlineDriverTest {
         @Override
         public void close() {
             invoker.interrupt();
+            waits.close();
         }
     }
 
@@ -157,6 +159,103 @@ class LogicalDeadlineDriverTest {
             assertThat(observed.found()).as("the late event is seen").isPresent();
             assertThat(run.driver.get().advances()).isZero();
             assertThat(observed.logicalNanos()).isZero();
+        }
+    }
+
+    /**
+     * The window a thread-state reading cannot see: an actor that has been released from its wait but has not run yet still reports
+     * {@code WAITING}. Here the window is held open on purpose and for as long as the test likes: the actor's wait is over (its
+     * condition holds) and the thread stays parked until the test unparks it. The driver must see it as running and not move the
+     * clock, however many times it looks (hundreds of evaluations: a rule that only held for a few milliseconds would fail here);
+     * once the actor has run and ended, nothing else can cause the event and the clock moves, once, to the deadline.
+     */
+    @Test
+    void anActorReleasedFromARegisteredWaitButNotYetRunningHoldsTheClockBackForAsLongAsItIsNotRunning() throws Exception {
+        try (Run run = new Run()) {
+            AtomicBoolean released = new AtomicBoolean();
+            AtomicBoolean parked = new AtomicBoolean();
+            AtomicReference<Thread> actor = new AtomicReference<>();
+            run.start(session -> {
+                Thread thread = new Thread(() -> {
+                    RunWaits.waiting(released::get, () -> {
+                        parked.set(true);
+                        while (true) {
+                            java.util.concurrent.locks.LockSupport.park();
+                            if (Thread.currentThread().isInterrupted() || stopParking.get()) {
+                                break;
+                            }
+                        }
+                        return null;
+                    });
+                }, "released-actor");
+                thread.setDaemon(true);
+                actor.set(thread);
+                thread.start();
+            });
+            run.driverUp.await();
+            while (!parked.get()) {
+                Thread.onSpinWait();
+            }
+            run.time.awaitWaiters(1);
+            awaitThreadState(actor.get(), Thread.State.WAITING);
+
+            // Blocked: the actor waits and its condition does not hold, so nothing can cause the event but time: the clock moves.
+            // (That is the other half of the rule, covered by the next test; here the actor is released before the driver can look.)
+            released.set(true);
+            int seen = run.driver.get().evaluations();
+            awaitEvaluations(run, seen + 400);
+            assertThat(actor.get().getState()).as("the window is open: the actor is still parked, not running").isEqualTo(Thread.State.WAITING);
+            assertThat(run.driver.get().advances()).as("a released actor is about to run: the clock does not move").isZero();
+            assertThat(run.observed.get()).isNull();
+
+            stopParking.set(true);
+            java.util.concurrent.locks.LockSupport.unpark(actor.get());
+            Observed observed = run.finish();
+            assertThat(observed.found()).isEmpty();
+            assertThat(observed.logicalNanos()).as("then the wait ends at its deadline, exactly").isEqualTo(BOUND.toNanos());
+            assertThat(run.driver.get().advances()).isEqualTo(1);
+        }
+    }
+
+    private final AtomicBoolean stopParking = new AtomicBoolean();
+
+    /**
+     * The other half: an actor in a registered wait whose condition does not hold is blocked. It does not hold the clock back, and no
+     * stability window is waited for (it is not asked for a registered wait): the run's wait ends at its deadline, in one move.
+     */
+    @Test
+    void anActorBlockedInARegisteredWaitDoesNotHoldTheClockBack() throws Exception {
+        try (Run run = new Run()) {
+            java.util.concurrent.CountDownLatch never = new java.util.concurrent.CountDownLatch(1);
+            AtomicBoolean waiting = new AtomicBoolean();
+            AtomicReference<Thread> actor = new AtomicReference<>();
+            run.start(session -> {
+                Thread thread = new Thread(() -> {
+                    try {
+                        waiting.set(true);
+                        RunWaits.await(never);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }, "blocked-actor");
+                thread.setDaemon(true);
+                actor.set(thread);
+                thread.start();
+            });
+            Observed observed = run.finish();
+            assertThat(waiting.get()).isTrue();
+            assertThat(observed.found()).as("nothing can cause the event").isEmpty();
+            assertThat(observed.logicalNanos()).isEqualTo(BOUND.toNanos());
+            assertThat(run.driver.get().advances()).isEqualTo(1);
+            actor.get().interrupt();
+        }
+    }
+
+    private static void awaitThreadState(Thread thread, Thread.State state) {
+        long watchdog = System.nanoTime() + WATCHDOG.toNanos();
+        while (thread.getState() != state) {
+            assertThat(System.nanoTime()).as("the thread reaches " + state).isLessThan(watchdog);
+            Thread.onSpinWait();
         }
     }
 

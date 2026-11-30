@@ -518,4 +518,30 @@ class ManualTimeSourceTest {
         assertThat(returnedAt.get()).as("it ended at the deadline the caller fixed, not 5 s after the clock it entered on")
                 .isEqualTo(SECOND.multipliedBy(5).toNanos());
     }
+
+    /**
+     * The harness that moves the clock because nothing else can does it in one ownership of advancement: it reads the next deadline
+     * and moves to exactly it, never past, and moves nothing when there is none. (Moving by a duration computed from an earlier reading
+     * could be stale by the time it ran.)
+     */
+    @Test
+    void advancingToTheNextDeadlineMovesExactlyThereAndNothingWhenThereIsNone() {
+        ManualTimeSource time = new ManualTimeSource();
+        assertThat(time.advanceToNextDeadlineAsDriver()).as("no deadline: nothing to move to").isFalse();
+        long start = time.nanoTime();
+        AtomicBoolean first = new AtomicBoolean();
+        AtomicBoolean second = new AtomicBoolean();
+        time.schedule(SECOND.multipliedBy(7), "later", () -> second.set(true));
+        time.schedule(SECOND.multipliedBy(3), "sooner", () -> first.set(true));
+
+        assertThat(time.advanceToNextDeadlineAsDriver()).isTrue();
+        assertThat(time.nanoTime() - start).as("exactly the sooner deadline").isEqualTo(SECOND.multipliedBy(3).toNanos());
+        assertThat(first).isTrue();
+        assertThat(second).as("the later work is not run").isFalse();
+
+        assertThat(time.advanceToNextDeadlineAsDriver()).isTrue();
+        assertThat(time.nanoTime() - start).isEqualTo(SECOND.multipliedBy(7).toNanos());
+        assertThat(second).isTrue();
+        assertThat(time.advanceToNextDeadlineAsDriver()).as("nothing left").isFalse();
+    }
 }

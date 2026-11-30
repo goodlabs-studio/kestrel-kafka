@@ -51,7 +51,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      */
     private final TimeSource time;
     /** Set when the independent real-time watchdog of a wait on a controlled clock expired: the wait was never concluded. */
-    private boolean watchdogExpired;
+    private volatile boolean watchdogExpired;
     private final Duration watchdogFloor;
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
@@ -278,6 +278,13 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * condition runs with the probe's monitor held, so it must not block.
      */
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
+        // The wait is registered with its release condition (see RunWaits): a harness that has to know every thread of the run is blocked
+        // asks the condition, which is also true once the real-time watchdog has released the wait, instead of reading the thread's
+        // state, which says "waiting" until the scheduler has run a thread that has just been woken.
+        return RunWaits.waiting(() -> watchdogExpired || condition.getAsBoolean(), () -> awaitRegistered(condition, timeout));
+    }
+
+    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout) {
         // The deadline is absolute on the probe's clock. On a clock a test controls it is a logical deadline, concluded by that clock
         // reaching it; an independent real-time watchdog, which is never evidence of absence, stops a wait nothing concludes.
         boolean controlled = time != TimeSource.system();

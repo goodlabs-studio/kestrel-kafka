@@ -4301,7 +4301,9 @@ public final class ObservingBackend implements ClusterBackend {
                             eventId(seq), seq, wallNow(), held.id(), request, RequestPhase.BEFORE_SEND,
                             "withhold-response", Optional.of(matched), stamp(held.id())));
                     try {
-                        released.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                        // Registered with the condition that releases it, so a harness asks whether the release has happened and
+                        // does not read this thread's state, which still says "waiting" for a thread the release has just woken.
+                        RunWaits.await(released, 30, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }

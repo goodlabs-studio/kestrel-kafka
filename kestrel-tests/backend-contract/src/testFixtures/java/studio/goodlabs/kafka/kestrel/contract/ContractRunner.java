@@ -255,6 +255,9 @@ public final class ContractRunner {
         AtomicReference<Throwable> cause = new AtomicReference<>();
         int[] advances = new int[1];
         ThreadGroup group = new ThreadGroup("contract-run-" + method.getName());
+        // The waits of the run that carry their own release condition (RunWaits): the driver asks them and does not read a thread's
+        // state, which cannot say that a thread that has just been woken is no longer blocked.
+        RunWaits waits = RunWaits.open(group);
         Thread runner = new Thread(group, () -> {
             ManualTimeSource time = new ManualTimeSource();
             Target<C> target;
@@ -265,7 +268,7 @@ public final class ContractRunner {
                 cause.set(t);
                 return;
             }
-            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, group, target.backend()::deliveryInFlight);
+            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, group, target.backend()::deliveryInFlight, waits);
             Throwable thrown = null;
             Throwable setup = null;
             String lingering = null;
@@ -330,12 +333,14 @@ public final class ContractRunner {
         }
         if (runner.isAlive()) {
             runner.interrupt();
+            waits.close();
             // Decided here and returned from here: the interrupted runner can still unwind and write its own verdict (an assertion
             // error from the interruption, say) a moment later, and a hang must never be read back as a detection.
             return new MethodOutcome(method.getName(), Verdict.INFRASTRUCTURE_FAILURE,
                     new IllegalStateException(method.getName() + " did not end within " + METHOD_WATCHDOG + " of real time"),
                     Duration.ofNanos(System.nanoTime() - started), advances[0]);
         }
+        waits.close();
         return new MethodOutcome(method.getName(), verdict.get(), cause.get(), Duration.ofNanos(System.nanoTime() - started), advances[0]);
     }
 

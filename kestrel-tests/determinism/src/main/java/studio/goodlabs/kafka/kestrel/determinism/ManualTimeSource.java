@@ -149,6 +149,43 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         advance(by, true);
     }
 
+    /**
+     * Moves the clock to exactly the next deadline (of scheduled work or of a timed wait) and no further, for a harness that does so
+     * only because nothing else can (see {@code LogicalDeadlineDriver}); false, moving nothing, if there is no deadline. The deadline is
+     * read and the clock moved while this call owns advancement, so no other advance can come between the reading and the move:
+     * moving by a duration computed beforehand from {@link #nextDeadline()} and {@link #nanoTime()} could be stale by the time it
+     * ran, and would move the clock past a deadline it never meant to reach. Like {@link #advanceAsDriver}, a test's own advance that
+     * arrives while this one is finishing waits for it.
+     */
+    public boolean advanceToNextDeadlineAsDriver() {
+        Thread self = Thread.currentThread();
+        drivers.add(self);
+        Thread owner = advancer.compareAndExchange(null, self);
+        if (owner != null) {
+            throw new IllegalStateException("the clock is already being advanced by " + owner.getName()
+                    + (owner == self ? " (a scheduled task advanced the clock it runs on)" : "")
+                    + "; " + self.getName() + " cannot advance it at the same time. Advancement has one owner.");
+        }
+        try {
+            long by;
+            guard.lock();
+            try {
+                java.util.OptionalLong next = queue.stream().filter(t -> !t.cancelled && !t.done).mapToLong(t -> t.deadline).min();
+                if (next.isEmpty()) {
+                    return false;
+                }
+                by = Math.max(0, next.getAsLong() - now);
+            } finally {
+                guard.unlock();
+            }
+            advanceOwned(Duration.ofNanos(by));
+            return true;
+        } finally {
+            advancer.set(null);
+            drivers.remove(self);
+        }
+    }
+
     private void advance(Duration by, boolean asDriver) {
         if (by.isNegative()) {
             throw new IllegalArgumentException("time does not run backwards: " + by);
