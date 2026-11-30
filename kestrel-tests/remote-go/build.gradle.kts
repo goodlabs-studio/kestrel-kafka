@@ -211,10 +211,13 @@ val goTest by tasks.registering(Exec::class) {
     // A filtered run is a different question from the whole suite: the filter is an input, so a filtered pass can never satisfy a
     // full run, and a filtered run is never recorded as reusable (repeating a few rows is how a flaky test is hunted).
     inputs.property("filter", providers.gradleProperty("kestrel.goRun").orElse(""))
-    outputs.upToDateWhen { !verifyFresh.get() && !providers.gradleProperty("kestrel.goRun").isPresent }
+    // The same holds for the other diagnostic runs (repeating every test to hunt a flake, a -json stream written to a file): they
+    // answer a different question, so they are neither recorded as the result of the suite nor served from the cache.
+    val diagnostic = providers.provider { listOf("kestrel.goRun", "kestrel.goCount", "kestrel.goJson").any { providers.gradleProperty(it).isPresent } }
+    outputs.upToDateWhen { !verifyFresh.get() && !diagnostic.get() }
     // The suite starts real processes and has no input beyond those declared, so a result produced from the same inputs by another
     // checkout is as good as one produced here: eligible for the build cache, except filtered and fresh runs.
-    outputs.cacheIf { !verifyFresh.get() && !providers.gradleProperty("kestrel.goRun").isPresent }
+    outputs.cacheIf { !verifyFresh.get() && !diagnostic.get() }
     recordsSuccessIn(layout.buildDirectory.file("verification/goTest.ok"))
     doFirst {
         environment("KESTREL_JAVA", javaBinary)
