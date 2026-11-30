@@ -123,17 +123,22 @@ a 1.2 s unchanged build, so the configuration cache was evaluated and not pursue
 The infrastructure that proves the product correct has to hold itself to that standard. An independent review of this change found the
 following in it; each is fixed in this change, with a test that fails without the fix.
 
-- **Quiescence of the logical-deadline driver is asked, not sampled (#306).** A thread that has just been woken reports `WAITING` until
-  the scheduler runs it, so "every thread is waiting for 3 ms" could take a thread about to act for a blocked one. Waits that can have a
-  thread of a run in them now register the condition that releases them (`RunWaits`: a probe's predicate, a latch reaching zero, a joined
-  thread ending); a thread is blocked only if it waits and its condition does not hold, so a released thread counts as running whenever
-  it is scheduled, and the clock never moves early however loaded the machine is. The deadline is read and the clock moved under one
-  ownership of advancement (`ManualTimeSource.advanceToNextDeadlineAsDriver`), so it cannot go stale in between. Only a wait that is not
-  registered still keeps the 3 ms reading, and there is none among the contracts and doubles today. The test holds the window open
-  deliberately (an actor released but parked) and is red with the registry withheld.
+- **Quiescence of the logical-deadline driver is asked, not sampled, and fails closed (#306).** A thread that has just been woken reports
+  `WAITING` until the scheduler runs it, so "every thread is waiting for 3 ms" could take a thread about to act for a blocked one. Waits
+  that can have a thread of a run in them register every way they can end (`RunWaits`: a probe's condition, watchdog and logical deadline;
+  a latch reaching zero; a joined thread ending); a thread is blocked only if it waits and none of them holds, and anything that is not
+  registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree (waits
+  are numbered, so a thread that was released, ran and entered another wait between them is seen), the clock decides once more while it owns
+  advancement and reads the deadline and moves under that same ownership (`ManualTimeSource.advanceToNextDeadlineIf`), and a double on
+  logical deadlines refuses a recording from a thread outside its run, so the execution model that makes the two looks sufficient is
+  enforced, not assumed. The 3 ms reading is gone. What this is not: a general quiescence protocol for arbitrary concurrent code. Ownership of advancement is one atomically published value, so a
+  refused or failed advance leaves no registration behind. Controls (each red against a driver without the property): a released-but-parked
+  actor, an unregistered actor, an unregistered invoker, a decision that fails the clock's second look, a thread released and blocked again
+  between the two looks, and a stimulus from outside the run.
 - **A security refusal ends on the evidence of the intended rejection.** The early termination accepted any failed connection. It now
   requires a TLS certificate verification failure or a SASL authentication failure, as the test states; unrelated failures and
-  watchdog expiry fail the test with what they saw. Controls without a host: the classification table, a refused dial that is evidence
+  watchdog expiry fail the test with what they saw, and an acknowledged record wins over rejection evidence seen on another connection
+  (`settle`). Controls without a host: the classification table, a refused dial that is evidence
   of neither, and a certificate the client rejects that is a TLS rejection and not a SASL one.
 - **A result of the remote suite is keyed on how it was run.** The effective parallelism, the environment the suite and the host read
   (`KESTREL_HOST_TMPDIR`, `KESTREL_HOST_PATH`, the JVM option variables, `GOMAXPROCS`, `GORACE`, `GODEBUG`) and whether the run was a
@@ -149,9 +154,12 @@ following in it; each is fixed in this change, with a test that fails without th
   about the shared host, built its fixtures with the constructor the mode redirects. It uses shared fixtures explicitly; both modes
   pass.
 - **Shared-host accounting holds where the straightforward path does not.** A creation whose answer never arrived is recorded by key
-  and asked of the host at the end; a session is closed and read with the credential it was created with; a run's terminal state is
-  recorded from the replies; and every session and run is asked again however it ended, so a reply that only claimed a close or a
-  terminal state is reported against the test.
+  and asked of the host at the end, and the answer is read for what it says: only `SUCCEEDED` with a resource and `FAILED` say what
+  happened, `PENDING` is waited for (by asking again, bounded by a watchdog), and `UNRESOLVED`, a pending operation the watchdog still
+  finds pending, or any other answer is an accounting failure reported against the test, which also retires the host (no later test
+  runs on a host that may hold what nobody accounts for, and the package fails). A session is closed and read with the credential it
+  was created with; a run's terminal state is recorded from the replies; and every session and run is asked again however it ended, so
+  a reply that only claimed a close or a terminal state is reported against the test.
 - **Generators are real inputs.** The generator executables and the imported schema files (not only the pins they are built from) key
   the bindings and their check; the Go environment model adds the architecture level, the C compiler and its flags and a workspace
   file; the production sidecar sources are every file of the module except what is proven not to be in it, so assembly, C or an
@@ -296,9 +304,10 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
   not reproduced in 24 runs of the test alone under saturating CPU load, about 12 further full-suite runs, or four CI runs on Linux.
   The assertion is unchanged, because the only fix available is an allowance on an unconfirmed cause; its message now lists every arrival
   offset so a recurrence shows the cause.
-- **The logical-deadline driver is exact for registered waits** (#306, fixed here). A wait that is not registered would keep the
-  3 ms reading of thread states, and a new contract that starts a thread must block it with `RunWaits.await` or a registered wait
-  ([test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact detector sets, so a regression that
+- **The logical-deadline driver fails closed within a stated execution model** (#306, fixed here). It is not a general quiescence protocol:
+  everything that can make something happen in the double must be a thread of the run, which the double enforces where it enters. A wait
+  that is not registered holds the clock back and the test times out loudly, so a new contract that starts a thread must block it with
+  `RunWaits.await` or a registered wait ([test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact detector sets, so a regression that
   stops one of them detecting a flaw is not caught by the matrix.
 - **The flaw matrix identifies the detecting method, not the assertion inside it.** Where a method has several failure paths, the
   expectation does not say which of them detected the flaw; recording the assertion would strengthen it.

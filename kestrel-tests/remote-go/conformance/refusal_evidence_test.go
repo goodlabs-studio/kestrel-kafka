@@ -131,3 +131,29 @@ func TestProduceUntil_aCertificateTheClientDoesNotTrustIsATlsRejectionAndOnlyTha
 		t.Fatalf("a TLS rejection satisfied a test that is about a SASL rejection: %+v", wrong)
 	}
 }
+
+// Evidence of a rejection on one connection does not hide a record that was acknowledged on another: when the refusal was seen and the
+// produce ended with success, the attempt was served, and a test that wanted a refusal fails on it.
+func TestSettle_anAcknowledgedRecordIsNeverHiddenByRefusalEvidence(t *testing.T) {
+	t.Parallel()
+	rejection := &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+	seen := []error{rejection}
+
+	served := settle(rejection, nil, seen)
+	if !served.served || served.refusal != nil {
+		t.Fatalf("a record was acknowledged although a rejection was seen on another connection: the attempt was served, not refused: %+v", served)
+	}
+	if len(served.seen) != 1 {
+		t.Fatalf("what the attempt saw is kept for the report: %+v", served)
+	}
+
+	refused := settle(rejection, context.Canceled, seen)
+	if refused.served || refused.refusal == nil {
+		t.Fatalf("a cancelled produce after a rejection is the refusal the test wanted: %+v", refused)
+	}
+
+	neither := settle(nil, context.DeadlineExceeded, []error{io.EOF})
+	if neither.served || neither.refusal != nil || neither.produced == nil {
+		t.Fatalf("a timeout with no rejection seen is evidence of nothing: %+v", neither)
+	}
+}

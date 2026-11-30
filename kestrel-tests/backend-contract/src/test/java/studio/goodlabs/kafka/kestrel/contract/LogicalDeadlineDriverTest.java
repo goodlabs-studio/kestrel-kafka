@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.List;
@@ -44,7 +45,7 @@ class LogicalDeadlineDriverTest {
                 .withLogicalObservationDeadlines();
         final ThreadGroup group = new ThreadGroup("driver-test-run");
         final RunWaits waits = RunWaits.open(group);
-        final AtomicBoolean busy = new AtomicBoolean();
+        volatile java.util.function.BooleanSupplier busy = () -> false;
         final AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
         final AtomicReference<Observed> observed = new AtomicReference<>();
         final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -53,7 +54,7 @@ class LogicalDeadlineDriverTest {
 
         void start(java.util.function.Consumer<ClusterSession> beforeWaiting) {
             invoker = new Thread(group, () -> {
-                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, busy::get, waits);
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> busy.getAsBoolean(), waits);
                         ClusterSession session = backend.start(SPEC)) {
                     driver.set(d);
                     driverUp.countDown();
@@ -109,7 +110,7 @@ class LogicalDeadlineDriverTest {
     @Test
     void aRecordingOnItsWayHoldsTheClockBack() throws Exception {
         try (Run run = new Run()) {
-            run.busy.set(true);
+            run.busy = () -> true;
             run.start(session -> {});
             run.driverUp.await();
             run.time.awaitWaiters(1);
@@ -119,7 +120,7 @@ class LogicalDeadlineDriverTest {
             assertThat(run.driver.get().advances()).as("the double is not idle: the clock has not moved").isZero();
             assertThat(run.observed.get()).as("and the wait has not ended").isNull();
 
-            run.busy.set(false);
+            run.busy = () -> false;
             Observed observed = run.finish();
             assertThat(observed.found()).isEmpty();
             assertThat(observed.logicalNanos()).isEqualTo(BOUND.toNanos());
@@ -248,6 +249,229 @@ class LogicalDeadlineDriverTest {
             assertThat(observed.logicalNanos()).isEqualTo(BOUND.toNanos());
             assertThat(run.driver.get().advances()).isEqualTo(1);
             actor.get().interrupt();
+        }
+    }
+
+    /**
+     * What cannot be shown to be blocked can act. An actor of the run in a wait that is not registered (here a parked thread nobody
+     * registered) holds the clock back, however long its state stays the same: there is no stability window left in which it would
+     * be taken for blocked. Once it has ended nothing else can cause the event, and the clock moves, once, to the deadline.
+     */
+    @Test
+    void anActorInAWaitThatIsNotRegisteredHoldsTheClockBackAndNoElapsedTimeChangesThat() throws Exception {
+        try (Run run = new Run()) {
+            AtomicBoolean parked = new AtomicBoolean();
+            AtomicReference<Thread> actor = new AtomicReference<>();
+            AtomicBoolean stop = new AtomicBoolean();
+            run.start(session -> {
+                Thread thread = new Thread(() -> {
+                    parked.set(true);
+                    while (!stop.get()) {
+                        java.util.concurrent.locks.LockSupport.park();
+                    }
+                }, "unregistered-actor");
+                thread.setDaemon(true);
+                actor.set(thread);
+                thread.start();
+            });
+            run.driverUp.await();
+            while (!parked.get()) {
+                Thread.onSpinWait();
+            }
+            run.time.awaitWaiters(1);
+            awaitThreadState(actor.get(), Thread.State.WAITING);
+
+            awaitEvaluations(run, run.driver.get().evaluations() + 400);
+            assertThat(run.driver.get().advances()).as("a wait that is not registered is not shown to be blocked: the clock stays").isZero();
+            assertThat(run.observed.get()).isNull();
+
+            stop.set(true);
+            java.util.concurrent.locks.LockSupport.unpark(actor.get());
+            Observed observed = run.finish();
+            assertThat(observed.found()).isEmpty();
+            assertThat(observed.logicalNanos()).isEqualTo(BOUND.toNanos());
+            assertThat(run.driver.get().advances()).isEqualTo(1);
+        }
+    }
+
+    /** The invoker too: a run whose invoker waits in a construct that is not registered is not quiescent, and nothing moves. */
+    @Test
+    void aRunWhoseInvokerWaitsWithoutRegisteringIsNotQuiescent() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        time.schedule(Duration.ofSeconds(5), "a deadline exists", () -> {});
+        ThreadGroup group = new ThreadGroup("unregistered-invoker-run");
+        RunWaits waits = RunWaits.open(group);
+        Object monitor = new Object();
+        AtomicBoolean waiting = new AtomicBoolean();
+        AtomicBoolean go = new AtomicBoolean();
+        AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+        Thread invoker = new Thread(group, () -> {
+            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> false, waits)) {
+                driver.set(d);
+                synchronized (monitor) {
+                    waiting.set(true);
+                    while (!go.get()) {
+                        monitor.wait();
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "unregistered-invoker");
+        invoker.setDaemon(true);
+        invoker.start();
+        try {
+            while (!waiting.get() || driver.get() == null) {
+                Thread.onSpinWait();
+            }
+            awaitThreadState(invoker, Thread.State.WAITING);
+            int seen = driver.get().evaluations();
+            long watchdog = System.nanoTime() + WATCHDOG.toNanos();
+            while (driver.get().evaluations() < seen + 400) {
+                assertThat(System.nanoTime()).isLessThan(watchdog);
+                Thread.onSpinWait();
+            }
+            assertThat(driver.get().advances()).as("an invoker that waits in an unregistered wait is not blocked").isZero();
+            assertThat(time.outstanding()).as("the deadline was not reached").isNotEmpty();
+        } finally {
+            go.set(true);
+            synchronized (monitor) {
+                monitor.notifyAll();
+            }
+            invoker.join(WATCHDOG.toMillis());
+            waits.close();
+        }
+    }
+
+    /**
+     * A decision to move is taken again where the clock is owned, immediately before it moves. Here the double is idle when the driver
+     * first looks and busy when the clock, which owns advancement by then, asks again (a recording that started in between): nothing
+     * moves, however many times that happens. Once the double stays idle the clock moves, once.
+     */
+    @Test
+    void aDecisionThatNoLongerHoldsWhereTheClockIsOwnedIsNotActedOn() throws Exception {
+        try (Run run = new Run()) {
+            java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+            AtomicBoolean settled = new AtomicBoolean();
+            run.busy = () -> !settled.get() && asked.incrementAndGet() % 2 == 0;
+            run.start(session -> {});
+            run.driverUp.await();
+            run.time.awaitWaiters(1);
+            awaitEvaluations(run, run.driver.get().evaluations() + 400);
+            assertThat(asked.get()).as("the driver took the decision and the clock asked again, over and over").isGreaterThan(100);
+            assertThat(run.driver.get().advances()).as("the second look said no every time: nothing moved").isZero();
+            assertThat(run.observed.get()).isNull();
+
+            settled.set(true);
+            Observed observed = run.finish();
+            assertThat(observed.found()).isEmpty();
+            assertThat(observed.logicalNanos()).isEqualTo(BOUND.toNanos());
+            assertThat(run.driver.get().advances()).isEqualTo(1);
+        }
+    }
+
+    /**
+     * The threads of a run are looked at one after another, so one look is not a consistent picture: a thread looked at later can have
+     * released one looked at earlier, and have blocked itself before it is looked at. Here exactly that is made to happen between the
+     * first look and the second: the actor, seen blocked, is released, runs, and enters a different wait, which the second look sees
+     * blocked as well. A driver that went by one look, or by the second alone, would take the run for quiescent although the actor acted
+     * in between. The two looks differ (the actor is in another wait: waits are numbered), the run is not taken for quiescent that time,
+     * and the clock moves only when the looks agree.
+     */
+    @Test
+    void aThreadReleasedAndBlockedAgainBetweenTwoLooksIsNotTakenForOneThatStayedBlocked() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        AtomicBoolean deadlineRan = new AtomicBoolean();
+        time.schedule(Duration.ofSeconds(5), "the deadline", () -> deadlineRan.set(true));
+        ThreadGroup group = new ThreadGroup("two-looks-run");
+        RunWaits waits = RunWaits.open(group);
+        AtomicBoolean firstWaitOver = new AtomicBoolean();
+        AtomicBoolean secondWaitOver = new AtomicBoolean();
+        AtomicBoolean invokerReleased = new AtomicBoolean();
+        AtomicBoolean actorInSecondWait = new AtomicBoolean();
+        AtomicBoolean hooked = new AtomicBoolean();
+        AtomicReference<Thread> actor = new AtomicReference<>();
+        AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+        Runnable betweenLooks = () -> {
+            if (hooked.compareAndSet(false, true)) {
+                firstWaitOver.set(true);
+                java.util.concurrent.locks.LockSupport.unpark(actor.get());
+                long watchdog = System.nanoTime() + WATCHDOG.toNanos();
+                while (!actorInSecondWait.get()) {
+                    assertThat(System.nanoTime()).as("the actor enters its second wait").isLessThan(watchdog);
+                    Thread.onSpinWait();
+                }
+                awaitThreadState(actor.get(), Thread.State.WAITING);
+            }
+        };
+        Thread invoker = new Thread(group, () -> {
+            Thread thread = new Thread(() -> {
+                RunWaits.waiting(firstWaitOver::get, () -> {
+                    while (!firstWaitOver.get()) {
+                        java.util.concurrent.locks.LockSupport.park();
+                    }
+                    return null;
+                });
+                RunWaits.waiting(secondWaitOver::get, () -> {
+                    actorInSecondWait.set(true);
+                    while (!secondWaitOver.get()) {
+                        java.util.concurrent.locks.LockSupport.park();
+                    }
+                    return null;
+                });
+            }, "released-and-blocked-again");
+            thread.setDaemon(true);
+            actor.set(thread);
+            thread.start();
+            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> false, waits, betweenLooks)) {
+                driver.set(d);
+                RunWaits.waiting(invokerReleased::get, () -> {
+                    while (!invokerReleased.get()) {
+                        java.util.concurrent.locks.LockSupport.park();
+                    }
+                    return null;
+                });
+            }
+        }, "two-looks-invoker");
+        invoker.setDaemon(true);
+        invoker.start();
+        try {
+            long watchdog = System.nanoTime() + WATCHDOG.toNanos();
+            while (!deadlineRan.get()) {
+                assertThat(System.nanoTime()).as("the run is quiescent once the looks agree, and the clock moves").isLessThan(watchdog);
+                Thread.onSpinWait();
+            }
+            assertThat(driver.get().snapshotRejections()).as("the first decision was refused: the two looks differed").isGreaterThanOrEqualTo(1);
+            assertThat(driver.get().advances()).as("and the clock moved once the looks agreed").isEqualTo(1);
+        } finally {
+            secondWaitOver.set(true);
+            java.util.concurrent.locks.LockSupport.unpark(actor.get());
+            invokerReleased.set(true);
+            java.util.concurrent.locks.LockSupport.unpark(invoker);
+            invoker.join(WATCHDOG.toMillis());
+            waits.close();
+        }
+    }
+
+    /**
+     * What the two looks cannot see, the double refuses: a stimulus from a thread that is not of the run (here the test's own thread, which
+     * is outside the group the run is made of) could release a blocked thread of the run between the looks and the move, and no look would
+     * know of the thread. A double on logical deadlines accepts stimuli only from the threads of its run.
+     */
+    @Test
+    void aStimulusFromAThreadOutsideTheRunIsRefusedWhereItEntersTheDouble() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<ClusterSession> session = new AtomicReference<>();
+            run.start(session::set);
+            run.driverUp.await();
+            run.time.awaitWaiters(1);
+
+            assertThatThrownBy(() -> run.backend.traffic().sendRequest(session.get())).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("not a thread of the run")
+                    .hasMessageContaining("accepts stimuli only from the threads of its run");
+
+            Observed observed = run.finish();
+            assertThat(observed.found()).as("the refused stimulus recorded nothing").isEmpty();
         }
     }
 

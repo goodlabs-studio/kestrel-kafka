@@ -68,7 +68,8 @@ inc_state() {
 inc_expect_ok() {
   if [ "$INC_STATUS" -ne 0 ] || ! grep -q 'BUILD SUCCESSFUL' "$INC_LOG"; then
     inc_fail "$1" "the build must succeed (exit status $INC_STATUS)"
-    grep -E 'FAILED|What went wrong|rror' "$INC_LOG" | head -n 6 | sed 's/^/    /' >&2
+    # What failed, not only that something did: the failing tests and packages of a Go run, a panic or a race, Gradle's own reason.
+    grep -E -- '--- FAIL|^FAIL|FAIL \(|panic:|DATA RACE|What went wrong|Execution failed|BUILD FAILED' "$INC_LOG" | head -n 20 | sed 's/^/    /' >&2
   fi
 }
 

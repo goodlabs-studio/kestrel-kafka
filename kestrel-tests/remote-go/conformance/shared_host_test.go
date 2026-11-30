@@ -157,6 +157,9 @@ func newFixture(t *testing.T, args ...string) *fixture {
 func newSharedFixture(t *testing.T) *fixture {
 	t.Helper()
 	parallel(t)
+	if reason := sharedHostTainted(); reason != "" {
+		t.Fatalf("the shared host may hold a resource that an earlier test left and that nothing accounts for, so this test would not run on a clean host: %s", reason)
+	}
 	return sharedFixture(t, sharedHostFor(t))
 }
 
@@ -247,10 +250,18 @@ type tally struct {
 	pendingRuns     map[string]bool
 	// holdsSlot says this test took one of runSlots, to give back when it ends.
 	holdsSlot bool
+	// unaccounted is told of a resource that this test may have left on the shared host and that cannot be accounted for; by default
+	// it retires the host (taintSharedHost), which fails every test that would run on it afterwards and the package.
+	unaccounted func(reason string)
+	// reconcileWithin bounds the wait for a creation that is still pending to be known (a watchdog, not a measure of anything).
+	reconcileWithin time.Duration
 }
 
 func newTally(prefix string) *tally {
-	return &tally{prefix: prefix, sessions: map[string]*account{}, runs: map[string]bool{}, pendingSessions: map[string]string{}, pendingRuns: map[string]bool{}}
+	return &tally{
+		prefix: prefix, sessions: map[string]*account{}, runs: map[string]bool{}, pendingSessions: map[string]string{}, pendingRuns: map[string]bool{},
+		unaccounted: taintSharedHost, reconcileWithin: 30 * time.Second,
+	}
 }
 
 func (tr *tally) own(key string) string {
@@ -397,36 +408,39 @@ func (tr *tally) release(t reporter, f *fixture) {
 	tr.pendingSessions = map[string]string{}
 	tr.pendingRuns = map[string]bool{}
 	tr.mu.Unlock()
+	creationOf := func(key string, scope *remotev1.GetOperationRequest) func() (*remotev1.Operation, error) {
+		return func() (*remotev1.Operation, error) {
+			scoped := proto.Clone(scope).(*remotev1.GetOperationRequest)
+			scoped.IdempotencyKey = key
+			return f.clients.ops.Get(principal, scoped)
+		}
+	}
+	sessionScope := &remotev1.GetOperationRequest{Scope: &remotev1.GetOperationRequest_CreationScope{CreationScope: "principal"}}
+	runScope := &remotev1.GetOperationRequest{Scope: &remotev1.GetOperationRequest_RunCreationScope{RunCreationScope: &emptypb.Empty{}}}
 	for key, secret := range pendingSessions {
-		op, err := f.clients.ops.Get(principal, &remotev1.GetOperationRequest{
-			Scope: &remotev1.GetOperationRequest_CreationScope{CreationScope: "principal"}, IdempotencyKey: key})
-		switch {
-		case err == nil && op.GetCreateSession().GetOpened().GetSessionId() != "":
+		verdict, id, detail := reconcileCreation(creationOf(key, sessionScope), createdSessionID, tr.reconcileWithin)
+		switch verdict {
+		case created:
 			tr.mu.Lock()
-			tr.sessions[op.GetCreateSession().GetOpened().GetSessionId()] = &account{secretFor: secret}
+			tr.sessions[id] = &account{secretFor: secret}
 			tr.mu.Unlock()
-		case err == nil:
-			// The host has the operation and it opened nothing (refused, or not complete): there is no session to release.
-		default:
-			if kind, typed := errorKind(err); !typed || kind != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
-				t.Errorf("a session creation under key %q was left without an answer and the host could not say what became of it: %v", key, err)
-			}
+		case cannotBeAccountedFor:
+			reason := fmt.Sprintf("a session creation under key %q was left without an answer and cannot be accounted for: %s", key, detail)
+			t.Errorf("%s", reason)
+			tr.unaccounted(reason)
 		}
 	}
 	for key := range pendingRuns {
-		op, err := f.clients.ops.Get(principal, &remotev1.GetOperationRequest{
-			Scope: &remotev1.GetOperationRequest_RunCreationScope{RunCreationScope: &emptypb.Empty{}}, IdempotencyKey: key})
-		switch {
-		case err == nil && op.GetCreateRun().GetRunId() != "":
+		verdict, id, detail := reconcileCreation(creationOf(key, runScope), createdRunID, tr.reconcileWithin)
+		switch verdict {
+		case created:
 			tr.mu.Lock()
-			tr.runs[op.GetCreateRun().GetRunId()] = false
+			tr.runs[id] = false
 			tr.mu.Unlock()
-		case err == nil:
-			// The host has the operation and it started no run.
-		default:
-			if kind, typed := errorKind(err); !typed || kind != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
-				t.Errorf("a run creation under key %q was left without an answer and the host could not say what became of it: %v", key, err)
-			}
+		case cannotBeAccountedFor:
+			reason := fmt.Sprintf("a run creation under key %q was left without an answer and cannot be accounted for: %s", key, detail)
+			t.Errorf("%s", reason)
+			tr.unaccounted(reason)
 		}
 	}
 
@@ -473,6 +487,111 @@ func (tr *tally) release(t reporter, f *fixture) {
 		}
 	}
 }
+
+// What a creation whose answer the test never saw came to, once the host is asked for the operation under its key. The protocol
+// distinguishes four states and only two of them say what happened: SUCCEEDED (the resource exists) and FAILED (the effect is known not
+// to have happened). PENDING is not an answer: the host admitted the operation and has not finished it, and may create the resource
+// after the question was asked. UNRESOLVED is the host saying it does not know. Neither is "nothing was created".
+type reconciled int
+
+const (
+	nothingCreated       reconciled = iota // the host has no such operation, or it failed: the effect is known not to have happened
+	created                                // it succeeded, and the resource has an id
+	notYetKnown                            // PENDING: admitted, the effect not yet known; ask again
+	cannotBeAccountedFor                   // unresolved, unspecified, an error that is not "no such operation", or a success without a resource
+)
+
+// createdSessionID is the session a creation opened, and whether an empty id is a definite answer: the operation completed and its result
+// is that no session was opened (unsupported, inapplicable, cancelled, an infrastructure error), as opposed to a result that says nothing.
+func createdSessionID(op *remotev1.Operation) (string, bool) {
+	id := op.GetCreateSession().GetOpened().GetSessionId()
+	return id, id == "" && op.GetCreateSession().GetOpening() != nil
+}
+
+// createdRunID is the run a creation started. A run creation that succeeded has a run; it has no result that says otherwise.
+func createdRunID(op *remotev1.Operation) (string, bool) { return op.GetCreateRun().GetRunId(), false }
+
+// reconcile reads one answer of the host to "what became of this creation".
+func reconcile(op *remotev1.Operation, err error, resource func(*remotev1.Operation) (string, bool)) (reconciled, string, string) {
+	if err != nil {
+		if kind, typed := errorKind(err); typed && kind == remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+			return nothingCreated, "", "the host has no such operation"
+		}
+		return cannotBeAccountedFor, "", fmt.Sprintf("the host could not say what became of it: %v", err)
+	}
+	switch op.GetState() {
+	case remotev1.OperationState_SUCCEEDED:
+		id, noneOpened := resource(op)
+		if id != "" {
+			return created, id, ""
+		}
+		if noneOpened {
+			// A creation can succeed as an operation and say, in its result, that nothing was opened: no resource exists.
+			return nothingCreated, "", "the operation completed and its result is that nothing was opened"
+		}
+		return cannotBeAccountedFor, "", fmt.Sprintf("the operation succeeded and names no resource: %v", op)
+	case remotev1.OperationState_FAILED:
+		return nothingCreated, "", "the operation failed: its effect is known not to have happened"
+	case remotev1.OperationState_PENDING:
+		return notYetKnown, "", "the operation is pending"
+	case remotev1.OperationState_UNRESOLVED:
+		return cannotBeAccountedFor, "", "the host reports the operation unresolved: it cannot say whether the resource exists"
+	}
+	return cannotBeAccountedFor, "", fmt.Sprintf("the operation is in a state that is no outcome: %v", op.GetState())
+}
+
+// reconcileCreation asks the host about a creation until it is known, and settles it as reconcile does. A pending operation is waited
+// for, by asking again, until the watchdog: the wait ends on the host's answer (a state of the system), and a pending operation that
+// the watchdog finds still pending is one that cannot be accounted for, never one that created nothing.
+func reconcileCreation(ask func() (*remotev1.Operation, error), resource func(*remotev1.Operation) (string, bool), within time.Duration) (reconciled, string, string) {
+	deadline := time.Now().Add(within)
+	for {
+		op, err := ask()
+		verdict, id, detail := reconcile(op, err, resource)
+		if verdict != notYetKnown {
+			return verdict, id, detail
+		}
+		if time.Now().After(deadline) {
+			return cannotBeAccountedFor, "", fmt.Sprintf("the operation was still pending after %s", within)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// sharedHostTaint is what the package knows about resources the shared host may hold that no test accounts for. Once set, the host is
+// not a clean place to run a test on, and no test is run on it: the results would not be trustworthy, and the package fails.
+var sharedHostTaint taintState
+
+// taintState keeps why a host is tainted: the first reason, which is the cause, and not a later one, which may be a consequence.
+type taintState struct {
+	mu     sync.Mutex
+	reason string
+}
+
+// taint records the reason and says whether it is the first.
+func (t *taintState) taint(reason string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reason != "" {
+		return false
+	}
+	t.reason = reason
+	return true
+}
+
+// tainted is the first reason recorded, or "" for a host that is not tainted.
+func (t *taintState) tainted() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.reason
+}
+
+func taintSharedHost(reason string) {
+	sharedHostTaint.taint(reason)
+	shared.reporter.Errorf("the shared host may hold a resource that no test accounts for: %s", reason)
+}
+
+func sharedHostTainted() string { return sharedHostTaint.tainted() }
 
 func withCredential(ctx context.Context, secret string) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+secret)

@@ -2852,6 +2852,14 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** Records one event: assigns the sequence and appends atomically, evicts past the retention, wakes subscribers. */
         long record(java.util.function.LongFunction<ScenarioEvent> event) {
+            // The execution model of a double whose observation deadlines are logical: everything that can make something happen in it is a
+            // thread of the run it is driven for (or the clock). A recording from any other thread is a stimulus that the driver cannot see
+            // coming, so it could move the clock while that thread is about to act; it is refused, loudly, where it enters.
+            if (logicalObservation && !RunWaits.inRun()) {
+                throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
+                        + "', which is not a thread of the run this double is driven for: the logical-deadline driver cannot know what"
+                        + " such a thread is about to do, so a double on logical deadlines accepts stimuli only from the threads of its run");
+            }
             synchronized (lock) {
                 long sequence = nextSequence++;
                 if (flaw == Flaw.GAPS && sequence % 3 == 0) {

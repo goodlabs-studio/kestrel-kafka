@@ -121,8 +121,14 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         advance(Duration.ZERO);
     }
 
-    /** The thread that is inside {@link #advance}, if one is. Advancement has exactly one owner at a time. */
-    private final java.util.concurrent.atomic.AtomicReference<Thread> advancer = new java.util.concurrent.atomic.AtomicReference<>();
+    /**
+     * Who is inside an advance, and whether it advances as a driver. One value, published and withdrawn atomically, so that owning
+     * advancement and being a driver can never disagree: there is no separate registration to leave behind when an advance is refused,
+     * fails, or is entered recursively. Advancement has exactly one owner at a time.
+     */
+    private record Owner(Thread thread, boolean driver) {}
+
+    private final java.util.concurrent.atomic.AtomicReference<Owner> advancer = new java.util.concurrent.atomic.AtomicReference<>();
 
     /**
      * Moves the clock forward by {@code by}, running work at its own deadline.
@@ -135,9 +141,6 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         advance(by, false);
     }
 
-    /** The threads that advance as a driver: a test's own {@link #advance} that finds one of them advancing waits its turn. */
-    private final java.util.Set<Thread> drivers = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
     /**
      * Moves the clock forward as {@link #advance} does, for a harness that moves the clock to the next deadline only because nothing
      * else can (see {@code LogicalDeadlineDriver}). The difference is only what happens to the test's own advance that arrives while
@@ -149,24 +152,29 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         advance(by, true);
     }
 
+    /** {@link #advanceToNextDeadlineIf} with nothing to re-validate. */
+    public boolean advanceToNextDeadlineAsDriver() {
+        return advanceToNextDeadlineIf(() -> true);
+    }
+
     /**
      * Moves the clock to exactly the next deadline (of scheduled work or of a timed wait) and no further, for a harness that does so
-     * only because nothing else can (see {@code LogicalDeadlineDriver}); false, moving nothing, if there is no deadline. The deadline is
-     * read and the clock moved while this call owns advancement, so no other advance can come between the reading and the move:
-     * moving by a duration computed beforehand from {@link #nextDeadline()} and {@link #nanoTime()} could be stale by the time it
-     * ran, and would move the clock past a deadline it never meant to reach. Like {@link #advanceAsDriver}, a test's own advance that
-     * arrives while this one is finishing waits for it.
+     * only because nothing else can (see {@code LogicalDeadlineDriver}); false, moving nothing, if there is no deadline or if
+     * {@code stillWarranted} no longer holds.
+     *
+     * <p>The condition is evaluated, the deadline read and the clock moved while this call owns advancement, so no other advance can
+     * come between them, and the harness's decision to move is re-validated at the last point at which it can be: a decision taken
+     * before ownership was won (the run was quiescent a moment ago) is not the same as one that holds now. The deadline is read under
+     * the same ownership, so it cannot go stale between the reading and the move, as a duration computed beforehand from
+     * {@link #nextDeadline()} and {@link #nanoTime()} could. Like {@link #advanceAsDriver}, a test's own advance that arrives while this
+     * one is finishing waits for it.
      */
-    public boolean advanceToNextDeadlineAsDriver() {
-        Thread self = Thread.currentThread();
-        drivers.add(self);
-        Thread owner = advancer.compareAndExchange(null, self);
-        if (owner != null) {
-            throw new IllegalStateException("the clock is already being advanced by " + owner.getName()
-                    + (owner == self ? " (a scheduled task advanced the clock it runs on)" : "")
-                    + "; " + self.getName() + " cannot advance it at the same time. Advancement has one owner.");
-        }
+    public boolean advanceToNextDeadlineIf(java.util.function.BooleanSupplier stillWarranted) {
+        Owner mine = acquire(true);
         try {
+            if (!stillWarranted.getAsBoolean()) {
+                return false;
+            }
             long by;
             guard.lock();
             try {
@@ -181,8 +189,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             advanceOwned(Duration.ofNanos(by));
             return true;
         } finally {
-            advancer.set(null);
-            drivers.remove(self);
+            advancer.compareAndSet(mine, null);
         }
     }
 
@@ -190,36 +197,38 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         if (by.isNegative()) {
             throw new IllegalArgumentException("time does not run backwards: " + by);
         }
-        Thread self = Thread.currentThread();
-        if (asDriver) {
-            drivers.add(self);
-        }
-        Thread owner = advancer.compareAndExchange(null, self);
-        // The wait for a finishing driver is bounded like every other wait here: a driver whose advance cannot end (a scheduled task
-        // that waits on something only this thread can provide) is reported, not waited for forever.
-        long giveUp = System.nanoTime() + WATCHDOG.toNanos();
-        while (owner != null && !asDriver && owner != self && drivers.contains(owner)) {
-            if (System.nanoTime() - giveUp > 0) {
-                throw new IllegalStateException("the clock is still being advanced by the driver " + owner.getName() + " after "
-                        + WATCHDOG + " of real time; " + self.getName() + " cannot advance it. Advancement has one owner.");
-            }
-            java.util.concurrent.locks.LockSupport.parkNanos(20_000);
-            owner = advancer.compareAndExchange(null, self);
-        }
-        if (owner != null) {
-            throw new IllegalStateException("the clock is already being advanced by " + owner.getName()
-                    + (owner == self ? " (a scheduled task advanced the clock it runs on)" : "")
-                    + "; " + self.getName() + " cannot advance it at the same time. Advancement has one owner.");
-        }
+        Owner mine = acquire(asDriver);
         try {
             advanceOwned(by);
         } finally {
-            advancer.set(null);
-            // A thread is a driver only while its own driver advance runs, so a later advance by it is an ordinary test advance.
-            if (asDriver) {
-                drivers.remove(self);
-            }
+            advancer.compareAndSet(mine, null);
         }
+    }
+
+    /**
+     * Takes ownership of advancement, or fails naming both threads. A test's own advance that finds a driver finishing its advance waits
+     * for it, bounded like every other wait here (a driver whose advance cannot end is reported, not waited for forever); a driver, or
+     * any advance that finds a test's advance, is refused at once. A refused call has registered nothing.
+     */
+    private Owner acquire(boolean asDriver) {
+        Thread self = Thread.currentThread();
+        Owner mine = new Owner(self, asDriver);
+        Owner owner = advancer.compareAndExchange(null, mine);
+        long giveUp = System.nanoTime() + WATCHDOG.toNanos();
+        while (owner != null && !asDriver && owner.thread() != self && owner.driver()) {
+            if (System.nanoTime() - giveUp > 0) {
+                throw new IllegalStateException("the clock is still being advanced by the driver " + owner.thread().getName() + " after "
+                        + WATCHDOG + " of real time; " + self.getName() + " cannot advance it. Advancement has one owner.");
+            }
+            java.util.concurrent.locks.LockSupport.parkNanos(20_000);
+            owner = advancer.compareAndExchange(null, mine);
+        }
+        if (owner != null) {
+            throw new IllegalStateException("the clock is already being advanced by " + owner.thread().getName()
+                    + (owner.thread() == self ? " (a scheduled task advanced the clock it runs on)" : "")
+                    + "; " + self.getName() + " cannot advance it at the same time. Advancement has one owner.");
+        }
+        return mine;
     }
 
     private void advanceOwned(Duration by) {

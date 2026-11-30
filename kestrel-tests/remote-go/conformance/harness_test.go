@@ -470,21 +470,29 @@ func produceUntil(opts []kgo.Opt, bound time.Duration, want refusal) (attempt, e
 	}
 	select {
 	case produced := <-result:
-		if produced == nil {
-			return attempt{served: true}, nil
-		}
 		// The produce ended first; the wanted refusal may still have been seen before it did.
+		var refused error
 		select {
-		case refused := <-evidence.ch:
-			return attempt{produced: produced, refusal: refused, seen: evidence.failures()}, nil
+		case refused = <-evidence.ch:
 		default:
 		}
-		return attempt{produced: produced, seen: evidence.failures()}, nil
+		return settle(refused, produced, evidence.failures()), nil
 	case refused := <-evidence.ch:
+		// Both may be ready: the refusal was seen, and so may the acknowledgement of a record on another connection. What the produce
+		// ended with is read after it was cancelled, and decides: the select must not pick the evidence over a record that was acked.
 		cancel()
-		<-result
-		return attempt{refusal: refused, seen: evidence.failures()}, nil
+		return settle(refused, <-result, evidence.failures()), nil
 	}
+}
+
+// settle is what an attempt came to, given the wanted refusal if one was seen and what the produce ended with. A record that was
+// acknowledged is a client that was served, whatever refusals it saw on the way: a security test that wanted a refusal must fail on
+// it, and evidence of a rejection on one connection cannot hide a success on another.
+func settle(refused, produced error, seen []error) attempt {
+	if produced == nil {
+		return attempt{served: true, seen: seen}
+	}
+	return attempt{produced: produced, refusal: refused, seen: seen}
 }
 
 // produceWithOpts is produceUntil for a test. It returns nil when the record was acknowledged (the caller fails on that when it wanted

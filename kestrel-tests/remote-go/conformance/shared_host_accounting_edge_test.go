@@ -196,3 +196,191 @@ func TestSharedHost_aRunOnlyTheReplySaidWasTerminalIsFoundOutByTheRelease(t *tes
 		t.Fatal(err)
 	}
 }
+
+// lostAcknowledgement makes the host create a session whose acknowledgement the test never sees, and returns the session's id (which
+// the harness does not know): the case the reconciliation exists for.
+func lostAcknowledgement(t *testing.T, f *fixture, key string) string {
+	t.Helper()
+	raw := rawConnection(t, f.h)
+	created := ""
+	err := f.tally.intercept(f.h.principal(), "/kestrel.remote.v1.Sessions/CreateSession", createRequest(key, f.sess), &remotev1.Operation{}, raw,
+		func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, opts ...grpc.CallOption) error {
+			if err := cc.Invoke(ctx, method, req, reply, opts...); err != nil {
+				return err
+			}
+			created = reply.(*remotev1.Operation).GetCreateSession().GetOpened().GetSessionId()
+			return status.Error(codes.Unavailable, "the acknowledgement was lost")
+		})
+	if err == nil || created == "" {
+		t.Fatalf("the host created the session and the answer was lost: %v, %q", err, created)
+	}
+	return created
+}
+
+// closeForReal ends a session the test made the host create, so that nothing is left on the shared host whatever the test showed.
+func closeForReal(t *testing.T, f *fixture, id string) {
+	t.Helper()
+	op, err := f.clients.sessions.CloseSession(withCredential(withTimeout(t), f.sess), &remotev1.CloseSessionRequest{SessionId: id, IdempotencyKey: "cleanup-" + id})
+	if err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED {
+		t.Fatalf("the session could not be closed: %v %v", op, err)
+	}
+}
+
+// scriptedOperations answers the first asks of "what became of this creation" as scripted and the rest from the host.
+type scriptedOperations struct {
+	remotev1.OperationsClient
+	script []*remotev1.Operation
+	mu     sync.Mutex
+	asked  int
+}
+
+func (s *scriptedOperations) Get(ctx context.Context, in *remotev1.GetOperationRequest, opts ...grpc.CallOption) (*remotev1.Operation, error) {
+	s.mu.Lock()
+	i := s.asked
+	s.asked++
+	s.mu.Unlock()
+	if i < len(s.script) {
+		return s.script[i], nil
+	}
+	return s.OperationsClient.Get(ctx, in, opts...)
+}
+
+func (s *scriptedOperations) timesAsked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.asked
+}
+
+func operationIn(state remotev1.OperationState) *remotev1.Operation {
+	return &remotev1.Operation{State: state}
+}
+
+// The host's answer to "what became of this creation" is read for what it says. Only SUCCEEDED (with a resource) and FAILED say what
+// happened; a pending operation may still create the resource, and an unresolved one is the host not knowing.
+func TestReconcile_onlyAnAnswerThatSaysWhatHappenedSaysNothingWasCreated(t *testing.T) {
+	t.Parallel()
+	unsupported := &remotev1.Operation{State: remotev1.OperationState_SUCCEEDED, Result: &remotev1.Operation_CreateSession{
+		CreateSession: &remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Unsupported{Unsupported: &remotev1.Unsupported{}}}}}
+	withSession := &remotev1.Operation{State: remotev1.OperationState_SUCCEEDED, Result: &remotev1.Operation_CreateSession{
+		CreateSession: &remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Opened{Opened: &remotev1.Opened{SessionId: "s1"}}}}}
+	// A typed refusal, as the host gives it: the kind is in the status details, not in the gRPC code.
+	notFound, detailErr := status.New(codes.NotFound, "no such operation").WithDetails(&remotev1.ErrorDetail{Kind: remotev1.ErrorKind_ERROR_KIND_NOT_FOUND})
+	if detailErr != nil {
+		t.Fatal(detailErr)
+	}
+	for name, c := range map[string]struct {
+		op     *remotev1.Operation
+		err    error
+		want   reconciled
+		wantID string
+	}{
+		"succeeded with a session":       {op: withSession, want: created, wantID: "s1"},
+		"succeeded and names no session": {op: operationIn(remotev1.OperationState_SUCCEEDED), want: cannotBeAccountedFor},
+		"failed":                         {op: operationIn(remotev1.OperationState_FAILED), want: nothingCreated},
+		"succeeded, and the result says nothing was opened": {op: unsupported, want: nothingCreated},
+		"pending":              {op: operationIn(remotev1.OperationState_PENDING), want: notYetKnown},
+		"unresolved":           {op: operationIn(remotev1.OperationState_UNRESOLVED), want: cannotBeAccountedFor},
+		"unspecified":          {op: operationIn(remotev1.OperationState_OPERATION_STATE_UNSPECIFIED), want: cannotBeAccountedFor},
+		"no such operation":    {err: notFound.Err(), want: nothingCreated},
+		"another error":        {err: status.Error(codes.Unavailable, "down"), want: cannotBeAccountedFor},
+		"an untyped not found": {err: status.Error(codes.NotFound, "no detail"), want: cannotBeAccountedFor},
+	} {
+		got, id, _ := reconcile(c.op, c.err, createdSessionID)
+		if got != c.want || id != c.wantID {
+			t.Errorf("%s: reconcile = (%v, %q), want (%v, %q)", name, got, id, c.want, c.wantID)
+		}
+	}
+}
+
+// A creation that is still pending when the host is asked is not one that created nothing: the host may create the session after the
+// question. The release waits for the answer (by asking again, bounded by a watchdog), then releases what was created.
+func TestSharedHost_aCreationThatIsPendingWhenAskedIsWaitedForAndThenReleased(t *testing.T) {
+	f := newSharedFixture(t)
+	id := lostAcknowledgement(t, f, "pending-then-known")
+	scripted := &scriptedOperations{OperationsClient: f.clients.ops, script: []*remotev1.Operation{
+		operationIn(remotev1.OperationState_PENDING), operationIn(remotev1.OperationState_PENDING)}}
+	g := *f
+	g.clients.ops = scripted
+
+	rec := &recordingReporter{}
+	f.tally.release(rec, &g)
+	if reported := rec.reported(); len(reported) != 0 {
+		t.Fatalf("the creation became known and the session was released: %v", reported)
+	}
+	if scripted.timesAsked() < 3 {
+		t.Fatalf("a pending creation is asked about again until it is known, not concluded on the first answer: asked %d times", scripted.timesAsked())
+	}
+	_, awaited := f.clients.events.Await(withCredential(withTimeout(t), f.sess), &remotev1.AwaitRequest{SessionId: id, FromStart: true, TimeoutMillis: 100})
+	mustBeRefusedWith(t, awaited, remotev1.ErrorKind_ERROR_KIND_SESSION_ENDED)
+}
+
+// An unresolved creation is the host not knowing whether it created the session. That is an accounting failure reported against the
+// test, and the shared host is told, so that it serves no test that would run beside a resource nobody accounts for.
+func TestSharedHost_anUnresolvedCreationIsAnAccountingFailureThatRetiresTheHost(t *testing.T) {
+	f := newSharedFixture(t)
+	id := lostAcknowledgement(t, f, "unresolved")
+	var retired []string
+	f.tally.unaccounted = func(reason string) { retired = append(retired, reason) }
+	g := *f
+	g.clients.ops = &scriptedOperations{OperationsClient: f.clients.ops, script: []*remotev1.Operation{operationIn(remotev1.OperationState_UNRESOLVED)}}
+
+	rec := &recordingReporter{}
+	f.tally.release(rec, &g)
+	reported := rec.reported()
+	if len(reported) != 1 || !strings.Contains(reported[0], "cannot be accounted for") || !strings.Contains(reported[0], "unresolved") {
+		t.Fatalf("an unresolved creation must be reported against the test as one that cannot be accounted for: %v", reported)
+	}
+	if len(retired) != 1 {
+		t.Fatalf("the shared host must be told that it may hold a resource nobody accounts for: %v", retired)
+	}
+	closeForReal(t, f, id)
+}
+
+// A creation that is still pending when the watchdog ends is the same: not "nothing was created".
+func TestSharedHost_aCreationThatStaysPendingPastTheWatchdogIsAnAccountingFailure(t *testing.T) {
+	f := newSharedFixture(t)
+	id := lostAcknowledgement(t, f, "never-known")
+	var retired []string
+	f.tally.unaccounted = func(reason string) { retired = append(retired, reason) }
+	f.tally.reconcileWithin = 300 * time.Millisecond
+	forever := make([]*remotev1.Operation, 1000)
+	for i := range forever {
+		forever[i] = operationIn(remotev1.OperationState_PENDING)
+	}
+	g := *f
+	g.clients.ops = &scriptedOperations{OperationsClient: f.clients.ops, script: forever}
+
+	rec := &recordingReporter{}
+	f.tally.release(rec, &g)
+	reported := rec.reported()
+	if len(reported) != 1 || !strings.Contains(reported[0], "still pending after") {
+		t.Fatalf("a creation that never became known must be reported as one that cannot be accounted for: %v", reported)
+	}
+	if len(retired) != 1 {
+		t.Fatalf("the shared host must be told: %v", retired)
+	}
+	closeForReal(t, f, id)
+}
+
+// The host that may hold something nobody accounts for serves no further test: the taint is what newSharedFixture reads, and it keeps the
+// first reason, the cause, and not a later one, which may be a consequence. The test runs the real taintState, on a value of its own, so
+// that it taints nothing that another test runs on.
+func TestTaintState_keepsTheFirstReasonAndReadsItBack(t *testing.T) {
+	t.Parallel()
+	var state taintState
+	if got := state.tainted(); got != "" {
+		t.Fatalf("a host nobody tainted is clean: %q", got)
+	}
+	if !state.taint("first") {
+		t.Fatal("the first reason is recorded")
+	}
+	if state.taint("second") {
+		t.Fatal("a later reason is not the first")
+	}
+	if got := state.tainted(); got != "first" {
+		t.Fatalf("the first reason is the one kept: %q", got)
+	}
+	if sharedHostTainted() != "" {
+		t.Fatalf("this test must not have tainted the real shared host: %q", sharedHostTainted())
+	}
+}

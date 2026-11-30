@@ -32,8 +32,12 @@ public final class RunWaits implements AutoCloseable {
 
     private static final Map<ThreadGroup, RunWaits> RUNS = new ConcurrentHashMap<>();
 
+    /** One registered wait: what releases it, and which wait it is (numbered in the order they were entered, so two are never the same). */
+    private record Entry(BooleanSupplier released, long id) {}
+
     private final ThreadGroup group;
-    private final Map<Thread, BooleanSupplier> waiting = new ConcurrentHashMap<>();
+    private final Map<Thread, Entry> waiting = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong registrations = new java.util.concurrent.atomic.AtomicLong();
 
     private RunWaits(ThreadGroup group) {
         this.group = group;
@@ -71,12 +75,13 @@ public final class RunWaits implements AutoCloseable {
             return body.run();
         }
         Thread self = Thread.currentThread();
-        BooleanSupplier outer = run.waiting.put(self, released);
+        Entry mine = new Entry(released, run.registrations.incrementAndGet());
+        Entry outer = run.waiting.put(self, mine);
         try {
             return body.run();
         } finally {
             if (outer == null) {
-                run.waiting.remove(self, released);
+                run.waiting.remove(self, mine);
             } else {
                 run.waiting.put(self, outer);
             }
@@ -102,15 +107,29 @@ public final class RunWaits implements AutoCloseable {
      * counts as holding, which is the safe answer: the thread is taken for running.
      */
     public Optional<Boolean> released(Thread thread) {
-        BooleanSupplier condition = waiting.get(thread);
-        if (condition == null) {
+        Entry entry = waiting.get(thread);
+        if (entry == null) {
             return Optional.empty();
         }
         try {
-            return Optional.of(condition.getAsBoolean());
+            return Optional.of(entry.released().getAsBoolean());
         } catch (RuntimeException e) {
             return Optional.of(true);
         }
+    }
+
+    /**
+     * Which registered wait {@code thread} is in, if it is in one: a number that is never the same for two waits, so that a thread that was
+     * released, ran, and entered another wait in between two looks is not mistaken for one that stayed blocked.
+     */
+    public java.util.OptionalLong registration(Thread thread) {
+        Entry entry = waiting.get(thread);
+        return entry == null ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(entry.id());
+    }
+
+    /** Whether the calling thread is a thread of a run that a harness has opened (it was created in the run's thread group). */
+    public static boolean inRun() {
+        return current() != null;
     }
 
     private static RunWaits current() {

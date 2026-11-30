@@ -278,17 +278,28 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * condition runs with the probe's monitor held, so it must not block.
      */
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
-        // The wait is registered with its release condition (see RunWaits): a harness that has to know every thread of the run is blocked
-        // asks the condition, which is also true once the real-time watchdog has released the wait, instead of reading the thread's
-        // state, which says "waiting" until the scheduler has run a thread that has just been woken.
-        return RunWaits.waiting(() -> watchdogExpired || condition.getAsBoolean(), () -> awaitRegistered(condition, timeout));
-    }
-
-    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout) {
         // The deadline is absolute on the probe's clock. On a clock a test controls it is a logical deadline, concluded by that clock
         // reaching it; an independent real-time watchdog, which is never evidence of absence, stops a wait nothing concludes.
-        boolean controlled = time != TimeSource.system();
         long deadline = time.nanoTime() + timeout.toNanos();
+        // The wait is registered with every way it can end (see RunWaits): the condition it waits for, the real-time watchdog having
+        // fired, and its deadline having been reached. A harness that has to know every thread of the run is blocked asks that, instead
+        // of reading the thread's state, which says "waiting" until the scheduler has run a thread that has just been woken, whatever
+        // woke it: an event, the watchdog, or the clock reaching the deadline.
+        return RunWaits.waiting(
+                releaseCondition(condition, () -> watchdogExpired, time, deadline), () -> awaitRegistered(condition, timeout, deadline));
+    }
+
+    /**
+     * Every way a wait ends: the condition it waits for holds, the real-time watchdog has fired, or its deadline has been reached on the
+     * clock it is measured on. A thread in the wait counts as released as soon as any of them holds, whether or not it has been scheduled.
+     */
+    static java.util.function.BooleanSupplier releaseCondition(
+            java.util.function.BooleanSupplier condition, java.util.function.BooleanSupplier watchdogExpired, TimeSource time, long deadline) {
+        return () -> watchdogExpired.getAsBoolean() || condition.getAsBoolean() || deadline - time.nanoTime() <= 0;
+    }
+
+    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout, long deadline) {
+        boolean controlled = time != TimeSource.system();
         ScheduledFuture<?> watchdog = null;
         if (controlled) {
             Duration real = timeout.compareTo(watchdogFloor) > 0 ? timeout : watchdogFloor;

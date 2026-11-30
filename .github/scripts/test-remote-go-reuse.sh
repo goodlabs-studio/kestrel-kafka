@@ -10,6 +10,9 @@
 # a host for every test, every test repeated) answers another question and is never reused, nor does it satisfy a later normal run.
 # Every scenario states whether the build must succeed and the exact state of the task (see incrementality-lib.sh).
 #
+# Every run states its parallelism (3, or 2 for the run that must differ), so that nothing depends on how many processors the machine
+# has: the default is the processor count, which on a small machine is the very value the comparison would change to.
+#
 # It runs with --no-build-cache, so that the only reuse in play is Gradle's record of the previous run (a cache hit for an identical
 # input is the same decision, made by the same declared inputs, and would make the expected state depend on what an earlier run left).
 # Writes nothing to the working tree. GRADLEW names the wrapper (default ./gradlew); extra arguments go to every invocation.
@@ -20,6 +23,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/incrementality-lib.sh"
 
 SUITE=:kestrel-tests:remote-go:goTest
+BASE_PARALLELISM=3
+OTHER_PARALLELISM=2
 EXTRA=("$@" --no-build-cache)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -30,13 +35,18 @@ step() {
   local scenario="$1" state="$2" arg
   shift 2
   local -a props=() envs=()
+  local parallelism_stated=false
   for arg in "$@"; do
     case "$arg" in
+      -Pkestrel.goParallel=*) props+=("$arg"); parallelism_stated=true ;;
       -P*) props+=("$arg") ;;
       *=*) envs+=("$arg") ;;
       *) inc_fail "$scenario" "unrecognised argument $arg"; return ;;
     esac
   done
+  if [ "$parallelism_stated" = false ]; then
+    props+=("-Pkestrel.goParallel=$BASE_PARALLELISM")
+  fi
   (
     if [ "${#envs[@]}" -gt 0 ]; then export "${envs[@]}"; fi
     EXTRA=(${EXTRA[@]+"${EXTRA[@]}"} ${props[@]+"${props[@]}"})
@@ -49,14 +59,14 @@ step() {
 }
 
 # The baseline: a fresh verification executes the whole suite, and what it records is the result of that run.
-EXTRA=("$@" --no-build-cache -Pkestrel.verify.fresh)
+EXTRA=("$@" --no-build-cache -Pkestrel.goParallel=$BASE_PARALLELISM -Pkestrel.verify.fresh)
 inc_run $SUITE
 inc_expect_ok "baseline (fresh verification)"
 inc_expect "baseline (fresh verification)" $SUITE=ran
 EXTRA=("$@" --no-build-cache)
 
 step "the same run again" idle
-step "another parallelism is another run" ran -Pkestrel.goParallel=2
+step "another parallelism is another run" ran -Pkestrel.goParallel=$OTHER_PARALLELISM
 step "the first parallelism again is another run than the last" ran
 step "the same run again, after a changed one" idle
 step "another environment of the host is another run" ran "KESTREL_HOST_TMPDIR=$tmp/host-tmp"
@@ -65,7 +75,7 @@ step "the same run again, after restoring the environment" idle
 
 # A filtered run executes (cheaply: no test matches) and is not the suite; the full run after it must execute, and only after that
 # may a full run be reused. (The filter is an input, and a filtered run is never reused or cached.)
-EXTRA=("$@" --no-build-cache -Pkestrel.goRun=NoSuchTestAtAll_)
+EXTRA=("$@" --no-build-cache -Pkestrel.goParallel=$BASE_PARALLELISM -Pkestrel.goRun=NoSuchTestAtAll_)
 inc_run $SUITE
 inc_expect_ok "a filtered run"
 inc_expect "a filtered run" $SUITE=ran
