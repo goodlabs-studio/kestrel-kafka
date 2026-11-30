@@ -106,6 +106,7 @@ nav:
       - AI-assisted workflow: development/ai-workflow.md
       - Deterministic tests: development/test-determinism.md
       - Runbook: development/runbook.md
+      - Build performance: development/build-performance.md
       - Pinned consumption: development/pinned-consumption.md
       - Usability findings from the guide: development/docs-usability-findings.md
       - Releasing: RELEASING.md

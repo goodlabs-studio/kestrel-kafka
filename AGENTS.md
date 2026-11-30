@@ -8,7 +8,7 @@ Java 17, Gradle wrapper, Go (version in go.mod).
 
 ```sh
 ./gradlew build
-./gradlew :kestrel-tests:kfake-backend:test
+./gradlew checkFast   # or checkBackend, checkRemote: tiers of build, chosen by the behaviour changed
 ./gradlew :kestrel-dist:verifyDistribution
 ./gradlew docs
 ```
@@ -21,7 +21,7 @@ Before standalone Go builds/tests or after backend schema changes:
 
 On Windows, pin tasks may require `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`. Read `docs/development/runbook.md` before constructing build, pin or integration procedures. `./gradlew spotlessApply` repairs SPDX headers; never edit third-party notices.
 
-Use targeted verification during development and full required verification before review readiness.
+Use targeted verification during development (a tier, a module or a `--tests` filter; reuse is safe, results are keyed on complete inputs). Before review readiness run `./gradlew build -Pkestrel.verify.fresh` (nothing recorded or cached stands in for it), and `verifyDistribution` for distribution, protocol or release changes; `build` does not assemble `kestrel-dist`. See `docs/development/build-performance.md`.
 
 ## Engineering rules
 
