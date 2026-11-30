@@ -77,7 +77,7 @@ The diagram shows module dependencies. Who drives the system under test, and whi
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
 | `kestrel-protocol` | The control-plane schema (`.proto`, versions 1 and 2, additive), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
-| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and release gates. Nothing is published; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
+| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and the release inputs check. Nothing is published; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
 | `kestrel-spikes/*` | Opt-in or standalone spikes (a Java client against kfake; the admission model); excluded from the default build | Anything the production modules depend on |
 | `kestrel-tests/*` | Architecture rules, backend contract suite, kfake backend contracts, the Go remote consumer suite, simulator conformance, end-to-end | |
 

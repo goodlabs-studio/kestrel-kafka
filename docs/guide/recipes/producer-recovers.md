@@ -64,7 +64,8 @@ Only `Passed` is success.
 
 * The backend is a Kafka *protocol simulator*, not a real Kafka cluster: it shows how your client reacts to the error
   response, not how a real broker would arrive at it. Whether real Kafka behaves identically is not claimed here
-  (real-Kafka conformance is a pending release gate; see
+  (real-Kafka conformance is partial; see the
+  [fidelity catalogue](../../conformance/fidelity-catalogue.tsv) and
   [Pinned consumption](../../development/pinned-consumption.md)).
 * The example turns idempotence off so that a retried record is a plain re-send. A producer with idempotence or
   transactions is a different behaviour and is not covered by this recipe.

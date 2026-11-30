@@ -101,8 +101,7 @@ create a topic on kfake (its CreateTopics answer carries no configurations).
 
 **Not covered, and not claimed:** no fault scenario outcome is compared against real Kafka (only the two fault-free baselines of ADR-0009 are
 Reproduced, and real Kafka has no injection mechanism to run a fault scenario on); the simulated stimuli (typed errors, patches, holds, delegation) have no real-Kafka counterpart and are proven
-against kfake with an unmodified client; no second real simulator. The `real-kafka-conformance` gate in `kestrel-dist/pending-gates.properties`
-stays pending and waivable.
+against kfake with an unmodified client; no second real simulator. Real-Kafka conformance (#26) stays partial, as the fidelity catalogue records.
 
 ## The development pin for downstream consumption (pin 11)
 

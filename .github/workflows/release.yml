@@ -135,26 +135,27 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
 
+      # Cheap first: the version, the tag and the changelog section, before anything is compiled.
+      - name: Verify the release inputs
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyReleaseInputs -Pkestrel.release -Pkestrel.release.tag="$TAG"
+
       # Compilation with -Werror, unit tests, the backend contract suite against the real sidecar, the architecture rules and the
       # Go vet and race tests, at the release version.
       - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.release
 
-      # The strict mode: the gates (the accepted pending gates of kestrel-dist/accepted-gates.properties, the changelog section),
-      # the version everywhere equal to the tag, the distribution, the pinned archive, the executables and SHA256SUMS.
+      # The distribution, the pinned archive, the executables and SHA256SUMS, with the version everywhere equal to the tag.
       - name: Verify the distribution and build the assets
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets \
-            -Pkestrel.release -Pkestrel.release.mode=publish -Pkestrel.release.tag="$TAG"
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets -Pkestrel.release -Pkestrel.release.tag="$TAG"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           if-no-files-found: error
-          path: |
-            build/release/assets/
-            build/release/gates.md
+          path: build/release/assets/
 
   publish:
     name: publish ${{ needs.resolve.outputs.tag }}
@@ -179,6 +180,5 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           SHA: ${{ needs.resolve.outputs.sha }}
           ASSET_DIR: built/assets
-          GATES_FILE: built/gates.md
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/release-publish.sh

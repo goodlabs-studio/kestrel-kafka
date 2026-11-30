@@ -156,6 +156,17 @@ class WorkflowSecurityTest {
         assertThat(jobs(workflow).get("publish").get("needs")).as("and only after the build").isEqualTo(List.of("resolve", "build"));
     }
 
+    /** The inexpensive check of what the release is made from runs before the expensive build, and what is built is what is published. */
+    @Test
+    void theReleaseInputsAreVerifiedBeforeTheBuild() throws IOException {
+        String text = new Yaml().dump(jobs(load(workflows().resolve(RELEASE_WORKFLOW))).get("build"));
+
+        int inputs = text.indexOf("verifyReleaseInputs");
+        assertThat(inputs).as("the build job verifies the release inputs").isGreaterThanOrEqualTo(0);
+        assertThat(inputs).as("before it compiles anything").isLessThan(text.indexOf("build -Pkestrel.release"));
+        assertThat(text).as("and builds the assets of the release from the same revision").contains("releaseAssets");
+    }
+
     /** What publishes builds nothing, so no repository build code runs with a write token. */
     @Test
     void thePublicationBuildsNothing() throws IOException {

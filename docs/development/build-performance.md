@@ -35,7 +35,7 @@ stated. One machine, one run per row except where stated: read them as orders of
 | Job | `main` | This change |
 |---|---:|---:|
 | `jvm` (`build -Pkestrel.verify.fresh`; the critical path) | 1,096 s | 799 s |
-| `dist` (`verifyDistribution`, `releaseGates`) | 955 s | 468 s |
+| `dist` (`verifyDistribution`) | 955 s | 468 s |
 | `remote-integration-acceptance` | 908 s | 340 s |
 | `go` | 269 s | 529 s (now also runs the incrementality script) |
 | `docs`, `docker-witness` | 340 s, 235 s | 255 s, 222 s |
@@ -67,7 +67,7 @@ documents it run on demand, after a change to that infrastructure ([when](#when-
 |---|---|---|
 | `jvm` | `build -Pkestrel.verify.fresh`: compilation, unit tests, backend contract, architecture, Go vet and race, the remote suite against a real host | `check-build-lifecycle.sh` |
 | `go` | `generateGoWire`, then standalone `go build ./...` | `test-incrementality-lib.sh`, `test-go-incrementality.sh` |
-| `dist` | `verifyDistribution` (which includes the pinned-artifacts acceptance: `acceptPinnedRemote`, `acceptPinnedRemoteConsumer`) and `releaseGates`, strict on the release PR | `test-release-flow.sh`, `test-release-gates.sh`, `test-check-pr-title.sh`, `test-gradle-retry.sh` |
+| `dist` | `verifyDistribution` (which includes the pinned-artifacts acceptance: `acceptPinnedRemote`, `acceptPinnedRemoteConsumer`) and, on the release PR, `verifyReleaseInputs` first | `test-release-flow.sh`, `test-release-inputs.sh`, `test-check-pr-title.sh`, `test-gradle-retry.sh` |
 | `docker-witness` | The Docker-network reachability witness | |
 | `docs` | One `docs` build: Javadoc, protobuf reference, Buf lint and breaking, snippets, strict MkDocs, offline site check | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
 | `docs-examples-gate` | Requires `docs`, `jvm` and `dist` | its need of `remote-integration-acceptance` |
@@ -307,12 +307,12 @@ ones and says so in the PR (the table is also in the [runbook](runbook.md)).
 | `test-incrementality-lib.sh` | the negative controls of the checks below | `incrementality-lib.sh` |
 | `test-go-incrementality.sh` | what Gradle reuses and invalidates for the Go tasks, and what it can never reuse | the declared inputs or outputs, caching or up-to-date policy, the toolchain or environment a Go task reads |
 | `test-remote-go-reuse.sh` | when a result of the whole remote suite may satisfy a later run (runs the whole suite several times) | `goTest` of the remote suite, its parallelism or environment inputs, the diagnostic modes (`kestrel.goRun`, `kestrel.goCount`, `kestrel.goJson`, `KESTREL_GO_DEDICATED_HOSTS`) |
-| `test-release-flow.sh`, `test-release-gates.sh` | the release scripts against a fake `gh`; the gates and the version against Gradle | the release scripts, `releaseGates`, version selection, `accepted-gates.properties` handling |
+| `test-release-flow.sh`, `test-release-inputs.sh` | the release scripts against a fake `gh`; the release inputs and the version against Gradle | the release scripts, `verifyReleaseInputs`, version selection |
 | `test-check-pr-title.sh` | the PR title validator | `check-pr-title.sh` |
 | `test-gradle-retry.sh` | the dependency-resolution retry | `gradle-retry.sh` |
 | `docs-venv-recovery.sh`, `docs-reproducibility.sh` | the Python environment recovers when deleted; two clean builds produce the same site | the documentation toolchain: tool versions, the environment handling, anything that could make the site differ between builds |
 
-What CI keeps for each area is the check of the real artifact: the actual `releaseGates` (strict on the release PR), the PR title of
+What CI keeps for each area is the check of the real artifact: the actual `verifyReleaseInputs` (on the release PR), the PR title of
 the actual pull request, the normal `docs` build, and the Gradle behaviour that `build` itself exercises. A change that touches none of
 the infrastructure above, a change to Kafka behaviour included, needs none of these scripts.
 
@@ -336,7 +336,7 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
 
 ## Decisions for review
 
-- **`build` no longer assembles `kestrel-dist/*`.** The release gates are unchanged and every distribution module is still reached
+- **`build` no longer assembles `kestrel-dist/*`.** The release checks are unchanged and every distribution module is still reached
   by `verifyDistribution`; the `jvm` CI job no longer builds the distribution jars (the `dist` job does).
 - **The remote suite and the Java tests may be restored from the build cache** in a worktree with equal inputs. CI is not affected:
   it passes `-Pkestrel.verify.fresh`.

@@ -64,9 +64,8 @@ jobs:
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is
   # published here. verifyDistribution also runs the pinned-artifacts acceptance (G4, docs/design/kestrel-roadmap.md section 6):
   # acceptPinnedRemote, the Go consumer-contract suite against the host started from the pinned artifacts only, and
-  # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). On the release PR that Release Please maintains (its branch carries the proposed version.txt) the release
-  # gates are also checked in the strict mode, so the reviewer sees the proposed version and every gate's disposition
-  # before merging, and a version whose pending gates are not accepted (kestrel-dist/accepted-gates.properties) cannot be merged green.
+  # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). On the release PR that Release Please maintains
+  # (its branch carries the proposed version.txt) the release inputs are checked first, as the cheap check they are: the version, its tag and its changelog section.
   dist:
     runs-on: ubuntu-latest
     steps:
@@ -79,14 +78,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseGates
-      - name: The release PR's version and release gates
+      - name: The release PR's version, tag and changelog section
         if: ${{ startsWith(github.head_ref, 'release-please--') }}
         run: |
           version="$(tr -d '[:space:]' < version.txt)"
-          bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseGates \
-            -Pkestrel.release -Pkestrel.release.mode=publish -Pkestrel.release.tag="v$version"
-          { echo "### Release PR: $version"; echo; cat build/release/gates.md; } >> "$GITHUB_STEP_SUMMARY"
+          bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyReleaseInputs -Pkestrel.release -Pkestrel.release.tag="v$version"
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution
 
   # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
   # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`

@@ -4,20 +4,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # -- END LICENSE HEADER ---------------------------------------
 
-# Uploads the verified assets to the DRAFT release of a tag, checks what the draft now holds, adds the release gates to the notes
-# Release Please wrote, and only then publishes the draft, which creates the tag at the commit the draft targets. Any failure leaves
-# the draft unpublished and the tag uncreated, so the whole script is safe to run again (a retry uploads over the draft's assets).
+# Uploads the verified assets to the DRAFT release of a tag, checks what the draft now holds, and only then publishes
+# the draft, which creates the tag at the commit the draft targets. Any failure leaves the draft unpublished and the tag uncreated, so the whole script is safe to run again (a retry uploads over the draft's assets).
 #
 # A published release is refused by release-state.sh and is never touched.
 #
-# Environment: TAG (v<version>), SHA (the commit the assets were built from), ASSET_DIR (what releaseAssets produced), GATES_FILE (the
-# gates table), GITHUB_REPOSITORY, GH_TOKEN (for gh); MAIN_REF (default origin/main); GITHUB_OUTPUT (optional).
+# Environment: TAG (v<version>), SHA (the commit the assets were built from), ASSET_DIR (what releaseAssets produced), GITHUB_REPOSITORY, GH_TOKEN (for gh); MAIN_REF (default origin/main); GITHUB_OUTPUT (optional).
 set -euo pipefail
 
 : "${TAG:?TAG is not set}"
 : "${SHA:?SHA is not set}"
 : "${ASSET_DIR:?ASSET_DIR is not set}"
-: "${GATES_FILE:?GATES_FILE is not set}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 MAIN_REF="${MAIN_REF:-origin/main}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -47,12 +44,6 @@ for f in $expected; do
   cmp -s "$ASSET_DIR/$f" "$work/downloaded/$f" || fail "the uploaded $f of $TAG is not the file that was built"
 done
 (cd "$work/downloaded" && sha256sum --check --strict SHA256SUMS) || fail "an uploaded asset of $TAG does not match SHA256SUMS"
-
-# Release Please's notes stay; the gates are added after them, once, whatever the number of retries.
-marker='<!-- kestrel-gates -->'
-gh release view "$TAG" --json body --jq .body | sed "/^$marker\$/,\$d" > "$work/notes"
-{ cat "$work/notes"; echo "$marker"; echo "### Release gates"; echo; cat "$GATES_FILE"; } > "$work/notes.new"
-gh release edit "$TAG" --notes-file "$work/notes.new"
 
 # The tag is looked for again at the last moment: publishing creates it, and only at the draft's target when it does not exist.
 TAG="$TAG" bash "$here/release-state.sh" tag-absent

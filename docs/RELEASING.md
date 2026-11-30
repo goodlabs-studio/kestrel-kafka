@@ -11,9 +11,9 @@ One version, written in `version.txt` and nowhere else, names a GitHub Release `
 | `kestrel-kfake-<version>-<platform>[.exe]` | the sidecar executable of each platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
 | `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar`, `kestrel-junit5`, `kestrel-backend-kafka` and `kestrel-backend-kafka-managed`, and the remote host, in the same archive and format as a development pin (byte-reproducible; [development/pinned-consumption.md](development/pinned-consumption.md)) |
 | `SHA256SUMS` | the SHA-256 of the executables and of the archive (`sha256sum` format) |
-| `RELEASE_NOTES.md` | the changelog section of the version, the gates and a platform table |
+| `RELEASE_NOTES.md` | the changelog section of the version, a pointer to the fidelity catalogue and a platform table |
 
-A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Releases are the only destination: nothing is published to Maven Central, and nothing is signed. Release Please writes the body of the release from the conventional commits; the release gates are added to it.
+A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Releases are the only destination: nothing is published to Maven Central, and nothing is signed. Release Please writes the body of the release from the conventional commits.
 
 ## How a release happens
 
@@ -28,12 +28,12 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
    `feat` and `fix` appear in the changelog and decide the next version; `chore`, `docs`, `test` and `refactor` do not. `!` or a `BREAKING CHANGE:` footer marks a break.
 
    A pull request's **title** must be such a subject too (the `pr-title` check): it becomes the squash-merge commit that Release Please reads.
-2. **Release Please** keeps one release PR open (`chore: release <version>`), which changes `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. Its checks run like any PR's, and the `dist` job prints the proposed version and every gate's disposition in its summary. A version whose pending gates are not accepted (below) fails there, before merging.
+2. **Release Please** keeps one release PR open (`chore: release <version>`), which changes `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. Its checks run like any PR's, and the `dist` job also verifies the proposed version, its tag and its changelog section before it builds the distribution. Nothing else is declared or approved per release.
 3. **Merging the release PR is the authorization.** On that push, Release Please creates the **draft** GitHub Release (no tag, nothing public) and `release.yml` continues:
    - `release-please` runs the action twice: first only the release (`skip-github-pull-request`), then, only if that created no release and no draft is waiting, only the PR (`skip-github-release`). One invocation does both and would propose the next PR before the draft it just made has a tag;
    - `resolve` reads the draft and its target commit (the merge commit);
-   - `build` checks out exactly that commit and runs `./gradlew build` and `:kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets` with `-Pkestrel.release -Pkestrel.release.mode=publish`: the gates, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. It is read-only and holds no secret;
-   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets, checks that the draft holds exactly those assets, that each is byte-for-byte the file that was built (`SHA256SUMS` and `RELEASE_NOTES.md` included) and that `SHA256SUMS` matches them, checks the tag again, adds the gates to the notes, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
+   - `build` checks out exactly that commit and runs `:kestrel-dist:verifyReleaseInputs` (cheap, first), `./gradlew build` and `:kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets`, all with `-Pkestrel.release -Pkestrel.release.tag=<tag>`: the inputs, the build and tests, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. It rebuilds the exact commit rather than trusting an earlier run of a different version, and is read-only and holds no secret;
+   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets, checks that the draft holds exactly those assets, that each is byte-for-byte the file that was built (`SHA256SUMS` and `RELEASE_NOTES.md` included) and that `SHA256SUMS` matches them, checks the tag again, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
 4. A pre-release (`-alpha`, `-beta`, `-rc`) is published as a GitHub *pre-release*; a stable version is not.
 
 ### Versions
@@ -49,28 +49,36 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
 | `0.1.0-beta.N` | `0.1.0` | **one commit** with a `Release-As: 0.1.0` footer that also sets `"versioning": "default"` and `"prerelease": false` in `release-please-config.json`. The footer alone leaves the prerelease strategy, which would then propose `0.1.1-alpha` after the next fix; the config alone would propose `0.2.0-beta.N` |
 | `0.1.0` | normal semantic versioning | `fix` is a patch, `feat` and a break are a minor (`bump-minor-pre-major` is set, so a break is not a 1.0.0 before its time) |
 
-The first release, rehearsed against this repository: the PR is `chore: release 0.1.0-alpha.1` on the branch `release-please--branches--main--components--kestrel`, it updates `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`, and its changelog heading is `## 0.1.0-alpha.1 (<date>)` *without* brackets (a release with no predecessor has nothing to link a comparison to). Later headings are `## [<version>](<compare link>) (<date>)`; the release gate accepts both. The history before Conventional Commits is ignored by Release Please (unparseable commits are skipped), so the first changelog lists only what follows it.
+The first release, rehearsed against this repository: the PR is `chore: release 0.1.0-alpha.1` on the branch `release-please--branches--main--components--kestrel`, it updates `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`, and its changelog heading is `## 0.1.0-alpha.1 (<date>)` *without* brackets (a release with no predecessor has nothing to link a comparison to). Later headings are `## [<version>](<compare link>) (<date>)`; `verifyReleaseInputs` accepts both. The history before Conventional Commits is ignored by Release Please (unparseable commits are skipped), so the first changelog lists only what follows it.
 
 The footer must reach `main`: with a merge commit it is in the commit body; with a squash merge it must be in the squashed message. A `Release-As` is consumed by the next release PR, so it is never repeated.
 
 A development build is `<version.txt>-SNAPSHOT` (for example `0.1.0-alpha.1-SNAPSHOT` after `0.1.0-alpha.1`, which Maven orders below the release); there are no bump or reset commits. `-Pkestrel.release` (a flag: `-Pkestrel.release=false` is a development build) builds exactly `version.txt`, and `-Pkestrel.version=<version>` overrides both (a pin uses `0.1.0-pin.1`).
 
-## Release gates
+## What a release verifies
 
-The release publishes only after these.
+A release is eligible when the executable checks pass, and for no other reason. Each fact has one home, and nothing here repeats it:
 
-| Gate | How |
+| Fact | Where it lives |
+| --- | --- |
+| What is planned and done | GitHub issues |
+| The architectural and behavioural contracts | the accepted ADRs |
+| What has been compared with real Kafka, and the known divergences | the fidelity catalogue, `docs/conformance/fidelity-catalogue.tsv` |
+| What works | the tests |
+| What changed and what is limited | the release notes |
+| Whether to release | the project owner, by merging the release PR |
+
+The checks are the same for a pre-release and a stable version:
+
+| Check | How |
 | --- | --- |
 | JVM compilation and tests, ArchUnit rules, backend contract tests, Go build, vet and the race detector | `./gradlew build`, run by the `build` job |
-| Packaging, POMs, artifact contents, checksums, version coherence between the Java artifacts, the sidecar and the tag | `:kestrel-dist:verifyDistribution` |
-| Credentials isolated from pull requests, the build read-only, the draft published only after verification | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
-| The release scenarios below | `test-release-flow.sh` and `test-release-gates.sh`, run on demand after a change to the release scripts or gates (not in CI; the `dist` job runs the real `releaseGates`) |
-| **Pending, recorded and never skipped silently** | `kestrel-dist/pending-gates.properties`, printed by every build and written into the release notes |
+| Packaging, POMs, artifact contents, checksums, version coherence between the Java artifacts, the sidecar and the pin, independent Java and Go consumer acceptance from the pinned artifacts | `:kestrel-dist:verifyDistribution` |
+| The release is not a snapshot, its tag is `v<version>`, its changelog has a section for it | `:kestrel-dist:verifyReleaseInputs` |
+| The draft targets the built commit, which is on `main`; the assets are byte-for-byte the files built; the tag is absent before and is the release commit after | `release-publish.sh`, `release-state.sh` |
+| Credentials isolated from pull requests, the build read-only, the draft published only after verification, the inputs verified before the build | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
 
-Pending gates are of two kinds:
-
-- **Mandatory**: none is pending. A mandatory gate can never be accepted: if one is added and is pending, the release is refused.
-- **Waivable**: `real-kafka-conformance` (#26). A **pre-release** accepts it by listing it for that version in `kestrel-dist/accepted-gates.properties` (`0.1.0-alpha.1=real-kafka-conformance`), in a normal reviewed PR merged before the release PR. The acceptance is explicit, versioned and visible in the release PR's checks; it needs no further approval. A **stable** release can accept none.
+**Real-Kafka conformance is not a release check.** The `real-kafka-conformance` workflow is opt-in: it runs on a pull request carrying the label of that name, or by hand, and nothing requires it. Incomplete coverage does not make the project unreleasable; a scenario the catalogue does not list as verified is unverified, and the release notes say so by pointing to the catalogue. Run it, and update the catalogue, when a change to a backend's fidelity is what the pull request is about.
 
 ### What is verified on which platform
 
@@ -80,11 +88,11 @@ One sidecar is built for each of the five platforms, and every executable is che
 
 ```text
 ./gradlew :kestrel-dist:verifyDistribution        # publish to build/staging-repo and verify everything
-./gradlew :kestrel-dist:releaseGates              # which gates are met and which are pending
+./gradlew :kestrel-dist:verifyReleaseInputs -Pkestrel.release -Pkestrel.release.tag=v$(cat version.txt)   # the inputs of a release
 ./gradlew :kestrel-dist:releaseAssets             # build/release/assets, as a development build
 ./gradlew :kestrel-dist:verifyReleasePinnedAsset  # the archive asset: listed in SHA256SUMS, consumed by the pin script
 bash .github/scripts/test-release-flow.sh         # the release scripts against a fake gh
-bash .github/scripts/test-release-gates.sh        # the gates and the version, against Gradle
+bash .github/scripts/test-release-inputs.sh       # the release inputs and the version, against Gradle
 ```
 
 `verifyDistribution` needs Go (it cross-compiles the sidecar). On Windows the pin tasks may need `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`.
@@ -95,13 +103,13 @@ Each is a test; the table names it.
 
 | # | Scenario | Test |
 | --- | --- | --- |
-| 1 | A release is published from its draft: assets verified, tag at the release commit, Release Please's notes kept and the gates added | `test-release-flow.sh` |
+| 1 | A release is published from its draft: assets verified, tag at the release commit, Release Please's notes untouched | `test-release-flow.sh` |
 | 2 | `-alpha`, `-beta` and `-rc` are published as pre-releases, a stable release is not | `test-release-flow.sh` |
 | 3 | A corrupt or unexpected asset leaves the draft unpublished and no tag | `test-release-flow.sh` |
-| 4 | A waivable gate listed for the version passes a pre-release; unlisted, mandatory, unknown, or on a stable release it is refused | `test-release-gates.sh` |
+| 4 | A pre-release and a stable version are accepted on the same terms with no waiver, whatever the conformance coverage; the same inputs are refused for both | `test-release-inputs.sh` |
 | 5 | A failed upload leaves the draft unpublished, and a retry uploads again and publishes | `test-release-flow.sh` |
 | 6 | A failed publication is retried at the draft's own commit; another commit, or one off `main`, is refused | `test-release-flow.sh` |
-| 7 | A development build is `<version.txt>-SNAPSHOT`, a release build is `version.txt`; a snapshot, a wrong tag and a missing changelog section are refused; the jars and the executable report the same version | `test-release-gates.sh`, `verifyVersionCoherence` |
+| 7 | A development build is `<version.txt>-SNAPSHOT`, a release build is `version.txt`; a snapshot, a wrong tag and a missing changelog section are refused; the jars and the executable report the same version | `test-release-inputs.sh`, `verifyVersionCoherence` |
 | 8 | A published release is never started over, uploaded to or changed; a retry of a tag with no draft is refused | `test-release-flow.sh` |
 | 9 | While a draft waits, or just after one was made, Release Please does not open a PR | `test-release-flow.sh`, `WorkflowSecurityTest` |
 | 10 | A draft whose tag already exists is never published; a failed tag lookup is not taken for absence | `test-release-flow.sh` |
@@ -112,10 +120,10 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 
 | What happened | What to do |
 | --- | --- |
-| The release PR's checks fail (a gate is not accepted, the changelog is wrong) | Fix it on `main` (for a gate, list it in `accepted-gates.properties`); Release Please updates the PR. Nothing was released. |
+| The release PR's checks fail (the changelog is wrong, a test fails) | Fix it on `main`; Release Please updates the PR. Nothing was released. |
 | `resolve` says the release is already published, or has no draft | Nothing was changed. A published release and its tag are immutable: release a new version. |
 | `build` fails for a cause outside the code (a flaky test, the runner) | The draft stays, unpublished. Re-run the failed jobs. |
-| `build` fails and the source must change | The release commit is fixed; it cannot be rebuilt. Delete the draft (it has no tag, so nothing public existed) and merge the fix: that version is abandoned and unpublished, and the next release PR proposes the following version (`alpha.1` is abandoned, `alpha.2` follows; list a gate acceptance for the new version in `accepted-gates.properties`). |
+| `build` fails and the source must change | The release commit is fixed; it cannot be rebuilt. Delete the draft (it has no tag, so nothing public existed) and merge the fix: that version is abandoned and unpublished, and the next release PR proposes the following version (`alpha.1` is abandoned, `alpha.2` follows). |
 | `publish` fails (upload, the asset check, the checksums) | The draft stays, unpublished, with no tag. Re-run the failed job, or run the workflow by hand with the tag. It uploads over the draft's assets and publishes. |
 | `publish` failed, and the release turns out to be published (the request succeeded and the answer was lost), so a retry says it is already published | Do not retry; check the release: it is published, it holds every asset (`gh release view <tag>`), and its tag is at the release commit (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`). If so it is complete. If the tag is elsewhere it is immutable: release the next version and say so in its changelog. |
 | `publish` says the draft targets another commit, or the commit is not on `main` | Do not publish. Delete the draft and release again from `main`. |
