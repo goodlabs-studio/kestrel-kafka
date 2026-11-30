@@ -50,7 +50,8 @@ the unit tests are done by about 240 s; from there `kfake-backend:test` (which s
 shares the four processors with the `-race` Go tests of the sidecar and the remote suite, and the build ends at 731 s. Real-sidecar
 contract time plus race-enabled Go time is more CPU work than four processors do in five minutes, so reaching five minutes there
 needs more processors (a larger runner) or splitting the job across runners, which spends more compute in total. The `go` job is longer because it now runs
-`test-go-incrementality.sh`; it is not on the critical path.
+`test-go-incrementality.sh` and the controls of its checks; it is not on the critical path. A `build-model` job runs
+`test-remote-go-reuse.sh` (the whole remote suite several times) beside it, so that it lengthens neither.
 
 The targets of the initiative were provisional: full build under 5 minutes (met, 127 s), a targeted verification under 60 seconds
 (met), an unchanged build under 10 seconds (met), a fresh worktree reusing completed work (met: 7 s).
@@ -98,22 +99,63 @@ a 1.2 s unchanged build, so the configuration cache was evaluated and not pursue
   bound (`StartupAdminConfigTest` pins it). The same seven cases pass in about two seconds.
 - **Observation waits end at a controlled logical deadline** (`backend-contract`). `ObservationProbe` measures its wait on a
   `TimeSource`; a bites double runs on a `ManualTimeSource`, and a `LogicalDeadlineDriver` advances it to its next deadline only
-  when every thread of the run is blocked and the double has nothing in flight. The wait ends with the intended assertion at its
-  logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
+  when every thread of the run is blocked and the double has nothing in flight. "Blocked" is asked of the wait, not read from a
+  thread state (below). The wait ends with the intended assertion at its logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
   `ObservationProbe.WatchdogExpired`, which is an infrastructure failure and never counts as detection. An idle double still
   keeps waiting for a later event (the existing controls are unchanged and four were added: the logical boundary, an early
   event, incomplete evidence, the watchdog).
 - **The negative controls are more specific, not less.** `ContractRunner` keeps three outcomes apart (an assertion failure detects,
   `TestAbortedException` skips, anything else is infrastructure). `src/test/resources/flaw-expectations/<Contract>.properties`
   states, per flaw, which contract methods must be the ones that detect it, and a count of methods run, so that a different
-  detector, a collateral exception or a dropped method fails. `FlawMatrixCompletenessTest` proves the whole flaw x method matrix is
-  still executed.
+  detector, a collateral exception or a dropped method fails, and which methods are skipped (`<label>.skipped=`), so that an applicable
+  method that starts to skip cannot pass as one that detected nothing. `FlawMatrixCompletenessTest` proves the whole flaw x method
+  matrix is still executed.
 - **Two kfake waits.** The crashed-broker case went from 60 s to 15 s and the credential case from 16 s to 8 s: the same bounds as
   before, no longer followed by an admin client waiting out its API timeout, and two clients that waited one after the other now
   wait together.
 - **Remote suite.** A fixed 500 ms sleep after killing a backend is now a wait for the process to be gone; a settle pause after a
-  rebalance is removed (the counters already awaited are the event); the negative TLS/SASL produce cases end at the first refused
-  connection instead of 6 s of client retries. The rest are inherent bounded absences and are documented where they are.
+  rebalance is removed (the counters already awaited are the event); the negative TLS/SASL produce cases end at the first failed
+  connection that *is* the rejection they are about, instead of 6 s of client retries (a refused dial, a reset or a timeout is not
+  evidence of one, and fails the test). The rest are inherent bounded absences and are documented where they are.
+
+### Verification that fails closed
+
+The infrastructure that proves the product correct has to hold itself to that standard. An independent review of this change found the
+following in it; each is fixed in this change, with a test that fails without the fix.
+
+- **Quiescence of the logical-deadline driver is asked, not sampled (#306).** A thread that has just been woken reports `WAITING` until
+  the scheduler runs it, so "every thread is waiting for 3 ms" could take a thread about to act for a blocked one. Waits that can have a
+  thread of a run in them now register the condition that releases them (`RunWaits`: a probe's predicate, a latch reaching zero, a joined
+  thread ending); a thread is blocked only if it waits and its condition does not hold, so a released thread counts as running whenever
+  it is scheduled, and the clock never moves early however loaded the machine is. The deadline is read and the clock moved under one
+  ownership of advancement (`ManualTimeSource.advanceToNextDeadlineAsDriver`), so it cannot go stale in between. Only a wait that is not
+  registered still keeps the 3 ms reading, and there is none among the contracts and doubles today. The test holds the window open
+  deliberately (an actor released but parked) and is red with the registry withheld.
+- **A security refusal ends on the evidence of the intended rejection.** The early termination accepted any failed connection. It now
+  requires a TLS certificate verification failure or a SASL authentication failure, as the test states; unrelated failures and
+  watchdog expiry fail the test with what they saw. Controls without a host: the classification table, a refused dial that is evidence
+  of neither, and a certificate the client rejects that is a TLS rejection and not a SASL one.
+- **A result of the remote suite is keyed on how it was run.** The effective parallelism, the environment the suite and the host read
+  (`KESTREL_HOST_TMPDIR`, `KESTREL_HOST_PATH`, the JVM option variables, `GOMAXPROCS`, `GORACE`, `GODEBUG`) and whether the run was a
+  diagnostic one are inputs. A host for every test, a repeat count, a filter or a json stream is never reused or cached, and a normal run
+  after one is not satisfied by it.
+- **The acceptance of the build model fails closed.** `incrementality-lib.sh` gives a task exactly one state (executed, failed,
+  up-to-date, from-cache, skipped, no-source, absent; it reads every line, because Gradle prints a header and a later `FAILED`), every
+  scenario says whether the build must succeed or fail, and idle never includes absent. The library has its own negative controls
+  (mutation-tested). The scripts refuse a dirty file and restore from copies of the contents. `test-remote-go-reuse.sh` runs the whole
+  suite through the scenarios that matter, including a full run after a filtered one, and found that the old parser counted a failed
+  task as executed.
+- **The diagnostic mode of the shared host works.** `KESTREL_GO_DEDICATED_HOSTS=1` failed the whole suite: the accounting test, which is
+  about the shared host, built its fixtures with the constructor the mode redirects. It uses shared fixtures explicitly; both modes
+  pass.
+- **Shared-host accounting holds where the straightforward path does not.** A creation whose answer never arrived is recorded by key
+  and asked of the host at the end; a session is closed and read with the credential it was created with; a run's terminal state is
+  recorded from the replies; and every session and run is asked again however it ended, so a reply that only claimed a close or a
+  terminal state is reported against the test.
+- **Generators are real inputs.** The generator executables and the imported schema files (not only the pins they are built from) key
+  the bindings and their check; the Go environment model adds the architecture level, the C compiler and its flags and a workspace
+  file; the production sidecar sources are every file of the module except what is proven not to be in it, so assembly, C or an
+  embedded asset is covered without an edit.
 
 ### Parallelism, with isolation shown
 
@@ -201,7 +243,9 @@ protocol or the release). `.github/scripts/check-build-lifecycle.sh` checks agai
 ./gradlew :kestrel-tests:remote-go:goTest -Pkestrel.goJson=build/perf/remote.json   # go test -json, per-test durations
 ./gradlew build --rerun-tasks --no-build-cache -Pkestrel.verify.fresh               # everything, from nothing recorded
 bash .github/scripts/check-build-lifecycle.sh      # lifecycle contract (task graph only, seconds)
+bash .github/scripts/test-incrementality-lib.sh    # the negative controls of the acceptance scripts' own checks (seconds)
 bash .github/scripts/test-go-incrementality.sh     # what Gradle reuses and invalidates for the Go tasks (about 100 s)
+bash .github/scripts/test-remote-go-reuse.sh       # when a result of the whole remote suite may satisfy a later run (about 4 minutes)
 ```
 
 `-Pkestrel.perf` writes the per-method durations of the bites matrix to `build/perf/bites-durations.csv`. Clean `build/test-results`
@@ -252,13 +296,14 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
   not reproduced in 24 runs of the test alone under saturating CPU load, about 12 further full-suite runs, or four CI runs on Linux.
   The assertion is unchanged, because the only fix available is an allowance on an unconfirmed cause; its message now lists every arrival
   offset so a recurrence shows the cause.
-- **Shared-host accounting** releases and verifies the sessions and runs a test leaves open; it does not fail a test merely for
-  leaving one open, because most tests rely on teardown. Failing them is a stricter policy that was not adopted.
-- **The logical-deadline driver reads "every thread is blocked" from thread states**, with a 3 ms stability window when several threads
-  are live; on a starved machine a descheduled thread can let the clock move early. The result is a loud failure, never a silent
-  pass, and lowering `-Pkestrel.test.parallelism` removes the pressure; an explicit count of waiters and pending deliveries would remove
-  the risk and is the follow-up (#306; see [test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact
-  detector sets, so a regression that stops one of them detecting a flaw is not caught by the matrix.
+- **The logical-deadline driver is exact for registered waits** (#306, fixed here). A wait that is not registered would keep the
+  3 ms reading of thread states, and a new contract that starts a thread must block it with `RunWaits.await` or a registered wait
+  ([test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact detector sets, so a regression that
+  stops one of them detecting a flaw is not caught by the matrix.
+- **The flaw matrix identifies the detecting method, not the assertion inside it.** Where a method has several failure paths, the
+  expectation does not say which of them detected the flaw; recording the assertion would strengthen it.
+- **The shared host's accounting releases and verifies what a test left open;** it does not fail a test merely for leaving a session
+  open, because most tests rely on teardown. Failing them is a stricter policy that was not adopted.
 - **The recorded flaw expectations** characterise what the runner observed over several runs: they pin current detection exactly but
   are not independent proof that each flaw should be detected by those methods. `ConnectionFaultContractBitesTest` (9 s) is not
   migrated to the logical-deadline driver, because its late observer advances the clock itself.

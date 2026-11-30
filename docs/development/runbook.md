@@ -11,6 +11,8 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 
 What each tier covers and leaves out, what Gradle reuses and when, and how to measure: [build performance](build-performance.md). `build` does not assemble the `kestrel-dist` artifacts (five cross-compiled sidecars among them); only the distribution gates do. A second run of anything unchanged is seconds because Gradle reuses a verified result whose complete inputs are unchanged; `-Pkestrel.verify.fresh` is how to run it again for real (CI does).
 
+After a change to a Gradle task of the Go modules or of the remote suite, run the acceptance of the build model: `bash .github/scripts/test-incrementality-lib.sh` (seconds: the negative controls of the checks), `bash .github/scripts/test-go-incrementality.sh` (about 100 s) and, for the remote suite, `bash .github/scripts/test-remote-go-reuse.sh` (about 4 minutes, it runs the whole suite several times). They edit and restore two Go files and refuse to start if either has an uncommitted change.
+
 ## Running Gradle
 
 - PowerShell: `.\gradlew.bat <tasks> '-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe'`. **Quote every `-P` property**: PowerShell splits an unquoted `-Pkestrel.version=0.1.0-pin.14` at the dot and Gradle answers `Task '.version=0.1.0-pin.14' not found`.
