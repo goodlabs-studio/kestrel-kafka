@@ -21,6 +21,7 @@ stated. One machine, one run per row except where stated: read them as orders of
 | Forced rebuild of everything, including compilation (`build --rerun-tasks --no-build-cache -Pkestrel.verify.fresh`) | not measured | 142 s |
 | Unchanged repeat of `build` | 313 s (the remote suite re-ran every time) | 1.2 s (three runs: 1.18, 1.23, 1.18) |
 | A new worktree of the same commit, warm shared caches | not measured | 7 s |
+| Two such full fresh builds at once, in two worktrees (the several-agents case) | not measured | 144 s and 129 s, both green |
 | Java production change in `kestrel-domain`, then `build` | not measured | 8.3 s |
 | Java test-only change, then `build` | not measured | 1.4 s |
 | One bites class (`--tests '*ResponsePatchContractBitesTest*'`) | not measured (that class waited 10 s) | 2.5 s |
@@ -202,7 +203,9 @@ The critical path of a full build is now `kfake-backend` (124 s of 127 s). What 
   `TimeSource` only through a package-private constructor;
 - `HostContractTest.c71` (20 s) waits out the transport-death deadline of a killed host.
 
-Not measured: cold Gradle and Go caches (not safely repeatable without deleting the user's caches), several agents building at once,
+Not measured: cold Gradle and Go caches (not safely repeatable without deleting the user's caches), more than two builds at once (the
+parallel suites hold timing bounds of 300-400 ms in some doubles, and the sidecars and hosts are processes; on a machine with fewer
+than the reference's 32 processors lower `-Pkestrel.test.parallelism`, `-Pkestrel.test.forks` and `-Pkestrel.goParallel`),
 CI wall-clock (only a CI run can say). Forks above 4 gain a little (8 forks: 104 s) at the price of memory; raise
 `-Pkestrel.test.forks` on a machine that has it.
 
