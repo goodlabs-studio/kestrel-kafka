@@ -351,4 +351,57 @@ class InterposerShutdownTest {
             producer.close(Duration.ZERO);
         }
     }
+
+    @Test
+    void aShutdownThatEndsAConnectionWhileItsHoldIsBeingRecordedDiscardsTheHoldAsSessionClosed() throws Exception {
+        // The order that decided the cause before it was recorded with the connection: the connection is already ending (a shutdown set
+        // it) when the response worker, which has just recorded the withheld response, looks at it, and the shutdown has not yet
+        // discarded the hold. The worker used to discard it itself, as CONNECTION_LOST, whichever thread arrived first.
+        rules.arm(new FaultRule(new RuleId("hold"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_SEND, new RuleAction.WithholdResponse()));
+        Collected events = new Collected();
+        log.events(ReplayPosition.startOfSession()).subscribe(events);
+        CountDownLatch workerAtWithheld = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        CountDownLatch closerEnding = new CountDownLatch(1);
+        CountDownLatch releaseCloser = new CountDownLatch(1);
+        interposer.checkpoint = name -> {
+            try {
+                if (name.equals("hold-withheld")) {
+                    workerAtWithheld.countDown();
+                    releaseWorker.await(30, TimeUnit.SECONDS);
+                } else if (name.equals("closing-with-hold")) {
+                    closerEnding.countDown();
+                    releaseCloser.await(30, TimeUnit.SECONDS);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, "127.0.0.1:" + interposer.port());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 10_000);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            producer.send(new ProducerRecord<>("t", 0, null, new byte[] {1}));
+            assertThat(workerAtWithheld.await(30, TimeUnit.SECONDS)).as("the worker recorded the withheld response").isTrue();
+            Closer closer = new Closer("test-closer", null).started();
+            assertThat(closerEnding.await(30, TimeUnit.SECONDS)).as("the shutdown ended the connection and holds the discard").isTrue();
+
+            // The worker now finds the connection ending, with the shutdown's discard still pending.
+            releaseWorker.countDown();
+            ScenarioEvent.ResponseReleased released = events.awaitFirst(ScenarioEvent.ResponseReleased.class, r -> true)
+                    .orElseThrow(() -> new AssertionError("the end of the hold was not recorded"));
+            releaseCloser.countDown();
+            closer.awaitDone();
+
+            assertThat(closer.failure.get()).isNull();
+            assertThat(released.state()).isEqualTo(HoldState.DISCARDED);
+            assertThat(released.cause()).as("a shutdown discards what it ends as SESSION_CLOSED").isEqualTo(HoldCause.SESSION_CLOSED);
+            producer.close(Duration.ZERO);
+        }
+    }
 }

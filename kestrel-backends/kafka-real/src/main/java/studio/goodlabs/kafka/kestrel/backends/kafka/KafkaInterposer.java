@@ -425,6 +425,8 @@ final class KafkaInterposer implements AutoCloseable {
         private volatile Socket broker;
         private final Deque<Pending> pending = new ArrayDeque<>();
         private final AtomicBoolean closing = new AtomicBoolean();
+        /** Why the connection ended, decided by whoever closed it first and set before {@link #closing} is: a thread that sees the one sees the other. */
+        private final java.util.concurrent.atomic.AtomicReference<HoldCause> endedBy = new java.util.concurrent.atomic.AtomicReference<>();
         private volatile Hold activeHold;
 
         Connection(ConnectionId id, Socket client) {
@@ -679,10 +681,12 @@ final class KafkaInterposer implements AutoCloseable {
             ScenarioEvent.ResponseWithheld withheld = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ResponseWithheld(
                     eventId, sequence, timestamp, hold.id, rule.id(), requestId, Optional.of(applied.eventId()),
                     OptionalLong.of(match.armed().arming())));
+            checkpoint.accept("hold-withheld");
             try {
-                // A connection that ended while the hold was being set up has already missed its discard: resolve it now.
+                // A connection that ended while the hold was being set up has already missed its discard: resolve it now, with the
+                // cause of the end (a shutdown is SESSION_CLOSED, whatever thread got here first), never a guess.
                 if (closing.get()) {
-                    hold.resolve(HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                    hold.resolve(HoldState.DISCARDED, endedBy.get());
                 }
                 hold.await(withhold.releaseAfter().orElse(null));
             } catch (InterruptedException e) {
@@ -711,16 +715,18 @@ final class KafkaInterposer implements AutoCloseable {
 
         /** Ends the connection once, records why, and discards any response held on it. */
         void close(ConnectionCloseReason reason, Optional<RequestId> request, Optional<EventId> causedBy) {
-            if (!closing.compareAndSet(false, true)) {
+            HoldCause cause = reason == ConnectionCloseReason.SHUTDOWN ? HoldCause.SESSION_CLOSED : HoldCause.CONNECTION_LOST;
+            if (!endedBy.compareAndSet(null, cause)) {
                 return;
             }
+            closing.set(true);
             connections.remove(id);
             closeQuietly(client);
             closeQuietly(broker);
             Hold hold = activeHold;
             if (hold != null) {
-                hold.resolve(HoldState.DISCARDED,
-                        reason == ConnectionCloseReason.SHUTDOWN ? HoldCause.SESSION_CLOSED : HoldCause.CONNECTION_LOST);
+                checkpoint.accept("closing-with-hold");
+                hold.resolve(HoldState.DISCARDED, cause);
             }
             try {
                 log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ConnectionClosed(
