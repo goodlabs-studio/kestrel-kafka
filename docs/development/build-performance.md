@@ -43,7 +43,13 @@ stated. One machine, one run per row except where stated: read them as orders of
 
 The critical path fell by 27% and the total work by 31%, not to under five minutes: a hosted runner has four processors, so the
 parallel suites have a quarter of the room they have on the reference machine, and the `jvm` job asks for fresh verification (nothing
-cached). One run each, with runner variance, so read these as a direction. The `go` job is longer because it now runs
+cached). One run each, with runner variance, so read these as a direction.
+
+The `jvm` log timestamps show why it stays above five minutes: it is CPU-bound, not badly ordered. Setup takes 75 s; compilation and
+the unit tests are done by about 240 s; from there `kfake-backend:test` (which started at 334 s, once its dependencies were built)
+shares the four processors with the `-race` Go tests of the sidecar and the remote suite, and the build ends at 731 s. Real-sidecar
+contract time plus race-enabled Go time is more CPU work than four processors do in five minutes, so reaching five minutes there
+needs more processors (a larger runner) or splitting the job across runners, which spends more compute in total. The `go` job is longer because it now runs
 `test-go-incrementality.sh`; it is not on the critical path.
 
 The targets of the initiative were provisional: full build under 5 minutes (met, 127 s), a targeted verification under 60 seconds
