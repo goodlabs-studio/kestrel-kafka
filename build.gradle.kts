@@ -21,6 +21,10 @@ val releasedVersion = file("version.txt").readText().trim()
 val kestrelVersion = providers.gradleProperty("kestrel.version").orNull
     ?: if (providers.gradleProperty("kestrel.release").map { it != "false" }.getOrElse(false)) releasedVersion else "$releasedVersion-SNAPSHOT"
 
+// Mandatory fresh verification: -Pkestrel.verify.fresh runs the tests and the Go checks whatever was recorded or cached before
+// (Java tests, Go vet and race tests, the remote suite). Release and CI verification ask for it.
+val verifyFresh = providers.gradleProperty("kestrel.verify.fresh").map { it != "false" }.getOrElse(false)
+
 allprojects {
     group = "studio.goodlabs.kafka.kestrel"
     version = kestrelVersion
@@ -63,6 +67,12 @@ subprojects {
 
     tasks.withType<Test>().configureEach {
         useJUnitPlatform()
+        // -Pkestrel.verify.fresh is the mandatory fresh verification (see the verification lifecycle below): a recorded or cached
+        // result is not reused, every test runs.
+        if (verifyFresh) {
+            outputs.upToDateWhen { false }
+            outputs.doNotCacheIf("fresh verification was asked for (-Pkestrel.verify.fresh)") { true }
+        }
         // A failure in CI shows its message and cause, not only the exception type and line: an
         // assertion that fails once in a while is worthless to diagnose without what it asserted.
         testLogging {
@@ -186,3 +196,42 @@ headerFormat("protoHeader", "//", tracked(".proto"))
 headerFormat("shellHeader", "#", tracked(".sh"), skipLines = "^#!.*")
 headerFormat("yamlHeader", "#", tracked(".yml", ".yaml"))
 headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^#!.*|" + pythonEncoding.pattern)
+
+// --- Verification lifecycle ---------------------------------------------------------------------------------------------------
+//
+// `build` is the complete ordinary verification and stays so. The three tiers below are a partition of it by what establishes the
+// evidence, so a developer or an agent can choose the one that covers the behaviour changed, without reconstructing the commands.
+// Every leaf module's `check` is in exactly one tier by construction (a new module lands in checkFast unless it is named below),
+// so no test can escape verification by being added. None of them assembles a distribution artifact: that is verifyDistribution.
+//
+//   checkFast     the unit, component, architecture, determinism and conformance tests that need no real process, and the
+//                 license headers.
+//   checkBackend  the backend contract against test doubles and against the real kfake sidecar, the sidecar's own Go checks (vet
+//                 and the race tests) and the real-Kafka backend's tests that need no Docker.
+//   checkRemote   the remote host and the Go consumer suite against it, over the real sidecar and a real host JVM.
+//
+// What none of them covers: the distribution (verifyDistribution, the dist CI job), the opt-in real-Kafka conformance
+// (realKafkaConformance, needs Docker), the documentation build (docs) and the Docker witness. Mandatory fresh verification of any
+// tier: -Pkestrel.verify.fresh.
+val backendTier = setOf(":kestrel-tests:backend-contract", ":kestrel-tests:kfake-backend", ":kestrel-backends:kafka-real", ":kestrel-backends:kfake")
+val remoteTier = setOf(":kestrel-tests:remote-go", ":kestrel-host")
+val leafChecks = subprojects
+    .filter { it.childProjects.isEmpty() && !it.path.startsWith(":kestrel-dist:") && it.path != ":kestrel-docs" && !it.path.startsWith(":kestrel-spikes:") }
+    .map { it.path }
+
+tasks.register("checkFast") {
+    group = "verification"
+    description = "Fast verification: every module's checks except the backend and remote tiers, and the license headers."
+    dependsOn(leafChecks.filter { it !in backendTier && it !in remoteTier }.map { "$it:check" })
+    dependsOn("spotlessCheck")
+}
+tasks.register("checkBackend") {
+    group = "verification"
+    description = "Backend verification: the contract against doubles and the real kfake sidecar, the sidecar's Go checks, and the real-Kafka backend's Docker-free tests."
+    dependsOn(leafChecks.filter { it in backendTier }.map { "$it:check" })
+}
+tasks.register("checkRemote") {
+    group = "verification"
+    description = "Remote verification: the host and the Go consumer suite against a real host over the real sidecar."
+    dependsOn(leafChecks.filter { it in remoteTier }.map { "$it:check" })
+}

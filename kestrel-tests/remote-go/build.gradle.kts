@@ -118,12 +118,37 @@ val generateRemoteBindings by tasks.registering(Exec::class) {
     }
 }
 
+// What a Go task of this module is declared to depend on (see kestrel-backends/kfake/build.gradle.kts for the reasoning): the
+// sources and every other file of the module (a verification task may read any), the Go toolchain and target, and, for the suite,
+// the host and the sidecar it runs against. -Pkestrel.verify.fresh is the mandatory fresh verification: nothing recorded is reused.
+val verifyFresh = providers.gradleProperty("kestrel.verify.fresh").map { it != "false" }.orElse(false)
+val toolchain = providers.exec {
+    commandLine("go", "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN")
+}.standardOutput.asText
+val goSources = fileTree(goDir) { exclude("build/**") }
+
+fun Exec.recordsSuccessIn(marker: Provider<RegularFile>) {
+    outputs.file(marker)
+    doFirst { marker.get().asFile.delete() }
+    doLast { marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") } }
+}
+
 val checkRemoteBindings by tasks.registering {
     description = "Fails if the committed Go stubs are not what the schema generates."
     group = "verification"
     dependsOn(goTools, unpackProtoIncludes)
-    inputs.dir(protoDir.dir("kestrel/remote"))
-    inputs.dir(bindingsDir)
+    inputs.dir(protoDir.dir("kestrel/remote")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("schema")
+    inputs.dir(bindingsDir).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("committedBindings")
+    inputs.files(protoc).withPathSensitivity(PathSensitivity.NONE).withPropertyName("protoc")
+    // The generator plugins are built from the versions pinned here, with this toolchain.
+    inputs.files(goDir.file("go.mod"), goDir.file("go.sum")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("generatorPins")
+    inputs.property("toolchain", toolchain)
+    val marker = layout.buildDirectory.file("verification/checkRemoteBindings.ok")
+    outputs.file(marker)
+    outputs.upToDateWhen { !verifyFresh.get() }
+    // A pure function of the inputs above: another checkout with the same ones need not run protoc again.
+    outputs.cacheIf { !verifyFresh.get() }
+    doFirst { marker.get().asFile.delete() }
     doLast {
         val scratch = layout.buildDirectory.dir("_generated-remotev1").get().asFile
         scratch.deleteRecursively()
@@ -150,6 +175,7 @@ val checkRemoteBindings by tasks.registering {
                     "\nrun ./gradlew :kestrel-tests:remote-go:generateRemoteBindings and commit the result",
             )
         }
+        marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") }
     }
 }
 
@@ -158,6 +184,10 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 val goVet by tasks.registering(Exec::class) {
     group = "verification"
     workingDir = goDir.asFile
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
+    inputs.property("toolchain", toolchain)
+    outputs.upToDateWhen { !verifyFresh.get() }
+    recordsSuccessIn(layout.buildDirectory.file("verification/goVet.ok"))
     commandLine("go", "vet", "./...")
 }
 
@@ -168,9 +198,22 @@ val goTest by tasks.registering(Exec::class) {
     group = "verification"
     dependsOn(buildSidecar, hostClasspath)
     workingDir = goDir.asFile
-    inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum", "contracts/**"); exclude("build/**") })
-    inputs.files(hostClasspath)
-    inputs.files(buildSidecar.get().outputs.files)
+    // Everything the run depends on is declared, so a result is reused only when none of it changed: the Go sources and fixtures
+    // (contracts/ is the shared scenario catalogue), the host the suite launches (by content, never by where it is), the sidecar
+    // executable it starts, the Go toolchain and the Java and platform the host runs on.
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
+    inputs.files(hostClasspath).withNormalizer(ClasspathNormalizer::class).withPropertyName("hostClasspath")
+    inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")
+    inputs.property("toolchain", toolchain)
+    inputs.property("host", "${System.getProperty("java.vendor")} ${System.getProperty("java.version")} on ${System.getProperty("os.name")} ${System.getProperty("os.arch")}")
+    // A filtered run is a different question from the whole suite: the filter is an input, so a filtered pass can never satisfy a
+    // full run, and a filtered run is never recorded as reusable (repeating a few rows is how a flaky test is hunted).
+    inputs.property("filter", providers.gradleProperty("kestrel.goRun").orElse(""))
+    outputs.upToDateWhen { !verifyFresh.get() && !providers.gradleProperty("kestrel.goRun").isPresent }
+    // The suite starts real processes and has no input beyond those declared, so a result produced from the same inputs by another
+    // checkout is as good as one produced here: eligible for the build cache, except filtered and fresh runs.
+    outputs.cacheIf { !verifyFresh.get() && !providers.gradleProperty("kestrel.goRun").isPresent }
+    recordsSuccessIn(layout.buildDirectory.file("verification/goTest.ok"))
     doFirst {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", hostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })

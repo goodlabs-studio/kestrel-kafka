@@ -27,20 +27,34 @@ val platforms = listOf(
     Triple("windows-amd64", "windows", "amd64"),
 )
 
+evaluationDependsOn(":kestrel-backends:kfake")
 val goDir = project(":kestrel-backends:kfake").layout.projectDirectory
+// What the sidecar is built from, declared once by the Go module: a superset of its import graph without tests and the spike.
+@Suppress("UNCHECKED_CAST")
+val goProductionSources = project(":kestrel-backends:kfake").extra["goProductionSources"] as FileTree
+@Suppress("UNCHECKED_CAST")
+val goToolchain = project(":kestrel-backends:kfake").extra["goToolchain"] as Provider<String>
 val out = layout.buildDirectory.dir("sidecar")
 val releaseVersion = project.version.toString()
 
 fun executableName(goos: String) = if (goos == "windows") "kestrel-kfake.exe" else "kestrel-kfake"
 
-fun goBuildTask(name: String, goos: String, goarch: String, output: Provider<RegularFile>) =
+// cacheable: false for the second build that proves reproducibility. It has the same inputs as the first, so a cache entry
+// would hand it the first build's bytes, and two copies of one file prove nothing.
+fun goBuildTask(name: String, goos: String, goarch: String, output: Provider<RegularFile>, cacheable: Boolean = true) =
     tasks.register<Exec>(name) {
         description = "Cross-compiles the sidecar for $goos/$goarch."
         dependsOn(":kestrel-backends:kfake:generateGoWire")
         workingDir = goDir.asFile
-        inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum"); exclude("build/**") })
+        inputs.files(goProductionSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("productionSources")
         inputs.property("version", releaseVersion)
+        inputs.property("goos", goos)
+        inputs.property("goarch", goarch)
+        inputs.property("cgo", "0")
+        inputs.property("toolchain", goToolchain)
+        // Reproducible by construction (-trimpath, no build id, no VCS stamp), so the same inputs give the same bytes in any checkout.
         outputs.file(output)
+        if (cacheable) outputs.cacheIf { true }
         environment("GOOS", goos)
         environment("GOARCH", goarch)
         environment("CGO_ENABLED", "0")
@@ -56,7 +70,7 @@ val buildTasks = platforms.associate { (id, goos, goarch) ->
 }
 
 // A second build of one platform into another directory, to prove the executable is reproducible.
-val rebuildLinux = goBuildTask("rebuildSidecar-linux-amd64", "linux", "amd64", out.map { it.file("rebuild/kestrel-kfake") })
+val rebuildLinux = goBuildTask("rebuildSidecar-linux-amd64", "linux", "amd64", out.map { it.file("rebuild/kestrel-kfake") }, cacheable = false)
 
 val sidecarChecksums by tasks.registering {
     description = "Records the SHA-256 of every packaged executable: what the launcher verifies before it runs one."
