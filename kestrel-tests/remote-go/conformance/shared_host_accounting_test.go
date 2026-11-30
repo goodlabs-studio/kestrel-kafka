@@ -13,14 +13,17 @@ import (
 )
 
 // The accounting of a shared fixture, shown on tests that deliberately leave things open: what a test left open is released when
-// it ends (so it cannot be mistaken for the next test's state), and two tests may use the same key of their own.
+// it ends (so it cannot be mistaken for the next test's state), and two tests may use the same key of their own. The tests are
+// parallel (the subtests end after their bodies return, and the cleanup below runs after them) and use shared fixtures explicitly: the
+// diagnostic mode that gives every other test a host of its own (KESTREL_GO_DEDICATED_HOSTS) must not move them off the host the
+// cleanup asks.
 func TestSharedHost_whatATestLeavesOpenIsReleasedWhenItEndsAndEveryTestHasItsOwnKeys(t *testing.T) {
 	var mu sync.Mutex
 	secrets := map[string]string{} // session id -> its secret
 	var run string
 	for _, name := range []string{"first", "second"} {
 		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)                     // parallel: the subtests end after this body returns, and the cleanup below runs after them
+			f := newSharedFixture(t)               // the shared host whatever the mode: the cleanup below asks it, and only it, about these sessions
 			id := f.create(t, "k1").GetSessionId() // the same key in both tests: neither may see the other's
 			mu.Lock()
 			secrets[id] = f.sess

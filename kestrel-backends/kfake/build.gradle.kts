@@ -50,10 +50,22 @@ val wireDir = goDir.dir("internal/wire")
 val toolsDir = layout.buildDirectory.dir("gotools")
 val exe = if (System.getProperty("os.name").lowercase().contains("win")) ".exe" else ""
 
+// What a Go task's result depends on besides its sources: the version, the target and every setting that changes what `go` builds or
+// vets or tests (the architecture level, the C compiler and its flags, a workspace file). It is a value of the environment of the
+// build, so a change of any of them is a different input.
+val toolchain = providers.exec {
+    commandLine(
+        "go", "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN",
+        "GOAMD64", "GOARM", "GOARM64", "GO386", "GOWORK", "CC", "CXX", "CGO_CFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS",
+    )
+}.standardOutput.asText
+
 val goTools by tasks.registering(Exec::class) {
     description = "Builds protoc-gen-go and protoc-gen-go-grpc at the versions pinned in go.mod."
     workingDir = goDir.asFile
-    inputs.files(goDir.file("go.mod"), goDir.file("go.sum"))
+    inputs.files(goDir.file("go.mod"), goDir.file("go.sum")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("pins")
+    // The generators are built with this toolchain: a different Go builds different executables from the same pins.
+    inputs.property("toolchain", toolchain)
     outputs.dir(toolsDir)
     doFirst { toolsDir.get().asFile.mkdirs() }
     commandLine(
@@ -74,9 +86,12 @@ val generateGoWire by tasks.registering(Exec::class) {
     workingDir = goDir.asFile
     inputs.dir(protoDir).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("proto")
     inputs.files(protoc).withPathSensitivity(PathSensitivity.NONE).withPropertyName("protoc")
-    // The generator plugins are built from the versions pinned here, with this toolchain.
+    // What generates the bindings, by content: the generator executables goTools built (not only the pins they are built from) and the
+    // imported schema files unpackProtoIncludes copied. dependsOn orders the tasks; it does not make their outputs inputs.
+    inputs.dir(toolsDir).withPathSensitivity(PathSensitivity.NONE).withPropertyName("generators")
+    inputs.dir(layout.buildDirectory.dir("protoc-include")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("protoIncludes")
     inputs.files(goDir.file("go.mod"), goDir.file("go.sum")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("generatorPins")
-    inputs.property("toolchain", providers.exec { commandLine("go", "env", "GOVERSION", "GOOS", "GOARCH") }.standardOutput.asText)
+    inputs.property("toolchain", toolchain)
     outputs.dir(wireDir)
     // Deterministic from the inputs above and holds nothing but the generated files, so a checkout with the same inputs restores them.
     outputs.cacheIf { true }
@@ -117,13 +132,13 @@ val generateGoWire by tasks.registering(Exec::class) {
 // verification task declares as its output is written only on success (and deleted first), so it exists to give Gradle
 // something to track, and to make a verification result something a build cache entry can hold.
 val verifyFresh = providers.gradleProperty("kestrel.verify.fresh").map { it != "false" }.orElse(false)
-val toolchain = providers.exec {
-    commandLine("go", "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN")
-}.standardOutput.asText
 val goSources = fileTree(goDir) { exclude("build/**") }
+// Every file of the module that a build can read (a package's Go, assembly, C and header files, an embedded asset, a go.mod or go.sum)
+// except what is proven not to be in the sidecar: build output, test files and their fixtures, the feasibility spike and its command,
+// and documentation and scripts. It is a path filter and not a list of file types or packages, so production code that gains assembly,
+// a C dependency or a //go:embed asset is covered without an edit here.
 val goProductionSources = fileTree(goDir) {
-    include("**/*.go", "**/go.mod", "**/go.sum")
-    exclude("build/**", "**/*_test.go", "spike/**", "cmd/spike-broker/**")
+    exclude("build/**", "**/*_test.go", "**/testdata/**", "spike/**", "cmd/spike-broker/**", "**/*.md", "**/*.sh", "**/PATCHES.md")
 }
 // Shared with the cross-compiled sidecars of kestrel-dist, which must be built from exactly the same sources.
 extra["goProductionSources"] = goProductionSources

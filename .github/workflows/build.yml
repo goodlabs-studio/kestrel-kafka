@@ -65,7 +65,25 @@ jobs:
         working-directory: kestrel-backends/kfake
       # The Go task model of the build (docs/development/build-performance.md): what Gradle reuses, what it invalidates and what it
       # can never reuse (a filtered, failed or fresh run), against the real tasks.
+      - run: bash .github/scripts/test-incrementality-lib.sh
       - run: bash .github/scripts/test-go-incrementality.sh
+
+  # When a result of the remote Go suite may satisfy a later run (docs/development/build-performance.md): the same run again, another
+  # parallelism or host environment, a full run after a filtered one, and the diagnostic runs that are never reused. It runs the whole suite
+  # several times, so it is a job of its own and does not lengthen the jvm job; the scripts' own negative controls run in the go job.
+  build-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kestrel-backends/kfake/go.mod
+      - run: bash .github/scripts/test-remote-go-reuse.sh
 
   # The distribution as a release would build it, verified against a LOCAL staging repository: POMs,
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is

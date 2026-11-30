@@ -147,9 +147,16 @@ func newFixture(t *testing.T, args ...string) *fixture {
 	if len(args) > 0 || sharedHostsDisabled {
 		return newDedicatedFixture(t, args...)
 	}
+	return newSharedFixture(t)
+}
+
+// newSharedFixture is a fixture on the package's shared host whatever the diagnostic mode is (KESTREL_GO_DEDICATED_HOSTS gives every
+// other test a host of its own). The tests of the shared host itself, which are about what it does and not about what it serves, use
+// it, so that they are valid in both modes.
+func newSharedFixture(t *testing.T) *fixture {
+	t.Helper()
 	parallel(t)
-	h := sharedHostFor(t)
-	return sharedFixture(t, h)
+	return sharedFixture(t, sharedHostFor(t))
 }
 
 // newDedicatedFixture is a fixture on a host that belongs to this test alone: the test is about the host (its startup
