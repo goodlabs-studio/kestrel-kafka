@@ -45,6 +45,10 @@ class LogicalDeadlineDriverTest {
                 .withLogicalObservationDeadlines();
         final ThreadGroup group = new ThreadGroup("driver-test-run");
         final RunWaits waits = RunWaits.open(group);
+
+        {
+            backend.bindToRun(waits);
+        }
         volatile java.util.function.BooleanSupplier busy = () -> false;
         final AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
         final AtomicReference<Observed> observed = new AtomicReference<>();
@@ -54,7 +58,7 @@ class LogicalDeadlineDriverTest {
 
         void start(java.util.function.Consumer<ClusterSession> beforeWaiting) {
             invoker = new Thread(group, () -> {
-                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> busy.getAsBoolean(), waits);
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> busy.getAsBoolean(), waits, backend::isDeliveryThread);
                         ClusterSession session = backend.start(SPEC)) {
                     driver.set(d);
                     driverUp.countDown();
@@ -441,6 +445,11 @@ class LogicalDeadlineDriverTest {
                 assertThat(System.nanoTime()).as("the run is quiescent once the looks agree, and the clock moves").isLessThan(watchdog);
                 Thread.onSpinWait();
             }
+            // The deadline's task ran inside the advance; the driver counts the advance when it returns. Synchronize on that, not on the task.
+            while (driver.get().advances() < 1) {
+                assertThat(System.nanoTime()).as("the advance is counted").isLessThan(watchdog);
+                Thread.onSpinWait();
+            }
             assertThat(driver.get().snapshotRejections()).as("the first decision was refused: the two looks differed").isGreaterThanOrEqualTo(1);
             assertThat(driver.get().advances()).as("and the clock moved once the looks agreed").isEqualTo(1);
         } finally {
@@ -472,6 +481,89 @@ class LogicalDeadlineDriverTest {
 
             Observed observed = run.finish();
             assertThat(observed.found()).as("the refused stimulus recorded nothing").isEmpty();
+        }
+    }
+
+    /**
+     * Membership of some run is not ownership of this one. A thread of another run (a contract run on another thread of the same build) may
+     * not stimulate this run's double: this run's driver cannot know about it. And a double on logical deadlines that is bound to no run
+     * refuses every stimulus.
+     */
+    @Test
+    void aStimulusFromAThreadOfAnotherRunOrFromNoRunIsRefused() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<ClusterSession> session = new AtomicReference<>();
+            run.start(session::set);
+            run.driverUp.await();
+            run.time.awaitWaiters(1);
+
+            ThreadGroup otherGroup = new ThreadGroup("another-run");
+            RunWaits other = RunWaits.open(otherGroup);
+            AtomicReference<Throwable> refused = new AtomicReference<>();
+            Thread thread = new Thread(otherGroup, () -> {
+                try {
+                    run.backend.traffic().sendRequest(session.get());
+                } catch (Throwable t) {
+                    refused.set(t);
+                }
+            }, "a-thread-of-another-run");
+            thread.start();
+            thread.join(WATCHDOG.toMillis());
+            other.close();
+            assertThat(refused.get()).as("a thread of another run is not a thread of this one").isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("not a thread of the run this double is driven for");
+
+            ObservingBackend unbound = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 64, ObservingBackend.Flaw.NONE)
+                    .withVirtualTime(new ManualTimeSource())
+                    .withLogicalObservationDeadlines();
+            try (ClusterSession own = unbound.start(SPEC)) {
+                assertThatThrownBy(() -> unbound.traffic().sendRequest(own)).isInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("not bound to a run");
+            }
+
+            Observed observed = run.finish();
+            assertThat(observed.found()).as("nothing was recorded by either refused stimulus").isEmpty();
+        }
+    }
+
+    /**
+     * The double's delivery threads are those it created, known by identity. A thread of the run that merely carries the name of one is an
+     * actor like any other: it is looked at, and an unregistered one holds the clock back. (Excluded by name, it would have been taken for
+     * a delivery thread and ignored.)
+     */
+    @Test
+    void aThreadThatOnlyCarriesTheNameOfADeliveryThreadIsLookedAtLikeAnyOther() throws Exception {
+        try (Run run = new Run()) {
+            AtomicBoolean parked = new AtomicBoolean();
+            AtomicReference<Thread> actor = new AtomicReference<>();
+            AtomicBoolean stop = new AtomicBoolean();
+            run.start(session -> {
+                Thread thread = new Thread(() -> {
+                    parked.set(true);
+                    while (!stop.get()) {
+                        java.util.concurrent.locks.LockSupport.park();
+                    }
+                }, "observing-double-delivery");
+                thread.setDaemon(true);
+                actor.set(thread);
+                thread.start();
+            });
+            run.driverUp.await();
+            while (!parked.get()) {
+                Thread.onSpinWait();
+            }
+            run.time.awaitWaiters(1);
+            awaitThreadState(actor.get(), Thread.State.WAITING);
+
+            assertThat(run.backend.isDeliveryThread(actor.get())).as("it is not one of the double's threads").isFalse();
+            awaitEvaluations(run, run.driver.get().evaluations() + 400);
+            assertThat(run.driver.get().advances()).as("an unregistered actor holds the clock, whatever it is called").isZero();
+
+            stop.set(true);
+            java.util.concurrent.locks.LockSupport.unpark(actor.get());
+            Observed observed = run.finish();
+            assertThat(observed.found()).isEmpty();
+            assertThat(run.driver.get().advances()).isEqualTo(1);
         }
     }
 

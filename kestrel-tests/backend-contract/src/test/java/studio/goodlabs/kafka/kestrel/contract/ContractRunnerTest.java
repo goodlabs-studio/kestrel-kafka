@@ -70,7 +70,32 @@ class ContractRunnerTest {
         }
     }
 
+    /** A contract whose one method waits on a latch that is never counted down, with a real-time timeout. */
+    interface WaitsOnALatch {
+        @org.junit.jupiter.api.Test
+        default void theGateIsReached() throws InterruptedException {
+            assertThat(RunWaits.await(new java.util.concurrent.CountDownLatch(1), 30, java.util.concurrent.TimeUnit.MILLISECONDS))
+                    .as("the gate was never reached").isTrue();
+        }
+    }
+
     record ClusterBackendHolder(ObservingBackend backend) {}
+
+    /**
+     * A latch that a contract waits on inside a run has a real-time timeout, which is the harness's bound on the test and says nothing
+     * about the backend. Its expiry is an infrastructure failure, and cannot be mistaken for the contract's own assertion catching a flaw
+     * (which the assertion that follows the wait would have been, had the wait returned false).
+     */
+    @Test
+    void theExpiryOfALatchTheRunWaitsOnIsAnInfrastructureFailureAndNeverADetection() {
+        ContractRunner.Run run = ContractRunner.run("latch", WaitsOnALatch.class, time -> new ContractRunner.Target<>(
+                new WaitsOnALatch() {},
+                new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 64, ObservingBackend.Flaw.NONE).withVirtualTime(time)));
+
+        assertThat(verdictOf(run, "theGateIsReached")).isEqualTo(ContractRunner.Verdict.INFRASTRUCTURE_FAILURE);
+        assertThat(run.detectedBy()).as("a watchdog is never a detection").isEmpty();
+        assertThat(run.infrastructureFailures().get(0).cause()).isInstanceOf(ObservationProbe.WatchdogExpired.class);
+    }
 
     private static ContractRunner.Target<RunnerFakeContract> fake(ManualTimeSource time) {
         ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 64, ObservingBackend.Flaw.NONE)

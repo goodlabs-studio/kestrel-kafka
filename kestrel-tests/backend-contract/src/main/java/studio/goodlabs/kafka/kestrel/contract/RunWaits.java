@@ -88,48 +88,78 @@ public final class RunWaits implements AutoCloseable {
         }
     }
 
-    /** {@link CountDownLatch#await(long, TimeUnit)}, registered: the thread is released when the latch reaches zero. */
+    /**
+     * {@link CountDownLatch#await(long, TimeUnit)}, registered with every way it can end: the latch reaching zero, the interruption of the
+     * waiting thread, and the real-time expiry of the timeout. Inside a run that a harness has opened the timeout is the harness's
+     * real-time watchdog on the test, never evidence about the backend: expiry is {@link ObservationProbe.WatchdogExpired}, an
+     * infrastructure failure that is never counted as a contract assertion catching a flaw. Outside a run it is the plain
+     * {@code await}, which says false.
+     */
     public static boolean await(CountDownLatch latch, long timeout, TimeUnit unit) throws InterruptedException {
-        return waiting(() -> latch.getCount() == 0, () -> latch.await(timeout, unit));
+        RunWaits run = current();
+        if (run == null) {
+            return latch.await(timeout, unit);
+        }
+        Thread self = Thread.currentThread();
+        long expires = System.nanoTime() + unit.toNanos(timeout);
+        boolean reached = waiting(latchReleased(latch, self, expires), () -> latch.await(timeout, unit));
+        if (!reached) {
+            throw new ObservationProbe.WatchdogExpired("a latch of the run was not released within " + timeout + " " + unit
+                    + " of real time: a bound of the harness on the test, never evidence about the backend");
+        }
+        return true;
     }
 
-    /** {@link CountDownLatch#await()}, registered. */
+    /** {@link CountDownLatch#await()}, registered: released by the latch reaching zero or by the interruption of the waiting thread. */
     public static void await(CountDownLatch latch) throws InterruptedException {
-        waiting(() -> latch.getCount() == 0, () -> {
+        Thread self = Thread.currentThread();
+        waiting(() -> latch.getCount() == 0 || self.isInterrupted(), () -> {
             latch.await();
             return null;
         });
     }
 
+    /** Every way a timed latch wait ends: the latch reaches zero, the waiting thread is interrupted, or the real-time timeout expires. */
+    static BooleanSupplier latchReleased(CountDownLatch latch, Thread waiter, long expiresNanos) {
+        return () -> latch.getCount() == 0 || waiter.isInterrupted() || System.nanoTime() - expiresNanos >= 0;
+    }
+
     /**
-     * Whether {@code thread}'s registered wait is over: empty if it is in no registered wait, otherwise true when its condition holds
-     * (it has been released, whether or not it has run yet) and false when it is still blocked. A condition that cannot be evaluated
+     * Looks at {@code thread}'s registered wait: empty if it is in none, otherwise whether it is over (its condition holds: it has been
+     * released, whether or not it has run yet), which wait it is, and whether the answer is consistent. A condition that cannot be evaluated
      * counts as holding, which is the safe answer: the thread is taken for running.
      */
-    public Optional<Boolean> released(Thread thread) {
+    public Optional<Look> look(Thread thread) {
         Entry entry = waiting.get(thread);
         if (entry == null) {
             return Optional.empty();
         }
+        boolean released;
         try {
-            return Optional.of(entry.released().getAsBoolean());
+            released = entry.released().getAsBoolean();
         } catch (RuntimeException e) {
-            return Optional.of(true);
+            released = true;
         }
+        // The release state and the identity come from the one entry; and if the thread left that wait while its condition was being
+        // evaluated, the answer is not about the wait it is in now, and says so.
+        return Optional.of(new Look(released, entry.id(), waiting.get(thread) == entry));
     }
 
     /**
-     * Which registered wait {@code thread} is in, if it is in one: a number that is never the same for two waits, so that a thread that was
-     * released, ran, and entered another wait in between two looks is not mistaken for one that stayed blocked.
+     * What a look at a registered wait found: whether it is over, which wait it is (a number never the same for two waits, so a thread that
+     * was released, ran, and entered another wait between two looks is not mistaken for one that stayed blocked), and whether the thread was
+     * still in that wait when the look ended.
      */
-    public java.util.OptionalLong registration(Thread thread) {
-        Entry entry = waiting.get(thread);
-        return entry == null ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(entry.id());
-    }
+    public record Look(boolean released, long registration, boolean consistent) {}
 
-    /** Whether the calling thread is a thread of a run that a harness has opened (it was created in the run's thread group). */
-    public static boolean inRun() {
-        return current() != null;
+    /** Whether {@code thread} is a thread of this run: created in its thread group, or in a group below it. */
+    public boolean owns(Thread thread) {
+        for (ThreadGroup g = thread.getThreadGroup(); g != null; g = g.getParent()) {
+            if (g == group) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static RunWaits current() {

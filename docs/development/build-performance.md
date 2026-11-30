@@ -130,11 +130,14 @@ following in it; each is fixed in this change, with a test that fails without th
   registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree (waits
   are numbered, so a thread that was released, ran and entered another wait between them is seen), the clock decides once more while it owns
   advancement and reads the deadline and moves under that same ownership (`ManualTimeSource.advanceToNextDeadlineIf`), and a double on
-  logical deadlines refuses a recording from a thread outside its run, so the execution model that makes the two looks sufficient is
-  enforced, not assumed. The 3 ms reading is gone. What this is not: a general quiescence protocol for arbitrary concurrent code. Ownership of advancement is one atomically published value, so a
+  logical deadlines is bound to its run and refuses a recording from a thread that is not of that run (membership of another run is no
+  better), so the execution model that makes the two looks sufficient is enforced, not assumed. The double's delivery threads are known by
+  identity and not by name, a timed latch wait is registered with its interruption and its real-time expiry (expiry is an infrastructure
+  failure, never a detection), and a registered wait's release state and identity are read from one entry. The 3 ms reading is gone. What this is not: a general quiescence protocol for arbitrary concurrent code. Ownership of advancement is one atomically published value, so a
   refused or failed advance leaves no registration behind. Controls (each red against a driver without the property): a released-but-parked
   actor, an unregistered actor, an unregistered invoker, a decision that fails the clock's second look, a thread released and blocked again
-  between the two looks, and a stimulus from outside the run.
+  between the two looks, a stimulus from outside the run or from another run, a thread that only carries a delivery thread's name, a latch
+  that expires inside a run, and a thread that left a wait while it was being asked about.
 - **A security refusal ends on the evidence of the intended rejection.** The early termination accepted any failed connection. It now
   requires a TLS certificate verification failure or a SASL authentication failure, as the test states; unrelated failures and
   watchdog expiry fail the test with what they saw, and an acknowledged record wins over rejection evidence seen on another connection
@@ -154,8 +157,9 @@ following in it; each is fixed in this change, with a test that fails without th
   about the shared host, built its fixtures with the constructor the mode redirects. It uses shared fixtures explicitly; both modes
   pass.
 - **Shared-host accounting holds where the straightforward path does not.** A creation whose answer never arrived is recorded by key
-  and asked of the host at the end, and the answer is read for what it says: only `SUCCEEDED` with a resource and `FAILED` say what
-  happened, `PENDING` is waited for (by asking again, bounded by a watchdog), and `UNRESOLVED`, a pending operation the watchdog still
+  and asked of the host at the end, and the answer is read for what it says: only `SUCCEEDED` with a resource, `SUCCEEDED` with one of the
+  explicit "nothing was opened" outcomes (unsupported, inapplicable, cancelled) and `FAILED` say what happened (an `Opened` that names no
+  session, an infrastructure error or a result that says nothing do not), `PENDING` is waited for (by asking again, bounded by a watchdog), and `UNRESOLVED`, a pending operation the watchdog still
   finds pending, or any other answer is an accounting failure reported against the test, which also retires the host (no later test
   runs on a host that may hold what nobody accounts for, and the package fails). A session is closed and read with the credential it
   was created with; a run's terminal state is recorded from the replies; and every session and run is asked again however it ended, so

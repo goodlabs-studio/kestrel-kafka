@@ -259,6 +259,10 @@ func operationIn(state remotev1.OperationState) *remotev1.Operation {
 // happened; a pending operation may still create the resource, and an unresolved one is the host not knowing.
 func TestReconcile_onlyAnAnswerThatSaysWhatHappenedSaysNothingWasCreated(t *testing.T) {
 	t.Parallel()
+	resultOf := func(result *remotev1.CreateSessionResult) *remotev1.Operation {
+		return &remotev1.Operation{State: remotev1.OperationState_SUCCEEDED, Result: &remotev1.Operation_CreateSession{
+			CreateSession: result}}
+	}
 	unsupported := &remotev1.Operation{State: remotev1.OperationState_SUCCEEDED, Result: &remotev1.Operation_CreateSession{
 		CreateSession: &remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Unsupported{Unsupported: &remotev1.Unsupported{}}}}}
 	withSession := &remotev1.Operation{State: remotev1.OperationState_SUCCEEDED, Result: &remotev1.Operation_CreateSession{
@@ -278,12 +282,17 @@ func TestReconcile_onlyAnAnswerThatSaysWhatHappenedSaysNothingWasCreated(t *test
 		"succeeded and names no session": {op: operationIn(remotev1.OperationState_SUCCEEDED), want: cannotBeAccountedFor},
 		"failed":                         {op: operationIn(remotev1.OperationState_FAILED), want: nothingCreated},
 		"succeeded, and the result says nothing was opened": {op: unsupported, want: nothingCreated},
-		"pending":              {op: operationIn(remotev1.OperationState_PENDING), want: notYetKnown},
-		"unresolved":           {op: operationIn(remotev1.OperationState_UNRESOLVED), want: cannotBeAccountedFor},
-		"unspecified":          {op: operationIn(remotev1.OperationState_OPERATION_STATE_UNSPECIFIED), want: cannotBeAccountedFor},
-		"no such operation":    {err: notFound.Err(), want: nothingCreated},
-		"another error":        {err: status.Error(codes.Unavailable, "down"), want: cannotBeAccountedFor},
-		"an untyped not found": {err: status.Error(codes.NotFound, "no detail"), want: cannotBeAccountedFor},
+		"inapplicable":              {op: resultOf(&remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Inapplicable{Inapplicable: &remotev1.Inapplicable{}}}), want: nothingCreated},
+		"cancelled":                 {op: resultOf(&remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Cancelled{Cancelled: &remotev1.Cancelled{}}}), want: nothingCreated},
+		"opened, naming no session": {op: resultOf(&remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_Opened{Opened: &remotev1.Opened{}}}), want: cannotBeAccountedFor},
+		"an infrastructure error":   {op: resultOf(&remotev1.CreateSessionResult{Opening: &remotev1.CreateSessionResult_InfrastructureError{InfrastructureError: &remotev1.InfrastructureError{}}}), want: cannotBeAccountedFor},
+		"no opening at all":         {op: resultOf(&remotev1.CreateSessionResult{}), want: cannotBeAccountedFor},
+		"pending":                   {op: operationIn(remotev1.OperationState_PENDING), want: notYetKnown},
+		"unresolved":                {op: operationIn(remotev1.OperationState_UNRESOLVED), want: cannotBeAccountedFor},
+		"unspecified":               {op: operationIn(remotev1.OperationState_OPERATION_STATE_UNSPECIFIED), want: cannotBeAccountedFor},
+		"no such operation":         {err: notFound.Err(), want: nothingCreated},
+		"another error":             {err: status.Error(codes.Unavailable, "down"), want: cannotBeAccountedFor},
+		"an untyped not found":      {err: status.Error(codes.NotFound, "no detail"), want: cannotBeAccountedFor},
 	} {
 		got, id, _ := reconcile(c.op, c.err, createdSessionID)
 		if got != c.want || id != c.wantID {

@@ -502,10 +502,22 @@ const (
 )
 
 // createdSessionID is the session a creation opened, and whether an empty id is a definite answer: the operation completed and its result
-// is that no session was opened (unsupported, inapplicable, cancelled, an infrastructure error), as opposed to a result that says nothing.
+// is one of the explicit outcomes that say no session was opened (unsupported, inapplicable, cancelled), as opposed to an opened result
+// that names no session, an infrastructure error, or a result that says nothing.
 func createdSessionID(op *remotev1.Operation) (string, bool) {
-	id := op.GetCreateSession().GetOpened().GetSessionId()
-	return id, id == "" && op.GetCreateSession().GetOpening() != nil
+	switch opening := op.GetCreateSession().GetOpening().(type) {
+	case *remotev1.CreateSessionResult_Opened:
+		// Opened names the session. One that names none is not a negative outcome, it is a malformed answer: whether a session exists
+		// is not known, and an empty id is not "nothing was opened".
+		return opening.Opened.GetSessionId(), false
+	case *remotev1.CreateSessionResult_Unsupported, *remotev1.CreateSessionResult_Inapplicable, *remotev1.CreateSessionResult_Cancelled:
+		// The explicit outcomes that say no session was opened.
+		return "", true
+	default:
+		// An infrastructure error says the opening failed without saying what it left behind; an unset or unknown member is, by the
+		// protocol, never "opened" but is not a statement that nothing exists either.
+		return "", false
+	}
 }
 
 // createdRunID is the run a creation started. A run creation that succeeded has a run; it has no result that says otherwise.

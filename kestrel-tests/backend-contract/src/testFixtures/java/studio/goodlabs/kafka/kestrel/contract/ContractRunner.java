@@ -282,7 +282,9 @@ public final class ContractRunner {
                 cause.set(t);
                 return;
             }
-            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, group, target.backend()::deliveryInFlight, waits);
+            // The double is driven for this run, and no other: a stimulus from a thread outside it is refused where it enters.
+            target.backend().bindToRun(waits);
+            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, group, target.backend()::deliveryInFlight, waits, target.backend()::isDeliveryThread);
             Throwable thrown = null;
             Throwable setup = null;
             String lingering = null;

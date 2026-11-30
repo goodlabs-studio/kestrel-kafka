@@ -43,6 +43,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private final ThreadGroup run;
     private final BooleanSupplier doubleIsBusy;
     private final RunWaits waits;
+    private final java.util.function.Predicate<Thread> deliveryThread;
     private final Thread thread;
     private final Thread invoker = Thread.currentThread();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -65,18 +66,35 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
      *     blocked but an invoker joined to a live thread of the run, and the clock does not otherwise move
      */
     public LogicalDeadlineDriver(ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits) {
-        this(time, run, doubleIsBusy, waits, () -> {});
+        this(time, run, doubleIsBusy, waits, t -> false);
+    }
+
+    /**
+     * @param deliveryThread which threads are the double's own delivery threads, by identity (a thread's name is not ownership): their
+     *     activity is accounted for by {@code doubleIsBusy}, so they are not looked at
+     */
+    public LogicalDeadlineDriver(
+            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits, java.util.function.Predicate<Thread> deliveryThread) {
+        this(time, run, doubleIsBusy, waits, deliveryThread, () -> {});
     }
 
     /**
      * @param betweenLooks what runs between the first look at the run and the second, on the driver's thread: a seam for a test to make
      *     what a loaded machine could make happen there (a thread released and entering another wait) happen on purpose
      */
-    LogicalDeadlineDriver(ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits, Runnable betweenLooks) {
+    LogicalDeadlineDriver(
+            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits, Runnable betweenLooks) {
+        this(time, run, doubleIsBusy, waits, t -> false, betweenLooks);
+    }
+
+    LogicalDeadlineDriver(
+            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits,
+            java.util.function.Predicate<Thread> deliveryThread, Runnable betweenLooks) {
         this.time = time;
         this.run = run;
         this.doubleIsBusy = doubleIsBusy;
         this.waits = waits;
+        this.deliveryThread = deliveryThread;
         this.betweenLooks = betweenLooks;
         this.thread = new Thread(this::drive, "logical-deadline-driver");
         this.thread.setDaemon(true);
@@ -209,7 +227,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         boolean invokerBlocked = false;
         for (int i = 0; i < count; i++) {
             Thread t = threads[i];
-            if (t == Thread.currentThread() || t.getName().equals("observing-double-delivery")) {
+            if (t == Thread.currentThread() || deliveryThread.test(t)) {
                 continue;
             }
             java.lang.management.ThreadInfo info = THREADS.getThreadInfo(t.getId(), 0);
@@ -220,12 +238,14 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
             if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) {
                 return null;
             }
-            java.util.Optional<Boolean> released = waits == null ? java.util.Optional.empty() : waits.released(t);
-            if (released.isPresent()) {
-                if (released.get()) {
+            java.util.Optional<RunWaits.Look> looked = waits == null ? java.util.Optional.empty() : waits.look(t);
+            if (looked.isPresent()) {
+                RunWaits.Look wait = looked.get();
+                if (wait.released() || !wait.consistent()) {
+                    // released (about to run, whenever it is scheduled), or no longer in the wait the condition was asked about
                     return null;
                 }
-                picture.put(t, waits.registration(t).orElse(0));
+                picture.put(t, wait.registration());
             } else if (t == invoker && isJoinOfALiveThreadOfTheRun(threads, count, info)) {
                 // blocked exactly while the thread joined is alive; which join it is is the number of waits it has entered
                 picture.put(t, -1 - info.getWaitedCount());

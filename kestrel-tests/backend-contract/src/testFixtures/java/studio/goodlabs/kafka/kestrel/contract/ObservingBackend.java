@@ -780,6 +780,10 @@ public final class ObservingBackend implements ClusterBackend {
     private volatile studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource virtualTime;
 
     private volatile boolean logicalObservation;
+    /** The run this double is driven for, when its observation deadlines are logical: the only threads that may stimulate it are the run's. */
+    private volatile RunWaits ownerRun;
+    /** The threads that deliver this double's recordings to its subscribers: known by identity, never by name. */
+    private final java.util.Set<Thread> deliveryThreads = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Recordings handed to a delivery thread that it has not yet finished: while any is in flight, the double is not idle. */
     private final java.util.concurrent.atomic.AtomicInteger deliveriesInFlight = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -795,6 +799,21 @@ public final class ObservingBackend implements ClusterBackend {
         }
         this.logicalObservation = true;
         return this;
+    }
+
+    /**
+     * Binds this double, on logical observation deadlines, to the run it is driven for. A stimulus from a thread that is not of THAT run
+     * (membership of some other run is no better than none) is refused where it enters: the run's driver cannot know what such a thread is
+     * about to do. A double on logical deadlines that is not bound to a run refuses every stimulus.
+     */
+    public ObservingBackend bindToRun(RunWaits run) {
+        this.ownerRun = run;
+        return this;
+    }
+
+    /** Whether {@code thread} is one of the threads that deliver this double's recordings to subscribers. */
+    public boolean isDeliveryThread(Thread thread) {
+        return deliveryThreads.contains(thread);
     }
 
     /** True while a recording is on its way to a subscriber on a delivery thread: the double is not idle, whatever the threads' states. */
@@ -2855,10 +2874,15 @@ public final class ObservingBackend implements ClusterBackend {
             // The execution model of a double whose observation deadlines are logical: everything that can make something happen in it is a
             // thread of the run it is driven for (or the clock). A recording from any other thread is a stimulus that the driver cannot see
             // coming, so it could move the clock while that thread is about to act; it is refused, loudly, where it enters.
-            if (logicalObservation && !RunWaits.inRun()) {
-                throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
-                        + "', which is not a thread of the run this double is driven for: the logical-deadline driver cannot know what"
-                        + " such a thread is about to do, so a double on logical deadlines accepts stimuli only from the threads of its run");
+            if (logicalObservation) {
+                RunWaits owner = ownerRun;
+                if (owner == null || !owner.owns(Thread.currentThread())) {
+                    throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
+                            + (owner == null ? "', and this double on logical deadlines is not bound to a run"
+                                    : "', which is not a thread of the run this double is driven for")
+                            + ": the logical-deadline driver cannot know what such a thread is about to do, so a double on logical"
+                            + " deadlines accepts stimuli only from the threads of its run");
+                }
             }
             synchronized (lock) {
                 long sequence = nextSequence++;
@@ -2892,6 +2916,7 @@ public final class ObservingBackend implements ClusterBackend {
                 ? java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
                     Thread thread = new Thread(runnable, "observing-double-delivery");
                     thread.setDaemon(true);
+                    deliveryThreads.add(thread);
                     return thread;
                 })
                 : null;
