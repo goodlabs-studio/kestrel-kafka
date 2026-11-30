@@ -101,6 +101,13 @@ public interface AdminFaultContract extends ObservationFixture {
         return Optional.empty();
     }
 
+    Pattern ADMIN_TOPIC_MATCH = Pattern.compile("fault\\.match\\.api-(19|20|37)\\.topic");
+
+    /** The topic predicate of an administration rule: proven by {@code anAdministrationRuleThatNamesATopicIsMatchedOnlyByTheRequestsThatNameIt}. */
+    static boolean isAdminTopicMatchId(CapabilityId capability) {
+        return ADMIN_TOPIC_MATCH.matcher(capability.value()).matches();
+    }
+
     static boolean isAdminId(CapabilityId capability) {
         return ADMIN_ERROR.matcher(capability.value()).matches();
     }
@@ -260,6 +267,75 @@ public interface AdminFaultContract extends ObservationFixture {
                     .as("the 100000th request never came, so nothing is recorded as matched or applied")
                     .noneMatch(e -> e instanceof ScenarioEvent.RuleMatched || e instanceof ScenarioEvent.FaultApplied);
         }
+    }
+
+    /**
+     * Selecting an administration request by a topic ({@code fault.match.api-N.topic}, the generalisation of the Metadata predicate of
+     * ADR-0005): the request is what is matched and counted, never the topic, so a rule that names a topic is not matched by a request
+     * that names another one, is matched by the request that names it, and a partition (which these requests do not carry) is refused.
+     */
+    @Test
+    default void anAdministrationRuleThatNamesATopicIsMatchedOnlyByTheRequestsThatNameIt() {
+        Map<Integer, String> targets = Map.of(19, "admin-contract-topic", 20, TOPIC, 37, TOPIC);
+        List<CapabilityId> cells = adminCells().stream()
+                .filter(c -> {
+                    Matcher m = ADMIN_ERROR.matcher(c.value());
+                    return m.matches() && targets.containsKey(Integer.parseInt(m.group(1)))
+                            && createBackend().capabilities().supports(
+                                    new CapabilityId("fault.match.api-" + m.group(1) + ".topic"));
+                })
+                .toList();
+        Assumptions.assumeFalse(cells.isEmpty(), "no administration topic selector is advertised");
+        requireObservation();
+        requireArming();
+        AdminTraffic traffic = requireAdminTraffic();
+        Set<Integer> done = new HashSet<>();
+        for (CapabilityId capability : cells) {
+            Matcher cell = ADMIN_ERROR.matcher(capability.value());
+            assertThat(cell.matches()).isTrue();
+            int api = Integer.parseInt(cell.group(1));
+            int code = Integer.parseInt(cell.group(2));
+            if (!done.add(api)) {
+                continue;
+            }
+            FaultRule other = topicRule("other-" + api, api, "a-topic-no-request-names", code);
+            assertThat(FaultCapabilities.required(other)).extracting(CapabilityId::value).contains("fault.match.api-" + api + ".topic");
+            try (ClusterSession session = createBackend().start(specFor(api))) {
+                ObservationProbe probe = armAndWatch(session, other);
+                assertThat(traffic.run(session, api).completed()).as("api %d: a request that names another topic is not faulted", api).isTrue();
+                assertThat(settled(traffic, session, probe))
+                        .as("api %d: a request that names another topic is neither matched nor faulted", api)
+                        .noneMatch(e -> e instanceof ScenarioEvent.RuleMatched || e instanceof ScenarioEvent.FaultApplied);
+            }
+            try (ClusterSession session = createBackend().start(specFor(api))) {
+                ObservationProbe probe = armAndWatch(session, topicRule("named-" + api, api, targets.get(api), code));
+                Outcome outcome = traffic.run(session, api);
+                if (ADMIN_RETRIED.contains(code)) {
+                    assertThat(outcome.completed()).as("api %d: the client retried the retriable error and the operation completed", api).isTrue();
+                } else {
+                    assertThat(outcome.errorCode()).as("api %d: the request that names the topic is faulted", api).hasValue(code);
+                }
+                List<ScenarioEvent> trace = settled(traffic, session, probe);
+                assertThat(trace.stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count()).as("api %d: matched once", api).isEqualTo(1);
+                assertThat(trace.stream().filter(e -> e instanceof ScenarioEvent.FaultApplied).count()).as("api %d: applied once", api).isEqualTo(1);
+            }
+            try (ClusterSession session = createBackend().start(specFor(api))) {
+                FaultRule withPartition = new FaultRule(new RuleId("partition-" + api),
+                        new RequestSelector(new KafkaApiKey((short) api), Optional.of(targets.get(api)), Optional.of(0), Optional.empty(),
+                                new Occurrence(1, OccurrenceScope.CLUSTER)),
+                        RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KafkaErrorCode.of(code)));
+                assertThatThrownBy(() -> session.faults().arm(withPartition))
+                        .as("api %d: these requests name no partition, so a partition is refused, never ignored", api)
+                        .isInstanceOf(BackendError.InvalidArgument.class);
+            }
+        }
+    }
+
+    private static FaultRule topicRule(String id, int api, String topic, int code) {
+        return new FaultRule(new RuleId(id),
+                new RequestSelector(new KafkaApiKey((short) api), Optional.of(topic), Optional.empty(), Optional.empty(),
+                        new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KafkaErrorCode.of(code)));
     }
 
     @Test

@@ -140,26 +140,56 @@ func hasGroup(api int16) bool {
 // id the request declared, so it must never be learned as one.
 var zeroTopicID [16]byte
 
-// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic.
-func namesTopics(api int16) bool { return kmsg.Key(api) == kmsg.Metadata }
-
-// topicsNamedBy is the topics a Metadata request names, by name or by an id the cluster resolves; nil for a request for every
-// topic (a null list) and for any other API. An id the cluster does not know is not a name and is left out.
-func topicsNamedBy(c *kfake.Cluster, r kmsg.Request) []string {
-	req, ok := r.(*kmsg.MetadataRequest)
-	if !ok {
-		return nil
+// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic: Metadata
+// and the administrative topic requests (CreateTopics, DeleteTopics, CreatePartitions).
+func namesTopics(api int16) bool {
+	switch kmsg.Key(api) {
+	case kmsg.Metadata, kmsg.CreateTopics, kmsg.DeleteTopics, kmsg.CreatePartitions:
+		return true
 	}
+	return false
+}
+
+// topicsNamedBy is the topics a topic-naming request names, by name or by an id the cluster resolves; nil for a Metadata request for
+// every topic (a null list) and for any other API. An id the cluster does not know is not a name and is left out (the request is then
+// not matched by a rule that names a topic). Topics are resolved before the request is applied, so a DeleteTopics that names a topic by
+// id resolves it while the topic still exists.
+func topicsNamedBy(c *kfake.Cluster, r kmsg.Request) []string {
 	var names []string
-	for _, t := range req.Topics {
-		name := ""
-		if t.Topic != nil {
-			name = *t.Topic
-		} else if resolved, _ := topicName(c, "", t.TopicID); resolved != "" {
-			name = resolved
-		}
+	add := func(name string) {
 		if name != "" {
 			names = append(names, name)
+		}
+	}
+	switch req := r.(type) {
+	case *kmsg.MetadataRequest:
+		for _, t := range req.Topics {
+			name := ""
+			if t.Topic != nil {
+				name = *t.Topic
+			} else if resolved, _ := topicName(c, "", t.TopicID); resolved != "" {
+				name = resolved
+			}
+			add(name)
+		}
+	case *kmsg.CreateTopicsRequest:
+		for _, t := range req.Topics {
+			add(t.Topic)
+		}
+	case *kmsg.CreatePartitionsRequest:
+		for _, t := range req.Topics {
+			add(t.Topic)
+		}
+	case *kmsg.DeleteTopicsRequest:
+		for _, n := range req.TopicNames { // v0-v5
+			add(n)
+		}
+		for _, t := range req.Topics { // v6+: a name, or an id only
+			if t.Topic != nil {
+				add(*t.Topic)
+			} else if resolved, _ := topicName(c, "", t.TopicID); resolved != "" {
+				add(resolved)
+			}
 		}
 	}
 	return names
