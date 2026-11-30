@@ -164,7 +164,7 @@ class CompositionTest {
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
         assertThat(problem(new Step.Repeat("r", 2, List.of(wait), Optional.empty()), late))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait), branch("b", offsets("v", "u")), late))
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait), branch("b", offsets("v", "u"))), late))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
         assertThat(problem(wait, w, new Step.Conditional("c", condition, List.of(late), List.of())))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));

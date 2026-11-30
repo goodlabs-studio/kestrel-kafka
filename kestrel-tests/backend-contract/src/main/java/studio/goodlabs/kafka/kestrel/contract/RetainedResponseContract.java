@@ -545,6 +545,7 @@ public interface RetainedResponseContract extends ObservationFixture {
     }
 
     @Test
+    @SuppressWarnings("try") // Explicit session close establishes the terminal evidence boundary before assertions.
     default void bothOrderedReleaseAndPeerCloseCasesHaveOneResolutionAndConsistentCompleteEvidence() {
         Set<Integer> apis = apis();
         Assumptions.assumeFalse(apis.isEmpty(), "no retention across the peer's close is advertised");
@@ -590,6 +591,7 @@ public interface RetainedResponseContract extends ObservationFixture {
     }
 
     /** Separate stress coverage: the verdict is an invariant for either legal ordering, not a deliberate-flaw detector. */
+    @SuppressWarnings("try") // Explicit close drains the observation stream; resource scope is the cleanup fallback.
     default void stressReleaseRacedAgainstPeerClose() {
         Set<Integer> apis = apis();
         Assumptions.assumeFalse(apis.isEmpty(), "no retention across the peer's close is advertised");
