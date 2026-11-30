@@ -56,6 +56,24 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
  * What the broker did with a request is established by what the independent witness reads from the log, never by
  * this class. A response held at P2 blocks the later responses of its connection, as on a real broker, and is
  * discarded, never written, when the connection ends or the session closes.
+ *
+ * <h2>Lifecycle</h2>
+ *
+ * <p>{@code OPEN -> CLOSING -> DRAINED}. Every transition and every admission of a resource is made under one lock, so there is no
+ * moment at which shutdown has begun and something can still be added to it:
+ *
+ * <ul>
+ *   <li>A connection is registered, and its request worker started, only while the state is {@code OPEN}, under the lock; a socket
+ *       accepted after that is closed. A response worker is started the same way, so none starts once closing has begun.
+ *   <li>A connection publishes its upstream socket before connecting and checks whether it is closing before and after: closing a
+ *       connection aborts a connect in progress, and a connection that finds itself closing releases the socket it made.
+ *   <li>{@code close()} moves {@code OPEN} to {@code CLOSING} once, then drains: it stops the listener, waits for the acceptor, ends
+ *       every connection and waits for every worker, so the terminal events of holds the close discarded are recorded before the
+ *       caller closes the event log. Draining is bounded and is repeated by every call.
+ *   <li>The state becomes {@code DRAINED} only when a drain found nothing left running. A drain that timed out, or that failed to
+ *       release something, throws and leaves the state {@code CLOSING}: asking again retries it and cannot succeed until the
+ *       teardown has actually completed. Concurrent calls are serialized; each reports its own outcome.
+ * </ul>
  */
 final class KafkaInterposer implements AutoCloseable {
 
@@ -76,13 +94,25 @@ final class KafkaInterposer implements AutoCloseable {
     private final AtomicLong requestSequence = new AtomicLong();
     private final AtomicLong holdSequence = new AtomicLong();
     private final AtomicInteger unattributed = new AtomicInteger();
-    private final AtomicBoolean closed = new AtomicBoolean();
-    /** The pump threads still running: closing waits for them, so what they were about to record is recorded before the log closes. */
+    private enum State { OPEN, CLOSING, DRAINED }
+
+    /** Guards {@link #state} and every admission of a connection or a worker: nothing is added once the state is not OPEN. */
+    private final Object lifecycle = new Object();
+    private State state = State.OPEN;
+    /** Serializes drains: concurrent close() calls take turns, and each one re-checks what the previous found. */
+    private final Object drain = new Object();
+    /** The worker threads still running: closing waits for them, so what they were about to record is recorded before the log closes. */
     final java.util.Set<Thread> pumps = ConcurrentHashMap.newKeySet();
     private final Thread acceptor;
-    /** Run by the acceptor between accepting a socket and registering it; a test places a barrier here. */
-    volatile Runnable afterAccept = () -> {};
-    /** How long close() waits for the acceptor and the relay threads before it reports the teardown as incomplete. */
+    /**
+     * Called, with the name of the point, where a race would be: {@code accepted} (a socket was accepted, not yet admitted),
+     * {@code upstream-created} (a connection published its upstream socket, not yet connected), {@code upstream-connected} (the
+     * upstream connect completed, the response worker not yet started) and {@code hold-discarded} (a held response was discarded,
+     * its terminal event not yet recorded). A test places a barrier here; nothing else does.
+     */
+    volatile java.util.function.Consumer<String> checkpoint = point -> {};
+    private final AtomicInteger pumpsStarted = new AtomicInteger();
+    /** How long one drain waits for the acceptor and the workers before it reports the teardown as incomplete. */
     volatile java.time.Duration drainBound = java.time.Duration.ofSeconds(5);
 
     /** Reserves the listening port before the cluster exists, because the cluster has to advertise it. */
@@ -121,6 +151,24 @@ final class KafkaInterposer implements AutoCloseable {
         return server.getLocalPort();
     }
 
+    /** How many workers were ever started: a test checks that none started once closing had begun. */
+    int pumpsStarted() {
+        return pumpsStarted.get();
+    }
+
+    /** Whether a drain completed: nothing of this interposer is left running. */
+    boolean isDrained() {
+        synchronized (lifecycle) {
+            return state == State.DRAINED;
+        }
+    }
+
+    private boolean isOpen() {
+        synchronized (lifecycle) {
+            return state == State.OPEN;
+        }
+    }
+
     /** How many requests were relayed without being decoded, because their API or version is not one this parser knows. */
     int unattributedRequests() {
         return unattributed.get();
@@ -132,24 +180,60 @@ final class KafkaInterposer implements AutoCloseable {
     }
 
     private void acceptLoop() {
-        while (!closed.get()) {
+        while (isOpen()) {
             Socket client;
             try {
                 client = server.accept();
             } catch (IOException e) {
                 return;
             }
-            afterAccept.run();
-            // Accepted while the interposer was closing: it is not part of what close() drains, so it is never registered.
-            if (closed.get()) {
+            checkpoint.accept("accepted");
+            if (!admit(client)) {
+                // Accepted while the interposer was closing: it is not part of what close() drains, so it is closed here.
                 closeQuietly(client);
                 return;
+            }
+        }
+    }
+
+    /** Registers a connection and starts its worker, or refuses when the interposer is not open; atomic with the state. */
+    private boolean admit(Socket client) {
+        synchronized (lifecycle) {
+            if (state != State.OPEN) {
+                return false;
             }
             ConnectionId id = new ConnectionId("conn-" + connectionSequence.incrementAndGet());
             Connection connection = new Connection(id, client);
             accepted.add(id);
             connections.put(id, connection);
             connection.start();
+            return true;
+        }
+    }
+
+    /** Starts a worker thread, tracked until it ends, or refuses when the interposer is not open; atomic with the state. */
+    private boolean startWorker(String name, Runnable body) {
+        synchronized (lifecycle) {
+            if (state != State.OPEN) {
+                return false;
+            }
+            Thread thread = new Thread(() -> {
+                try {
+                    body.run();
+                } finally {
+                    pumps.remove(Thread.currentThread());
+                }
+            }, name);
+            thread.setDaemon(true);
+            pumps.add(thread);
+            pumpsStarted.incrementAndGet();
+            try {
+                thread.start();
+            } catch (Throwable notStarted) {
+                pumps.remove(thread);
+                throw notStarted;
+            }
+            return true;
         }
     }
 
@@ -166,36 +250,84 @@ final class KafkaInterposer implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+        synchronized (lifecycle) {
+            if (state == State.OPEN) {
+                state = State.CLOSING;
+            }
         }
-        try {
-            server.close();
-        } catch (IOException ignored) {
-            // The listener is going away; there is nothing more to release on it.
+        // Draining is repeated by every call, so a close that found something still running and reported it is not turned into a
+        // success by being asked again (Cleanup retries a failed step); one that completed is not repeated.
+        synchronized (drain) {
+            if (isDrained()) {
+                return;
+            }
+            drainOnce();
         }
-        // The acceptor stops first: a connection it was about to register would otherwise be missing from the set drained below.
+    }
+
+    /** One bounded attempt at the teardown: every step is attempted, the first failure is thrown and the others are attached to it. */
+    private void drainOnce() {
         long deadline = System.nanoTime() + drainBound.toNanos();
         List<String> incomplete = new ArrayList<>();
+        RuntimeException failure = null;
+        // The listener stops, then the acceptor: after that nothing more is admitted (the state already refuses it), and the
+        // connections drained below are all there will be.
+        try {
+            server.close();
+        } catch (IOException e) {
+            failure = new IllegalStateException("the interposer's listener could not be closed: " + e.getMessage(), e);
+        }
         if (!joinUntil(acceptor, deadline)) {
             incomplete.add(acceptor.getName());
         }
         for (Connection connection : List.copyOf(connections.values())) {
-            connection.close(ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty());
+            try {
+                connection.close(ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty());
+            } catch (RuntimeException e) {
+                failure = aggregate(failure, e);
+            }
         }
         // A response held on a connection is discarded when the connection closes, and the thread that was waiting records the
         // terminal ResponseReleased. The session closes its event log next, so the close does not return until those threads are done:
         // otherwise the record could meet a closed log and the trace would lose the end of the hold.
-        for (Thread pump : List.copyOf(pumps)) {
-            if (!joinUntil(pump, deadline)) {
-                incomplete.add(pump.getName());
+        // No worker can start now, so what is running is a fixed set and one pass over it is enough; the loop only ends when it is empty.
+        // (A thread that ended is dropped: every worker was started under the lifecycle lock before the state left OPEN.)
+        for (List<Thread> running = running(); !running.isEmpty(); running = running()) {
+            boolean stuck = false;
+            for (Thread pump : running) {
+                if (!joinUntil(pump, deadline)) {
+                    incomplete.add(pump.getName());
+                    stuck = true;
+                }
+            }
+            if (stuck) {
+                break;
             }
         }
-        if (!incomplete.isEmpty()) {
+        if (!incomplete.isEmpty() || failure != null) {
             // Not a complete shutdown: what these threads were about to record may be missing from the trace.
-            throw new IllegalStateException("the interposer on port " + server.getLocalPort() + " did not stop within "
-                    + drainBound + "; still running: " + incomplete);
+            IllegalStateException incompleteClose = new IllegalStateException("the interposer on port " + server.getLocalPort()
+                    + (incomplete.isEmpty() ? " could not be released" : " did not stop within " + drainBound + "; still running: " + incomplete),
+                    failure);
+            throw incompleteClose;
         }
+        synchronized (lifecycle) {
+            state = State.DRAINED;
+        }
+    }
+
+    private List<Thread> running() {
+        pumps.removeIf(thread -> !thread.isAlive());
+        return List.copyOf(pumps);
+    }
+
+    /** The first failure stays the one reported; later ones are attached to it. */
+    private static RuntimeException aggregate(RuntimeException first, RuntimeException later) {
+        if (first == null) {
+            return later;
+        }
+        first.addSuppressed(later);
+        return first;
     }
 
     /** Whether {@code thread} ended before {@code deadline} (a {@link System#nanoTime} value); an interrupt is restored and counts as not ended. */
@@ -301,15 +433,30 @@ final class KafkaInterposer implements AutoCloseable {
         }
 
         void start() {
-            pump("kestrel-interposer-" + id + "-requests", this::pumpRequests).start();
+            startWorker("kestrel-interposer-" + id + "-requests", this::pumpRequests);
         }
 
         private void pumpRequests() {
             try {
+                // Published before it connects, so that closing the connection aborts a connect still in progress.
                 Socket upstreamSocket = new Socket();
-                upstreamSocket.connect(upstream, 10_000);
                 broker = upstreamSocket;
-                pump("kestrel-interposer-" + id + "-responses", this::pumpResponses).start();
+                checkpoint.accept("upstream-created");
+                // close() sets the flag and then reads the socket; this sets the socket and then reads the flag: one of the two
+                // sees the other, so a connection that is closing neither connects nor keeps the socket it made.
+                if (closing.get()) {
+                    closeQuietly(upstreamSocket);
+                    return;
+                }
+                upstreamSocket.connect(upstream, 10_000);
+                checkpoint.accept("upstream-connected");
+                if (closing.get() || !startWorker("kestrel-interposer-" + id + "-responses", this::pumpResponses)) {
+                    // Closing began while this connected (or the interposer is no longer open): no worker may start, and the socket
+                    // just connected is not left to a reader that will never run.
+                    closeQuietly(upstreamSocket);
+                    close(ConnectionCloseReason.SHUTDOWN, Optional.empty(), Optional.empty());
+                    return;
+                }
                 InputStream in = client.getInputStream();
                 while (true) {
                     byte[] frame = readFrame(in);
@@ -543,6 +690,7 @@ final class KafkaInterposer implements AutoCloseable {
                 hold.resolve(HoldState.DISCARDED, HoldCause.SESSION_CLOSED);
             }
             activeHold = null;
+            checkpoint.accept("hold-discarded");
             HoldState state = hold.state();
             HoldCause holdCause = hold.cause();
             try {
@@ -581,20 +729,6 @@ final class KafkaInterposer implements AutoCloseable {
                 // The session ended first; its end is the record.
             }
         }
-    }
-
-    /** A daemon thread for one pump of a connection, tracked until it ends. */
-    private Thread pump(String name, Runnable body) {
-        Thread thread = new Thread(() -> {
-            try {
-                body.run();
-            } finally {
-                pumps.remove(Thread.currentThread());
-            }
-        }, name);
-        thread.setDaemon(true);
-        pumps.add(thread);
-        return thread;
     }
 
     private static void closeQuietly(Socket socket) {

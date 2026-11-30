@@ -13,26 +13,52 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
- * How the interposer shuts down, at the boundaries a race would use (ADR-0021). A socket the acceptor took while the interposer
- * was closing is refused rather than registered after the connections were drained, and a teardown that did not finish is an
- * error, never a successful close. The accept/register boundary is held with a barrier instead of being hit by repetition.
- * Nothing here needs Docker.
+ * The interposer's lifecycle, OPEN to CLOSING to DRAINED (ADR-0021), at each boundary a race would use. Every race is held with a
+ * barrier at a named checkpoint and released by the test, so what is asserted never depends on how threads happened to be
+ * scheduled: a socket accepted while closing, an upstream socket made while closing, a response worker that would start while
+ * closing, two closes at once, a teardown that does not finish and is asked again, and a held response whose terminal event must
+ * be recorded before the close returns. Nothing here needs Docker.
  */
 class InterposerShutdownTest {
 
     private ScriptedBroker broker;
     private ExecutorService delivery;
     private EventLog log;
+    private RuleEngine rules;
     private KafkaInterposer interposer;
 
     @BeforeEach
@@ -44,9 +70,11 @@ class InterposerShutdownTest {
             return thread;
         });
         log = new EventLog(Clock.systemUTC(), delivery, EventLog.DEFAULT_RETENTION);
+        rules = new RuleEngine();
         interposer = new KafkaInterposer(
                 KafkaInterposer.reserve(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)),
-                new InetSocketAddress(InetAddress.getLoopbackAddress(), broker.port()), 1, log, new RuleEngine());
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), broker.port()), 1, log, rules);
+        broker.advertise(interposer.port());
     }
 
     @AfterEach
@@ -56,48 +84,138 @@ class InterposerShutdownTest {
         delivery.shutdownNow();
     }
 
-    @Test
-    void aSocketAcceptedWhileTheInterposerIsClosingIsNeverRegisteredAndIsClosed() throws Exception {
-        CountDownLatch accepted = new CountDownLatch(1);
-        CountDownLatch proceed = new CountDownLatch(1);
-        interposer.afterAccept = () -> {
-            accepted.countDown();
-            try {
-                proceed.await(30, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        };
-        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
-            assertThat(accepted.await(30, TimeUnit.SECONDS)).as("the acceptor took the socket").isTrue();
-            AtomicReference<Throwable> closeFailure = new AtomicReference<>();
-            Thread closer = new Thread(() -> {
-                try {
-                    interposer.close();
-                } catch (RuntimeException e) {
-                    closeFailure.set(e);
+    /** A barrier at one checkpoint: reaching it is signalled, and the thread waits until the test lets it go. */
+    private final class Barrier {
+        final CountDownLatch reached = new CountDownLatch(1);
+        final CountDownLatch go = new CountDownLatch(1);
+
+        Barrier(String point) {
+            interposer.checkpoint = name -> {
+                if (name.equals(point)) {
+                    reached.countDown();
+                    try {
+                        go.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
-            }, "test-closer");
-            closer.start();
-            // close() has set its flag and is waiting for the acceptor, which is held between accept and register
-            while (closer.getState() != Thread.State.WAITING && closer.getState() != Thread.State.TIMED_WAITING) {
-                Thread.onSpinWait();
-            }
+            };
+        }
 
-            proceed.countDown();
-            closer.join(30_000);
-
-            assertThat(closer.isAlive()).isFalse();
-            assertThat(closeFailure.get()).as("the teardown was complete").isNull();
-            client.setSoTimeout(10_000);
-            assertThat(client.getInputStream().read()).as("the socket accepted during the close was closed, not left relaying").isEqualTo(-1);
-            assertThat(interposer.acceptedConnections()).as("and was never registered").isEmpty();
+        void awaitReached() throws InterruptedException {
+            assertThat(reached.await(30, TimeUnit.SECONDS)).as("the checkpoint was reached").isTrue();
         }
     }
 
+    /** A thread that calls close(), after a barrier if there is one, and keeps what it threw. */
+    private final class Closer {
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        final Thread thread;
+
+        Closer(String name, CyclicBarrier together) {
+            thread = new Thread(() -> {
+                try {
+                    if (together != null) {
+                        together.await(30, TimeUnit.SECONDS);
+                    }
+                    interposer.close();
+                } catch (RuntimeException e) {
+                    failure.set(e);
+                } catch (Exception e) {
+                    failure.set(new AssertionError("the closers did not meet", e));
+                }
+            }, name);
+        }
+
+        Closer started() {
+            thread.start();
+            return this;
+        }
+
+        void awaitBlocked() {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.TIMED_WAITING) {
+                assertThat(thread.getState()).as("the closer ended before it blocked").isNotEqualTo(Thread.State.TERMINATED);
+                assertThat(System.nanoTime()).as("the closer never blocked").isLessThan(deadline);
+                Thread.onSpinWait();
+            }
+        }
+
+        void awaitDone() throws InterruptedException {
+            thread.join(30_000);
+            assertThat(thread.isAlive()).as("the close returned").isFalse();
+        }
+    }
+
+    // ---- accept / close -------------------------------------------------------------------------------------------------
+
     @Test
-    void aTeardownThatLeavesARelayThreadRunningIsReportedAsIncompleteNotAsClosed() throws Exception {
-        CountDownLatch release = new CountDownLatch(1);
+    void aSocketAcceptedWhileTheInterposerIsClosingIsNeverRegisteredAndIsClosed() throws Exception {
+        Barrier accepted = new Barrier("accepted");
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
+            accepted.awaitReached();
+            Closer closer = new Closer("test-closer", null).started();
+            closer.awaitBlocked(); // waiting for the acceptor, which is held between accept and admission
+
+            accepted.go.countDown();
+            closer.awaitDone();
+
+            assertThat(closer.failure.get()).as("the teardown was complete").isNull();
+            assertThat(interposer.isDrained()).isTrue();
+            client.setSoTimeout(10_000);
+            assertThat(client.getInputStream().read()).as("the socket accepted during the close was closed, not left relaying").isEqualTo(-1);
+            assertThat(interposer.acceptedConnections()).as("and was never registered").isEmpty();
+            assertThat(interposer.pumpsStarted()).as("and no worker was started for it").isZero();
+        }
+    }
+
+    // ---- connect / close ------------------------------------------------------------------------------------------------
+
+    @Test
+    void aConnectionClosedAfterItMadeItsUpstreamSocketDoesNotConnectItAndKeepsNothing() throws Exception {
+        Barrier created = new Barrier("upstream-created");
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
+            created.awaitReached();
+            Closer closer = new Closer("test-closer", null).started();
+            closer.awaitBlocked(); // the connection was closed, which closed the socket it had published; its worker is held
+
+            created.go.countDown();
+            closer.awaitDone();
+
+            assertThat(closer.failure.get()).isNull();
+            assertThat(interposer.isDrained()).isTrue();
+            assertThat(interposer.pumpsStarted()).as("only the request worker ever started").isEqualTo(1);
+            assertThat(interposer.pumps).isEmpty();
+            client.setSoTimeout(10_000);
+            assertThat(client.getInputStream().read()).as("the client was disconnected").isEqualTo(-1);
+        }
+    }
+
+    // ---- late worker creation -------------------------------------------------------------------------------------------
+
+    @Test
+    void aConnectionClosingWhenItsUpstreamConnectCompletesStartsNoResponseWorkerAndLeavesNothingRunning() throws Exception {
+        Barrier connected = new Barrier("upstream-connected");
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
+            connected.awaitReached();
+            Closer closer = new Closer("test-closer", null).started();
+            closer.awaitBlocked(); // the connections are closed and the close waits for the request worker, held after its connect
+
+            connected.go.countDown();
+            closer.awaitDone();
+
+            assertThat(closer.failure.get()).isNull();
+            assertThat(interposer.isDrained()).isTrue();
+            assertThat(interposer.pumpsStarted()).as("only the request worker was ever started").isEqualTo(1);
+            assertThat(interposer.pumps).as("nothing is left running").isEmpty();
+            client.setSoTimeout(10_000);
+            assertThat(client.getInputStream().read()).as("the client was disconnected").isEqualTo(-1);
+        }
+    }
+
+    // ---- drain timeout, retry, concurrent close ---------------------------------------------------------------------------
+
+    private Thread stuckWorker(CountDownLatch release) {
         Thread stuck = new Thread(() -> {
             try {
                 release.await();
@@ -109,19 +227,128 @@ class InterposerShutdownTest {
         stuck.start();
         interposer.pumps.add(stuck);
         interposer.drainBound = Duration.ofMillis(200);
+        return stuck;
+    }
+
+    @Test
+    void aTeardownThatLeavesAWorkerRunningIsAnErrorAndAskingAgainWhileItRunsIsStillAnErrorUntilItEnds() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Thread stuck = stuckWorker(release);
 
         try {
             assertThatThrownBy(() -> interposer.close()).isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("did not stop").hasMessageContaining("test-stuck-pump");
+            assertThat(interposer.isDrained()).isFalse();
+            assertThatThrownBy(() -> interposer.close()).as("asked again while the worker still runs: still not closed")
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("test-stuck-pump");
+            assertThat(interposer.isDrained()).isFalse();
         } finally {
             release.countDown();
             stuck.join(10_000);
         }
+
+        interposer.close();
+        assertThat(interposer.isDrained()).as("closed for real once the worker ended").isTrue();
+        interposer.close();
     }
 
     @Test
-    void aTeardownThatFinishesDoesNotReportAnythingAndClosingAgainIsHarmless() {
-        interposer.close();
-        interposer.close();
+    void closesAtTheSameTimeEachReportTheTruthAndNoneSucceedsWhileAWorkerIsStuck() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Thread stuck = stuckWorker(release);
+        try {
+            CyclicBarrier together = new CyclicBarrier(2);
+            List<Closer> closers = List.of(new Closer("closer-0", together).started(), new Closer("closer-1", together).started());
+            for (Closer closer : closers) {
+                closer.awaitDone();
+                assertThat(closer.failure.get()).as("not closed while the worker runs").isInstanceOf(IllegalStateException.class);
+            }
+            assertThat(interposer.isDrained()).isFalse();
+        } finally {
+            release.countDown();
+            stuck.join(10_000);
+        }
+
+        CyclicBarrier together = new CyclicBarrier(2);
+        List<Closer> again = List.of(new Closer("again-0", together).started(), new Closer("again-1", together).started());
+        for (Closer closer : again) {
+            closer.awaitDone();
+            assertThat(closer.failure.get()).as("both close once the worker ended").isNull();
+        }
+        assertThat(interposer.isDrained()).isTrue();
+    }
+
+    // ---- terminal events ------------------------------------------------------------------------------------------------
+
+    /** What a subscriber that replays from the start of the session has received. */
+    private static final class Collected implements Flow.Subscriber<ScenarioEvent> {
+        private final List<ScenarioEvent> events = new ArrayList<>();
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public synchronized void onNext(ScenarioEvent event) {
+            events.add(event);
+            notifyAll();
+        }
+
+        @Override
+        public void onError(Throwable throwable) {}
+
+        @Override
+        public void onComplete() {}
+
+        synchronized <E extends ScenarioEvent> Optional<E> awaitFirst(Class<E> type, Predicate<E> filter) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (true) {
+                Optional<E> found = events.stream().filter(type::isInstance).map(type::cast).filter(filter).findFirst();
+                if (found.isPresent()) {
+                    return found;
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return Optional.empty();
+                }
+                wait(Math.max(1, remaining / 1_000_000));
+            }
+        }
+    }
+
+    @Test
+    void theCloseDoesNotReturnUntilTheEndOfADiscardedHoldIsRecorded() throws Exception {
+        rules.arm(new FaultRule(new RuleId("hold"),
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_SEND, new RuleAction.WithholdResponse()));
+        Collected events = new Collected();
+        log.events(ReplayPosition.startOfSession()).subscribe(events);
+        Barrier discarded = new Barrier("hold-discarded");
+        Properties config = new Properties();
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, "127.0.0.1:" + interposer.port());
+        config.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 10_000);
+        config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+        config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+
+        try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+            producer.send(new ProducerRecord<>("t", 0, null, new byte[] {1}));
+            ScenarioEvent.ResponseWithheld withheld = events.awaitFirst(ScenarioEvent.ResponseWithheld.class, w -> true).orElseThrow();
+            Closer closer = new Closer("test-closer", null).started();
+            // The hold was discarded by the close, and the worker that waited on it is held before it records the end of the hold.
+            discarded.awaitReached();
+            closer.awaitBlocked();
+            assertThat(closer.thread.isAlive()).as("the close is waiting for that worker, not returning past it").isTrue();
+
+            discarded.go.countDown();
+            closer.awaitDone();
+
+            assertThat(closer.failure.get()).isNull();
+            ScenarioEvent.ResponseReleased released = events.awaitFirst(ScenarioEvent.ResponseReleased.class,
+                    r -> r.requestId().equals(withheld.requestId())).orElseThrow(() -> new AssertionError("the end of the hold was lost"));
+            assertThat(released.state()).isEqualTo(HoldState.DISCARDED);
+            assertThat(released.cause()).isEqualTo(HoldCause.SESSION_CLOSED);
+            producer.close(Duration.ZERO);
+        }
     }
 }
