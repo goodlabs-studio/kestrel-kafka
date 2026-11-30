@@ -52,7 +52,9 @@ tasks.test {
     // Test classes run in parallel JVM forks (#303): the backend contract suite is split into partition classes
     // (KfakeContractPartitions), each starting a sidecar of its own on 127.0.0.1:0, so nothing is shared between forks. A fork's
     // sidecars end with it (--exit-on-stdin-eof), however it ended. -Pkestrel.test.forks=1 runs everything in one JVM, as before.
-    maxParallelForks = providers.gradleProperty("kestrel.test.forks").map { it.toInt() }.getOrElse(DEFAULT_TEST_FORKS)
+    maxParallelForks = providers.gradleProperty("kestrel.test.forks").map {
+        requireNotNull(it.toIntOrNull()?.takeIf { n -> n >= 1 }) { "-Pkestrel.test.forks must be a whole number of at least 1, not '$it'" }
+    }.getOrElse(DEFAULT_TEST_FORKS)
 }
 
 // The Docker-network reachability witness (#55) needs a Docker daemon, so it is not part of `test` or `build`:

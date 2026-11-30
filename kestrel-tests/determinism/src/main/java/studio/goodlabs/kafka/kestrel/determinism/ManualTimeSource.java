@@ -158,7 +158,14 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             drivers.add(self);
         }
         Thread owner = advancer.compareAndExchange(null, self);
+        // The wait for a finishing driver is bounded like every other wait here: a driver whose advance cannot end (a scheduled task
+        // that waits on something only this thread can provide) is reported, not waited for forever.
+        long giveUp = System.nanoTime() + WATCHDOG.toNanos();
         while (owner != null && !asDriver && owner != self && drivers.contains(owner)) {
+            if (System.nanoTime() - giveUp > 0) {
+                throw new IllegalStateException("the clock is still being advanced by the driver " + owner.getName() + " after "
+                        + WATCHDOG + " of real time; " + self.getName() + " cannot advance it. Advancement has one owner.");
+            }
             java.util.concurrent.locks.LockSupport.parkNanos(20_000);
             owner = advancer.compareAndExchange(null, self);
         }
@@ -171,6 +178,10 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             advanceOwned(by);
         } finally {
             advancer.set(null);
+            // A thread is a driver only while its own driver advance runs, so a later advance by it is an ordinary test advance.
+            if (asDriver) {
+                drivers.remove(self);
+            }
         }
     }
 

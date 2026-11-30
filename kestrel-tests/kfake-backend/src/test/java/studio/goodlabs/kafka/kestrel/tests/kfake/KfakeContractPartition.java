@@ -11,56 +11,26 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.GrpcClusterBackend;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
-import studio.goodlabs.kafka.kestrel.contract.AfterApplyFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.BrokerLifecycleContract;
 import studio.goodlabs.kafka.kestrel.contract.ClusterMutationContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorDiscoveryFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoordinatorRehashContract;
 import studio.goodlabs.kafka.kestrel.contract.FetchFaultContract;
-import studio.goodlabs.kafka.kestrel.contract.GroupJoinFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.GroupStateContract;
 import studio.goodlabs.kafka.kestrel.contract.InitProducerIdFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.TransactionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.HeartbeatFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ListOffsetsFaultContract;
-import studio.goodlabs.kafka.kestrel.contract.LogStartContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetFetchFaultContract;
-import studio.goodlabs.kafka.kestrel.contract.ConnectionClosedEventContract;
-import studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.ConnectionTraffic;
-import studio.goodlabs.kafka.kestrel.contract.ResponseWrittenEventContract;
 import studio.goodlabs.kafka.kestrel.contract.BackendContractFixture;
 import studio.goodlabs.kafka.kestrel.contract.EndpointsContract;
 import studio.goodlabs.kafka.kestrel.contract.TopicsContract;
-import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
-import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
-import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
-import studio.goodlabs.kafka.kestrel.contract.HoldContract;
 import studio.goodlabs.kafka.kestrel.contract.HoldTraffic;
-import studio.goodlabs.kafka.kestrel.contract.MutationCapabilityContract;
-import studio.goodlabs.kafka.kestrel.contract.ObservationContract;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic;
-import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitTraffic;
-import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
-import studio.goodlabs.kafka.kestrel.contract.ConnectionIdentityContract;
-import studio.goodlabs.kafka.kestrel.contract.FrameBytesContract;
-import studio.goodlabs.kafka.kestrel.contract.CoordinatorKeysContract;
-import studio.goodlabs.kafka.kestrel.contract.EndTxnCommitContract;
-import studio.goodlabs.kafka.kestrel.contract.GroupMemberContract;
-import studio.goodlabs.kafka.kestrel.contract.ProduceAcksContract;
-import studio.goodlabs.kafka.kestrel.contract.ProduceCompressionContract;
-import studio.goodlabs.kafka.kestrel.contract.RequestGroupsContract;
-import studio.goodlabs.kafka.kestrel.contract.RequestTopicsContract;
-import studio.goodlabs.kafka.kestrel.contract.ProducerIdentityContract;
-import studio.goodlabs.kafka.kestrel.contract.ResponseErrorsContract;
-import studio.goodlabs.kafka.kestrel.contract.RequestObservedEventContract;
-import studio.goodlabs.kafka.kestrel.contract.RuleArmedEventContract;
-import studio.goodlabs.kafka.kestrel.contract.RuleArmingContract;
-import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.StateTraffic;
 import studio.goodlabs.kafka.kestrel.contract.TopicIncarnationContract;
-import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 import org.junit.jupiter.api.TestInstance;
 
 /**
@@ -80,7 +50,7 @@ import org.junit.jupiter.api.TestInstance;
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 abstract class KfakeContractPartition implements BackendContractFixture {
 
-    /** The observation contracts evict events to prove strict replay, so the retention is small. */
+    /** How many events each session of the sidecar retains. */
     static final int RETENTION = 64; // above the events any one contract produces, so a lagging subscriber is a defect and not the test's premise
 
     private SidecarProcess sidecar;

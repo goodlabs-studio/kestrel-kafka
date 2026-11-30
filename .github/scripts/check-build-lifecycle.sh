@@ -80,6 +80,14 @@ duplicated="$(uniq -d "$scratch/tiers.sorted" || true)"
 extra="$(comm -13 "$scratch/build.verify" <(sort -u "$scratch/tiers.all") || true)"
 [ -z "$extra" ] || { fail "in a tier but not run by 'build':"; echo "$extra" | sed 's/^/    /' >&2; }
 
+# 4. The modules outside every tier have nothing to verify. kestrel-dist/* and kestrel-docs are not in `build`'s verification (the
+#    distribution modules are assembled and verified by verifyDistribution, the docs by `docs`), so a test source tree there would be
+#    run by nothing: it must be wired into a tier first, and this check says so. (The spikes are an opt-in module, present only with
+#    -Pkestrel.spikes, and are not part of `build` by design.)
+for dir in kestrel-dist/*/src/test kestrel-docs/src/test; do
+  [ -d "$dir" ] && fail "$dir has tests, but no verification tier runs the tests of that module: add the module to a tier in build.gradle.kts"
+done
+
 if [ "$failures" -ne 0 ]; then
   echo "build lifecycle contract: $failures violation(s)" >&2
   exit 1

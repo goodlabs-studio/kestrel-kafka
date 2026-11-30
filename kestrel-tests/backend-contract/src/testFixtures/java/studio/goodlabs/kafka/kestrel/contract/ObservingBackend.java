@@ -2864,7 +2864,13 @@ public final class ObservingBackend implements ClusterBackend {
                 }
                 if (delivery != null) {
                     deliveriesInFlight.incrementAndGet();
-                    delivery.execute(this::deliverLater);
+                    try {
+                        delivery.execute(this::deliverLater);
+                    } catch (java.util.concurrent.RejectedExecutionException closed) {
+                        // The session has closed and its delivery thread is gone: nothing is in flight, and a counter that stayed
+                        // raised would tell the logical-deadline driver forever that the double is busy.
+                        deliveriesInFlight.decrementAndGet();
+                    }
                 } else {
                     for (Subscription subscription : List.copyOf(subscriptions)) {
                         subscription.drain();

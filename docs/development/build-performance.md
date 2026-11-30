@@ -227,6 +227,11 @@ CI wall-clock (only a CI run can say). Forks above 4 gain a little (8 forks: 104
   Windows is the likely cause and is unconfirmed. Not changed: the only fix is an allowance, which weakens the assertion.
 - **Shared-host accounting** releases and verifies the sessions and runs a test leaves open; it does not fail a test merely for
   leaving one open, because most tests rely on teardown. Failing them is a stricter policy that was not adopted.
+- **The logical-deadline driver reads "every thread is blocked" from thread states**, with a 3 ms stability window when several threads
+  are live; on a starved machine a descheduled thread can let the clock move early. The result is a loud failure, never a silent
+  pass, and lowering `-Pkestrel.test.parallelism` removes the pressure; an explicit count of waiters and pending deliveries would remove
+  the risk and is the follow-up (see [test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact
+  detector sets, so a regression that stops one of them detecting a flaw is not caught by the matrix.
 - **The recorded flaw expectations** characterise what the runner observed over several runs: they pin current detection exactly but
   are not independent proof that each flaw should be detected by those methods. `ConnectionFaultContractBitesTest` (9 s) is not
   migrated to the logical-deadline driver, because its late observer advances the clock itself.

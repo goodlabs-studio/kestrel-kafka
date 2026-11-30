@@ -99,15 +99,16 @@ public final class ContractRunner {
         public Run requireDetectedAsExpected() {
             Set<String> actual = detectedBy();
             Set<String> errors = pinnableErrors();
-            if (FlawExpectations.recording(contract, label, actual, errors, outcomes.size())) {
-                return this;
-            }
             // Only a plain exception of the contract's own flow can be an expected collateral of a flaw (an answer that is absent
-            // where the contract reads it). A watchdog, a leak, a hang or a failure of the clock never can.
+            // where the contract reads it). A watchdog, a leak, a hang or a failure of the clock never can, and it fails first, a
+            // recording run included: a detector set shortened by a hang must never become the expectation.
             Set<String> unpinnable = new TreeSet<>();
             infrastructureFailures().stream().filter(o -> !pinnable(o)).forEach(o -> unpinnable.add(o.method() + " -> " + o.cause()));
             if (!unpinnable.isEmpty()) {
                 requireNoInfrastructureFailure();
+            }
+            if (FlawExpectations.recording(contract, label, actual, errors, outcomes.size())) {
+                return this;
             }
             Set<String> expected = FlawExpectations.expected(contract, label);
             Set<String> expectedErrors = FlawExpectations.expectedErrors(contract, label);
@@ -329,8 +330,11 @@ public final class ContractRunner {
         }
         if (runner.isAlive()) {
             runner.interrupt();
-            verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
-            cause.set(new IllegalStateException(method.getName() + " did not end within " + METHOD_WATCHDOG + " of real time"));
+            // Decided here and returned from here: the interrupted runner can still unwind and write its own verdict (an assertion
+            // error from the interruption, say) a moment later, and a hang must never be read back as a detection.
+            return new MethodOutcome(method.getName(), Verdict.INFRASTRUCTURE_FAILURE,
+                    new IllegalStateException(method.getName() + " did not end within " + METHOD_WATCHDOG + " of real time"),
+                    Duration.ofNanos(System.nanoTime() - started), advances[0]);
         }
         return new MethodOutcome(method.getName(), verdict.get(), cause.get(), Duration.ofNanos(System.nanoTime() - started), advances[0]);
     }

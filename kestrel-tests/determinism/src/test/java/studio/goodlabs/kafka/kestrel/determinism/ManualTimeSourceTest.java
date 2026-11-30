@@ -199,18 +199,20 @@ class ManualTimeSourceTest {
         });
         waiter.start();
         waiting.await();
-        synchronized (monitor) {
-            // the waiter is now inside wait(): it released the monitor
-        }
+        // A state of the system, not a duration: the waiter has registered its timed wait. Without it the advance below can come
+        // before the waiter has read the clock for its deadline, and the deadline is then four seconds later than the test means.
+        time.awaitWaiters(1);
 
         time.advance(SECOND.multipliedBy(4));
         assertThat(returned).as("not yet due").isFalse();
         time.advance(SECOND);
 
-        assertThat(returned).as("advance returned only after the waiter resumed from its wait").isTrue();
-        assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
+        // What advance guarantees is that the woken waiter has left its wait; what the thread does next is ordered only by what the
+        // test synchronizes on, so the thread is joined before its own results are read.
+        assertThat(time.outstanding()).as("advance returned only after the waiter left its wait").isEmpty();
         joinOrFail(waiter);
-        assertThat(time.outstanding()).isEmpty();
+        assertThat(returned).as("the waiter resumed from its wait").isTrue();
+        assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
     }
 
     @Test

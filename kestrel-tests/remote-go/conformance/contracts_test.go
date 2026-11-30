@@ -57,7 +57,7 @@ func (f *fixture) wire() {
 	f.clients.events = remotev1.NewEventsClient(f.h.conn)
 	f.clients.host = remotev1.NewHostClient(f.h.conn)
 	f.clients.state = remotev1.NewStateClient(f.h.conn)
-	}
+}
 
 func (f *fixture) create(t *testing.T, key string) *remotev1.Opened {
 	t.Helper()

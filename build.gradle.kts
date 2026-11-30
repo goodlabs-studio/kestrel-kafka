@@ -202,7 +202,10 @@ headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^#!.*|" + pythonE
 // `build` is the complete ordinary verification and stays so. The three tiers below are a partition of it by what establishes the
 // evidence, so a developer or an agent can choose the one that covers the behaviour changed, without reconstructing the commands.
 // Every leaf module's `check` is in exactly one tier by construction (a new module lands in checkFast unless it is named below),
-// so no test can escape verification by being added. None of them assembles a distribution artifact: that is verifyDistribution.
+// so no test can escape verification by being added. The modules outside every tier are kestrel-dist/* and kestrel-docs (they hold
+// no tests, which .github/scripts/check-build-lifecycle.sh enforces, and are verified by verifyDistribution and `docs`) and the
+// opt-in spikes (present only with -Pkestrel.spikes, never part of `build`).
+// None of the tiers assembles a distribution artifact: that is verifyDistribution.
 //
 //   checkFast     the unit, component, architecture, determinism and conformance tests that need no real process, and the
 //                 license headers.
