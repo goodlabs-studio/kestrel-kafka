@@ -122,6 +122,7 @@ func secret() string {
 
 func verifierOf(secret string) *remotev1.CredentialVerifier {
 	sum := sha256.Sum256([]byte(secret))
+	secretsByVerifier.Store(string(sum[:]), secret) // so a harness that sees only the verifier knows whose credential it is
 	return &remotev1.CredentialVerifier{Algorithm: "sha-256", Digest: sum[:]}
 }
 

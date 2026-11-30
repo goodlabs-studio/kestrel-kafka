@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -185,7 +186,8 @@ func sharedFixture(t *testing.T, shared *host) *fixture {
 	t.Helper()
 	prefix := fmt.Sprintf("t%d-", nextSequence())
 	f := &fixture{sess: secret()}
-	tr := &tally{prefix: prefix, sessions: map[string]*account{}, runs: map[string]bool{}}
+	tr := newTally(prefix)
+	f.tally = tr
 	conn, err := grpc.NewClient(shared.address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithUnaryInterceptor(tr.intercept))
 	if err != nil {
 		t.Fatal(err)
@@ -209,10 +211,25 @@ func sharedFixture(t *testing.T, shared *host) *fixture {
 // two active runs at once, so four slots never reach the limit.
 var runSlots = make(chan struct{}, 4)
 
-// account is one session this test opened.
+// account is one session this test opened: the credential it was created with (the one it is closed and read with), and whether the
+// test ended it.
 type account struct {
 	secretFor string
 	ended     bool
+}
+
+// secretsByVerifier is how the harness learns which credential a session was created with: a request carries the verifier of the
+// secret, never the secret, and verifierOf (which every creation goes through) records the secret it made the verifier of.
+var secretsByVerifier sync.Map
+
+func secretOf(verifier *remotev1.CredentialVerifier) string {
+	if verifier == nil {
+		return ""
+	}
+	if secret, ok := secretsByVerifier.Load(string(verifier.GetDigest())); ok {
+		return secret.(string)
+	}
+	return ""
 }
 
 // tally records, per test, what the test opened and what it ended. Its interceptor is the only place that knows the keys were
@@ -220,11 +237,20 @@ type account struct {
 type tally struct {
 	prefix string
 	mu     sync.Mutex
-	// sessions by id, runs by id (true when seen terminal)
+	// sessions by id, runs by id (true when a reply seen by this test says terminal)
 	sessions map[string]*account
 	runs     map[string]bool
+	// creations the test asked for whose answer it never saw with an id (the acknowledgement was lost, the call failed after the host
+	// acted, the operation was not yet complete): by the key the host knows them under, with the credential for a session. The host
+	// may or may not have created them; at the end of the test it is asked.
+	pendingSessions map[string]string
+	pendingRuns     map[string]bool
 	// holdsSlot says this test took one of runSlots, to give back when it ends.
 	holdsSlot bool
+}
+
+func newTally(prefix string) *tally {
+	return &tally{prefix: prefix, sessions: map[string]*account{}, runs: map[string]bool{}, pendingSessions: map[string]string{}, pendingRuns: map[string]bool{}}
 }
 
 func (tr *tally) own(key string) string {
@@ -245,12 +271,17 @@ func (tr *tally) intercept(ctx context.Context, method string, req, reply any, c
 	case *remotev1.CreateSessionRequest:
 		c := proto.Clone(r).(*remotev1.CreateSessionRequest)
 		c.IdempotencyKey = tr.own(c.IdempotencyKey)
+		// Recorded before the call, so that a call whose answer is lost is still one the test made.
+		tr.mu.Lock()
+		tr.pendingSessions[r.IdempotencyKey] = secretOf(c.GetSessionCredentialVerifier())
+		tr.mu.Unlock()
 		err := invoker(ctx, method, c, reply, cc, opts...)
 		if op, ok := reply.(*remotev1.Operation); ok && err == nil {
 			tr.unown(op)
 			if id := op.GetCreateSession().GetOpened().GetSessionId(); id != "" {
 				tr.mu.Lock()
-				tr.sessions[id] = &account{}
+				tr.sessions[id] = &account{secretFor: tr.pendingSessions[r.IdempotencyKey]}
+				delete(tr.pendingSessions, r.IdempotencyKey)
 				tr.mu.Unlock()
 			}
 		}
@@ -259,14 +290,24 @@ func (tr *tally) intercept(ctx context.Context, method string, req, reply any, c
 		tr.takeRunSlot()
 		c := proto.Clone(r).(*remotev1.CreateRunRequest)
 		c.IdempotencyKey = tr.own(c.IdempotencyKey)
+		tr.mu.Lock()
+		tr.pendingRuns[r.IdempotencyKey] = true
+		tr.mu.Unlock()
 		err := invoker(ctx, method, c, reply, cc, opts...)
 		if op, ok := reply.(*remotev1.Operation); ok && err == nil {
 			tr.unown(op)
 			if id := op.GetCreateRun().GetRunId(); id != "" {
 				tr.mu.Lock()
 				tr.runs[id] = false
+				delete(tr.pendingRuns, r.IdempotencyKey)
 				tr.mu.Unlock()
 			}
+		}
+		return err
+	case *remotev1.GetRunRequest, *remotev1.CancelRunRequest:
+		err := invoker(ctx, method, req, reply, cc, opts...)
+		if run, ok := reply.(*remotev1.Run); ok && err == nil && run.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
+			tr.terminal(run.GetRunId())
 		}
 		return err
 	case *remotev1.GetOperationRequest:
@@ -324,46 +365,111 @@ func (tr *tally) ended(id string) {
 	}
 }
 
-// release ends what the test left open and verifies that it ended, failing the test (not the package) when it did not. It goes
-// around the interceptor's prefixing on purpose: session-scoped keys are not namespaced, and these are the harness's own.
-func (tr *tally) release(t *testing.T, f *fixture) {
-	t.Helper()
+func (tr *tally) terminal(id string) {
 	tr.mu.Lock()
-	var open []string
-	for id, a := range tr.sessions {
-		if !a.ended {
-			open = append(open, id)
-		}
+	defer tr.mu.Unlock()
+	if _, ok := tr.runs[id]; ok {
+		tr.runs[id] = true
 	}
-	var live []string
-	for id, terminal := range tr.runs {
-		if !terminal {
-			live = append(live, id)
-		}
-	}
-	tr.mu.Unlock()
+}
+
+// release accounts for everything the test did, and fails the test (not the package) for anything it cannot account for. A reply
+// that said a session or a run ended is not taken for the fact: every session and every run the test opened is asked again, by the
+// harness, with the credential it was created with.
+//
+//   - A creation whose answer the test never saw with an id is asked of the host (the operation, by its key): if the host did create
+//     it, it is released like any other; if the host has no such operation there is nothing to release.
+//   - A session the test did not end is closed, with the credential it was created with.
+//   - A session, however it ended, must be refused as ended to every reader.
+//   - A run still going is cancelled; a run, however it ended, must be terminal.
+//
+// It goes around the interceptor's prefixing on purpose: session-scoped keys are not namespaced, and these are the harness's own.
+func (tr *tally) release(t reporter, f *fixture) {
+	t.Helper()
 	defer tr.giveRunSlot()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	for _, id := range live {
-		// A run that is still going when its test ended is cancelled; a terminal run answers with its recorded outcome.
-		run, err := f.scenarios().CancelRun(withCredential(ctx, f.h.principalSecret), &remotev1.CancelRunRequest{RunId: id})
-		if err != nil {
-			t.Errorf("run %s was left open by this test and could not be released: %v", id, err)
-		} else if run.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
-			t.Errorf("run %s was left open by this test and is still %v after its release", id, run.GetState())
+	principal := withCredential(ctx, f.h.principalSecret)
+
+	tr.mu.Lock()
+	pendingSessions := tr.pendingSessions
+	pendingRuns := tr.pendingRuns
+	tr.pendingSessions = map[string]string{}
+	tr.pendingRuns = map[string]bool{}
+	tr.mu.Unlock()
+	for key, secret := range pendingSessions {
+		op, err := f.clients.ops.Get(principal, &remotev1.GetOperationRequest{
+			Scope: &remotev1.GetOperationRequest_CreationScope{CreationScope: "principal"}, IdempotencyKey: key})
+		switch {
+		case err == nil && op.GetCreateSession().GetOpened().GetSessionId() != "":
+			tr.mu.Lock()
+			tr.sessions[op.GetCreateSession().GetOpened().GetSessionId()] = &account{secretFor: secret}
+			tr.mu.Unlock()
+		case err == nil:
+			// The host has the operation and it opened nothing (refused, or not complete): there is no session to release.
+		default:
+			if kind, typed := errorKind(err); !typed || kind != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+				t.Errorf("a session creation under key %q was left without an answer and the host could not say what became of it: %v", key, err)
+			}
 		}
 	}
-	for _, id := range open {
-		op, err := f.clients.sessions.CloseSession(withCredential(ctx, f.sess), &remotev1.CloseSessionRequest{SessionId: id, IdempotencyKey: "release-" + id})
-		if err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED || op.GetCloseSession() == nil {
-			t.Errorf("session %s was left open by this test and could not be released: %v %v", id, op, err)
-			continue
+	for key := range pendingRuns {
+		op, err := f.clients.ops.Get(principal, &remotev1.GetOperationRequest{
+			Scope: &remotev1.GetOperationRequest_RunCreationScope{RunCreationScope: &emptypb.Empty{}}, IdempotencyKey: key})
+		switch {
+		case err == nil && op.GetCreateRun().GetRunId() != "":
+			tr.mu.Lock()
+			tr.runs[op.GetCreateRun().GetRunId()] = false
+			tr.mu.Unlock()
+		case err == nil:
+			// The host has the operation and it started no run.
+		default:
+			if kind, typed := errorKind(err); !typed || kind != remotev1.ErrorKind_ERROR_KIND_NOT_FOUND {
+				t.Errorf("a run creation under key %q was left without an answer and the host could not say what became of it: %v", key, err)
+			}
 		}
-		// The release holds: the session is ended for every reader, not merely closed for the caller.
-		_, err = f.clients.events.Await(withCredential(ctx, f.sess), &remotev1.AwaitRequest{SessionId: id, FromStart: true, TimeoutMillis: 100})
+	}
+
+	tr.mu.Lock()
+	sessions := make(map[string]account, len(tr.sessions))
+	for id, a := range tr.sessions {
+		sessions[id] = *a
+	}
+	runs := make(map[string]bool, len(tr.runs))
+	for id, terminal := range tr.runs {
+		runs[id] = terminal
+	}
+	tr.mu.Unlock()
+
+	for id, wasTerminal := range runs {
+		if !wasTerminal {
+			// A run that is still going when its test ended is cancelled; a terminal run answers with its recorded outcome.
+			if _, err := f.scenarios().CancelRun(principal, &remotev1.CancelRunRequest{RunId: id}); err != nil {
+				t.Errorf("run %s was left open by this test and could not be released: %v", id, err)
+				continue
+			}
+		}
+		run, err := f.scenarios().GetRun(principal, &remotev1.GetRunRequest{RunId: id})
+		if err != nil || run.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
+			t.Errorf("run %s is not terminal after its test (reported terminal: %v): %v %v", id, wasTerminal, run, err)
+		}
+	}
+	for id, a := range sessions {
+		credential := a.secretFor
+		if credential == "" {
+			credential = f.sess
+		}
+		if !a.ended {
+			op, err := f.clients.sessions.CloseSession(withCredential(ctx, credential), &remotev1.CloseSessionRequest{SessionId: id, IdempotencyKey: "release-" + id})
+			if err != nil || op.GetState() != remotev1.OperationState_SUCCEEDED || op.GetCloseSession() == nil {
+				t.Errorf("session %s was left open by this test and could not be released: %v %v", id, op, err)
+				continue
+			}
+		}
+		// However it ended, it ended for every reader, not merely closed for the caller: asked, not taken from the answer that said so.
+		_, err := f.clients.events.Await(withCredential(ctx, credential), &remotev1.AwaitRequest{SessionId: id, FromStart: true, TimeoutMillis: 100})
 		if kind, typed := errorKind(err); !typed || kind != remotev1.ErrorKind_ERROR_KIND_SESSION_ENDED {
-			t.Errorf("session %s was released by this test but still answers (want refused as ended): %v", id, err)
+			t.Errorf("session %s (ended by this test: %v) still answers, want refused as ended: %v", id, a.ended, err)
 		}
 	}
 }

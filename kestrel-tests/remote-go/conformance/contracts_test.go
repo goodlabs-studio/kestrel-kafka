@@ -34,6 +34,7 @@ const sessionKeyPrefix = "k"
 type fixture struct {
 	h       *host
 	sess    string // the session secret
+	tally   *tally // what a fixture of the shared host has opened and ended; nil on a host of its own
 	clients struct {
 		sessions remotev1.SessionsClient
 		ops      remotev1.OperationsClient
