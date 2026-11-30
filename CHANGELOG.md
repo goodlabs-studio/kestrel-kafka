@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.1.0-alpha.2](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-11-30)
+
+
+### Features
+
+* a Go harness reaches the real Kafka backend; artifacts and docs ([c0cae66](https://github.com/goodlabs-studio/kestrel-kafka/commit/c0cae6697693dfa60703a88df314e16dd4c6f44d)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* a side records what its workload observed; fatal errors still propagate ([2788a72](https://github.com/goodlabs-studio/kestrel-kafka/commit/2788a72527e01693c1dcb6155b7d60a6f52b912c))
+* conclude observation waits at controlled logical deadlines in the bites matrix ([277456c](https://github.com/goodlabs-studio/kestrel-kafka/commit/277456c5c0fd1db46a867a744007583930f5882e)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* Kafka-protocol interposer for the real Kafka backend ([b765860](https://github.com/goodlabs-studio/kestrel-kafka/commit/b76586057c2399ca600e81677fc0d0e54f6e8d09)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* publish the real Kafka backend and its managed provisioner as artifacts ([c57c315](https://github.com/goodlabs-studio/kestrel-kafka/commit/c57c31524d41dd987ebef4928df3805c093fb4ac)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* real Apache Kafka backend behind the backend SPI ([0b28052](https://github.com/goodlabs-studio/kestrel-kafka/commit/0b28052f05ac84404b76c41b9cc2c68cbdeafe66)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* real Kafka backend and independently verified fault conformance ([0e4df5a](https://github.com/goodlabs-studio/kestrel-kafka/commit/0e4df5a14ae98129ce5da732f94b2722519affc7))
+* resolve compatibility, before-apply disconnect on real Kafka, interposer over kfake ([56a870c](https://github.com/goodlabs-studio/kestrel-kafka/commit/56a870c3d9c674fe7a035abb042134f30b1785d0)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* select administrative topic requests by topic (fault.match.api-19/20/37.topic) ([bcd1209](https://github.com/goodlabs-studio/kestrel-kafka/commit/bcd12094549aaca2c03e54bf6ad56d7523248e38))
+* the witness address is returned by the remote API (C218) ([9465bc5](https://github.com/goodlabs-studio/kestrel-kafka/commit/9465bc5999c62c94138482617cd504b120353346)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* verified cells and per-variant roll-up for the fidelity catalogue ([717ce43](https://github.com/goodlabs-studio/kestrel-kafka/commit/717ce43d01ecb5594eee2ab66b1db9d8dfae8b71)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+
+
+### Bug Fixes
+
+* a diagnostic remote run (repeat count, json stream) is never recorded or cached as the suite's result ([b380c09](https://github.com/goodlabs-studio/kestrel-kafka/commit/b380c0999017e52f44a20f90c4f630476d5b7a85)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* address review findings on fault selection, lost-ack evidence and cleanup ([5940b39](https://github.com/goodlabs-studio/kestrel-kafka/commit/5940b395ad2267143f9b234a4a262f55c72cf1c9)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* bound the parallelism of the pinned remote suite, which shares its machine with the rest of verifyDistribution ([bb26ee8](https://github.com/goodlabs-studio/kestrel-kafka/commit/bb26ee85e3392bfef01b1f929e5a02c967993c54)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* close the remaining gaps of the logical-deadline driver and the accounting, as a bounded execution model ([a789b7e](https://github.com/goodlabs-studio/kestrel-kafka/commit/a789b7e15a49177fb2d01f89112d26a25372c15f)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303) [#306](https://github.com/goodlabs-studio/kestrel-kafka/issues/306)
+* end a failed real-Kafka startup at its bound, not a minute after it ([3cc932e](https://github.com/goodlabs-studio/kestrel-kafka/commit/3cc932ec27ef06d8b244622842a4a5a3c99641ad)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* enforce the execution model of the logical-deadline driver where it was weaker than documented ([aba514f](https://github.com/goodlabs-studio/kestrel-kafka/commit/aba514f75520ee65ae4388709d190eac584db677)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* establish quiescence of the logical-deadline driver from the waits, not from thread states ([c6b21c5](https://github.com/goodlabs-studio/kestrel-kafka/commit/c6b21c554689da1574cefbc1bb33526b119e75f8)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303) [#306](https://github.com/goodlabs-studio/kestrel-kafka/issues/306)
+* give the interposer an explicit lifecycle so nothing escapes shutdown ([88cff60](https://github.com/goodlabs-studio/kestrel-kafka/commit/88cff6053ab85cf942d1feb32fb574a7c6e6ff2c)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* harden the test infrastructure after review ([8058ef1](https://github.com/goodlabs-studio/kestrel-kafka/commit/8058ef1ac873a25955bc49a42431cece033f96a1)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* key the kfake-backend test task on the content of its sidecar and scenario, not on their path ([76ad7e3](https://github.com/goodlabs-studio/kestrel-kafka/commit/76ad7e325179d72e1e9576d5f3413280ed02cc65)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* model the execution inputs of the remote suite, make the incrementality acceptance fail closed, complete the generator inputs ([9818f2f](https://github.com/goodlabs-studio/kestrel-kafka/commit/9818f2f4225c4ceb461fc77878ab215355640714)), closes [#303](https://github.com/goodlabs-studio/kestrel-kafka/issues/303)
+* refuse a self-forwarding upstream, keep the end of a hold on close, keep the original startup error ([5a05a47](https://github.com/goodlabs-studio/kestrel-kafka/commit/5a05a4722fc8e67d74f05b188a3e9e4ab08a5540)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+* witness isolation covers wildcard listeners, shutdown stops the acceptor first, no retry after a failed release ([53a2ed8](https://github.com/goodlabs-studio/kestrel-kafka/commit/53a2ed88e526c1e4ed2ef9e62315c2d901d22013)), closes [#299](https://github.com/goodlabs-studio/kestrel-kafka/issues/299)
+
+
+### Performance Improvements
+
+* cut full verification from 469 s to 127 s and make its cost scale with the change ([79397b3](https://github.com/goodlabs-studio/kestrel-kafka/commit/79397b3f8b5d4b7677927e2bd305513577d15d27))
+
 ## 0.1.0-alpha.1 (2026-11-29)
 
 
