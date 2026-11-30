@@ -243,7 +243,7 @@ class FaultLifecycleRunnerTest {
     }
 
     @Test
-    void aRuleOnAnotherTopicAfterAWaitIsNotTheSameRequestAndIsNotRefusedForIt() {
+    void aRuleOnAnotherTopicAfterAWaitIsAlsoRefusedBeforeTrafficStarts() {
         FaultRule elsewhere = new FaultRule(
                 new RuleId("elsewhere"),
                 RequestSelector.of(KnownKafkaIds.PRODUCE, "u", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
@@ -254,9 +254,9 @@ class FaultLifecycleRunnerTest {
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
-        // It runs; the rule on a topic nobody produced to is then the unexercised-fault Invalid, for its own reason.
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
-                invalid -> assertThat(invalid.detail()).doesNotContain("already awaited").contains("never matched"));
+                invalid -> assertThat(invalid.detail()).contains("workload start"));
+        assertThat(cluster.sessions).isEmpty();
     }
 
     // --- restoration ---

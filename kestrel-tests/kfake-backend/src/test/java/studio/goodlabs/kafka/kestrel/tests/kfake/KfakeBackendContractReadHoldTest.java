@@ -29,4 +29,8 @@ class KfakeBackendContractReadHoldTest extends KfakeContractPartition
         FrameBytesContract,
         RuleLifetimeContract,
         RuleArmingContract,
-        ConnectionIdentityContract {}
+        ConnectionIdentityContract {    @org.junit.jupiter.api.Test
+    void retainedReleaseAndPeerCloseStress() {
+        stressReleaseRacedAgainstPeerClose();
+    }
+}

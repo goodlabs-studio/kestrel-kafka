@@ -87,7 +87,6 @@ func TestATimedRequestHoldIsHeldUntilItsBoundExactlyThenReleasedOnce(t *testing.
 }
 
 // An explicit release one nanosecond before the bound wins: the client is answered at once, and the bound passing after it
-// changes nothing, records nothing and answers nothing more. Real-TCP twin: TestAnExplicitReleaseBeforeTheBoundWinsAndTheBoundThenDoesNothing.
 func TestAnExplicitReleaseOneNanosecondBeforeTheBoundWinsAndTheBoundThenDoesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const bound = 500 * time.Millisecond
@@ -143,7 +142,6 @@ func TestAnExplicitReleaseOneNanosecondBeforeTheBoundWinsAndTheBoundThenDoesNoth
 }
 
 // A connection lost one nanosecond before the bound discards the request: the bound then releases nothing and the request is
-// never applied. Real-TCP twin: TestTheLossOfTheConnectionBeforeTheBoundDiscardsATimedHold, which resets a real socket.
 func TestTheLossOfTheConnectionOneNanosecondBeforeTheBoundDiscardsATimedHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const bound = 800 * time.Millisecond

@@ -2238,7 +2238,7 @@ message ScenarioStep {
 
 enum JoinPolicy {
   JOIN_POLICY_UNSPECIFIED = 0;  // never valid
-  JOIN_POLICY_FAIL_FAST = 1;    // the first branch that ends badly cancels the rest
+  JOIN_POLICY_FAIL_FAST = 1;    // legacy; rejected by scenario validation, use WAIT_ALL
   JOIN_POLICY_WAIT_ALL = 2;     // every branch runs to its own end
 }
 

@@ -360,8 +360,7 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
 - **The logical-deadline driver fails closed within a stated execution model** (#306, fixed here). It is not a general quiescence protocol:
   everything that can make something happen in the double must be a thread of the run, which the double enforces where it enters. A wait
   that is not registered holds the clock back and the test times out loudly, so a new contract that starts a thread must block it with
-  `RunWaits.await` or a registered wait ([test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact detector sets, so a regression that
-  stops one of them detecting a flaw is not caught by the matrix.
+  `RunWaits.await` or a registered wait ([test-determinism](test-determinism.md)). Race exemptions are removed; exact detector cases and real-concurrency stress are separate. The updated detector matrix requires fresh verification.
 - **The flaw matrix identifies the detecting method, not the assertion inside it.** Where a method has several failure paths, the
   expectation does not say which of them detected the flaw; recording the assertion would strengthen it.
 - **The shared host's accounting releases and verifies what a test left open;** it does not fail a test merely for leaving a session

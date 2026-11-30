@@ -139,6 +139,63 @@ class CompositionTest {
     }
 
     @Test
+    void cyclicBarrierOrderingIsRefusedEvenWhenEachBarrierHasTwoParties() {
+        Step.Barrier x = new Step.Barrier("x");
+        Step.Barrier y = new Step.Barrier("y");
+        Step.Barrier z = new Step.Barrier("z");
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", x, y), branch("b", y, x))))
+                .hasValueSatisfying(t -> assertThat(t).contains("cycle in barrier ordering"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST,
+                branch("a", x, y), branch("b", y, z), branch("c", z, x))))
+                .hasValueSatisfying(t -> assertThat(t).contains("cycle in barrier ordering"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
+                branch("a", x, y), branch("b", x, z), branch("c", y, z)))).isEmpty();
+    }
+
+    @Test
+    void aLateRuleCannotHideInsideOrAfterComposition() {
+        Step.WaitFor wait = new Step.WaitFor(produce("t", 1));
+        Step.Inject late = new Step.Inject(errorOn("late", "t"));
+        Step.Witness w = offsets("w", "t");
+        Condition condition = new Condition.WitnessAnswered("w");
+        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait, late), List.of())))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
+        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of()), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
+        assertThat(problem(new Step.Repeat("r", 2, List.of(wait), Optional.empty()), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait), branch("b", offsets("v", "u")), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
+        assertThat(problem(wait, w, new Step.Conditional("c", condition, List.of(late), List.of())))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
+        // Mutually exclusive alternatives are not flattened into a false sequential dependency.
+        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of(late)))).isEmpty();
+        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of()),
+                new Step.Inject(errorOn("elsewhere", "u")))).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
+        assertThat(problem(late, wait)).isEmpty();
+    }
+
+    @Test
+    void workloadStartAndSharedEffectsRequireCausalOrdering() {
+        Step.Inject arm = new Step.Inject(errorOn("r", "u"));
+        Step.WaitFor wait = new Step.WaitFor(produce("t", 1));
+        Step.Barrier barrier = new Step.Barrier("armed");
+        assertThat(problem(new Step.AwaitSignal("ready"), arm)).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
+        assertThat(problem(wait, wait)).hasValueSatisfying(t -> assertThat(t).contains("WaitFor"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm, barrier), branch("b", barrier, wait)))).isEmpty();
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait, barrier), branch("b", barrier, arm))))
+                .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", wait))))
+                .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST, branch("a", offsets("a", "t")), branch("b", offsets("b", "t")))))
+                .hasValueSatisfying(t -> assertThat(t).contains("FAIL_FAST"));
+        Step mutation = new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.DeleteTopic("t"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation), branch("b", offsets("b", "t")))))
+                .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation, barrier), branch("b", barrier, offsets("b", "t"))))).isEmpty();
+    }
+
+    @Test
     void aRuleIsArmedOnceAndNeverInsideARepetition() {
         assertThat(problem(new Step.Inject(errorOn("r", "t")), new Step.Inject(errorOn("r", "u"))))
                 .hasValueSatisfying(t -> assertThat(t).contains("rule r").contains("twice"));
@@ -175,10 +232,10 @@ class CompositionTest {
     void aRuleAndAnAwaitedRequestInSiblingBranchesAreARace() {
         Step.Parallel racing = parallel("p", Step.JoinPolicy.WAIT_ALL,
                 branch("a", new Step.WaitFor(produce("t", 1))), branch("b", new Step.Inject(errorOn("r", "t"))));
-        assertThat(problem(racing)).hasValueSatisfying(t -> assertThat(t).contains("rule r").contains("race"));
+        assertThat(problem(racing)).hasValueSatisfying(t -> assertThat(t).contains("conflicting effects").contains("race"));
         Step.Parallel elsewhere = parallel("p", Step.JoinPolicy.WAIT_ALL,
                 branch("a", new Step.WaitFor(produce("t", 1))), branch("b", new Step.Inject(errorOn("r", "u"))));
-        assertThat(problem(elsewhere)).as("another topic is another request").isEmpty();
+        assertThat(problem(elsewhere)).as("traffic can include another topic").hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
     }
 
     @Test

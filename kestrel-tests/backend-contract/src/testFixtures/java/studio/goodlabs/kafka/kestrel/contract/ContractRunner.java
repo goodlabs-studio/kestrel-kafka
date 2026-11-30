@@ -112,20 +112,15 @@ public final class ContractRunner {
             }
             Set<String> expected = FlawExpectations.expected(contract, label);
             Set<String> expectedErrors = FlawExpectations.expectedErrors(contract, label);
-            Set<String> racy = FlawExpectations.racy(contract);
-            // The methods that must detect it, do; no other method but a racy one (whose own interleaving decides) does.
+            // Every deliberate-flaw detector is exact. Stress coverage is separate.
             Set<String> unrelated = new TreeSet<>(actual);
             unrelated.removeAll(expected);
-            unrelated.removeAll(racy);
             Set<String> missed = new TreeSet<>(expected);
             missed.removeAll(actual);
-            missed.removeAll(racy);
             Set<String> unexpectedErrors = new TreeSet<>(errors);
             unexpectedErrors.removeAll(expectedErrors);
-            unexpectedErrors.removeIf(e -> racy.contains(e.substring(0, e.indexOf(':'))));
             Set<String> missedErrors = new TreeSet<>(expectedErrors);
             missedErrors.removeAll(errors);
-            missedErrors.removeIf(e -> racy.contains(e.substring(0, e.indexOf(':'))));
             // What is skipped is part of the outcome: a method that was applicable and ran must still run, and one that is skipped must
             // still be skipped. Otherwise a contract method that starts to skip (a capability assumption that no longer holds) would pass
             // as not having detected anything, which is what a skip looks like, and no check would see it.

@@ -1552,7 +1552,7 @@ type JoinPolicy int32
 
 const (
 	JoinPolicy_JOIN_POLICY_UNSPECIFIED JoinPolicy = 0 // never valid
-	JoinPolicy_JOIN_POLICY_FAIL_FAST   JoinPolicy = 1 // the first branch that ends badly cancels the rest
+	JoinPolicy_JOIN_POLICY_FAIL_FAST   JoinPolicy = 1 // legacy; rejected by scenario validation, use WAIT_ALL
 	JoinPolicy_JOIN_POLICY_WAIT_ALL    JoinPolicy = 2 // every branch runs to its own end
 )
 

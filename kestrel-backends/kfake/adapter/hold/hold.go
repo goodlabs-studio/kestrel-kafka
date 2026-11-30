@@ -258,8 +258,8 @@ func (h *Hold) Establish(cause uint64) {
 	h.mu.Unlock()
 	// A hold begun after the session closed is discarded as soon as it is established. This is only the sweep for
 	// a hold nobody released: a release decides the same fact itself, at the compare-and-set (Resolve).
-	if h.reg != nil && h.reg.closed.Load() {
-		h.Resolve(Discarded, CauseSessionClosed)
+	if h.reg != nil && h.reg.closeCause.Load() != nil {
+		h.Resolve(Discarded, *h.reg.closeCause.Load())
 	}
 }
 
@@ -286,15 +286,15 @@ func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 		<-h.done
 		return res, false
 	}
-	if state == Released && h.reg != nil && h.reg.closed.Load() {
-		// The session closed before this release decided: nothing is released past the end of the session. The
-		// close is read here, at the compare-and-set, never deferred to the establishment of the hold; a release
-		// that decided before the close was set has already won.
-		state, cause = Discarded, CauseSessionClosed
+	// Closure publication is the session-wide terminal boundary. A pending hold must not
+	// acquire a different cause merely because its watcher runs before the sweep reaches it.
+	var closure *Cause
+	if h.reg != nil {
+		closure = h.reg.closeCause.Load()
+	}
+	if closure != nil {
+		state, cause = Discarded, *closure
 	} else if state == Released && h.lost != nil {
-		// A loss that happened before this release is the first event, however late its own watcher runs: a
-		// request on a connection already lost is never released into processing. A loss that has not happened
-		// yet loses the race to this release, as the contract says of the first racer.
 		select {
 		case <-h.lost:
 			state, cause = Discarded, CauseConnectionLost
@@ -328,12 +328,12 @@ func (h *Hold) Resolve(state State, cause Cause) (Resolution, bool) {
 type Registry struct {
 	onResolved func(*Hold, Resolution)
 
-	mu     sync.Mutex
-	next   uint64
-	byRule map[string][]*Hold
-	gens   map[string]uint64 // the latest arming of each rule that took effect
-	all    []*Hold
-	closed atomic.Bool // set by DiscardAll; read at every resolution, under the hold's lock
+	mu         sync.Mutex
+	next       uint64
+	byRule     map[string][]*Hold
+	gens       map[string]uint64 // the latest arming of each rule that took effect
+	all        []*Hold
+	closeCause atomic.Pointer[Cause] // first published closure cause; immutable
 
 	retained      int   // retained responses not yet resolved
 	retainedBytes int64 // their size
@@ -466,7 +466,7 @@ func (r *Registry) Release(rule string) ([]Resolved, error) {
 // returns once each has been recorded.
 func (r *Registry) DiscardAll(cause Cause) {
 	r.mu.Lock()
-	r.closed.Store(true)
+	r.closeCause.CompareAndSwap(nil, &cause)
 	holds := append([]*Hold(nil), r.all...)
 	r.mu.Unlock()
 	for _, h := range holds {

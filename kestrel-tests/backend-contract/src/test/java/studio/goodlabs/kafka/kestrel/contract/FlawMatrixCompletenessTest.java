@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The flaw matrix of the bites tests is still whole: every deliberate flaw of every double has a stated detector in the
  * expectations (so none can be dropped, or added without saying which contract test must detect it), each expectation file
- * counts the contract's {@code @Test} methods, and every method named as a detector (or as racy) is a method the contract
+ * counts the contract's {@code @Test} methods, and every method named as a detector is a method the contract
  * declares. {@code ContractRunner} runs every method against every flaw and compares the methods that detect it with these
  * expectations, exactly (see the bites tests); this test holds the other side, that nothing fell out of the table.
  */
@@ -113,6 +113,10 @@ class FlawMatrixCompletenessTest {
                 problems.add(name + " expects " + expectations.getProperty("methods") + " methods but declares " + declared.size());
             }
             for (String key : expectations.stringPropertyNames()) {
+                if (key.equals("racy")) {
+                    problems.add(name + ": race exemptions are forbidden");
+                    continue;
+                }
                 if (key.equals("methods")) {
                     continue;
                 }

@@ -125,6 +125,10 @@ func TestC84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClus
 	}
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"a parallel step with one branch": withSteps(parallelStep("p", join, branch("a", w))),
+		"a legacy fail-fast parallel step": withSteps(parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_FAIL_FAST,
+			branch("a", w), branch("b", witnessStep("x", "t", 0)))),
+		"a rule armed after starting the workload": withSteps(awaitSignalStep("go"),
+			&remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}),
 		"a parallel step with no join policy": withSteps(parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_UNSPECIFIED,
 			branch("a", w), branch("b", witnessStep("x", "t", 0)))),
 		"a barrier outside a parallel step":          withSteps(barrierStep("go")),
@@ -157,7 +161,7 @@ func TestC84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClus
 
 	valid := withSteps(
 		w,
-		parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_FAIL_FAST,
+		parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_WAIT_ALL,
 			branch("a", witnessStep("wa", "t", 0), barrierStep("go")), branch("b", barrierStep("go"), witnessStep("wb", "t", 0))),
 		conditionalStep("c", endAtLeast("w", "t", 0, 1), []*remotev1.ScenarioStep{witnessStep("yes", "t", 0)}, nil),
 		repeatStep("r", 3, witnessStep("again", "t", 0)),

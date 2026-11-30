@@ -545,7 +545,52 @@ public interface RetainedResponseContract extends ObservationFixture {
     }
 
     @Test
-    default void aReleaseRacedAgainstAPeerCloseHasOneResolutionAndNeverClaimsADeliveryAfterTheClose() {
+    default void bothOrderedReleaseAndPeerCloseCasesHaveOneResolutionAndConsistentCompleteEvidence() {
+        Set<Integer> apis = apis();
+        Assumptions.assumeFalse(apis.isEmpty(), "no retention across the peer's close is advertised");
+        for (int api : apis) {
+            requireEvidence(api);
+            RetentionTraffic traffic = requireRetentionTraffic();
+            for (boolean closeFirst : List.of(false, true)) {
+                FaultRule rule = retaining(api, "ordered-" + api + "-" + closeFirst, BOUND);
+                try (ClusterSession session = createBackend().start(sampleSpec())) {
+                    ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
+                    Retained held = new Retained(session, probe, traffic, api, rule, observationTimeout());
+                    if (closeFirst) {
+                        held.peer.close();
+                        held.awaitCloseRecorded(probe, observationTimeout());
+                    }
+                    List<HoldOutcome> outcome = session.faults().release(rule.id());
+                    assertThat(outcome).singleElement().satisfies(o -> {
+                        assertThat(o.state()).isEqualTo(HoldState.RELEASED);
+                        assertThat(o.hold()).isEqualTo(held.withheld.holdId());
+                        assertThat(deliveryOf(o).outcome()).isEqualTo(closeFirst ? Outcome.PEER_CLOSED : Outcome.WRITTEN);
+                    });
+                    if (!closeFirst) {
+                        assertThat(held.peer.awaitAnswer(observationTimeout())).isTrue();
+                        held.peer.close();
+                        held.awaitCloseRecorded(probe, observationTimeout());
+                    }
+                    session.close();
+                    assertThat(probe.awaitEnd(observationTimeout())).isTrue();
+                    assertThat(probe.error()).isEmpty();
+                    List<ScenarioEvent> events = probe.events();
+                    assertThat(releases(events)).singleElement().satisfies(e -> {
+                        assertThat(e.holdId()).isEqualTo(held.withheld.holdId());
+                        assertThat(e.delivery()).isEqualTo(outcome.get(0).delivery());
+                        if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
+                            assertThat(hasResponseFor(events, e.requestId())).isEqualTo(!closeFirst);
+                        }
+                    });
+                    ObservationAsserts.validCompleteTrace(events);
+                    ObservationAsserts.assertOrderAndCausality(events);
+                }
+            }
+        }
+    }
+
+    /** Separate stress coverage: the verdict is an invariant for either legal ordering, not a deliberate-flaw detector. */
+    default void stressReleaseRacedAgainstPeerClose() {
         Set<Integer> apis = apis();
         Assumptions.assumeFalse(apis.isEmpty(), "no retention across the peer's close is advertised");
         int api = apis.iterator().next();
@@ -592,11 +637,10 @@ public interface RetainedResponseContract extends ObservationFixture {
             }
             assertThat(probe.awaitMatching(events -> releases(events).size() == rounds, observationTimeout()))
                     .as("every hold is resolved once; trace: %s", probe.events()).isTrue();
-            // Every WRITTEN has its ResponseWritten after the ResponseReleased that describes it, every other outcome has none.
-            if (createBackend().capabilities().supports(ObservationCapabilities.RESPONSE_WRITTEN)) {
-                probe.awaitMatching(events -> events.stream().filter(e -> e instanceof ScenarioEvent.ResponseWritten).count()
-                        == releases(events).stream().filter(r -> r.delivery().orElseThrow().claimsWrite()).count(), observationTimeout());
-            }
+            // Close and drain before asserting absence or comparing events; no ignored wait or live-prefix absence.
+            session.close();
+            assertThat(probe.awaitEnd(observationTimeout())).isTrue();
+            assertThat(probe.error()).isEmpty();
             List<ScenarioEvent> events = probe.events();
             Set<HoldId> resolved = new HashSet<>();
             for (ScenarioEvent.ResponseReleased r : releases(events)) {
@@ -606,6 +650,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                         .isEqualTo(r.delivery().orElseThrow().claimsWrite());
             }
             assertThat(resolved).containsExactlyInAnyOrderElementsOf(holds);
+            ObservationAsserts.validCompleteTrace(events);
             assertIntact(probe);
         }
     }

@@ -57,9 +57,13 @@ final class EventLog implements AutoCloseable {
             if (closed) {
                 throw new BackendError.Closed("the session is closed: nothing more is recorded");
             }
-            long sequence = next++;
-            event = factory.create(new EventId("e-" + sequence), sequence, clock.instant());
+            long sequence = next;
+            event = java.util.Objects.requireNonNull(factory.create(new EventId("e-" + sequence), sequence, clock.instant()));
+            if (event.sequence() != sequence) {
+                throw new IllegalArgumentException("event factory returned the wrong sequence");
+            }
             retained.add(event);
+            next++;
             if (retained.size() > retention) {
                 retained.remove(0);
                 oldest++;
@@ -76,41 +80,30 @@ final class EventLog implements AutoCloseable {
     }
 
     Flow.Publisher<ScenarioEvent> events(ReplayPosition position) {
-        long start;
         synchronized (this) {
             if (closed) {
                 throw new BackendError.Closed("the session is closed: it has no event stream");
             }
-            if (position instanceof ReplayPosition.From from) {
-                if (from.sequence() < oldest) {
-                    BackendError.ObservationLost lost = new BackendError.ObservationLost(from.sequence(), oldest);
-                    return subscriber -> {
-                        subscriber.onSubscribe(new Flow.Subscription() {
-                            @Override
-                            public void request(long n) {}
-
-                            @Override
-                            public void cancel() {}
-                        });
-                        subscriber.onError(lost);
-                    };
-                }
-                if (from.sequence() > next) {
-                    throw new BackendError.InvalidArgument("sequence " + from.sequence()
-                            + " has not been recorded: the next one is " + next);
-                }
-                start = from.sequence();
-            } else {
-                start = next;
+            if (position instanceof ReplayPosition.From from && from.sequence() > next) {
+                throw new BackendError.InvalidArgument("sequence " + from.sequence()
+                        + " has not been recorded: the next one is " + next);
             }
         }
         return subscriber -> {
-            Subscription subscription = new Subscription(subscriber, start);
+            Subscription subscription;
             synchronized (this) {
+                // ADR-0006: the live cursor and registration have one linearization point, not publisher creation.
+                long start = position instanceof ReplayPosition.From from ? from.sequence() : next;
+                subscription = new Subscription(subscriber, start);
                 subscriptions.add(subscription);
             }
-            subscriber.onSubscribe(subscription);
-            subscription.signal();
+            try {
+                subscriber.onSubscribe(subscription);
+            } catch (RuntimeException | Error failure) {
+                subscription.cancel();
+                throw failure;
+            }
+            subscription.start();
         };
     }
 
@@ -150,6 +143,8 @@ final class EventLog implements AutoCloseable {
         private final Flow.Subscriber<? super ScenarioEvent> subscriber;
         private long cursor;
         private long demand;
+        private boolean subscribed;
+        private Throwable pendingError;
         private boolean cancelled;
         private boolean draining;
         private boolean finished;
@@ -161,12 +156,25 @@ final class EventLog implements AutoCloseable {
 
         @Override
         public void request(long n) {
-            if (n <= 0) {
-                fail(new IllegalArgumentException("demand must be positive: " + n));
-                return;
-            }
             synchronized (this) {
-                demand = demand + n < 0 ? Long.MAX_VALUE : demand + n;
+                if (cancelled || finished) {
+                    return;
+                }
+                if (n <= 0) {
+                    if (pendingError == null) {
+                        pendingError = new IllegalArgumentException("demand must be positive: " + n);
+                    }
+                } else {
+                    demand = demand + n < 0 ? Long.MAX_VALUE : demand + n;
+                }
+            }
+            signal();
+        }
+
+        /** No event or terminal signal may overtake onSubscribe, including a close or eviction during that callback. */
+        void start() {
+            synchronized (this) {
+                subscribed = true;
             }
             signal();
         }
@@ -183,7 +191,7 @@ final class EventLog implements AutoCloseable {
 
         void signal() {
             synchronized (this) {
-                if (draining || cancelled || finished) {
+                if (!subscribed || draining || cancelled || finished) {
                     return;
                 }
                 draining = true;
@@ -196,17 +204,6 @@ final class EventLog implements AutoCloseable {
             }
         }
 
-        private void fail(Throwable error) {
-            synchronized (this) {
-                if (finished) {
-                    return;
-                }
-                finished = true;
-            }
-            cancel();
-            subscriber.onError(error);
-        }
-
         private void drain() {
             while (true) {
                 ScenarioEvent event;
@@ -216,7 +213,12 @@ final class EventLog implements AutoCloseable {
                         draining = false;
                         return;
                     }
-                    if (lost(cursor)) {
+                    if (pendingError != null) {
+                        draining = false;
+                        finished = true;
+                        terminal = pendingError;
+                        event = null;
+                    } else if (lost(cursor)) {
                         draining = false;
                         finished = true;
                         terminal = new BackendError.ObservationLost(cursor, oldestRetained());
@@ -238,7 +240,13 @@ final class EventLog implements AutoCloseable {
                     }
                 }
                 if (event != null) {
-                    subscriber.onNext(event);
+                    try {
+                        subscriber.onNext(event);
+                    } catch (RuntimeException | Error failure) {
+                        // A broken subscriber cannot wedge this recorder or prevent other subscribers from draining.
+                        cancel();
+                        return;
+                    }
                     continue;
                 }
                 synchronized (EventLog.this) {

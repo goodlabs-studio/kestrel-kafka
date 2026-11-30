@@ -137,7 +137,7 @@ public sealed interface Step {
 
     /** How a {@link Parallel} ends when a branch ends badly. */
     enum JoinPolicy {
-        /** The first branch that fails cancels the branches still running; the decisive failure is reported. */
+        /** Legacy value retained for decoding; deterministic definitions reject it. Use WAIT_ALL. */
         FAIL_FAST,
         /** Every branch runs to its own end, and the run ends with the most decisive failure among them. */
         WAIT_ALL

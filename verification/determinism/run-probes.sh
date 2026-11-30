@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Usage: bash run-probes.sh /path/to/repository [path/to/output-classes]
+# Run against an original snapshot (expected nonzero) and a patched snapshot (expected zero).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "${1:?provide repository root}" && pwd)
+classes=${2:-$(mktemp -d)}
+mkdir -p "$classes"
+cd "$root"
+sources=$(mktemp)
+trap 'rm -f "$sources"' EXIT
+find kestrel-domain/src/main/java kestrel-application/src/main/java -name '*.java' -print > "$sources"
+find kestrel-backends/kafka-real/src/main/java -name EventLog.java -print >> "$sources"
+javac --release 17 -d "$classes" @"$sources" "$here/CompositionProbe.java" "$here/EventLogProbe.java"
+failed=0
+for probe in domain.scenario.CompositionProbe backends.kafka.EventLogProbe; do
+    java -cp "$classes" studio.goodlabs.kafka.kestrel."$probe" || failed=1
+done
+exit "$failed"

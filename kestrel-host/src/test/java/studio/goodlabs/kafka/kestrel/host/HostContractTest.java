@@ -4993,7 +4993,7 @@ class HostContractTest {
 
         RemoteProto.ScenarioDefinition valid = definition("c84")
                 .addSteps(w)
-                .addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_FAIL_FAST,
+                .addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL,
                         branch("a", witnessStep("wa", "t", 0), barrierStep("go")), branch("b", barrierStep("go"), witnessStep("wb", "t", 0))))
                 .addSteps(conditionalStep("c", endAtLeast("w", "t", 0, 1), List.of(witnessStep("yes", "t", 0)), List.of()))
                 .addSteps(repeatStep("r", 3, witnessStep("again", "t", 0)))

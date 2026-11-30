@@ -220,8 +220,7 @@ func TestStallInputReadsUpToTheBoundaryAndBlackholeStopsBothDirectionsUntilTheBo
 	})
 }
 
-// Closing the session releases a stall at once, not at its bound, and records the close once. Twin:
-// TestTheCloseOfTheSessionReleasesAStallAndRecordsTheCloseOnce.
+// Closing the session releases a stall at once, not at its bound, and records the close once.
 func TestTheCloseOfTheSessionReleasesAStallBeforeItsBoundAndRecordsTheCloseOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const bound = time.Minute

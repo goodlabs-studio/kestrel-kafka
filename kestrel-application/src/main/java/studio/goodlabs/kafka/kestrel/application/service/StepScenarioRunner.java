@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Objects;
@@ -234,10 +233,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
         if (release.isPresent()) {
             return release;
         }
-        Optional<ScenarioOutcome> late = ruleAfterItsAwaitedRequest(scenario);
-        if (late.isPresent()) {
-            return late;
-        }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : Steps.flatten(scenario.steps())) {
             if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
@@ -266,8 +261,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 }
             }
             for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.WaitFor) {
-                    return invalid("a WaitFor awaits traffic and the run has no workload to produce it, so it "
+                if (step instanceof Step.WaitFor || step instanceof Step.ReleaseHold) {
+                    return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
                             + "could never be satisfied");
                 }
             }
@@ -303,32 +298,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (!armedAsHold) {
                 return invalid("step " + (i + 1) + " releases rule " + release.rule() + ", which no earlier step armed "
                         + "as a hold (HoldRequest or WithholdResponse), so there is nothing for it to release");
-            }
-        }
-        return Optional.empty();
-    }
-
-    /**
-     * A rule armed after a {@code WaitFor} for a request it can select is aimed at a request the scenario
-     * has already awaited (#13): by the time the rule is acknowledged the request may have completed, and
-     * the workload keeps running, so which request the rule counts is a race. A rule is armed ahead of the
-     * traffic it is for, which means before the {@code WaitFor}.
-     */
-    private static Optional<ScenarioOutcome> ruleAfterItsAwaitedRequest(Scenario scenario) {
-        List<Step> steps = scenario.steps();
-        for (int i = 0; i < steps.size(); i++) {
-            if (!(steps.get(i) instanceof Step.Inject inject)) {
-                continue;
-            }
-            for (int earlier = 0; earlier < i; earlier++) {
-                if (steps.get(earlier) instanceof Step.WaitFor waitFor
-                        && Steps.canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
-                    return invalid("rule " + inject.rule().id() + " (step " + (i + 1) + ") is armed after step "
-                            + (earlier + 1) + " already awaited a request it can select: the request may have "
-                            + "completed before the rule is acknowledged, and the workload keeps running, so which "
-                            + "request the rule counts would be a race. Arm the rule before the WaitFor "
-                            + "(a rule is armed ahead of the traffic it is for)");
-                }
             }
         }
         return Optional.empty();
@@ -427,8 +396,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private final ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock(), time);
         private final long deadline;
         private ObservedTrace trace;
-        private Thread workloadThread;
-        private CompletableFuture<WorkloadObservations> workloadResult;
+        private volatile Thread workloadThread;
+        private volatile CompletableFuture<WorkloadObservations> workloadResult;
         private final AtomicInteger waits = new AtomicInteger();
         private final StepProgress progress;
         // Branches of a parallel step run these from their own threads.
@@ -456,16 +425,20 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     outcome = abort.outcome;
                 } catch (RuntimeException | Error failure) {
                     // Restore what was armed, and never let that mask the failure that ended the run.
-                    stopWorkload();
+                    if (!stopWorkload()) failure.addSuppressed(new IllegalStateException("workload did not stop within " + cleanupTimeout));
                     Restoration restoration = restore(takeArmed());
                     restoration.failures.forEach(failure::addSuppressed);
                     throw failure;
                 }
-                stopWorkload();
+                boolean workloadStopped = stopWorkload();
                 Restoration leftover = restore(takeArmed());
+                if (!workloadStopped) {
+                    outcome = new ScenarioOutcome.InfrastructureError("workload did not stop within " + cleanupTimeout
+                            + "; original outcome: " + describe(outcome));
+                }
                 return leftover.clean() ? outcome : leftover.annotate(outcome);
             } finally {
-                stopWorkload();
+                if (workloadThread != null && workloadThread.isAlive()) workloadThread.interrupt();
                 if (trace != null) {
                     trace.cancel();
                 }
@@ -549,9 +522,26 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
         }
 
-        private void stopWorkload() {
-            if (workloadThread != null) {
-                workloadThread.interrupt();
+        private boolean stopWorkload() {
+            Thread thread = workloadThread;
+            if (thread == null || !thread.isAlive()) return true;
+            thread.interrupt();
+            // The workload is foreign code. This is a real watchdog, not an input to scenario semantics.
+            long limit = deadlineFrom(System.nanoTime(), cleanupTimeout);
+            boolean interrupted = Thread.interrupted();
+            try {
+                while (thread.isAlive()) {
+                    long left = limit - System.nanoTime();
+                    if (left <= 0) return false;
+                    try {
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedJoin(thread, left);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                return true;
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
             }
         }
 
@@ -960,19 +950,17 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         /**
-         * Runs the branches on threads of their own and joins every one before the step ends. Under fail-fast the first
-         * branch that ends badly interrupts the rest. The run's own interrupt (a cancellation) interrupts them all and the
+         * Runs the branches on threads of their own and joins every one before the step ends. Only WAIT_ALL is valid:
+         * sibling failure cannot erase a competing verdict. The run's own interrupt (a cancellation) interrupts them all and the
          * join is then bounded by the cleanup timeout. What the step reports is chosen by a fixed precedence among the
          * branches' own failures (a cancellation, then infrastructure, then a failed scenario, then an invalid one; the
-         * branch listed first among equals), never by which branch happened to end first; a branch ended only by a
-         * sibling's failure is not a failure of its own.
+         * branch listed first among equals), never by which branch happened to end first. A broken barrier induces cancellation.
          */
         private void parallel(String path, Step.Parallel parallel) {
             BarrierGroup group = new BarrierGroup(parallel, time);
             int n = parallel.branches().size();
             BranchEnd[] ends = new BranchEnd[n];
             Thread[] threads = new Thread[n];
-            AtomicBoolean failFast = new AtomicBoolean();
             for (int i = 0; i < n; i++) {
                 int index = i;
                 Step.Branch branch = parallel.branches().get(i);
@@ -987,15 +975,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         end.unexpected = failure;
                     } finally {
                         group.ended(index, branch);
-                        boolean badly = end.unexpected != null || end.abort != null && !end.abort.induced
-                                && !(end.abort.outcome instanceof ScenarioOutcome.Cancelled);
-                        if (badly && parallel.policy() == Step.JoinPolicy.FAIL_FAST && failFast.compareAndSet(false, true)) {
-                            for (int other = 0; other < n; other++) {
-                                if (other != index) {
-                                    threads[other].interrupt();
-                                }
-                            }
-                        }
                     }
                 }, "kestrel-branch-" + path + "." + branch.name());
                 threads[i].setDaemon(true);
@@ -1004,7 +983,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 thread.start();
             }
             boolean cancelled = false;
-            long stopBy = 0;
+            long stopBy = deadlineFrom(deadline, cleanupTimeout);
             for (Thread thread : threads) {
                 while (thread.isAlive()) {
                     try {
@@ -1015,7 +994,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                             }
                             time.joinUntil(thread, stopBy);
                         } else {
-                            thread.join();
+                            if (stopBy - time.nanoTime() <= 0) break;
+                            time.joinUntil(thread, stopBy);
                         }
                     } catch (InterruptedException e) {
                         if (!cancelled) {
@@ -1036,23 +1016,29 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 + " did not stop within " + cleanupTimeout)
                         : new ScenarioOutcome.Cancelled("cancelled while the branches of " + parallel.name() + " ran"));
             }
-            decisive(parallel, ends, failFast.get());
+            if (stuck) {
+                for (Thread each : threads) each.interrupt();
+                throw new Abort(new ScenarioOutcome.InfrastructureError("a branch of " + parallel.name()
+                        + " did not terminate by the scenario deadline plus " + cleanupTimeout));
+            }
+            decisive(ends);
         }
 
         /** Throws what ends the parallel step, if any branch ended badly; returns when every branch completed. */
-        private void decisive(Step.Parallel parallel, BranchEnd[] ends, boolean failedFast) {
+        private void decisive(BranchEnd[] ends) {
             int bestRank = Integer.MAX_VALUE;
             Abort best = null;
             Throwable unexpected = null;
             Abort inducedOnly = null;
             for (BranchEnd end : ends) {
                 if (end.unexpected != null) {
-                    if (unexpected == null) {
+                    if (rank(null) < bestRank) {
+                        bestRank = rank(null);
+                        best = null;
                         unexpected = end.unexpected;
                     }
                 } else if (end.abort != null) {
-                    boolean induced = end.abort.induced
-                            || failedFast && end.abort.outcome instanceof ScenarioOutcome.Cancelled;
+                    boolean induced = end.abort.induced;
                     if (induced) {
                         if (inducedOnly == null) {
                             inducedOnly = end.abort;
@@ -1063,10 +1049,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (rank < bestRank) {
                         bestRank = rank;
                         best = end.abort;
+                        unexpected = null;
                     }
                 }
             }
-            if (unexpected != null && (best == null || rank(null) < bestRank)) {
+            if (unexpected != null) {
                 if (unexpected instanceof RuntimeException runtime) {
                     throw runtime;
                 }
@@ -1171,6 +1158,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * trace and the assertions say, and a release is never retried.
          */
         private void releaseHold(String number, Step.ReleaseHold release) {
+            startWorkload();
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
             session.faults().release(release.rule());
         }

@@ -1,0 +1,51 @@
+# Determinism stabilization — replacement snapshot verification
+
+Basis: owner-supplied `kestrel-kafka-20261130-174356.zip`. This is a complete source-tree replacement, not a release or a verified merge candidate. The changes include the previous shutdown and proactive-audit patches. The verification logs are evidence from this environment, not from repository CI. No issue was closed, no PR merged, and no new release was made.
+
+## Deliberate contract decisions
+
+- Shared Java/remote validation now rejects unordered conflicting parallel effects and any possible rule/WaitFor arming after workload start. Common barriers order effects. Different selectors alone do not prove independence of an external workload. A `ReleaseHold` starts the workload if necessary. This is intentionally conservative and rejects some previously usable definitions, including sequential WaitFor operations; a richer causal API that pre-arms observation triggers is not included.
+- `FAIL_FAST` remains on the Java/wire surface for decoding but is invalid at scenario validation; `WAIT_ALL` aggregates actual branch outcomes using fixed precedence and declaration order. A broken barrier is induced cancellation, not a competing failure. Existing clients must migrate; this is a behavioural compatibility break in the alpha API, reflected in ADRs 0012/0017. This is an owner-authorized architectural direction for this replacement, not an assertion that upstream has accepted an ADR amendment.
+- Bounded joins report an infrastructure failure if a branch or foreign workload fails to terminate. Java cannot forcibly stop an arbitrary non-cooperative thread. This bounds reporting but is not proof of resource reclamation under adversarial workloads.
+- Retained-response ordered cases are exact deliberate-flaw detectors; racing release/close is separate stress coverage. Exact timing/partial-delivery tests remain in synctest virtual-clock suites. Real TCP tests exercise full transport delivery and eventual effects without sampling a short early window. Removed redundant real TCP timed races; untimed TCP hold/close and exact virtual timed ordering still cover their respective contracts. A full suite must confirm equivalence.
+- No guarantee is made about outcome-determining actions inside an uncontrolled external workload. Those must be cooperatively ordered by its owner. General deterministic scheduling/virtual time across external processes is not implemented.
+
+## Finding ledger (previous audit D01–D19)
+
+| ID | Implementation disposition | Verification |
+|---|---|---|
+| D01 | Atomic close reason in real Kafka interposer; timer-free test peer and controlled regressions | Prior isolated codec-substituted probe: 200 corrected cases; full integration not run |
+| D02 | Barrier graph cycles rejected | Java probe |
+| D03 | Composed late arming rejected | Java probe |
+| D04 | Live replay cursor fixed at subscription | Java probe |
+| D05 | Subscription and terminal callback serialization | Java probe |
+| D06 | Reject legacy fail-fast, stable aggregation including unexpected errors | Definition probe; application BDD tests not run |
+| D07 | Shared causal model across start paths | Java probe; full remote conformance not run |
+| D08 | Conservative unordered effect rejection, including mutations and immediate witnesses | Added BDD cases; full tests not run. External workload interference and general commutativity proof not solved |
+| D09 | Bounded branch/workload joins and explicit infrastructure failure | Production compilation; cleanup tests and non-cooperative ownership guarantees not fully verified |
+| D10 | Remove deliberate-flaw exemptions, ordered retained cases, complete-trace stress | Updated detector matrix is provisional until full bites suite confirms exact expected failure sets |
+| D11 | Remove short timer race prerequisites from TCP timed hold tests; virtual exact cases retained | Go 1.26 suite not run |
+| D12 | Remove short partial-read scheduling premises from TCP pacing/stall tests; keep complete delivery and virtual exact cases | Go 1.26 suite not run; wall-clock lower bounds remain transport smoke checks, not precise virtual-clock evidence |
+| D13 | Remote cancellation smoke no longer uses an arbitrary 300 ms delay; existing host case tests in-flight cancellation | Host and remote tests not run |
+| D14 | Reject potentially truncated thread enumeration in logical-time driver | Remaining actor/quiescence audit incomplete; driver tests not run |
+| D15 | Rejected event factory does not consume sequence; subscriber exception isolation | Factory gap baseline crashes; corrected probe passes; all backends not audited |
+| D16 | Go hold registry publishes a winning close cause for every pending resolution, concurrent session close waits for completion | Isolated actual hold.go test fails two baseline cases, passes 80 corrected cases with race detector; full session integration not run |
+| D17 | Exact detector completeness check forbids race exemptions | Systematic all-capability verification remains incomplete |
+| D18 | Existing dependency retry classifier and incrementality helper controls exercised | Standalone checks passed; build-dependent scripts and live CI blocked |
+| D19 | No change to external networking investigation | F-CONN-1 and issue/PR status remain unresolved; no environment evidence to establish root cause |
+
+## Reproduction and limitations
+
+`bash verification/determinism/run-probes.sh .` compiles the domain/application and real observation recorder with Java 17 language/API target and executes 19 controlled probe cases. In the supplied baseline three pass, fifteen fail assertions and the last crashes on the sequence gap. In this replacement all nineteen pass. `java-baseline.log`, `java-fixed.log` record both outcomes.
+
+The Go regression in `kestrel-backends/kfake/adapter/hold/close_cause_test.go` was copied alongside actual `hold.go` into an isolated directory, run with `GO111MODULE=off go test -race -count=20 -v` on Go 1.23.2, and separately run against the original hold.go. Logs included. This is not the Go 1.26 sidecar module build. `gradle-bootstrap.log` records that Gradle 8.13 download fails with UnknownHostException, after correcting the snapshot's missing wrapper executable bit. `ci-script-checks.log` includes the isolated classifier/helper checks and the initial build-dependent attempts blocked by the wrapper permission; the subsequent bootstrap proves the remaining download blocker. The source inventory from the earlier audit is not a completed semantic review of every test.
+
+Required next verification from a dependency-capable environment (Java 17+, Go 1.26, repository prerequisites):
+
+```sh
+./gradlew build -Pkestrel.verify.fresh
+bash .github/scripts/test-go-incrementality.sh
+bash .github/scripts/test-remote-go-reuse.sh
+```
+
+Review all changed detector expectations against the exact full suite, including negative controls. Run the existing real-network, race, remote and real-Kafka suites, and verify the remaining D14/D17–D19 scope. The complete repository is delivered so it can be tested as a unit; **it is not certified deterministic, and not all earlier audit findings have been closed**. Do not merge or release on the basis of the isolated probes alone.

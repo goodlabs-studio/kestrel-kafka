@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -127,9 +130,9 @@ public final class Steps {
     /**
      * Why the steps cannot be run as written, or empty. The rules: bounded depth and size; a rule is armed once and never
      * inside a repetition; a barrier is reached by two or more branches of one parallel step, once each, at the top level of
-     * the branch; a condition reads a witness an earlier step of its own path certainly took; a hold is released only by a
-     * step certainly after its arming; and a rule armed in one branch while a sibling awaits a request it can select is a
-     * race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, a sibling
+     * the branch, with acyclic ordering; a condition reads a witness an earlier step of its own path certainly took; a hold is released only by a
+     * step certainly after its arming; and a rule armed after a potentially preceding WaitFor for a request it can select,
+     * or in a sibling branch of one, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, a sibling
      * branch, and a witness deferred until the workload has finished never count.
      */
     public static Optional<String> problem(List<Step> steps) {
@@ -144,18 +147,24 @@ public final class Steps {
                 checker.holdIds.add(inject.rule().id().value());
             }
         }
-        checker.sequence(steps, new Path(Set.of(), Set.of()), 0, null);
-        return Optional.ofNullable(checker.problem);
+        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
+        return checker.problem == null ? ScenarioCausality.problem(steps) : Optional.of(checker.problem);
     }
 
-    /** What an earlier step of the path has certainly done. */
-    private record Path(Set<String> witnesses, Set<String> holds) {
+    /** What earlier steps certainly established, and which requests they may have awaited. */
+    private record Path(Set<String> witnesses, Set<String> holds, Set<RequestSelector> awaited) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
             Set<String> w = new HashSet<>(witnesses);
             w.addAll(moreWitnesses);
             Set<String> h = new HashSet<>(holds);
             h.addAll(moreHolds);
-            return new Path(w, h);
+            return new Path(w, h, awaited);
+        }
+
+        Path afterAwaiting(RequestSelector selector) {
+            Set<RequestSelector> next = new HashSet<>(awaited);
+            next.add(selector);
+            return new Path(witnesses, holds, next);
         }
     }
 
@@ -185,8 +194,14 @@ public final class Steps {
         }
 
         Path one(Step step, Path path, int depth, String repeat) {
-            if (step instanceof Step.Inject inject) {
+            if (step instanceof Step.WaitFor waitFor) {
+                return path.afterAwaiting(waitFor.selector());
+            } else if (step instanceof Step.Inject inject) {
                 String id = inject.rule().id().value();
+                if (path.awaited().stream().anyMatch(selector -> canSelectSameRequest(selector, inject.rule().selector()))) {
+                    fail("rule " + id + " is armed after the scenario already awaited a request it can select: "
+                            + "which request the rule counts would be a race. Arm the rule before the WaitFor");
+                }
                 if (repeat != null) {
                     fail("repetition " + repeat + " arms rule " + id + ": a rule is armed once, so a repetition cannot contain an Inject");
                 }
@@ -232,7 +247,9 @@ public final class Steps {
                 witnesses.retainAll(otherwise.witnesses());
                 Set<String> holds = new HashSet<>(then.holds());
                 holds.retainAll(otherwise.holds());
-                return new Path(witnesses, holds);
+                Set<RequestSelector> awaited = new HashSet<>(then.awaited());
+                awaited.addAll(otherwise.awaited());
+                return new Path(witnesses, holds, awaited);
             } else if (step instanceof Step.Repeat repetition) {
                 if (depth + 1 > MAX_DEPTH) {
                     fail("repetition " + repetition.name() + " is nested deeper than " + MAX_DEPTH);
@@ -263,13 +280,23 @@ public final class Steps {
                 return path;
             }
             // Barriers: top level of a branch, once there, shared by two or more branches.
-            Map<String, Integer> parties = new HashMap<>();
+            Map<String, Integer> parties = new TreeMap<>();
+            Map<String, Set<String>> successors = new TreeMap<>();
             for (Step.Branch branch : parallel.branches()) {
                 Set<String> seen = new HashSet<>();
+                String previous = null;
                 for (Step step : branch.steps()) {
-                    if (step instanceof Step.Barrier barrier && !seen.add(barrier.name())) {
-                        fail("barrier " + barrier.name() + " appears in branch " + branch.name() + " of " + parallel.name()
-                                + " more than once: a branch reaches a barrier once");
+                    if (step instanceof Step.Barrier barrier) {
+                        String name = barrier.name();
+                        if (!seen.add(name)) {
+                            fail("barrier " + name + " appears in branch " + branch.name() + " of " + parallel.name()
+                                    + " more than once: a branch reaches a barrier once");
+                        }
+                        successors.computeIfAbsent(name, ignored -> new TreeSet<>());
+                        if (previous != null) {
+                            successors.get(previous).add(name);
+                        }
+                        previous = name;
                     }
                 }
                 for (Step nested : flatten(branch.steps())) {
@@ -286,37 +313,47 @@ public final class Steps {
                             + ": a barrier needs at least two branches to wait for each other");
                 }
             });
-            // A rule armed in one branch while a sibling awaits a request it can select is a race.
-            for (int a = 0; a < parallel.branches().size(); a++) {
-                for (int b = 0; b < parallel.branches().size(); b++) {
-                    if (a == b) {
-                        continue;
-                    }
-                    for (Step awaiting : flatten(parallel.branches().get(a).steps())) {
-                        if (!(awaiting instanceof Step.WaitFor waitFor)) {
-                            continue;
-                        }
-                        for (Step arming : flatten(parallel.branches().get(b).steps())) {
-                            if (arming instanceof Step.Inject inject
-                                    && canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
-                                fail("rule " + inject.rule().id() + " (branch " + parallel.branches().get(b).name() + ") and the WaitFor of branch "
-                                        + parallel.branches().get(a).name() + " can select the same request: whether the rule is armed "
-                                        + "before the request is a race");
-                            }
-                        }
-                    }
-                }
+            // A branch cannot arrive at its next barrier until its previous barrier has released.
+            // Even with partial participation, a cycle in those dependencies can never release.
+            if (barrierCycle(successors)) {
+                fail("parallel " + parallel.name() + " has a cycle in barrier ordering: its branches cannot all arrive");
             }
             Set<String> witnesses = new HashSet<>();
             Set<String> holds = new HashSet<>();
+            Set<RequestSelector> awaited = new HashSet<>(path.awaited());
             for (Step.Branch branch : parallel.branches()) {
                 // Each branch starts from what was certain before the step; a sibling's work is not certain to it.
                 Path end = sequence(branch.steps().stream().filter(step -> !(step instanceof Step.Barrier)).toList(), path, depth + 1, repeat);
                 witnesses.addAll(end.witnesses());
                 holds.addAll(end.holds());
+                awaited.addAll(end.awaited());
             }
-            return path.with(witnesses, holds);
+            Path established = path.with(witnesses, holds);
+            return new Path(established.witnesses(), established.holds(), awaited);
         }
+    }
+
+    /** Topological elimination of the barrier dependency graph (including barriers shared by only some branches). */
+    private static boolean barrierCycle(Map<String, Set<String>> successors) {
+        Map<String, Integer> incoming = new TreeMap<>();
+        successors.keySet().forEach(name -> incoming.put(name, 0));
+        successors.values().forEach(next -> next.forEach(name -> incoming.merge(name, 1, Integer::sum)));
+        ArrayDeque<String> ready = new ArrayDeque<>();
+        incoming.forEach((name, count) -> {
+            if (count == 0) {
+                ready.add(name);
+            }
+        });
+        int visited = 0;
+        while (!ready.isEmpty()) {
+            visited++;
+            for (String next : successors.get(ready.remove())) {
+                if (incoming.merge(next, -1, Integer::sum) == 0) {
+                    ready.add(next);
+                }
+            }
+        }
+        return visited != successors.size();
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------
