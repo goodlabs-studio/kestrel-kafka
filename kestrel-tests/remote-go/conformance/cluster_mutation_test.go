@@ -274,7 +274,7 @@ func TestC143_anUnspecifiedOrUnknownCloseReasonIsNeverReadAsAPeerCloseAnOutageOr
 }
 
 func TestC144_aMutationWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndHoldsTheMutationBoundaryUntilTheSessionEnds(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	id := f.create(t, "k1").GetSessionId()
 	f.killTheBackend(t)
 

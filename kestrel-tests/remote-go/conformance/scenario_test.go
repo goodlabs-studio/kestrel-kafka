@@ -585,7 +585,7 @@ func TestC83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutS
 // request naming the dead instance reach anything. Not a catalogue row: the host-death rows are C71 and C72, which this
 // applies to the run surface.
 func TestAKilledHostNeverYieldsAPassedRunAndARestartedHostHasNoSuchRun(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	id := f.createRun(t, "k1", scenarioDefinition("killed"))
 	f.awaitPublished(t, id)
 	deadInstance := f.h.instance

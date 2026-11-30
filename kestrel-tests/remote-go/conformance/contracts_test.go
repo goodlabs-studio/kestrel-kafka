@@ -43,28 +43,30 @@ type fixture struct {
 	}
 }
 
-func newFixture(t *testing.T, args ...string) *fixture {
-	t.Helper()
-	return fixtureOn(startHost(t, args...), secret())
-}
-
 // fixtureOn is a consumer of a started host that holds the given session secret.
 func fixtureOn(h *host, sessionSecret string) *fixture {
 	f := &fixture{h: h, sess: sessionSecret}
+	f.wire()
+	return f
+}
+
+// wire builds the clients of the fixture on its host's connection.
+func (f *fixture) wire() {
 	f.clients.sessions = remotev1.NewSessionsClient(f.h.conn)
 	f.clients.ops = remotev1.NewOperationsClient(f.h.conn)
 	f.clients.events = remotev1.NewEventsClient(f.h.conn)
 	f.clients.host = remotev1.NewHostClient(f.h.conn)
 	f.clients.state = remotev1.NewStateClient(f.h.conn)
-	return f
-}
+	}
 
 func (f *fixture) create(t *testing.T, key string) *remotev1.Opened {
 	t.Helper()
+	began := time.Now()
 	op, err := f.clients.sessions.CreateSession(f.h.principal(), createRequest(key, f.sess))
 	if err != nil {
 		t.Fatalf("creating a session: %v", err)
 	}
+	t.Logf("kestrel-timing session-open %d ms", time.Since(began).Milliseconds())
 	if op.GetState() != remotev1.OperationState_SUCCEEDED || op.GetCreateSession().GetOpened() == nil {
 		t.Fatalf("the cluster did not open: %v", op)
 	}
@@ -375,7 +377,9 @@ func TestC08_theObservationStreamStartsWithSubscribedCarriesTypedFieldsThatAreAb
 	if !sawWithout {
 		t.Fatalf("every request carried a producer identity: a typed field was defaulted rather than left absent")
 	}
-	// An open session's stream is a live prefix: it does not complete.
+	// An open session's stream is a live prefix: it does not complete. Bounded absence, inherent: "the stream has not ended" is
+	// shown only by no completion arriving within the bound; the close below is the positive control (the same stream then
+	// completes), so a stream that could not complete would fail there.
 	for {
 		m, err := s.next(500 * time.Millisecond)
 		if err != nil {
@@ -692,7 +696,7 @@ func TestC19_aCreateWithoutAValidSessionCredentialVerifierIsRefusedAndAnUnknownA
 }
 
 func TestC20_closingASessionReleasesTheClusterAndTheHostLeavesNoSessionOpenAtShutdown(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	one := f.create(t, "k1")
 	two := f.create(t, "k2")
 	f.closeSession(t, one.GetSessionId(), "c")

@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -46,8 +47,17 @@ import (
 
 const readyPrefix = "kestrel-host-ready "
 
+// reporter is where a host's own failures go: the test that owns a dedicated host, or the package for the shared one (which
+// belongs to no single test, so it must never hold a *testing.T of an unrelated test).
+type reporter interface {
+	Helper()
+	Logf(format string, args ...any)
+	Errorf(format string, args ...any)
+	Fatalf(format string, args ...any)
+}
+
 type host struct {
-	t        *testing.T
+	t        reporter
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	address  string
@@ -84,11 +94,19 @@ func (h *host) kill() {
 
 func requireEnv(t *testing.T, name string) string {
 	t.Helper()
-	v := os.Getenv(name)
-	if v == "" {
-		t.Fatalf("%s is not set: this suite runs against a real KESTREL host, and a run without one proves nothing (see harness_test.go)", name)
+	v, err := requireEnvValue(name)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return v
+}
+
+func requireEnvValue(name string) (string, error) {
+	v := os.Getenv(name)
+	if v == "" {
+		return "", fmt.Errorf("%s is not set: this suite runs against a real KESTREL host, and a run without one proves nothing (see harness_test.go)", name)
+	}
+	return v, nil
 }
 
 func secret() string {
@@ -116,9 +134,27 @@ func startHost(t *testing.T, args ...string) *host {
 // the same principal's, which is what a restarted deployment is.
 func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 	t.Helper()
-	java := requireEnv(t, "KESTREL_JAVA")
-	classpath := requireEnv(t, "KESTREL_HOST_CLASSPATH")
-	h := &host{t: t, principalSecret: principalSecret, done: make(chan error, 1)}
+	h, err := launchHost(t, principalSecret, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.stop() })
+	return h
+}
+
+// launchHost starts the child process and returns once it printed its ready line. Failures are returned, never reported
+// against a test, so a host that belongs to no test (the shared one) can use it; rep receives the host's later reports.
+func launchHost(rep reporter, principalSecret string, args ...string) (*host, error) {
+	java, err := requireEnvValue("KESTREL_JAVA")
+	if err != nil {
+		return nil, err
+	}
+	classpath, err := requireEnvValue("KESTREL_HOST_CLASSPATH")
+	if err != nil {
+		return nil, err
+	}
+	launched := time.Now()
+	h := &host{t: rep, principalSecret: principalSecret, done: make(chan error, 1)}
 	jvmArgs := []string{}
 	if tmp := os.Getenv("KESTREL_HOST_TMPDIR"); tmp != "" {
 		jvmArgs = append(jvmArgs, "-Djava.io.tmpdir="+tmp)
@@ -132,19 +168,20 @@ func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 	h.cmd.Stderr = io.MultiWriter(os.Stderr, h.output)
 	stdout, err := h.cmd.StdoutPipe()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	h.stdin, err = h.cmd.StdinPipe()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	if err := h.cmd.Start(); err != nil {
-		t.Fatalf("starting the host: %v", err)
+		return nil, fmt.Errorf("starting the host: %w", err)
 	}
 	go func() { h.done <- h.cmd.Wait() }()
 	sum := sha256.Sum256([]byte(h.principalSecret))
 	if _, err := fmt.Fprintf(h.stdin, "sha-256:%s\n", hex.EncodeToString(sum[:])); err != nil {
-		t.Fatalf("giving the host its principal's verifier: %v", err)
+		_ = h.cmd.Process.Kill()
+		return nil, fmt.Errorf("giving the host its principal's verifier: %w", err)
 	}
 	lines := make(chan string, 1)
 	go func() {
@@ -165,7 +202,7 @@ func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 	select {
 	case line, ok := <-lines:
 		if !ok {
-			t.Fatal("the host exited before it was ready")
+			return nil, errors.New("the host exited before it was ready")
 		}
 		for _, field := range strings.Fields(strings.TrimPrefix(line, readyPrefix)) {
 			switch {
@@ -177,20 +214,23 @@ func startHostAs(t *testing.T, principalSecret string, args ...string) *host {
 		}
 	case <-time.After(60 * time.Second):
 		_ = h.cmd.Process.Kill()
-		t.Fatal("the host did not become ready within 60s")
+		return nil, errors.New("the host did not become ready within 60s")
 	}
+	rep.Logf("kestrel-timing host-ready %d ms", time.Since(launched).Milliseconds())
 	h.conn, err = grpc.NewClient(h.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		t.Fatal(err)
+		_ = h.cmd.Process.Kill()
+		return nil, err
 	}
-	t.Cleanup(func() { h.stop() })
-	return h
+	return h, nil
 }
 
 // stop ends the owner's input and requires the host to exit with status 0, which it does only after it released every
 // cluster and closed its registry (the sidecar with it).
 func (h *host) stop() {
 	h.t.Helper()
+	stopping := time.Now()
+	defer func() { h.t.Logf("kestrel-timing host-exit %d ms", time.Since(stopping).Milliseconds()) }()
 	if h.conn != nil {
 		_ = h.conn.Close()
 		h.conn = nil
@@ -214,6 +254,7 @@ func (h *host) stop() {
 		h.t.Errorf("the host did not exit within 30s of its owner's input ending")
 	}
 }
+
 // --8<-- [end:remote-host-lifecycle]
 
 // as returns a context carrying the bearer secret, the standard authorization metadata.
@@ -319,4 +360,49 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// connectFailure reports the first failed connection of a client: a refused dial, a TLS handshake that failed, or a SASL
+// authentication that was refused (franz-go calls the hook after it dialled AND initialised the connection).
+type connectFailure struct {
+	once sync.Once
+	ch   chan error
+}
+
+func newConnectFailure() *connectFailure { return &connectFailure{ch: make(chan error, 1)} }
+
+func (c *connectFailure) OnBrokerConnect(_ kgo.BrokerMetadata, _ time.Duration, _ net.Conn, err error) {
+	if err != nil {
+		c.once.Do(func() { c.ch <- err })
+	}
+}
+
+// produceWithOpts produces one record with an unmodified client built from opts and returns what ended the attempt: nil when the
+// record was acknowledged, the produce error, or (for mustBeRefused) the first failed connection. A client that is refused
+// retries until its retry bound, which for the tests that prove "fails closed" was a bound waited out three times per test;
+// the refusal itself is an event, so those tests end on it. bound stays the watchdog: a client neither served nor refused
+// within it returns its timeout, and a client that was wrongly served returns nil at once, which the caller fails on.
+func produceWithOpts(t *testing.T, opts []kgo.Opt, bound time.Duration, mustBeRefused bool) error {
+	t.Helper()
+	refusal := newConnectFailure()
+	if mustBeRefused {
+		opts = append(opts, kgo.WithHooks(refusal))
+	}
+	cl, err := kgo.NewClient(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), bound)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr() }()
+	select {
+	case err := <-result:
+		return err
+	case err := <-refusal.ch:
+		cancel()
+		<-result
+		return err
+	}
 }

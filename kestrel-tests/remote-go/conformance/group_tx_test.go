@@ -265,7 +265,9 @@ func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNo
 				c1.PollFetches(ctx)
 				cancel()
 			}
-			time.Sleep(500 * time.Millisecond)
+			// Both members were assigned (the second its first partition, the first its second): each member's assignment is
+			// the result of the SyncGroup that made the group stable, so the state the "rebalanced" witness reads is settled by
+			// the event just awaited, not by a pause.
 		}
 		if _, err := f.signalBarrier(t, id, "rebalanced"); err != nil {
 			t.Fatal(err)

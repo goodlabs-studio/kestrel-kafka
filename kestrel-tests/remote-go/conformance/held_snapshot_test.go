@@ -93,6 +93,8 @@ func TestC162_aSnapshotIsAcquiredOncePerKeyAndAHeldMetadataRequestIsAnsweredWith
 	case <-got:
 		t.Fatal("the requester is not answered until the response is released")
 	case <-time.After(500 * time.Millisecond):
+		// Bounded absence, inherent: that a withheld response is NOT written yet cannot be shown by any event, only by its
+		// non-arrival; the fired wait above proves the rule held it, and the release below proves it was still there to release.
 	}
 
 	f.mutate(t, id, "a2", moveLeaderStep(topic, 0, (old+1)%3))

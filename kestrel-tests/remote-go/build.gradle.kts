@@ -15,6 +15,8 @@
 //  * goTest: run the Go suite against a real host (a child JVM) over the real kfake sidecar. Part of `check`.
 //
 // The pinned-artifacts run of the same suite is :kestrel-dist:acceptPinnedRemote.
+import java.io.FileOutputStream
+
 plugins {
     base
 }
@@ -177,7 +179,19 @@ val goTest by tasks.registering(Exec::class) {
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
         // -Pkestrel.goRun=<regexp> runs only the matching tests (a way to repeat a few rows; a CI run never sets it).
         val only = providers.gradleProperty("kestrel.goRun").orNull
-        commandLine(listOf("go", "test", "-count=1", "-race") + (if (only == null) emptyList() else listOf("-run", only)) + "./...")
+        // -Pkestrel.goParallel=<n> sets go test's -parallel, the number of tests of a package that run at once (default: the
+        // number of processors, at most 16: measured, the suite stops speeding up beyond that). -Pkestrel.goJson=<file> writes
+        // the `go test -json` stream there (per-test durations, harness timings) instead of the console.
+        val parallel = providers.gradleProperty("kestrel.goParallel").orNull
+            ?: minOf(16, Runtime.getRuntime().availableProcessors()).toString()
+        val json = providers.gradleProperty("kestrel.goJson").orNull
+        // -Pkestrel.goCount=<n> repeats every selected test n times in one run, to hunt a flake (see docs/development/test-determinism.md).
+        val count = providers.gradleProperty("kestrel.goCount").orNull ?: "1"
+        commandLine(
+            listOf("go", "test", "-count=$count", "-race", "-parallel", parallel) + (if (only == null) emptyList() else listOf("-run", only)) +
+                (if (json == null) emptyList() else listOf("-json")) + "./...",
+        )
+        if (json != null) standardOutput = FileOutputStream(File(json).also { it.absoluteFile.parentFile.mkdirs() })
     }
 }
 
