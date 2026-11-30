@@ -11,7 +11,7 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 
 What each tier covers and leaves out, what Gradle reuses and when, and how to measure: [build performance](build-performance.md). `build` does not assemble the `kestrel-dist` artifacts (five cross-compiled sidecars among them); only the distribution gates do. A second run of anything unchanged is seconds because Gradle reuses a verified result whose complete inputs are unchanged; `-Pkestrel.verify.fresh` is how to run it again for real (CI does).
 
-After a change to a Gradle task of the Go modules or of the remote suite, run the acceptance of the build model: `bash .github/scripts/test-incrementality-lib.sh` (seconds: the negative controls of the checks), `bash .github/scripts/test-go-incrementality.sh` (about 100 s) and, for the remote suite, `bash .github/scripts/test-remote-go-reuse.sh` (about 4 minutes, it runs the whole suite several times). They edit and restore two Go files and refuse to start if either has an uncommitted change.
+After a material change to the inputs, outputs, caching or up-to-date policy of a Gradle task of the Go modules or of the remote suite, or to the build lifecycle, run the acceptance of the build model (when exactly: [build performance](build-performance.md#when-to-run-the-build-model-acceptance)): `bash .github/scripts/test-incrementality-lib.sh` (seconds: the negative controls of the checks), `bash .github/scripts/test-go-incrementality.sh` (about 100 s) and, for the remote suite, `bash .github/scripts/test-remote-go-reuse.sh` (about 4 minutes, it runs the whole suite several times; it is on demand and not part of CI). They edit and restore two Go files and refuse to start if either has an uncommitted change.
 
 ## Running Gradle
 

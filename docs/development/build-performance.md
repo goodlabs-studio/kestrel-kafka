@@ -50,8 +50,8 @@ the unit tests are done by about 240 s; from there `kfake-backend:test` (which s
 shares the four processors with the `-race` Go tests of the sidecar and the remote suite, and the build ends at 731 s. Real-sidecar
 contract time plus race-enabled Go time is more CPU work than four processors do in five minutes, so reaching five minutes there
 needs more processors (a larger runner) or splitting the job across runners, which spends more compute in total. The `go` job is longer because it now runs
-`test-go-incrementality.sh` and the controls of its checks; it is not on the critical path. A `build-model` job runs
-`test-remote-go-reuse.sh` (the whole remote suite several times) beside it, so that it lengthens neither.
+`test-go-incrementality.sh` and the controls of its checks; it is not on the critical path. `test-remote-go-reuse.sh` (the whole
+remote suite several times) is not run in CI at all: it is an on-demand tool, see "When to run the build-model acceptance" below.
 
 The targets of the initiative were provisional: full build under 5 minutes (met, 127 s), a targeted verification under 60 seconds
 (met), an unchanged build under 10 seconds (met), a fresh worktree reusing completed work (met: 7 s).
@@ -150,7 +150,7 @@ following in it; each is fixed in this change, with a test that fails without th
 - **The acceptance of the build model fails closed.** `incrementality-lib.sh` gives a task exactly one state (executed, failed,
   up-to-date, from-cache, skipped, no-source, absent; it reads every line, because Gradle prints a header and a later `FAILED`), every
   scenario says whether the build must succeed or fail, and idle never includes absent. The library has its own negative controls
-  (mutation-tested). The scripts refuse a dirty file and restore from copies of the contents. `test-remote-go-reuse.sh` runs the whole
+  (mutation-tested). The scripts refuse a dirty file and restore from copies of the contents. `test-remote-go-reuse.sh` (on demand, not in CI) runs the whole
   suite through the scenarios that matter, including a full run after a filtered one, and found that the old parser counted a failed
   task as executed.
 - **The diagnostic mode of the shared host works.** `KESTREL_GO_DEDICATED_HOSTS=1` failed the whole suite: the accounting test, which is
@@ -259,6 +259,21 @@ bash .github/scripts/test-incrementality-lib.sh    # the negative controls of th
 bash .github/scripts/test-go-incrementality.sh     # what Gradle reuses and invalidates for the Go tasks (about 100 s)
 bash .github/scripts/test-remote-go-reuse.sh       # when a result of the whole remote suite may satisfy a later run (about 4 minutes)
 ```
+
+### When to run the build-model acceptance
+
+These scripts check Gradle's decisions (what is executed, reused, cached or invalidated), not Kafka behaviour. Only the lifecycle check, the
+library's negative controls and `test-go-incrementality.sh` run in CI; `test-remote-go-reuse.sh` runs the whole remote suite several times
+and is run by the author on demand. Run all of them, and say so in the PR, after a material change to:
+
+- the declared inputs or outputs of a Go task (`goVet`, `goTest`, `checkRemoteBindings`, `buildSidecar`, `generateGoWire`, the dist sidecars),
+  including the toolchain, the environment, the filter or the parallelism a task reads;
+- caching or up-to-date policy (`cacheIf`, `upToDateWhen`, `-Pkestrel.verify.fresh`, path sensitivity, normalizers);
+- the diagnostic modes (`kestrel.goRun`, `kestrel.goCount`, `kestrel.goJson`, `KESTREL_GO_DEDICATED_HOSTS`);
+- the lifecycle: `checkFast`, `checkBackend`, `checkRemote`, what `build` depends on, or the dev/dist split;
+- `incrementality-lib.sh` itself (then also `test-incrementality-lib.sh`).
+
+Changes to Go or Java sources that touch no task wiring do not need them.
 
 `-Pkestrel.perf` writes the per-method durations of the bites matrix to `build/perf/bites-durations.csv`. Clean `build/test-results`
 (`cleanTest`) before reading JUnit XML, or the report mixes old and new runs. Set `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`
