@@ -108,6 +108,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             new CapabilityId("fault.before-apply.partial-error.api-8.code-neg1"),
             new CapabilityId("fault.match.api-1.pending"),
             new CapabilityId("fault.before-apply.error.api-1.code-70"),
+            // The unscoped NOT_CONTROLLER on CreateTopics, WITHOUT fault.match.api-19.topic: a backend of an earlier release.
+            new CapabilityId("fault.before-apply.error.api-19.code-41"),
             new CapabilityId("fault.lifetime.counted"),
             new CapabilityId("fault.lifetime.persistent"),
             new CapabilityId("fault.before-apply.error.api-18.code-35"),

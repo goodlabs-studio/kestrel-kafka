@@ -136,6 +136,8 @@ public interface FaultExecutionContract extends ObservationFixture {
                 .filter(id -> !FetchFaultContract.isFetchId(id))
                 // The topic administration APIs name no partition: their own contract drives an admin client.
                 .filter(id -> !AdminFaultContract.isAdminId(id))
+                // The topic predicate of an administration rule is proven by the same contract, which names a topic in an admin request.
+                .filter(id -> !AdminFaultContract.isAdminTopicMatchId(id))
                 // Holds are proven by the hold contract: a hold is resolved by a release, not answered or disconnected.
                 .filter(id -> !HoldContract.isHoldId(id))
                 // A response retained across the peer's close is proven by the retained response contract, with a peer that closes.

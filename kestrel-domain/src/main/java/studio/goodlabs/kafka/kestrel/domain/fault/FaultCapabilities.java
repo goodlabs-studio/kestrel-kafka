@@ -57,6 +57,8 @@ public final class FaultCapabilities {
 
     private FaultCapabilities() {}
 
+    private static final Set<Integer> NAMES_TOPICS = Set.of(3, 19, 20, 37);
+
     public static Set<CapabilityId> required(FaultRule rule) {
         Set<CapabilityId> required = new LinkedHashSet<>();
         required.add(CoreCapabilities.FAULT_ARMING);
@@ -75,9 +77,10 @@ public final class FaultCapabilities {
         if (rule.selector().includePending()) {
             required.add(id("fault.match." + api + ".pending"));
         }
-        // A Metadata request names topics and no partitions; a rule that selects one needs its own predicate, so that a backend that
-        // predates it is refused and never matches every Metadata request.
-        if (rule.selector().topic().isPresent() && rule.selector().api().value() == 3) {
+        // Metadata and the administrative topic requests (CreateTopics 19, DeleteTopics 20, CreatePartitions 37) name topics and no
+        // partitions; a rule that selects one needs its own predicate, so that a backend that predates it is refused and never matches
+        // every request of the API.
+        if (rule.selector().topic().isPresent() && NAMES_TOPICS.contains((int) rule.selector().api().value())) {
             required.add(id("fault.match." + api + ".topic"));
         }
         // A rule that fires more than once needs the lifetime it asks for: a backend that cannot repeat a rule is refused, never

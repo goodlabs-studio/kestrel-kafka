@@ -300,6 +300,20 @@ const MatchGroup = "group"
 // the connection, so the predicate is API-independent in the engine; a cell is advertised only for the APIs a contract drives.
 const MatchBroker = "broker"
 
+// MatchTopicAPIs are the APIs whose requests name topics but no partitions, so a rule may select one by topic
+// (`fault.match.api-N.topic`): the request is the unit that is matched and counted, never the topic.
+var MatchTopicAPIs = []int16{MetadataAPI, CreateTopicsAPI, DeleteTopicsAPI, CreatePartitionsAPI}
+
+// NamesTopics reports whether api is in MatchTopicAPIs.
+func NamesTopics(api int16) bool {
+	for _, a := range MatchTopicAPIs {
+		if a == api {
+			return true
+		}
+	}
+	return false
+}
+
 // MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
 var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI, FindCoordinatorAPI}
 
@@ -590,7 +604,9 @@ func Advertised() []string {
 		}
 	}
 	// Discovery of a group's coordinator: matched by group, answered with a typed error before it is applied.
-	ids = append(ids, MatchID(MetadataAPI, MatchTopic))
+	for _, api := range MatchTopicAPIs {
+		ids = append(ids, MatchID(api, MatchTopic))
+	}
 	for _, api := range MatchBrokerAPIs {
 		ids = append(ids, MatchID(api, MatchBroker))
 	}

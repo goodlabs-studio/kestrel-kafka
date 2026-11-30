@@ -1092,7 +1092,9 @@ public final class ObservingBackend implements ClusterBackend {
         /** The answer is written without the error it carried. */
         RESPONSE_ERRORS_OMITTED,
         /** The rule acts on the first request, whatever occurrence it was armed for. */
-        IGNORES_THE_OCCURRENCE
+        IGNORES_THE_OCCURRENCE,
+        /** A rule that names a topic acts on requests that name another one. */
+        IGNORES_THE_TOPIC
     }
 
     /** What the double answers on the topic administration APIs: NOT_CONTROLLER before the request is applied. */
@@ -1101,7 +1103,10 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-apply.error.api-20.code-41"),
             new CapabilityId("fault.before-apply.error.api-37.code-41"),
             new CapabilityId("fault.before-apply.error.api-19.code-89"),
-            new CapabilityId("fault.before-apply.error.api-72.code-89"));
+            new CapabilityId("fault.before-apply.error.api-72.code-89"),
+            new CapabilityId("fault.match.api-19.topic"),
+            new CapabilityId("fault.match.api-20.topic"),
+            new CapabilityId("fault.match.api-37.topic"));
 
     /** What the double answers on Fetch before it is applied: the errors a consumer retries and two it is told. */
     public static final Set<CapabilityId> ALL_FETCH = Set.of(
@@ -2027,6 +2032,10 @@ public final class ObservingBackend implements ClusterBackend {
                 public ArmedRule arm(FaultRule rule) {
                     if (!advertised.contains(CoreCapabilities.FAULT_ARMING)) {
                         throw missing(CoreCapabilities.FAULT_ARMING);
+                    }
+                    if (Set.of(19, 20, 37).contains((int) rule.selector().api().value()) && rule.selector().topic().isPresent()
+                            && rule.selector().partition().isPresent()) {
+                        throw new BackendError.InvalidArgument("a topic administration request names no partition");
                     }
                     if (rule.selector().api().value() == 3 && (rule.selector().partition().isPresent()
                             || rule.selector().occurrence().scope() == studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.TOPIC_PARTITION)) {
@@ -4909,6 +4918,12 @@ public final class ObservingBackend implements ClusterBackend {
                     for (FaultRule candidate : armedRules) {
                         if (!(candidate.action() instanceof RuleAction.ReturnError) || !candidate.selector().api().equals(key)
                                 || adminFlaw == AdminFlaw.IGNORES_THE_RULE) {
+                            continue;
+                        }
+                        // The topic the operation names: the contract traffic creates admin-contract-topic and works on contract-topic.
+                        String requested = api == 19 ? "admin-contract-topic" : "contract-topic";
+                        if (candidate.selector().topic().isPresent() && adminFlaw != AdminFlaw.IGNORES_THE_TOPIC
+                                && !candidate.selector().topic().get().equals(requested)) {
                             continue;
                         }
                         int n = adminMatches.merge(candidate.id(), 1, Integer::sum);

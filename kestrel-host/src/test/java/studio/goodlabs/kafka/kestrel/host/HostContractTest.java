@@ -2624,6 +2624,44 @@ class HostContractTest {
         }
     }
 
+    private static RemoteProto.FaultRuleSpec adminErrorRule(String ruleId, String topic) {
+        RemoteProto.FaultSelector.Builder selector = RemoteProto.FaultSelector.newBuilder()
+                .setApiKey(19).setOccurrence(1).setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER);
+        if (topic != null) {
+            selector.setTopic(topic);
+        }
+        return RemoteProto.FaultRuleSpec.newBuilder()
+                .setRuleId(ruleId)
+                .setSelector(selector)
+                .setPhase(RemoteProto.RequestPhase.REQUEST_PHASE_BEFORE_APPLY)
+                .setAction(RemoteProto.FaultAction.newBuilder()
+                        .setReturnError(RemoteProto.ReturnErrorAction.newBuilder().setErrorCode(41)))
+                .build();
+    }
+
+    /**
+     * The compatibility case of the administrative topic predicate (ADR-0005 amendment of #58): a backend with the capabilities of an
+     * earlier release, which honours NOT_CONTROLLER on CreateTopics but has no {@code fault.match.api-19.topic}. The unscoped rule is
+     * armed; the topic-scoped rule is refused UNSUPPORTED naming exactly the missing cell, before the backend is asked, and is never
+     * armed as an unscoped rule that would fail every CreateTopics.
+     */
+    @Test
+    void aTopicPredicateOnAnAdministrationErrorTheSessionLacksIsRefusedUnsupportedNamingExactlyItAndNothingIsArmedForIt() {
+        String id = openWithFaults("k1");
+
+        arm(id, "a1", adminErrorRule("unscoped", null));
+        assertThat(backend.arms.get()).as("the unscoped rule reached the backend").isEqualTo(1);
+
+        StatusRuntimeException refused = refusal(() -> arm(id, "a2", adminErrorRule("scoped", "wanted")));
+
+        assertThat(RemoteClient.kindOf(refused)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("fault.match.api-19.topic");
+        assertThat(backend.arms.get()).as("the backend was never asked to arm the scoped rule").isEqualTo(1);
+        assertThat(backend.last().armedRules()).extracting(studio.goodlabs.kafka.kestrel.domain.fault.RuleId::value).containsExactly("unscoped");
+        assertThat(armedIn(id)).as("only the unscoped rule is in the ledger").containsExactly("unscoped");
+        assertNoRecord(id, "a2");
+    }
+
     @Test
     void aSessionThatAdvertisesNoFaultsRefusesToArmNamingFaultArming() {
         String id = open("k1").getSessionId();

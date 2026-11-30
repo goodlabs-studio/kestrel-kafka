@@ -283,3 +283,18 @@ func TestARequestWithNoDetailsHasNone(t *testing.T) {
 		}
 	}
 }
+
+// A DeleteTopics request before v6 names its topics in TopicNames; the client library always sends the negotiated version, so the
+// decoder's reading of the older shape is checked on the request itself.
+func TestDeleteTopicsBeforeV6NamesItsTopicsInTopicNames(t *testing.T) {
+	req := kmsg.NewPtrDeleteTopicsRequest()
+	req.Version = 5
+	req.TopicNames = []string{"a", "b"}
+	got := topicsNamedBy(nil, req)
+	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("topics = %v, want [a b]", got)
+	}
+	if !namesTopics(int16(kmsg.DeleteTopics)) || !namesTopics(int16(kmsg.CreateTopics)) || !namesTopics(int16(kmsg.CreatePartitions)) || namesTopics(int16(kmsg.Produce)) {
+		t.Fatal("namesTopics must cover exactly Metadata and the administrative topic requests")
+	}
+}

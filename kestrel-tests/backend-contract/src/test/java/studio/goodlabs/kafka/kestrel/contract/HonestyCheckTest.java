@@ -75,6 +75,29 @@ class HonestyCheckTest {
     }
 
     @Test
+    void aTopicSelectorIsProvenByTheContractThatDrivesItAndNotByTheGenericFaultExecutionContract() {
+        for (int api : new int[] {19, 20, 37}) {
+            assertThat(ContractRegistry.contractFor(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.match.api-" + api + ".topic")))
+                    .as("the administration topic selector of api %d", api)
+                    .contains(AdminFaultContract.class);
+        }
+        assertThat(ContractRegistry.contractFor(new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.match.api-3.topic"))).contains(ResponsePatchContract.class);
+    }
+
+    private abstract static class RunsFaultExecutionContract implements FaultExecutionContract {}
+
+    @Test
+    void aBackendThatAdvertisesAnAdministrationTopicSelectorWithoutRunningItsContractIsAViolation() {
+        var selector = new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("fault.match.api-19.topic");
+
+        assertThat(HonestyCheck.violations(claiming(selector), RunsFaultExecutionContract.class))
+                .as("the generic fault execution contract does not prove the selector: AdminFaultContract must have run")
+                .singleElement()
+                .asString()
+                .contains("fault.match.api-19.topic", "does not implement AdminFaultContract");
+    }
+
+    @Test
     void runningTheRegisteredContractSatisfiesTheCheck() {
         assertThat(HonestyCheck.violations(claiming(CoreCapabilities.FAULT_ARMING), RunsFaultArmingContract.class))
                 .isEmpty();

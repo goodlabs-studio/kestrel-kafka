@@ -134,7 +134,7 @@ func (r Rule) Required() ([]string, error) {
 	if r.IncludePending {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchPending))
 	}
-	if r.Topic != "" && r.API == capability.MetadataAPI {
+	if r.Topic != "" && capability.NamesTopics(r.API) {
 		ids = append(ids, capability.MatchID(r.API, capability.MatchTopic))
 	}
 	switch r.Action {
