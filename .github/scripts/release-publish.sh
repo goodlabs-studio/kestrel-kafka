@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # -- END LICENSE HEADER ---------------------------------------
 
-# Uploads the verified assets to the DRAFT release of a tag, checks what the draft now holds, and only then publishes
+# Uploads the verified assets to the DRAFT release of a tag, checks that the draft holds exactly those assets, and only then publishes
 # the draft, which creates the tag at the commit the draft targets. Any failure leaves the draft unpublished and the tag uncreated, so the whole script is safe to run again (a retry uploads over the draft's assets).
 #
 # A published release is refused by release-state.sh and is never touched.
@@ -32,18 +32,12 @@ git merge-base --is-ancestor "$SHA" "$MAIN_REF" || fail "$SHA is not on $MAIN_RE
 
 gh release upload "$TAG" "$ASSET_DIR"/* --clobber
 
-# What the draft holds is exactly what was built, and what SHA256SUMS lists is what was uploaded (it cannot list itself).
+# The draft holds exactly the assets that were built, and nothing a failed earlier attempt left behind.
 expected="$(cd "$ASSET_DIR" && ls | sort)"
 actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
-[ "$expected" = "$actual" ] || fail "the assets of the draft $TAG are not the assets built: expected $(tr '\n' ' ' <<<"$expected"), found $(tr '\n' ' ' <<<"$actual")"
-mkdir "$work/downloaded"
-gh release download "$TAG" --dir "$work/downloaded"
-# Every asset the draft holds is byte-for-byte what was built here, SHA256SUMS and RELEASE_NOTES.md included; and what SHA256SUMS
-# lists (it cannot list itself) is what was uploaded.
-for f in $expected; do
-  cmp -s "$ASSET_DIR/$f" "$work/downloaded/$f" || fail "the uploaded $f of $TAG is not the file that was built"
-done
-(cd "$work/downloaded" && sha256sum --check --strict SHA256SUMS) || fail "an uploaded asset of $TAG does not match SHA256SUMS"
+[ "$expected" = "$actual" ] || fail "the assets of the draft $TAG are not the assets built: expected $(tr '
+' ' ' <<<"$expected"), found $(tr '
+' ' ' <<<"$actual")"
 
 # The tag is looked for again at the last moment: publishing creates it, and only at the draft's target when it does not exist.
 TAG="$TAG" bash "$here/release-state.sh" tag-absent

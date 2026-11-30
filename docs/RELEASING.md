@@ -11,9 +11,8 @@ One version, written in `version.txt` and nowhere else, names a GitHub Release `
 | `kestrel-kfake-<version>-<platform>[.exe]` | the sidecar executable of each platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
 | `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar`, `kestrel-junit5`, `kestrel-backend-kafka` and `kestrel-backend-kafka-managed`, and the remote host, in the same archive and format as a development pin (byte-reproducible; [development/pinned-consumption.md](development/pinned-consumption.md)) |
 | `SHA256SUMS` | the SHA-256 of the executables and of the archive (`sha256sum` format) |
-| `RELEASE_NOTES.md` | the changelog section of the version, a pointer to the fidelity catalogue and a platform table |
 
-A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Releases are the only destination: nothing is published to Maven Central, and nothing is signed. Release Please writes the body of the release from the conventional commits.
+A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Releases are the only destination: nothing is published to Maven Central, and nothing is signed. Release Please writes the body of the release from the conventional commits and the changelog; nothing else edits it.
 
 ## How a release happens
 
@@ -32,8 +31,8 @@ A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Rel
 3. **Merging the release PR is the authorization.** On that push, Release Please creates the **draft** GitHub Release (no tag, nothing public) and `release.yml` continues:
    - `release-please` runs the action twice: first only the release (`skip-github-pull-request`), then, only if that created no release and no draft is waiting, only the PR (`skip-github-release`). One invocation does both and would propose the next PR before the draft it just made has a tag;
    - `resolve` reads the draft and its target commit (the merge commit);
-   - `build` checks out exactly that commit and runs `:kestrel-dist:verifyReleaseInputs` (cheap, first), `./gradlew build` and `:kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets`, all with `-Pkestrel.release -Pkestrel.release.tag=<tag>`: the inputs, the build and tests, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. It rebuilds the exact commit rather than trusting an earlier run of a different version, and is read-only and holds no secret;
-   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets, checks that the draft holds exactly those assets, that each is byte-for-byte the file that was built (`SHA256SUMS` and `RELEASE_NOTES.md` included) and that `SHA256SUMS` matches them, checks the tag again, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
+   - `build` checks out exactly that commit and checks that the draft's tag is `v<version.txt>` and that the version is not a snapshot (a shell step, before anything is compiled), then runs `./gradlew build` and `:kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets` with `-Pkestrel.release`: the build and tests, the version coherence, the distribution, the pinned archive, the executables and `SHA256SUMS`. The same `releaseAssets` packaging runs on every pull request, at the development version. It rebuilds the exact commit rather than trusting an earlier run of a different version, and is read-only and holds no secret;
+   - `publish` builds nothing: `release-publish.sh` checks that the draft targets the commit that was built and that the commit is on `main`, checks that the tag does not exist yet (GitHub ignores a draft's target when it does; only a genuine *not found* counts as absent), uploads the assets (a retry uploads over them) and checks that the draft holds exactly those assets, accepting GitHub's successful upload as the transfer of each file (consumers verify the archive by `SHA256SUMS` and its pinned SHA-256), checks the tag again, and **only then publishes the draft**, which creates the tag at that commit. It reads the tag back to confirm the commit.
 4. A pre-release (`-alpha`, `-beta`, `-rc`) is published as a GitHub *pre-release*; a stable version is not.
 
 ### Versions
@@ -74,25 +73,24 @@ The checks are the same for a pre-release and a stable version:
 | --- | --- |
 | JVM compilation and tests, ArchUnit rules, backend contract tests, Go build, vet and the race detector | `./gradlew build`, run by the `build` job |
 | Packaging, POMs, artifact contents, checksums, version coherence between the Java artifacts, the sidecar and the pin, independent Java and Go consumer acceptance from the pinned artifacts | `:kestrel-dist:verifyDistribution` |
-| The release is not a snapshot, its tag is `v<version>`, its changelog has a section for it | `:kestrel-dist:verifyReleaseInputs` |
-| The draft targets the built commit, which is on `main`; the assets are byte-for-byte the files built; the tag is absent before and is the release commit after | `release-publish.sh`, `release-state.sh` |
+| The draft's tag is `v<version.txt>` at the commit it targets, and the version is not a snapshot | a shell step of the release `build` job |
+| The release files are packaged: five executables, the pinned archive, a `SHA256SUMS` that matches them | `:kestrel-dist:releaseAssets`, run by the `dist` job on every pull request and by the release `build` job |
+| The draft targets the built commit, which is on `main`; the draft holds exactly the assets built; the tag is absent before and is the release commit after | `release-publish.sh`, `release-state.sh` |
 | Credentials isolated from pull requests, the build read-only, the draft published only after verification, the inputs verified before the build | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
 
-**Real-Kafka conformance is not a release check.** The `real-kafka-conformance` workflow is opt-in: it runs on a pull request carrying the label of that name, or by hand, and nothing requires it. Incomplete coverage does not make the project unreleasable; a scenario the catalogue does not list as verified is unverified, and the release notes say so by pointing to the catalogue. Run it, and update the catalogue, when a change to a backend's fidelity is what the pull request is about.
+**Real-Kafka conformance is not a release check.** The `real-kafka-conformance` workflow is opt-in: it runs on a pull request carrying the label of that name, or by hand, and nothing requires it. Incomplete coverage does not make the project unreleasable; a scenario the catalogue does not list as verified is unverified; the catalogue, not the release body, is where that is stated. Run it, and update the catalogue, when a change to a backend's fidelity is what the pull request is about.
 
 ### What is verified on which platform
 
-One sidecar is built for each of the five platforms, and every executable is checksummed and shipped, but **only `linux-amd64` is exercised by CI**. The others are built, packaged and checksummed, and are labelled experimental in the release notes; no support is claimed for them.
+One sidecar is built for each of the five platforms, and every executable is checksummed and shipped, but **only `linux-amd64` is exercised by CI**. The others are built, packaged and checksummed, and are experimental: no support is claimed for them. The pin manifest records the platforms CI exercises (`platforms.exercised-by-ci`).
 
 ## Rehearse it
 
 ```text
 ./gradlew :kestrel-dist:verifyDistribution        # publish to build/staging-repo and verify everything
-./gradlew :kestrel-dist:verifyReleaseInputs -Pkestrel.release -Pkestrel.release.tag=v$(cat version.txt)   # the inputs of a release
 ./gradlew :kestrel-dist:releaseAssets             # build/release/assets, as a development build
 ./gradlew :kestrel-dist:verifyReleasePinnedAsset  # the archive asset: listed in SHA256SUMS, consumed by the pin script
 bash .github/scripts/test-release-flow.sh         # the release scripts against a fake gh
-bash .github/scripts/test-release-inputs.sh       # the release inputs and the version, against Gradle
 ```
 
 `verifyDistribution` needs Go (it cross-compiles the sidecar). On Windows the pin tasks may need `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`.
@@ -105,11 +103,11 @@ Each is a test; the table names it.
 | --- | --- | --- |
 | 1 | A release is published from its draft: assets verified, tag at the release commit, Release Please's notes untouched | `test-release-flow.sh` |
 | 2 | `-alpha`, `-beta` and `-rc` are published as pre-releases, a stable release is not | `test-release-flow.sh` |
-| 3 | A corrupt or unexpected asset leaves the draft unpublished and no tag | `test-release-flow.sh` |
-| 4 | A pre-release and a stable version are accepted on the same terms with no waiver, whatever the conformance coverage; the same inputs are refused for both | `test-release-inputs.sh` |
+| 3 | A draft holding an asset that was not built is left unpublished, with no tag | `test-release-flow.sh` |
+| 4 | The publication script takes no waiver and reads no conformance state: pre-releases and stable releases are published on the same terms | `test-release-flow.sh` (scenario 2) |
 | 5 | A failed upload leaves the draft unpublished, and a retry uploads again and publishes | `test-release-flow.sh` |
 | 6 | A failed publication is retried at the draft's own commit; another commit, or one off `main`, is refused | `test-release-flow.sh` |
-| 7 | A development build is `<version.txt>-SNAPSHOT`, a release build is `version.txt`; a snapshot, a wrong tag and a missing changelog section are refused; the jars and the executable report the same version | `test-release-inputs.sh`, `verifyVersionCoherence` |
+| 7 | The jars, the POMs and the executable report one version; the assets are read from where the build's artifact is downloaded | `verifyVersionCoherence`, `WorkflowSecurityTest` |
 | 8 | A published release is never started over, uploaded to or changed; a retry of a tag with no draft is refused | `test-release-flow.sh` |
 | 9 | While a draft waits, or just after one was made, Release Please does not open a PR | `test-release-flow.sh`, `WorkflowSecurityTest` |
 | 10 | A draft whose tag already exists is never published; a failed tag lookup is not taken for absence | `test-release-flow.sh` |
@@ -120,7 +118,7 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 
 | What happened | What to do |
 | --- | --- |
-| The release PR's checks fail (the changelog is wrong, a test fails) | Fix it on `main`; Release Please updates the PR. Nothing was released. |
+| The release PR's checks fail (a test or a distribution check) | Fix it on `main`; Release Please updates the PR. Nothing was released. |
 | `resolve` says the release is already published, or has no draft | Nothing was changed. A published release and its tag are immutable: release a new version. |
 | `build` fails for a cause outside the code (a flaky test, the runner) | The draft stays, unpublished. Re-run the failed jobs. |
 | `build` fails and the source must change | The release commit is fixed; it cannot be rebuilt. Delete the draft (it has no tag, so nothing public existed) and merge the fix: that version is abandoned and unpublished, and the next release PR proposes the following version (`alpha.1` is abandoned, `alpha.2` follows). |

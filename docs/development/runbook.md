@@ -20,13 +20,13 @@ documents it, so CI does not repeat them: run the ones that match a change, and 
 | --- | --- |
 | The inputs, outputs, caching or up-to-date policy of a Gradle task (the Go tasks, `goTest`, the dist sidecars), the diagnostic modes, or the lifecycle (`checkFast`/`checkBackend`/`checkRemote`, what `build` depends on, the dev/dist split) | `check-build-lifecycle.sh` (seconds), `test-go-incrementality.sh` (about 100 s) and, for the remote suite, `test-remote-go-reuse.sh` (about 4 minutes) |
 | `incrementality-lib.sh` | `test-incrementality-lib.sh` (seconds), then the two above |
-| The release scripts, `verifyReleaseInputs` or version selection | `test-release-flow.sh`, `test-release-inputs.sh` |
+| The release scripts | `test-release-flow.sh` |
 | `check-pr-title.sh` | `test-check-pr-title.sh` |
 | `gradle-retry.sh` | `test-gradle-retry.sh` |
 | The documentation toolchain (tool versions, the virtual-environment handling, anything that could make the site differ between builds) | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
 
 The incrementality scripts edit and restore two Go files and refuse to start if either has an uncommitted change. CI still runs the real
-release-inputs check, the PR title check and the normal documentation build. Detail: [build performance](build-performance.md#when-to-run-the-infrastructure-acceptance-scripts).
+release packaging, the PR title check and the normal documentation build. Detail: [build performance](build-performance.md#when-to-run-the-infrastructure-acceptance-scripts).
 
 ## Running Gradle
 

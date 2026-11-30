@@ -64,8 +64,9 @@ jobs:
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is
   # published here. verifyDistribution also runs the pinned-artifacts acceptance (G4, docs/design/kestrel-roadmap.md section 6):
   # acceptPinnedRemote, the Go consumer-contract suite against the host started from the pinned artifacts only, and
-  # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). On the release PR that Release Please maintains
-  # (its branch carries the proposed version.txt) the release inputs are checked first, as the cheap check they are: the version, its tag and its changelog section.
+  # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). releaseAssets then packages
+  # the executables, the pinned archive and SHA256SUMS exactly as a release does (at the development version), so the packaging
+  # path is exercised from a clean checkout on every pull request, the release PR included; nothing is uploaded.
   dist:
     runs-on: ubuntu-latest
     steps:
@@ -78,12 +79,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - name: The release PR's version, tag and changelog section
-        if: ${{ startsWith(github.head_ref, 'release-please--') }}
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets
+      # What a release would upload, as one directory: the asset names are those the publication expects.
+      - name: The release assets
         run: |
-          version="$(tr -d '[:space:]' < version.txt)"
-          bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyReleaseInputs -Pkestrel.release -Pkestrel.release.tag="v$version"
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution
+          cd build/release/assets
+          ls
+          sha256sum --check --strict SHA256SUMS
+          [ "$(ls | wc -l)" -eq 7 ] || { echo "::error::expected five executables, the pinned archive and SHA256SUMS"; exit 1; }
 
   # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
   # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`

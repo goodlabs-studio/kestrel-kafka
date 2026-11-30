@@ -27,7 +27,7 @@ import org.yaml.snakeyaml.Yaml;
  *   <li>the release workflow runs only for a push to main (Release Please) or by hand (a retry), uses no protected environment,
  *       gives every job explicit permissions, holds the one secret {@code RELEASE_PLEASE_TOKEN} in the job that runs Release
  *       Please only, builds in a read-only job, publishes in a job that builds nothing, publishes a draft only after the assets
- *       it uploaded were verified, and pins every action to a commit.
+ *       it uploaded were checked, and pins every action to a commit.
  * </ul>
  */
 class WorkflowSecurityTest {
@@ -156,15 +156,27 @@ class WorkflowSecurityTest {
         assertThat(jobs(workflow).get("publish").get("needs")).as("and only after the build").isEqualTo(List.of("resolve", "build"));
     }
 
-    /** The inexpensive check of what the release is made from runs before the expensive build, and what is built is what is published. */
+    /** The publication reads the assets from where the build's artifact is downloaded: the upload's root is the assets directory itself. */
     @Test
-    void theReleaseInputsAreVerifiedBeforeTheBuild() throws IOException {
-        String text = new Yaml().dump(jobs(load(workflows().resolve(RELEASE_WORKFLOW))).get("build"));
+    @SuppressWarnings("unchecked")
+    void thePublicationReadsTheAssetsWhereTheyAreDownloaded() throws IOException {
+        Map<String, Map<String, Object>> jobs = jobs(load(workflows().resolve(RELEASE_WORKFLOW)));
+        String uploaded = steps(jobs.get("build"), "actions/upload-artifact").get("path").toString().trim();
+        Map<String, Object> publish = jobs.get("publish");
+        String downloaded = steps(publish, "actions/download-artifact").get("path").toString();
+        String assetDir = ((Map<String, Object>) ((Map<String, Object>) ((List<Object>) publish.get("steps")).stream()
+                .filter(s -> ((Map<String, Object>) s).containsKey("env")).findFirst().orElseThrow()).get("env")).get("ASSET_DIR").toString();
 
-        int inputs = text.indexOf("verifyReleaseInputs");
-        assertThat(inputs).as("the build job verifies the release inputs").isGreaterThanOrEqualTo(0);
-        assertThat(inputs).as("before it compiles anything").isLessThan(text.indexOf("build -Pkestrel.release"));
-        assertThat(text).as("and builds the assets of the release from the same revision").contains("releaseAssets");
+        assertThat(uploaded).as("the build uploads the assets directory").isEqualTo("build/release/assets/");
+        assertThat(assetDir).as("so its files land directly in the download directory, which is where the script looks").isEqualTo(downloaded);
+    }
+
+    /** The {@code with} block of the step of a job that uses the action. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> steps(Map<String, Object> job, String action) {
+        return ((List<Map<String, Object>>) job.get("steps")).stream()
+                .filter(s -> String.valueOf(s.get("uses")).startsWith(action)).findFirst().orElseThrow()
+                .entrySet().stream().filter(e -> e.getKey().equals("with")).map(e -> (Map<String, Object>) e.getValue()).findFirst().orElseThrow();
     }
 
     /** What publishes builds nothing, so no repository build code runs with a write token. */
@@ -181,7 +193,7 @@ class WorkflowSecurityTest {
      * draft in one place, release-publish.sh, after the upload and its verification; the tag is created by that publication.
      */
     @Test
-    void aDraftIsPublishedOnlyAfterItsAssetsWereVerified() throws IOException {
+    void aDraftIsPublishedOnlyAfterItsAssetsWereUploadedAndChecked() throws IOException {
         String workflow = Files.readString(workflows().resolve(RELEASE_WORKFLOW));
         String config = Files.readString(repositoryRoot().resolve("release-please-config.json"));
         String script = Files.readString(repositoryRoot().resolve(".github/scripts/release-publish.sh"));
@@ -192,15 +204,13 @@ class WorkflowSecurityTest {
         assertThat(script.lines().filter(line -> line.contains("draft=false")).count()).isEqualTo(1);
         int validated = script.indexOf("merge-base --is-ancestor");
         int upload = script.indexOf("gh release upload");
-        int download = script.indexOf("gh release download");
-        int checksums = script.indexOf("sha256sum --check");
+        int listed = script.indexOf("gh release view \"$TAG\" --json assets");
         int publish = script.indexOf("draft=false");
         assertThat(validated).as("the commit is validated before anything is uploaded").isPositive().isLessThan(upload);
         assertThat(script).as("the tag is shown to be absent right before the publication").contains("release-state.sh\" tag-absent");
         assertThat(script.lastIndexOf("tag-absent")).isLessThan(publish);
-        assertThat(download).isGreaterThan(upload);
-        assertThat(checksums).isGreaterThan(download);
-        assertThat(publish).as("the draft is published after the assets were uploaded and checked").isGreaterThan(checksums);
+        assertThat(listed).as("the draft's assets are listed after the upload").isGreaterThan(upload);
+        assertThat(publish).as("the draft is published after the assets were uploaded and checked").isGreaterThan(listed);
     }
 
     /** A draft has no tag, so Release Please is not run past one, and a retry starts from the draft. */

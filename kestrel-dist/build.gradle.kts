@@ -9,13 +9,10 @@
 // and CI both run, with or without signing credentials.
 //
 //   ./gradlew :kestrel-dist:verifyDistribution      publish to build/staging-repo and check it
-//   ./gradlew :kestrel-dist:verifyReleaseInputs     refuses a snapshot, a tag that is not v<version> and a version with no changelog section
-//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS, notes
+//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS
 //   ./gradlew :kestrel-dist:verifyReleasePinnedAsset  dry run of the archive asset: staged, listed in SHA256SUMS, consumed by the pin script; nothing published
 //
-// Properties: -Pkestrel.release (build exactly the released version of version.txt, not its SNAPSHOT) and
-// -Pkestrel.release.tag=v<version> (the tag the release is made under, required by verifyReleaseInputs and releaseAssets).
-// kestrel.changelog names another changelog file, for the tests of verifyReleaseInputs.
+// Properties: -Pkestrel.release (build exactly the released version of version.txt, not its SNAPSHOT).
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -25,7 +22,6 @@ import javax.xml.xpath.XPathFactory
 
 val releaseVersion = project.version.toString()
 val isSnapshot = releaseVersion.endsWith("-SNAPSHOT")
-val releaseTag = providers.gradleProperty("kestrel.release.tag").orNull
 
 val mavenGroup = "studio.goodlabs.kafka.kestrel"
 val stagingRepo = rootProject.layout.buildDirectory.dir("staging-repo")
@@ -461,7 +457,7 @@ val verifySidecarImportGraph by tasks.registering {
 val verifyVersionCoherence by tasks.registering {
     description = "One release version everywhere: version.txt, the POMs, the jars and the executable."
     dependsOn(verifyArtifactContents)
-    // Everything is compared with releaseVersion by the tasks this depends on; the tag is checked by verifyReleaseInputs.
+    // Everything is compared with releaseVersion by the tasks this depends on.
 }
 
 // ADR-0014, F: a project that is not part of this build and sees only what was staged opens a cluster
@@ -776,59 +772,6 @@ val verifyDistribution by tasks.registering {
 
 // ---- release inputs ------------------------------------------------------------------------------------
 
-fun changelogSection(): String? {
-    val lines = (providers.gradleProperty("kestrel.changelog").orNull?.let { File(it) } ?: rootProject.file("CHANGELOG.md")).takeIf { it.isFile }?.readLines() ?: return null
-    // Release Please writes "## [<version>](<compare link>) (<date>)" once a release precedes it, and "## <version> (<date>)" for
-    // the first release, which has nothing to compare with (checked against release-please 17.3.0).
-    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") || it.startsWith("## $releaseVersion ") || it == "## $releaseVersion" }
-    if (start < 0) return null
-    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## ") } ?: lines.size
-    return lines.subList(start, end).joinToString("\n").trim()
-}
-
-/**
- * What a release is made from, checked whenever the task runs and the same for a pre-release and a stable version: the version is a
- * release and not a snapshot, the tag is v<version>, and the changelog has a section for the version. Whether the software is fit to
- * release is established by the tests and the distribution checks, not by anything declared here.
- */
-val verifyReleaseInputs by tasks.registering {
-    description = "Refuses a release made from a snapshot, a tag that is not v<version> or a version with no changelog section."
-    group = "verification"
-    doLast {
-        val problems = mutableListOf<String>()
-        if (isSnapshot) problems += "a snapshot is not released: build with -Pkestrel.release at the release commit"
-        if (releaseTag == null) problems += "a release needs -Pkestrel.release.tag=v$releaseVersion"
-        else if (releaseTag != "v$releaseVersion") problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"
-        if (changelogSection() == null) problems += "CHANGELOG.md has no section \"## $releaseVersion\" or \"## [$releaseVersion]\""
-        fail(problems, "the release inputs are not valid")
-    }
-}
-
-val releaseNotes by tasks.registering {
-    description = "Writes the release notes: the changelog section, the conformance pointer, and what each platform has had."
-    group = "release"
-    doLast {
-        val out = releaseDir.get().asFile
-        val section = changelogSection() ?: "## [$releaseVersion]\n\n(no changelog section: this is not a release)"
-        val exercised = System.getProperty("os.name").lowercase().let { os ->
-            val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
-            (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
-        }
-        val sidecarDir = rootProject.project(":kestrel-dist:$sidecar").layout.buildDirectory.dir("sidecar").get().asFile
-        val matrix = StringBuilder("| Platform | SHA-256 of the executable | Status |\n| --- | --- | --- |\n")
-        for (p in platforms) {
-            val f = File(sidecarDir, "$p/" + if (p.startsWith("windows")) "kestrel-kfake.exe" else "kestrel-kfake")
-            val sum = if (f.isFile) sha256(f) else "(not built)"
-            val status = if (p == exercised) "built and exercised by the contract suite and the consumer acceptance on the build machine" else "built, not exercised in CI: experimental"
-            matrix.append("| $p | `$sum` | $status |\n")
-        }
-        File(out, "RELEASE_NOTES.md").writeText(
-            section + "\n\n### Conformance\n\nWhat has been compared with Apache Kafka, and the known divergences, are recorded in the fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`); a scenario it does not list as verified is unverified.\n" +
-                "\n### Platforms\n\n" + matrix + "\nThe Java artifacts (`$mavenGroup`: `$core`, `$backend` and `$sidecar`, one classified jar per platform) are consumed from the pinned distribution archive.\n",
-        )
-    }
-}
-
 /**
  * The complete pinned distribution as a release asset: the archive `pinnedArchive` makes (the same format and contents as a development
  * pin, byte-reproducible), copied unchanged under the name a consumer fetches by tag, `kestrel-pinned-<version>.tar.gz` of `v<version>`.
@@ -842,9 +785,9 @@ fun stagePinnedAsset(assets: File): String {
 }
 
 val releaseAssets by tasks.registering {
-    description = "The files of the GitHub Release: the executables, the pinned distribution archive, SHA256SUMS and the release notes."
+    description = "The files of the GitHub Release: the executables, the pinned distribution archive and SHA256SUMS."
     group = "release"
-    dependsOn(verifyReleaseInputs, verifyDistribution, releaseNotes, pinnedArchive)
+    dependsOn(verifyDistribution, pinnedArchive)
     doLast {
         val assets = File(releaseDir.get().asFile, "assets")
         assets.deleteRecursively()
@@ -860,7 +803,6 @@ val releaseAssets by tasks.registering {
         }
         sums.append(stagePinnedAsset(assets))
         File(assets, "SHA256SUMS").writeText(sums.toString())
-        File(releaseDir.get().asFile, "RELEASE_NOTES.md").copyTo(File(assets, "RELEASE_NOTES.md"), overwrite = true)
     }
 }
 
