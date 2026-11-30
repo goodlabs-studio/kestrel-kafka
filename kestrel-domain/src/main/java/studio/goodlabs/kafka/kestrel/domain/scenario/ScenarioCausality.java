@@ -150,6 +150,8 @@ final class ScenarioCausality {
     }
 
     private static final class Invalid extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
         Invalid(String message) { super(message); }
     }
 }

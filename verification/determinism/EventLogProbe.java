@@ -19,6 +19,8 @@ import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 
+// Explicit close calls are the stimulus under test; try-with-resources is the cleanup fallback.
+@SuppressWarnings("try")
 public class EventLogProbe {
     private static void assertEquals(Object expected, Object actual) {
         if (!expected.equals(actual)) throw new AssertionError("expected " + expected + " but was " + actual);
