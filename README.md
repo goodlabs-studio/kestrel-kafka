@@ -29,7 +29,7 @@ KESTREL makes these tests easier to express, reproduce and verify:
 - **Explicit capabilities:** Backends declare supported behavior. Unsupported scenarios never silently pass. Only `Passed` is success.
 - **Replaceable backends:** Separate scenario semantics from backend-specific fault execution.
 
-KESTREL operates one layer above broker simulators and fault-injection tools. Its first backend uses [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a programmable Kafka broker simulator that avoids the need to start a full Kafka deployment for each test.
+KESTREL operates one layer above broker simulators and fault-injection tools. Its first backend uses [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a programmable Kafka broker simulator that avoids the need to start a full Kafka deployment for each test. A second backend runs real Apache Kafka behind a protocol-aware interposer (see [Running against real Apache Kafka](docs/guide/real-kafka-backend.md)).
 
 ## What can I test?
 
@@ -54,7 +54,7 @@ These are representative examples, not a claim that every Kafka API, client or f
 
 KESTREL complements real-Kafka integration, compatibility and performance testing; it does not replace them. A simulated failure does not, by itself, establish that a real broker behaves identically.
 
-The architecture allows additional backends, including a potential real-Kafka backend. Each backend must advertise and verify its own capabilities. Current comparisons against Apache Kafka cover selected fault-free baselines; fault conformance against real Kafka has not been established. See the [conformance catalogue](docs/conformance/fidelity-catalogue.tsv).
+KESTREL has a real-Kafka backend: a Java interposer in front of a real broker, with a managed (Docker) or external cluster. Each backend must advertise and verify its own capabilities, and the real-Kafka backend advertises only what its contracts verify. Comparisons against Apache Kafka cover selected fault-free baselines and two fault scenarios, `produce.lost-ack-retry` and `produce.before-apply-disconnect`, verified only for Apache Kafka 3.9.0 with kafka-clients 3.9.0 and the recorded configuration; other fault behaviour is unverified and no other release is claimed. See the [conformance catalogue](docs/conformance/fidelity-catalogue.tsv).
 
 ## Getting started
 
@@ -67,7 +67,7 @@ Choose how your test harness controls KESTREL:
 
 Both interfaces use the same Java-owned execution semantics. The system under test communicates with the backend directly using Kafka, not gRPC.
 
-Until KESTREL is published, developers obtain its artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. See the quickstarts for platform and runtime requirements.
+Until KESTREL is published, developers obtain its artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. The real-Kafka backend needs an existing Kafka cluster, or Docker for its optional managed provisioner. See the quickstarts for platform and runtime requirements.
 
 The quickstarts and recipes contain examples extracted from tests compiled and executed by CI. Build the documentation site locally to view them in full.
 
@@ -78,7 +78,7 @@ flowchart TD
     Harness["Test harness"] -->|Java API or gRPC| Core["KESTREL Java scenario engine"]
     Harness -->|Lifecycle and workload| SUT["System under test"]
     Core -->|Backend SPI| Adapter["Backend adapter"]
-    Adapter -->|Internal backend control| Backend["Kafka backend: kfake"]
+    Adapter -->|Internal backend control| Backend["Kafka backend: kfake or real Apache Kafka"]
     SUT -->|Native Kafka protocol| Backend
 ```
 
