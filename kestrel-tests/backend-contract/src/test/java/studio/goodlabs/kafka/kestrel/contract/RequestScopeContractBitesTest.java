@@ -7,15 +7,12 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
 import studio.goodlabs.kafka.kestrel.contract.RequestScopeDouble.BrokerFlaw;
 import studio.goodlabs.kafka.kestrel.contract.RequestScopeDouble.ComposeFlaw;
@@ -59,27 +56,23 @@ class RequestScopeContractBitesTest {
         return new RequestScopeDouble(advertised(), b, r, MoveFlaw.NONE, ComposeFlaw.NONE, api);
     }
 
-    private enum Outcome { PASSED, FAILED, SKIPPED }
+    /** The flawless double passed and really ran the contract test (a skip is not a pass). */
+    private static void assertPassed(ContractRunner.MethodOutcome outcome) {
+        assertThat(outcome.verdict()).as("%s", outcome.cause()).isEqualTo(ContractRunner.Verdict.PASSED);
+    }
 
-    /** Why the last contract test failed, for the message of an assertion about a flawless double. */
-    private static volatile Throwable lastCause;
-
-    private static Outcome run(Object contract, Class<?> contractType, String method) throws Exception {
-        Method test = contractType.getDeclaredMethod(method);
-        try {
-            test.invoke(contract);
-            return Outcome.PASSED;
-        } catch (InvocationTargetException e) {
-            lastCause = e.getCause();
-            return e.getCause() instanceof TestAbortedException ? Outcome.SKIPPED : Outcome.FAILED;
-        }
+    /** The contract test failed on an assertion of its own: a skip, a watchdog or another exception is no detection. */
+    private static void assertDetected(ContractRunner.MethodOutcome outcome, String description) {
+        assertThat(outcome.verdict()).as("%s: %s", description, outcome.cause()).isEqualTo(ContractRunner.Verdict.DETECTED);
     }
 
     // --- the broker predicate ---
 
-    private static Outcome brokerPredicate(BrokerFlaw flaw, int api) throws Exception {
-        RequestScopeDouble backend = backend(flaw, RawFlaw.NONE, api);
-        BrokerPredicateContract contract = new BrokerPredicateContract() {
+    private static ContractRunner.MethodOutcome brokerPredicate(BrokerFlaw flaw, int api) {
+        return ContractRunner.runMethod(BrokerPredicateContract.class,
+                "aRuleThatNamesABrokerActsOnThatBrokersRequestsAndOnNoOthers", time -> {
+            RequestScopeDouble backend = backend(flaw, RawFlaw.NONE, api).onLogicalTime(time);
+            return new ContractRunner.Target<>(new BrokerPredicateContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -99,35 +92,41 @@ class RequestScopeContractBitesTest {
             public Optional<BrokerTraffic> brokerTraffic() {
                 return Optional.of(backend.brokerTraffic());
             }
-        };
-        return run(contract, BrokerPredicateContract.class, "aRuleThatNamesABrokerActsOnThatBrokersRequestsAndOnNoOthers");
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTimeSource() {
+                return time;
+            }
+        }, backend.inner());
+        });
     }
 
     @Test
-    void theBrokerPredicateContractIsPassedByAFlawlessDoubleAndActuallyRuns() throws Exception {
-        assertThat(brokerPredicate(BrokerFlaw.NONE, 0)).as("%s", lastCause).isEqualTo(Outcome.PASSED);
+    void theBrokerPredicateContractIsPassedByAFlawlessDoubleAndActuallyRuns() {
+        assertPassed(brokerPredicate(BrokerFlaw.NONE, 0));
     }
 
     @ParameterizedTest
     @EnumSource(value = BrokerFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDepartureFromTheBrokerPredicateIsCaught(BrokerFlaw flaw) throws Exception {
-        assertThat(brokerPredicate(flaw, 0)).as("a double that %s must fail the contract", flaw).isEqualTo(Outcome.FAILED);
+    void everyDepartureFromTheBrokerPredicateIsCaught(BrokerFlaw flaw) {
+        assertDetected(brokerPredicate(flaw, 0), "a double that " + flaw + " must fail the contract");
     }
 
     /** Each cell bites alone: a flaw confined to the requests of one API fails the contract for that cell. */
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 10})
-    void aDepartureOnTheRequestsOfOneApiAloneIsCaughtForThatCell(int api) throws Exception {
-        assertThat(brokerPredicate(BrokerFlaw.IGNORES_THE_BROKER, api))
-                .as("a double that ignores the broker for API %d only must fail the contract", api).isEqualTo(Outcome.FAILED);
-        assertThat(lastCause.getMessage()).as("it is the cell of API %d that failed", api).contains("api-" + api + ".broker");
+    void aDepartureOnTheRequestsOfOneApiAloneIsCaughtForThatCell(int api) {
+        ContractRunner.MethodOutcome outcome = brokerPredicate(BrokerFlaw.IGNORES_THE_BROKER, api);
+        assertDetected(outcome, "a double that ignores the broker for API " + api + " only must fail the contract");
+        assertThat(outcome.cause().getMessage()).as("it is the cell of API %d that failed", api).contains("api-" + api + ".broker");
     }
 
     // --- the move of one coordinator ---
 
-    private static Outcome move(MoveFlaw flaw, String method) throws Exception {
-        RequestScopeDouble backend = backend(BrokerFlaw.NONE, RawFlaw.NONE, flaw, ComposeFlaw.NONE);
-        CoordinatorMoveContract contract = new CoordinatorMoveContract() {
+    private static ContractRunner.MethodOutcome move(MoveFlaw flaw, String method) {
+        return ContractRunner.runMethod(CoordinatorMoveContract.class, method, time -> {
+            RequestScopeDouble backend = backend(BrokerFlaw.NONE, RawFlaw.NONE, flaw, ComposeFlaw.NONE).onLogicalTime(time);
+            return new ContractRunner.Target<>(new CoordinatorMoveContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -137,37 +136,40 @@ class RequestScopeContractBitesTest {
             public Optional<CoordinatorRehashContract.CoordinatorView> moveCoordinatorView() {
                 return Optional.of(backend.coordinatorView());
             }
-        };
-        return run(contract, CoordinatorMoveContract.class, method);
+        }, backend.inner());
+        });
     }
 
     private static final String[] MOVES = {
         "aGroupCoordinatorMovesAloneToTheNextBrokerOrTheOneNamed", "aTransactionCoordinatorMovesAloneToTheNextBrokerOrTheOneNamed"};
 
     @Test
-    void theCoordinatorMoveContractIsPassedByAFlawlessDoubleAndActuallyRuns() throws Exception {
+    void theCoordinatorMoveContractIsPassedByAFlawlessDoubleAndActuallyRuns() {
         for (String method : MOVES) {
-            assertThat(move(MoveFlaw.NONE, method)).as("%s: %s", method, lastCause).isEqualTo(Outcome.PASSED);
+            assertPassed(move(MoveFlaw.NONE, method));
         }
     }
 
     @ParameterizedTest
     @EnumSource(value = MoveFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDepartureFromTheCoordinatorMoveIsCaughtForGroupsAndTransactionsAlike(MoveFlaw flaw) throws Exception {
+    void everyDepartureFromTheCoordinatorMoveIsCaughtForGroupsAndTransactionsAlike(MoveFlaw flaw) {
         for (String method : MOVES) {
-            assertThat(move(flaw, method)).as("a double that %s must fail %s", flaw, method).isEqualTo(Outcome.FAILED);
+            assertDetected(move(flaw, method), "a double that " + flaw + " must fail " + method);
         }
     }
 
     // --- the raw error codes ---
 
-    private static Outcome raw(RawFlaw flaw, int api) throws Exception {
+    private static ContractRunner.MethodOutcome raw(RawFlaw flaw, int api) {
         return raw(advertised(), flaw, api);
     }
 
-    private static Outcome raw(Set<CapabilityId> advertised, RawFlaw flaw, int api) throws Exception {
-        RequestScopeDouble backend = new RequestScopeDouble(advertised, BrokerFlaw.NONE, flaw, MoveFlaw.NONE, ComposeFlaw.NONE, api);
-        RawErrorCodeContract contract = new RawErrorCodeContract() {
+    private static ContractRunner.MethodOutcome raw(Set<CapabilityId> advertised, RawFlaw flaw, int api) {
+        return ContractRunner.runMethod(RawErrorCodeContract.class,
+                "anErrorAClientDoesNotReportAsWhatItIsIsWrittenExactlyAndNothingWasApplied", time -> {
+            RequestScopeDouble backend =
+                    new RequestScopeDouble(advertised, BrokerFlaw.NONE, flaw, MoveFlaw.NONE, ComposeFlaw.NONE, api).onLogicalTime(time);
+            return new ContractRunner.Target<>(new RawErrorCodeContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -182,19 +184,24 @@ class RequestScopeContractBitesTest {
             public Optional<RawErrorTraffic> rawErrorTraffic() {
                 return Optional.of(backend.rawErrorTraffic());
             }
-        };
-        return run(contract, RawErrorCodeContract.class, "anErrorAClientDoesNotReportAsWhatItIsIsWrittenExactlyAndNothingWasApplied");
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTimeSource() {
+                return time;
+            }
+        }, backend.inner());
+        });
     }
 
     @Test
-    void theRawErrorCodeContractIsPassedByAFlawlessDoubleAndActuallyRuns() throws Exception {
-        assertThat(raw(RawFlaw.NONE, 0)).as("%s", lastCause).isEqualTo(Outcome.PASSED);
+    void theRawErrorCodeContractIsPassedByAFlawlessDoubleAndActuallyRuns() {
+        assertPassed(raw(RawFlaw.NONE, 0));
     }
 
     @ParameterizedTest
     @EnumSource(value = RawFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDepartureFromTheRawErrorCodesIsCaught(RawFlaw flaw) throws Exception {
-        assertThat(raw(flaw, 0)).as("a double that %s must fail the contract", flaw).isEqualTo(Outcome.FAILED);
+    void everyDepartureFromTheRawErrorCodesIsCaught(RawFlaw flaw) {
+        assertDetected(raw(flaw, 0), "a double that " + flaw + " must fail the contract");
     }
 
     /** Each cell bites alone: a departure confined to one API (11 JoinGroup code 30, 8 OffsetCommit and 1 Fetch code -1) fails that cell. */
@@ -206,9 +213,10 @@ class RequestScopeContractBitesTest {
         "FIRES_EVERY_TIME,1", "FIRES_EVERY_TIME,8", "FIRES_EVERY_TIME,11", "FIRES_EVERY_TIME,22",
         "NOT_RECORDED,1", "NOT_RECORDED,8", "NOT_RECORDED,11", "NOT_RECORDED,22",
         "WRONG_PHASE,1", "WRONG_PHASE,8", "WRONG_PHASE,11", "WRONG_PHASE,22"})
-    void aDepartureOnOneRawCellAloneIsCaughtForThatCell(RawFlaw flaw, int api) throws Exception {
-        assertThat(raw(flaw, api)).as("a double that %s on API %d only must fail the contract", flaw, api).isEqualTo(Outcome.FAILED);
-        assertThat(String.valueOf(lastCause.getMessage())).as("it is the cell of API %d that failed", api).contains("api-" + api + ".code-");
+    void aDepartureOnOneRawCellAloneIsCaughtForThatCell(RawFlaw flaw, int api) {
+        ContractRunner.MethodOutcome outcome = raw(flaw, api);
+        assertDetected(outcome, "a double that " + flaw + " on API " + api + " only must fail the contract");
+        assertThat(String.valueOf(outcome.cause().getMessage())).as("it is the cell of API %d that failed", api).contains("api-" + api + ".code-");
     }
 
     /**
@@ -217,22 +225,25 @@ class RequestScopeContractBitesTest {
      * the code the answer carries, and one that answers it as asked passes. It never vanishes through a filter.
      */
     @Test
-    void anAdvertisedInitProducerIdErrorOutsideTheKnownCodesIsVerifiedAndFailsWhenItIsNotAnsweredAsAsked() throws Exception {
+    void anAdvertisedInitProducerIdErrorOutsideTheKnownCodesIsVerifiedAndFailsWhenItIsNotAnsweredAsAsked() {
         CapabilityId unknown = new CapabilityId("fault.before-apply.error.api-22.code-42");
         assertThat(ContractRegistry.contractFor(unknown)).as("the protocol contract claims it").contains(RawErrorCodeContract.class);
         Set<CapabilityId> only = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
         only.add(unknown);
 
-        assertThat(raw(only, RawFlaw.NONE, 22)).as("an honest backend of code 42 passes: %s", lastCause).isEqualTo(Outcome.PASSED);
-        assertThat(raw(only, RawFlaw.ANSWER_CODE_LOST, 22)).as("a backend that does not answer code 42 as asked fails").isEqualTo(Outcome.FAILED);
-        assertThat(String.valueOf(lastCause.getMessage())).as("it is the cell of code 42 that failed, on the code the answer carries")
+        assertPassed(raw(only, RawFlaw.NONE, 22));
+        ContractRunner.MethodOutcome lost = raw(only, RawFlaw.ANSWER_CODE_LOST, 22);
+        assertDetected(lost, "a backend that does not answer code 42 as asked fails");
+        assertThat(String.valueOf(lost.cause().getMessage())).as("it is the cell of code 42 that failed, on the code the answer carries")
                 .contains("api-22.code-42").contains("the code the answer carries");
     }
     // --- the composition of an error with a patch ---
 
-    private static Outcome compose(ComposeFlaw flaw) throws Exception {
-        RequestScopeDouble backend = backend(BrokerFlaw.NONE, RawFlaw.NONE, MoveFlaw.NONE, flaw);
-        ResponsePatchContract contract = new ResponsePatchContract() {
+    private static ContractRunner.MethodOutcome compose(ComposeFlaw flaw) {
+        return ContractRunner.runMethod(ResponsePatchContract.class,
+                "anErrorAnswerAndAResponsePatchComposeAndEveryOtherOverlapIsTheEarliestArmedAlone", time -> {
+            RequestScopeDouble backend = backend(BrokerFlaw.NONE, RawFlaw.NONE, MoveFlaw.NONE, flaw).onLogicalTime(time);
+            return new ContractRunner.Target<>(new ResponsePatchContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -252,18 +263,23 @@ class RequestScopeContractBitesTest {
             public Optional<PatchTraffic> patchTraffic() {
                 return Optional.of(backend.patchTraffic());
             }
-        };
-        return run(contract, ResponsePatchContract.class, "anErrorAnswerAndAResponsePatchComposeAndEveryOtherOverlapIsTheEarliestArmedAlone");
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTimeSource() {
+                return time;
+            }
+        }, backend.inner());
+        });
     }
 
     @Test
-    void theCompositionContractIsPassedByAFlawlessDoubleAndActuallyRuns() throws Exception {
-        assertThat(compose(ComposeFlaw.NONE)).as("%s", lastCause).isEqualTo(Outcome.PASSED);
+    void theCompositionContractIsPassedByAFlawlessDoubleAndActuallyRuns() {
+        assertPassed(compose(ComposeFlaw.NONE));
     }
 
     @ParameterizedTest
     @EnumSource(value = ComposeFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDepartureFromTheCompositionIsCaught(ComposeFlaw flaw) throws Exception {
-        assertThat(compose(flaw)).as("a double that %s must fail the contract", flaw).isEqualTo(Outcome.FAILED);
+    void everyDepartureFromTheCompositionIsCaught(ComposeFlaw flaw) {
+        assertDetected(compose(flaw), "a double that " + flaw + " must fail the contract");
     }
 }

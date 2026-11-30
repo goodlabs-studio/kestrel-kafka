@@ -2,7 +2,7 @@
 
 **Status:** Accepted, for protocol versions 1 and 2 (#35, refined in #36). Amended at the G2 review of 2026-11-19 (#54, #134): the error kinds of section "Failures" gain the additive kinds listed there. Version 2 (B4, #62) adds `ReadState` and the state witness messages (section "Version 2: state witnesses"); every later extension is additive within version 2 and is listed under "Additive extensions within version 2". The current protocol range is 1 to 2 (`MinProtocolVersion`, `MaxProtocolVersion` of `adapter/control/server.go`).
 
-**Implementation:** Verified. The Go sidecar implements the schema (ADR-0011), and the Java adapter passes the backend contract suite against it (`KfakeBackendContractTest`) as well as against a Java host of the protocol. The typed refusal kinds of "Failures" (#160) are implemented in the sidecar, the adapter and the Java host, and the backend contract suite requires them of every backend. The additive extensions of version 2 are verified by `WireMapperTest`, `StateWireTest`, `ControlErrorsTest` and the contract suite against the real sidecar (`KfakeBackendContractTest`).
+**Implementation:** Verified. The Go sidecar implements the schema (ADR-0011), and the Java adapter passes the backend contract suite against it (`KfakeBackendContract*Test`) as well as against a Java host of the protocol. The typed refusal kinds of "Failures" (#160) are implemented in the sidecar, the adapter and the Java host, and the backend contract suite requires them of every backend. The additive extensions of version 2 are verified by `WireMapperTest`, `StateWireTest`, `ControlErrorsTest` and the contract suite against the real sidecar (`KfakeBackendContract*Test`).
 
 ## Context
 

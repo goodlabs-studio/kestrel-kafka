@@ -258,7 +258,7 @@ public interface ObservationContract extends ObservationFixture {
                         if (step % 4 == 1 && gate < reached.length) {
                             recordedAtGate[gate] = lastRecorded.get();
                             reached[gate].countDown();
-                            if (!resumed[gate].await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+                            if (!RunWaits.await(resumed[gate], timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
                                 throw new AssertionError("the subscription was never established");
                             }
                             gate++;

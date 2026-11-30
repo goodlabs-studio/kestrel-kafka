@@ -309,7 +309,7 @@ public interface HoldContract extends ObservationFixture {
 
     private void assertIntact(ObservationProbe probe) {
         ObservationAsserts.assertOrderAndCausality(probe.events());
-        EventTrace.snapshot(probe.events()); // refuses a trace that contradicts the hold rules of ADR-0015 section 3a
+        ObservationAsserts.validTrace(probe.events()); // refuses a trace that contradicts the hold rules of ADR-0015 section 3a
     }
 
     // ------------------------------------------------------------------------------------------------------
@@ -498,7 +498,7 @@ public interface HoldContract extends ObservationFixture {
                 assertThat(effect(session, api)).as("%s: and it processed nothing", api).isEqualTo(none(api));
                 assertThat(hasResponseFor(probe, held.requestId()))
                         .as("%s: a discarded request has no response", api).isFalse();
-                assertThat(EventTrace.snapshot(probe.events()).request(held.requestId()).orElseThrow().neverAnswered())
+                assertThat(ObservationAsserts.validTrace(probe.events()).request(held.requestId()).orElseThrow().neverAnswered())
                         .as("%s: the discard is the positive evidence that it was never answered, even in a live prefix", api)
                         .contains(true);
                 assertOneResolution(session, probe, api, "%s: exactly one resolution, whatever came after");
@@ -532,7 +532,7 @@ public interface HoldContract extends ObservationFixture {
             assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                     .as("%s: exactly one resolution", api).hasSize(1);
             assertThat(hasResponseFor(probe, held.requestId())).isFalse();
-            EventTrace.completed(probe.events());
+            ObservationAsserts.validCompleteTrace(probe.events());
             ObservationAsserts.assertOrderAndCausality(probe.events());
             pending.loseConnection(); // the client's side is released, whatever it is
         }
@@ -753,7 +753,7 @@ public interface HoldContract extends ObservationFixture {
                         .singleElement()
                         .satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.DISCARDED));
                 assertThat(hasResponseFor(probe, withheld.requestId())).as("%s: a dropped response is never written", api).isFalse();
-                assertThat(EventTrace.snapshot(probe.events()).request(withheld.requestId()).orElseThrow().neverAnswered())
+                assertThat(ObservationAsserts.validTrace(probe.events()).request(withheld.requestId()).orElseThrow().neverAnswered())
                         .as("%s: the drop is positive evidence of no answer", api).contains(true);
                 assertIntact(probe);
             }

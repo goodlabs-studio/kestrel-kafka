@@ -6,7 +6,6 @@
 package conformance
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -272,7 +271,7 @@ func TestC116_aConnectionRuleSharesTheRuleIdNamespaceAndBoundaryWithRequestRules
 }
 
 func TestC117_aConnectionRuleIsDisarmedOnceReadsBackAsDisarmedAnUnknownOneIsNotFoundAndAnUnknownEffectKeepsItsBoundaryUntilTheSessionEnds(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	id := f.create(t, "k1").GetSessionId()
 	f.armConn(t, id, "a1", connRule("c1", 1, refuseAction()))
 	if s, err := f.connStatusRaw(id, "c1"); err != nil || readConnectionRuleState(s) != "armed" {
@@ -544,7 +543,7 @@ func TestC120_aSessionIsCreatedWithTlsSaslAndAclsTheSecurityDerivesTheCapabiliti
 }
 
 func TestC121_aSecretIsWriteOnlyItAppearsInNoOperationErrorTraceOrHostLogAndTheRequestIdentityKeepsOnlyAKeyedDigestOfIt(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	chain, key := selfSignedServer(t)
 	keyBody := strings.Join(strings.Fields(strings.NewReplacer("-----BEGIN PRIVATE KEY-----", "", "-----END PRIVATE KEY-----", "").Replace(key)), "")
 
@@ -641,30 +640,31 @@ func TestC123_anUnmodifiedClientConnectsOverTlsWithTheReturnedTrustAnchorAuthent
 		t.Fatalf("the trust anchor the session returned is a certificate: %q", opened.GetSecurity().GetTlsTrustAnchorPem())
 	}
 
-	produceAs := func(user, password string, roots *x509.CertPool, bound time.Duration) error {
+	produceWith := func(user, password string, roots *x509.CertPool, bound time.Duration, want refusal) error {
 		opts := []kgo.Opt{
 			kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic("t"),
 			kgo.DialTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
 			kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
 			kgo.RecordRetries(1), kgo.RetryTimeout(bound), kgo.ProduceRequestTimeout(bound),
 		}
-		cl, err := kgo.NewClient(opts...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cl.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), bound)
-		defer cancel()
-		return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr()
+		return produceWithOpts(t, opts, bound, want)
+	}
+	produceAs := func(user, password string, roots *x509.CertPool, bound time.Duration) error {
+		return produceWith(user, password, roots, bound, 0)
+	}
+	// refusedAs: a produce that must be refused for a stated reason ends at the first failed connection that IS that refusal (see
+	// produceUntil), not when its bound runs out; a failed connection that is something else (a refused dial, a reset) is no evidence.
+	refusedAs := func(want refusal, user, password string, roots *x509.CertPool, bound time.Duration) error {
+		return produceWith(user, password, roots, bound, want)
 	}
 
 	if err := produceAs("alice", passwordSecret, pool, 30*time.Second); err != nil {
 		t.Fatalf("a client with the returned trust anchor and the right credentials produces: %v", err)
 	}
-	if err := produceAs("alice", passwordSecret, nil, 6*time.Second); err == nil {
+	if err := refusedAs(refusedByTLS, "alice", passwordSecret, nil, 6*time.Second); err == nil {
 		t.Fatal("a client without the trust anchor must fail closed")
 	}
-	if err := produceAs("alice", passwordSecret+"x", pool, 6*time.Second); err == nil {
+	if err := refusedAs(refusedBySASL, "alice", passwordSecret+"x", pool, 6*time.Second); err == nil {
 		t.Fatal("a client with a wrong password must fail closed")
 	}
 	err := produceAs("bob", passwordSecret+"-bob", pool, 15*time.Second)

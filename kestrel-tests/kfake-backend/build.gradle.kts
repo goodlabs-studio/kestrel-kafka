@@ -29,6 +29,11 @@ dependencies {
 
 val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar")
 
+// Chosen from measurement, not from the core count (i9-14900HX, 32 threads; test task wall time with 1/2/4/8 forks:
+// 475/261/154/104 s). Each fork is a JVM plus Go sidecars and real Kafka clients, so several agents building at once are bounded by
+// memory before CPU: 4 takes most of the gain without the footprint of 8.
+val DEFAULT_TEST_FORKS = 4
+
 tasks.test {
     // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
     useJUnitPlatform { excludeTags("docker", "real-kafka") }
@@ -39,10 +44,17 @@ tasks.test {
             listOf("-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath)
         },
     )
-    // The sidecar is an external process whose source Gradle cannot see through the Java inputs.
-    inputs.files(buildSidecar.get().outputs.files)
+    // The sidecar is an external process whose source Gradle cannot see through the Java inputs. Both inputs are keyed by content,
+    // never by where the checkout is, so a result recorded in another worktree with the same sidecar and scenario can be reused.
+    inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")
     // The scenario both clients run (CrossClientScenarioTest here, crossclient_test.go in the Go suite).
-    inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/cross-client.textproto")).withPropertyName("crossClientScenario")
+    inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/cross-client.textproto")).withPathSensitivity(PathSensitivity.NONE).withPropertyName("crossClientScenario")
+    // Test classes run in parallel JVM forks (#303): the backend contract suite is split into partition classes
+    // (KfakeContractPartitions), each starting a sidecar of its own on 127.0.0.1:0, so nothing is shared between forks. A fork's
+    // sidecars end with it (--exit-on-stdin-eof), however it ended. -Pkestrel.test.forks=1 runs everything in one JVM, as before.
+    maxParallelForks = providers.gradleProperty("kestrel.test.forks").map {
+        requireNotNull(it.toIntOrNull()?.takeIf { n -> n >= 1 }) { "-Pkestrel.test.forks must be a whole number of at least 1, not '$it'" }
+    }.getOrElse(DEFAULT_TEST_FORKS)
 }
 
 // The Docker-network reachability witness (#55) needs a Docker daemon, so it is not part of `test` or `build`:

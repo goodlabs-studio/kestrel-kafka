@@ -188,9 +188,7 @@ final class RealKafkaBackend implements ClusterBackend {
         if (topics.isEmpty()) {
             return;
         }
-        Properties config = new Properties();
-        config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, witnessBootstrap);
-        config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, (int) TimeUnit.SECONDS.toMillis(startupSeconds));
+        Properties config = startupAdminConfig(witnessBootstrap, startupSeconds);
         Duration bound = Duration.ofSeconds(startupSeconds);
         try (Admin admin = Admin.create(config)) {
             List<NewTopic> created = new ArrayList<>();
@@ -224,6 +222,21 @@ final class RealKafkaBackend implements ClusterBackend {
         } catch (ExecutionException | java.util.concurrent.TimeoutException e) {
             throw new BackendError.TransportFailure("the topics could not be created through the witness listener", e);
         }
+    }
+
+    /**
+     * The admin client of the startup: every request, and the whole of a call, ends within the startup bound. The API timeout matters
+     * as much as the request timeout: closing a client waits for the calls it still has pending, and a call that the caller has
+     * stopped waiting for ends only at its API timeout, 60 seconds unless set, so a start that fails would report its failure a
+     * minute after the bound it was given.
+     */
+    static Properties startupAdminConfig(String witnessBootstrap, int startupSeconds) {
+        int boundMillis = (int) TimeUnit.SECONDS.toMillis(startupSeconds);
+        Properties config = new Properties();
+        config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, witnessBootstrap);
+        config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, boundMillis);
+        config.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, boundMillis);
+        return config;
     }
 
     private static void closeQuietly(ServerSocket socket) {

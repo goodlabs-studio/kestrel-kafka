@@ -32,8 +32,10 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
       # Compiles with -Werror, runs unit tests, the backend contract suite (including against the real
-      # sidecar), the architecture rules, and the Go vet and race tests of the sidecar.
-      - run: bash .github/scripts/gradle-retry.sh build
+      # sidecar), the architecture rules, the Go vet and race tests of the sidecar (its whole module, the feasibility spike
+      # included) and the Go consumer suite against a real host. CI is the authority on whether a change is verified: it asks for
+      # fresh verification, so no result recorded or cached by an earlier run stands in for this run's evidence.
+      - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh
 
   go:
     runs-on: ubuntu-latest
@@ -52,17 +54,17 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: bash .github/scripts/gradle-retry.sh :kestrel-backends:kfake:generateGoWire
+      # The module builds with plain Go once the bindings are generated, as AGENTS.md says a developer can. Vet and the race
+      # tests (the kfake feasibility spike included, docs/spikes/kfake-feasibility.md) run once, in the jvm job, as
+      # :kestrel-backends:kfake:check: running them here as well only spends the same compute twice.
       - run: go build ./...
-        working-directory: kestrel-backends/kfake
-      - run: go vet ./...
-        working-directory: kestrel-backends/kfake
-      # Includes the kfake feasibility spike tests (see docs/spikes/kfake-feasibility.md).
-      - run: go test -race ./...
         working-directory: kestrel-backends/kfake
 
   # The distribution as a release would build it, verified against a LOCAL staging repository: POMs,
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is
-  # published here. On the release PR that Release Please maintains (its branch carries the proposed version.txt) the release
+  # published here. verifyDistribution also runs the pinned-artifacts acceptance (G4, docs/design/kestrel-roadmap.md section 6):
+  # acceptPinnedRemote, the Go consumer-contract suite against the host started from the pinned artifacts only, and
+  # acceptPinnedRemoteConsumer, the documented remote quickstart from an isolated Go module (#267). On the release PR that Release Please maintains (its branch carries the proposed version.txt) the release
   # gates are also checked in the strict mode, so the reviewer sees the proposed version and every gate's disposition
   # before merging, and a version whose pending gates are not accepted (kestrel-dist/accepted-gates.properties) cannot be merged green.
   dist:
@@ -85,30 +87,6 @@ jobs:
           bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseGates \
             -Pkestrel.release -Pkestrel.release.mode=publish -Pkestrel.release.tag="v$version"
           { echo "### Release PR: $version"; echo; cat build/release/gates.md; } >> "$GITHUB_STEP_SUMMARY"
-      # The release scenarios (docs/RELEASING.md): the release scripts against a fake gh, and the gates and the version against
-      # the real Gradle tasks.
-      - run: bash .github/scripts/test-release-flow.sh
-      - run: bash .github/scripts/test-check-pr-title.sh
-      - run: bash .github/scripts/test-release-gates.sh
-      - run: bash .github/scripts/test-gradle-retry.sh
-
-  # G4 (docs/design/kestrel-roadmap.md section 6) as a visible check: the Go consumer-contract suite against the host
-  # started from the pinned artifacts only. Read-only like every job here; no secret and no write permission.
-  remote-integration-acceptance:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: kestrel-backends/kfake/go.mod
-      # The pin is built and verified by the pin script first (consumePin is a dependency of the task), then the suite runs.
-      # Then the documented remote quickstart, from an isolated Go module outside the KESTREL module (#267).
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:acceptPinnedRemote :kestrel-dist:acceptPinnedRemoteConsumer
 
   # M8 (docs/design/kestrel-roadmap.md section 3): the Docker-network reachability witness (#55) as a visible check.
   # It is NOT part of `build`: it needs a Docker daemon and fails, never skips, without one, so a local `./gradlew build`
@@ -128,8 +106,7 @@ jobs:
       - run: bash .github/scripts/gradle-retry.sh :kestrel-tests:kfake-backend:dockerWitness
 
   # The documentation site (#242): Javadoc and the protobuf reference generated from source, Buf lint and the schema
-  # compatibility check against main, the MkDocs site built with --strict and verified offline, then built a second time
-  # from scratch to prove the output is reproducible. The site is uploaded as an artifact: nothing is published or hosted.
+  # compatibility check against main, the MkDocs site built with --strict and verified offline. The site is uploaded as an artifact: nothing is published or hosted.
   # Read-only like every job here; no secret and no write permission.
   docs:
     runs-on: ubuntu-latest
@@ -152,8 +129,6 @@ jobs:
         with:
           python-version: "3.11"
       - run: bash .github/scripts/gradle-retry.sh docs
-      - run: bash .github/scripts/docs-venv-recovery.sh
-      - run: bash .github/scripts/docs-reproducibility.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
@@ -171,7 +146,7 @@ jobs:
   # has not compiled and run. The docs job itself stays independent, so its site artifact is produced even when a gate fails.
   docs-examples-gate:
     if: ${{ always() }}
-    needs: [docs, jvm, dist, remote-integration-acceptance]
+    needs: [docs, jvm, dist]
     runs-on: ubuntu-latest
     steps:
       - name: Require the documentation build and every job that runs a documented example

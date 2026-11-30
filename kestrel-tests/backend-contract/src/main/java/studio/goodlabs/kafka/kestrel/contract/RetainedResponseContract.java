@@ -215,7 +215,7 @@ public interface RetainedResponseContract extends ObservationFixture {
     private void assertIntact(ObservationProbe probe) {
         ObservationAsserts.assertOrderAndCausality(probe.events());
         // Refuses a ResponseWritten after the close of its connection and a ResponseWritten for a response whose write was not recorded as WRITTEN.
-        EventTrace.snapshot(probe.events());
+        ObservationAsserts.validTrace(probe.events());
     }
 
     private static ResponseDelivery deliveryOf(HoldOutcome outcome) {
@@ -332,7 +332,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 assertThat(released.delivery()).isEqualTo(first.get(0).delivery());
                 assertThat(hasResponseFor(probe.events(), released.requestId()))
                         .as("%d: no ResponseWritten: no write of the response is claimed", api).isFalse();
-                assertThat(EventTrace.snapshot(probe.events()).request(released.requestId()).orElseThrow().neverAnswered())
+                assertThat(ObservationAsserts.validTrace(probe.events()).request(released.requestId()).orElseThrow().neverAnswered())
                         .as("%d: positive evidence that nothing was written, even in a live prefix", api).contains(true);
                 assertThat(releases(probe.events())).as("%d: exactly one resolution", api).hasSize(1);
                 assertIntact(probe);
@@ -429,7 +429,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 assertThat(event.delivery()).isEqualTo(released.get(0).delivery());
                 assertThat(hasResponseFor(probe.events(), event.requestId()))
                         .as("%d: a failed write is not a response written", api).isFalse();
-                assertThat(EventTrace.snapshot(probe.events()).request(event.requestId()).orElseThrow().neverAnswered()).contains(true);
+                assertThat(ObservationAsserts.validTrace(probe.events()).request(event.requestId()).orElseThrow().neverAnswered()).contains(true);
                 assertIntact(probe);
             }
         }
@@ -462,7 +462,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 assertThat(released.delivery()).as("%d: nothing was written, so nothing is claimed", api).isEmpty();
                 assertThat(hasResponseFor(probe.events(), released.requestId())).isFalse();
                 assertThat(releases(probe.events())).hasSize(1);
-                EventTrace.completed(probe.events());
+                ObservationAsserts.validCompleteTrace(probe.events());
                 ObservationAsserts.assertOrderAndCausality(probe.events());
             } finally {
                 if (!closed.get()) {
@@ -564,7 +564,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 CountDownLatch go = new CountDownLatch(1);
                 Thread release = new Thread(() -> {
                     try {
-                        go.await();
+                        RunWaits.await(go);
                         outcome.set(session.faults().release(rule.id()));
                     } catch (Throwable t) {
                         failure.set(t);
@@ -572,7 +572,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 });
                 Thread close = new Thread(() -> {
                     try {
-                        go.await();
+                        RunWaits.await(go);
                         held.peer.close();
                     } catch (Throwable t) {
                         failure.set(t);

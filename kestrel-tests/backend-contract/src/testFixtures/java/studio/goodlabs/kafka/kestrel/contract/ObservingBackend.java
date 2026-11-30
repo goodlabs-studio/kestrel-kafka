@@ -779,6 +779,48 @@ public final class ObservingBackend implements ClusterBackend {
      */
     private volatile studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource virtualTime;
 
+    private volatile boolean logicalObservation;
+    /** The run this double is driven for, when its observation deadlines are logical: the only threads that may stimulate it are the run's. */
+    private volatile RunWaits ownerRun;
+    /** The threads that deliver this double's recordings to its subscribers: known by identity, never by name. */
+    private final java.util.Set<Thread> deliveryThreads = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Recordings handed to a delivery thread that it has not yet finished: while any is in flight, the double is not idle. */
+    private final java.util.concurrent.atomic.AtomicInteger deliveriesInFlight = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * The bounds of the observation waits of a probe on this double's sessions are measured on its controlled clock (the one of
+     * {@link #withVirtualTime}), so a wait for an event the double never records ends when that clock reaches its deadline. The
+     * caller owns advancing it (see {@code LogicalDeadlineDriver}); without a driver such a wait is stopped only by the real-time
+     * watchdog of the probe, which reports an infrastructure failure.
+     */
+    public ObservingBackend withLogicalObservationDeadlines() {
+        if (virtualTime == null) {
+            throw new IllegalStateException("logical observation deadlines need a clock the test controls: call withVirtualTime first");
+        }
+        this.logicalObservation = true;
+        return this;
+    }
+
+    /**
+     * Binds this double, on logical observation deadlines, to the run it is driven for. A stimulus from a thread that is not of THAT run
+     * (membership of some other run is no better than none) is refused where it enters: the run's driver cannot know what such a thread is
+     * about to do. A double on logical deadlines that is not bound to a run refuses every stimulus.
+     */
+    public ObservingBackend bindToRun(RunWaits run) {
+        this.ownerRun = run;
+        return this;
+    }
+
+    /** Whether {@code thread} is one of the threads that deliver this double's recordings to subscribers. */
+    public boolean isDeliveryThread(Thread thread) {
+        return deliveryThreads.contains(thread);
+    }
+
+    /** True while a recording is on its way to a subscriber on a delivery thread: the double is not idle, whatever the threads' states. */
+    public boolean deliveryInFlight() {
+        return deliveriesInFlight.get() > 0;
+    }
+
     /** This double on time the test controls: nothing in it waits for the system clock. */
     public ObservingBackend withVirtualTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time) {
         this.virtualTime = time;
@@ -1936,7 +1978,15 @@ public final class ObservingBackend implements ClusterBackend {
         return new Scribe((Session) session);
     }
 
-    private final class Session implements ClusterSession {
+    private final class Session implements ClusterSession, ObservationClock {
+
+        @Override
+        public studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTime() {
+            studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+            return logicalObservation && time != null
+                    ? time
+                    : studio.goodlabs.kafka.kestrel.application.service.TimeSource.system();
+        }
 
         private final ClusterSessionId id;
         private final Object lock = new Object();
@@ -2821,6 +2871,19 @@ public final class ObservingBackend implements ClusterBackend {
 
         /** Records one event: assigns the sequence and appends atomically, evicts past the retention, wakes subscribers. */
         long record(java.util.function.LongFunction<ScenarioEvent> event) {
+            // The execution model of a double whose observation deadlines are logical: everything that can make something happen in it is a
+            // thread of the run it is driven for (or the clock). A recording from any other thread is a stimulus that the driver cannot see
+            // coming, so it could move the clock while that thread is about to act; it is refused, loudly, where it enters.
+            if (logicalObservation) {
+                RunWaits owner = ownerRun;
+                if (owner == null || !owner.owns(Thread.currentThread())) {
+                    throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
+                            + (owner == null ? "', and this double on logical deadlines is not bound to a run"
+                                    : "', which is not a thread of the run this double is driven for")
+                            + ": the logical-deadline driver cannot know what such a thread is about to do, so a double on logical"
+                            + " deadlines accepts stimuli only from the threads of its run");
+                }
+            }
             synchronized (lock) {
                 long sequence = nextSequence++;
                 if (flaw == Flaw.GAPS && sequence % 3 == 0) {
@@ -2832,7 +2895,14 @@ public final class ObservingBackend implements ClusterBackend {
                     retained.remove(0);
                 }
                 if (delivery != null) {
-                    delivery.execute(this::deliverLater);
+                    deliveriesInFlight.incrementAndGet();
+                    try {
+                        delivery.execute(this::deliverLater);
+                    } catch (java.util.concurrent.RejectedExecutionException closed) {
+                        // The session has closed and its delivery thread is gone: nothing is in flight, and a counter that stayed
+                        // raised would tell the logical-deadline driver forever that the double is busy.
+                        deliveriesInFlight.decrementAndGet();
+                    }
                 } else {
                     for (Subscription subscription : List.copyOf(subscriptions)) {
                         subscription.drain();
@@ -2846,6 +2916,7 @@ public final class ObservingBackend implements ClusterBackend {
                 ? java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
                     Thread thread = new Thread(runnable, "observing-double-delivery");
                     thread.setDaemon(true);
+                    deliveryThreads.add(thread);
                     return thread;
                 })
                 : null;
@@ -2856,10 +2927,14 @@ public final class ObservingBackend implements ClusterBackend {
          * another thread is the asynchrony, and what a test needs of the interleaving it establishes with the evidence it awaits.
          */
         private void deliverLater() {
-            synchronized (lock) {
-                for (Subscription subscription : List.copyOf(subscriptions)) {
-                    subscription.drain();
+            try {
+                synchronized (lock) {
+                    for (Subscription subscription : List.copyOf(subscriptions)) {
+                        subscription.drain();
+                    }
                 }
+            } finally {
+                deliveriesInFlight.decrementAndGet();
             }
         }
 
@@ -4259,7 +4334,9 @@ public final class ObservingBackend implements ClusterBackend {
                             eventId(seq), seq, wallNow(), held.id(), request, RequestPhase.BEFORE_SEND,
                             "withhold-response", Optional.of(matched), stamp(held.id())));
                     try {
-                        released.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                        // Registered with the condition that releases it, so a harness asks whether the release has happened and
+                        // does not read this thread's state, which still says "waiting" for a thread the release has just woken.
+                        RunWaits.await(released, 30, java.util.concurrent.TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }

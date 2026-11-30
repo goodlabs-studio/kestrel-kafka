@@ -17,6 +17,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import org.junit.jupiter.api.Test;
@@ -199,18 +200,20 @@ class ManualTimeSourceTest {
         });
         waiter.start();
         waiting.await();
-        synchronized (monitor) {
-            // the waiter is now inside wait(): it released the monitor
-        }
+        // A state of the system, not a duration: the waiter has registered its timed wait. Without it the advance below can come
+        // before the waiter has read the clock for its deadline, and the deadline is then four seconds later than the test means.
+        time.awaitWaiters(1);
 
         time.advance(SECOND.multipliedBy(4));
         assertThat(returned).as("not yet due").isFalse();
         time.advance(SECOND);
 
-        assertThat(returned).as("advance returned only after the waiter resumed from its wait").isTrue();
-        assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
+        // What advance guarantees is that the woken waiter has left its wait; what the thread does next is ordered only by what the
+        // test synchronizes on, so the thread is joined before its own results are read.
+        assertThat(time.outstanding()).as("advance returned only after the waiter left its wait").isEmpty();
         joinOrFail(waiter);
-        assertThat(time.outstanding()).isEmpty();
+        assertThat(returned).as("the waiter resumed from its wait").isTrue();
+        assertThat(elapsed).as("it saw exactly its own deadline").hasValue(SECOND.multipliedBy(5).toNanos());
     }
 
     @Test
@@ -434,6 +437,52 @@ class ManualTimeSourceTest {
         assertThat(time.nanoTime() - origin).isEqualTo(Duration.ofSeconds(10).toNanos());
     }
 
+    /**
+     * A woken waiter can go on to advance the clock itself before the driver's advance that woke it has returned. That is the end
+     * of one advance, not two owners: the test's advance waits for it and then runs, from the clock the driver left. A driver's
+     * advance while a test advances is still refused.
+     */
+    @Test
+    void aTestAdvanceThatArrivesWhileADriverAdvanceIsFinishingWaitsForItInsteadOfBeingRefused() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        CountDownLatch insideTask = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        long origin = time.nanoTime();
+        time.schedule(SECOND, "woken waiter", () -> {
+            insideTask.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Thread driver = new Thread(() -> time.advanceAsDriver(SECOND), "driver-advancer");
+        driver.start();
+        AtomicBoolean testAdvanced = new AtomicBoolean();
+        Thread test = new Thread(() -> {
+            time.advance(Duration.ofSeconds(2));
+            testAdvanced.set(true);
+        }, "test-advancer");
+        try {
+            assertThat(insideTask.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> time.advanceAsDriver(SECOND)).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("driver-advancer");
+            test.start();
+            long watchdog = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (test.getState() != Thread.State.TIMED_WAITING) { // blocked in its turn, a state and not a duration
+                assertThat(System.nanoTime()).as("the test's advance waits for the driver's").isLessThan(watchdog);
+                Thread.onSpinWait();
+            }
+            assertThat(testAdvanced.get()).as("it waits for the driver's advance, which has not ended").isFalse();
+        } finally {
+            release.countDown();
+            joinOrFail(driver);
+            joinOrFail(test);
+        }
+        assertThat(testAdvanced.get()).isTrue();
+        assertThat(time.nanoTime() - origin).isEqualTo(Duration.ofSeconds(3).toNanos());
+    }
+
     @Test
     void aScheduledTaskThatAdvancesTheClockItRunsOnIsRefused() {
         ManualTimeSource time = new ManualTimeSource();
@@ -469,5 +518,130 @@ class ManualTimeSourceTest {
         joinOrFail(waiter);
         assertThat(returnedAt.get()).as("it ended at the deadline the caller fixed, not 5 s after the clock it entered on")
                 .isEqualTo(SECOND.multipliedBy(5).toNanos());
+    }
+
+    /**
+     * The harness that moves the clock because nothing else can does it in one ownership of advancement: it reads the next deadline
+     * and moves to exactly it, never past, and moves nothing when there is none. (Moving by a duration computed from an earlier reading
+     * could be stale by the time it ran.)
+     */
+    @Test
+    void advancingToTheNextDeadlineMovesExactlyThereAndNothingWhenThereIsNone() {
+        ManualTimeSource time = new ManualTimeSource();
+        assertThat(time.advanceToNextDeadlineAsDriver()).as("no deadline: nothing to move to").isFalse();
+        long start = time.nanoTime();
+        AtomicBoolean first = new AtomicBoolean();
+        AtomicBoolean second = new AtomicBoolean();
+        time.schedule(SECOND.multipliedBy(7), "later", () -> second.set(true));
+        time.schedule(SECOND.multipliedBy(3), "sooner", () -> first.set(true));
+
+        assertThat(time.advanceToNextDeadlineAsDriver()).isTrue();
+        assertThat(time.nanoTime() - start).as("exactly the sooner deadline").isEqualTo(SECOND.multipliedBy(3).toNanos());
+        assertThat(first).isTrue();
+        assertThat(second).as("the later work is not run").isFalse();
+
+        assertThat(time.advanceToNextDeadlineAsDriver()).isTrue();
+        assertThat(time.nanoTime() - start).isEqualTo(SECOND.multipliedBy(7).toNanos());
+        assertThat(second).isTrue();
+        assertThat(time.advanceToNextDeadlineAsDriver()).as("nothing left").isFalse();
+    }
+
+    /**
+     * Owning advancement and being a driver are one fact, so an advance that is refused leaves nothing behind. A thread whose driver
+     * advance was refused (another thread owned the clock) must be an ordinary test advance when it advances later: a second test
+     * advance that meets it is refused at once, not waited for as though it were a finishing driver.
+     */
+    @Test
+    void aRefusedDriverAdvanceLeavesNoRegistrationSoALaterOrdinaryAdvanceIsNotTakenForADriversOne() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+
+        // Another thread owns advancement, inside a task that does not end until released.
+        CountDownLatch ownerInTask = new CountDownLatch(1);
+        CountDownLatch releaseOwner = new CountDownLatch(1);
+        time.schedule(SECOND, "held by the owner", () -> {
+            ownerInTask.countDown();
+            awaitUninterruptibly(releaseOwner);
+        });
+        Thread owner = new Thread(() -> time.advance(SECOND), "the-owner");
+        owner.start();
+        ownerInTask.await();
+        assertThatThrownBy(time::advanceToNextDeadlineAsDriver).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("already being advanced by the-owner");
+        releaseOwner.countDown();
+        owner.join();
+
+        // This thread now owns an ordinary advance, inside a task that does not end until released; another test advance meets it.
+        CountDownLatch inTask = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Throwable> refused = new AtomicReference<>();
+        AtomicLong refusedAfterNanos = new AtomicLong();
+        Thread other = new Thread(() -> {
+            awaitUninterruptibly(inTask);
+            long started = System.nanoTime();
+            try {
+                time.advance(Duration.ofNanos(1));
+            } catch (Throwable t) {
+                refused.set(t);
+            } finally {
+                refusedAfterNanos.set(System.nanoTime() - started);
+                release.countDown();
+            }
+        }, "the-other-test-advance");
+        other.start();
+        time.schedule(SECOND, "held by this thread", () -> {
+            inTask.countDown();
+            awaitUninterruptibly(release);
+        });
+        time.advance(SECOND);
+        other.join();
+
+        assertThat(refused.get()).as("two test advances are refused").isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("already being advanced by")
+                .hasMessageNotContaining("by the driver");
+        assertThat(Duration.ofNanos(refusedAfterNanos.get())).as("at once: it was not waited for as a driver's advance")
+                .isLessThan(Duration.ofSeconds(10));
+    }
+
+    /**
+     * The harness's decision to move the clock is re-validated while it owns advancement and before anything moves: a condition that no
+     * longer holds moves nothing and runs nothing, and is evaluated once, under ownership (an advance attempted from inside it is
+     * refused, which only an owner can show).
+     */
+    @Test
+    void anAdvanceThatIsNoLongerWarrantedWhenItOwnsAdvancementMovesNothing() {
+        ManualTimeSource time = new ManualTimeSource();
+        long start = time.nanoTime();
+        AtomicBoolean ran = new AtomicBoolean();
+        time.schedule(SECOND, "due", () -> ran.set(true));
+        AtomicLong evaluations = new AtomicLong();
+        AtomicReference<Throwable> underOwnership = new AtomicReference<>();
+
+        boolean moved = time.advanceToNextDeadlineIf(() -> {
+            evaluations.incrementAndGet();
+            try {
+                time.advance(Duration.ofNanos(1));
+            } catch (IllegalStateException e) {
+                underOwnership.set(e);
+            }
+            return false;
+        });
+
+        assertThat(moved).isFalse();
+        assertThat(evaluations).hasValue(1);
+        assertThat(underOwnership.get()).as("the condition ran while advancement was owned").isNotNull();
+        assertThat(time.nanoTime()).as("nothing moved").isEqualTo(start);
+        assertThat(ran).as("nothing ran").isFalse();
+        assertThat(time.advanceToNextDeadlineIf(() -> true)).as("and the clock is not left owned").isTrue();
+        assertThat(ran).isTrue();
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        try {
+            if (!latch.await(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new AssertionError("a latch was not released within 30 s of real time");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -131,7 +131,7 @@ Still open after G2: the outcome of the informational binary-compatibility check
 
 ## 6. G4: automated integration acceptance
 
-A CI job, `remote-integration-acceptance`, on `linux-amd64`, using only the pinned artifacts, with no KESTREL source tree and no Go toolchain for the sidecar in the consumer step. It fails the build, and G4 is passed when it is green. Each item is an automated assertion:
+A CI check on `linux-amd64` (originally the job `remote-integration-acceptance`, now the pinned-remote tasks that `verifyDistribution` runs in the `dist` job), using only the pinned artifacts, with no KESTREL source tree and no Go toolchain for the sidecar in the consumer step. It fails the build, and G4 is passed when it is green. Each item is an automated assertion:
 
 1. A Go test starts `kestrel-host` (child mode), opens a cluster with explicit endpoints and reaches it with an unmodified Kafka client.
 2. The client's produce is observed through the remote stream with typed, never-defaulted fields; a live prefix is distinguishable from a completed trace.

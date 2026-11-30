@@ -140,7 +140,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                                     && refused.stream().anyMatch(c -> c.connection().equals(r.connection()))))
                     .as("nothing was read from a refused connection: no request is recorded for it").isEmpty();
             ObservationAsserts.assertOrderAndCausality(probe.events());
-            EventTrace.snapshot(probe.events());
+            ObservationAsserts.validTrace(probe.events());
         }
     }
 
@@ -342,8 +342,11 @@ public interface ConnectionFaultContract extends ObservationFixture {
     private static void assertAfterBound(ConnectionTraffic.Reply reply, long sentNanos, String what) {
         assertThat(reply.arrivals()).as(what + ": the reply that ended the hold has arrivals recorded").isNotEmpty();
         long lastArrival = reply.arrivals().get(reply.arrivals().size() - 1).nanos();
+        // The offsets of every arrival from the stamp taken before the request was sent are in the message, so that a failure shows
+        // when the hold ended and when the bytes came, not only the last of them.
+        List<Duration> offsets = reply.arrivals().stream().map(arrival -> Duration.ofNanos(arrival.nanos() - sentNanos)).toList();
         assertThat(Duration.ofNanos(lastArrival - sentNanos))
-                .as(what + ": nothing moved before the release bound")
+                .as(what + ": nothing moved before the release bound (arrivals, from the request being sent: " + offsets + ")")
                 .isGreaterThanOrEqualTo(STALL_BOUND);
     }
 

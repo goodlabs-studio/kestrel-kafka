@@ -15,6 +15,8 @@
 //  * goTest: run the Go suite against a real host (a child JVM) over the real kfake sidecar. Part of `check`.
 //
 // The pinned-artifacts run of the same suite is :kestrel-dist:acceptPinnedRemote.
+import java.io.FileOutputStream
+
 plugins {
     base
 }
@@ -70,10 +72,22 @@ val toolsDir = layout.buildDirectory.dir("gotools")
 val exe = if (System.getProperty("os.name").lowercase().contains("win")) ".exe" else ""
 val modulePath = "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go"
 
+// What a Go task's result depends on besides its sources: the version, the target and every setting that changes what `go` builds or
+// vets or tests (the architecture level, the C compiler and its flags, a workspace file). It is a value of the environment of the
+// build, so a change of any of them is a different input.
+val toolchain = providers.exec {
+    commandLine(
+        "go", "env", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN",
+        "GOAMD64", "GOARM", "GOARM64", "GO386", "GOWORK", "CC", "CXX", "CGO_CFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS",
+    )
+}.standardOutput.asText
+
 val goTools by tasks.registering(Exec::class) {
     description = "Builds protoc-gen-go and protoc-gen-go-grpc at the versions pinned in go.mod."
     workingDir = goDir.asFile
-    inputs.files(goDir.file("go.mod"), goDir.file("go.sum"))
+    inputs.files(goDir.file("go.mod"), goDir.file("go.sum")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("pins")
+    // The generators are built with this toolchain: a different Go builds different executables from the same pins.
+    inputs.property("toolchain", toolchain)
     outputs.dir(toolsDir)
     doFirst { toolsDir.get().asFile.mkdirs() }
     commandLine(
@@ -118,12 +132,37 @@ val generateRemoteBindings by tasks.registering(Exec::class) {
     }
 }
 
+// What a Go task of this module is declared to depend on (see kestrel-backends/kfake/build.gradle.kts for the reasoning): the
+// sources and every other file of the module (a verification task may read any), the Go toolchain and target, and, for the suite,
+// the host and the sidecar it runs against. -Pkestrel.verify.fresh is the mandatory fresh verification: nothing recorded is reused.
+val verifyFresh = providers.gradleProperty("kestrel.verify.fresh").map { it != "false" }.orElse(false)
+val goSources = fileTree(goDir) { exclude("build/**") }
+
+fun Exec.recordsSuccessIn(marker: Provider<RegularFile>) {
+    outputs.file(marker)
+    doFirst { marker.get().asFile.delete() }
+    doLast { marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") } }
+}
+
 val checkRemoteBindings by tasks.registering {
     description = "Fails if the committed Go stubs are not what the schema generates."
     group = "verification"
     dependsOn(goTools, unpackProtoIncludes)
-    inputs.dir(protoDir.dir("kestrel/remote"))
-    inputs.dir(bindingsDir)
+    inputs.dir(protoDir.dir("kestrel/remote")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("schema")
+    inputs.dir(bindingsDir).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("committedBindings")
+    inputs.files(protoc).withPathSensitivity(PathSensitivity.NONE).withPropertyName("protoc")
+    // What generates the stubs it compares with, by content: the generator executables goTools built and the imported schema files
+    // unpackProtoIncludes copied (dependsOn orders the tasks; it does not make their outputs inputs), the pins and the toolchain.
+    inputs.dir(toolsDir).withPathSensitivity(PathSensitivity.NONE).withPropertyName("generators")
+    inputs.dir(layout.buildDirectory.dir("protoc-include")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("protoIncludes")
+    inputs.files(goDir.file("go.mod"), goDir.file("go.sum")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("generatorPins")
+    inputs.property("toolchain", toolchain)
+    val marker = layout.buildDirectory.file("verification/checkRemoteBindings.ok")
+    outputs.file(marker)
+    outputs.upToDateWhen { !verifyFresh.get() }
+    // A pure function of the inputs above: another checkout with the same ones need not run protoc again.
+    outputs.cacheIf { !verifyFresh.get() }
+    doFirst { marker.get().asFile.delete() }
     doLast {
         val scratch = layout.buildDirectory.dir("_generated-remotev1").get().asFile
         scratch.deleteRecursively()
@@ -150,6 +189,7 @@ val checkRemoteBindings by tasks.registering {
                     "\nrun ./gradlew :kestrel-tests:remote-go:generateRemoteBindings and commit the result",
             )
         }
+        marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") }
     }
 }
 
@@ -158,26 +198,78 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 val goVet by tasks.registering(Exec::class) {
     group = "verification"
     workingDir = goDir.asFile
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
+    inputs.property("toolchain", toolchain)
+    outputs.upToDateWhen { !verifyFresh.get() }
+    recordsSuccessIn(layout.buildDirectory.file("verification/goVet.ok"))
     commandLine("go", "vet", "./...")
 }
 
 val javaBinary = File(System.getProperty("java.home"), if (exe.isEmpty()) "bin/java" else "bin/java.exe").absolutePath
+
+// go test's -parallel: the property, or the number of processors up to 16 (measured: the suite stops speeding up beyond that).
+val goParallel = providers.gradleProperty("kestrel.goParallel")
+    .orElse(providers.provider { minOf(16, Runtime.getRuntime().availableProcessors()).toString() })
 
 val goTest by tasks.registering(Exec::class) {
     description = "Runs the Go suite of the shared consumer contract against a real host (a child JVM) over the real kfake sidecar."
     group = "verification"
     dependsOn(buildSidecar, hostClasspath)
     workingDir = goDir.asFile
-    inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum", "contracts/**"); exclude("build/**") })
-    inputs.files(hostClasspath)
-    inputs.files(buildSidecar.get().outputs.files)
+    // Everything the run depends on is declared, so a result is reused only when none of it changed: the Go sources and fixtures
+    // (contracts/ is the shared scenario catalogue), the host the suite launches (by content, never by where it is), the sidecar
+    // executable it starts, the Go toolchain and the Java and platform the host runs on.
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
+    inputs.files(hostClasspath).withNormalizer(ClasspathNormalizer::class).withPropertyName("hostClasspath")
+    inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")
+    inputs.property("toolchain", toolchain)
+    inputs.property("host", "${System.getProperty("java.vendor")} ${System.getProperty("java.version")} on ${System.getProperty("os.name")} ${System.getProperty("os.arch")}")
+    // A filtered run is a different question from the whole suite: the filter is an input, so a filtered pass can never satisfy a
+    // full run, and a filtered run is never recorded as reusable (repeating a few rows is how a flaky test is hunted).
+    inputs.property("filter", providers.gradleProperty("kestrel.goRun").orElse(""))
+    // How the suite is run is part of what a result says. The effective parallelism (the property, or the default of the machine) is an
+    // input; so is every variable of the environment that the suite or the host it starts reads, and the options a JVM picks up from the
+    // environment, none of which is visible in the sources. The environment of the task is the environment of the build, so each of them
+    // is declared by value (never by presence in the file system), and a result recorded under one is not reused under another.
+    inputs.property("parallel", goParallel)
+    for (name in listOf(
+        "KESTREL_HOST_TMPDIR", "KESTREL_HOST_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GOMAXPROCS", "GORACE", "GODEBUG",
+    )) {
+        inputs.property("env.$name", providers.environmentVariable(name).orElse(""))
+    }
+    // The same holds for the other diagnostic runs (repeating every test to hunt a flake, a -json stream written to a file, a host for
+    // each test, which is how a failure of the shared host is investigated): they answer a different question, so they are neither
+    // recorded as the result of the suite nor served from the cache.
+    val diagnostic = providers.provider {
+        listOf("kestrel.goRun", "kestrel.goCount", "kestrel.goJson").any { providers.gradleProperty(it).isPresent } ||
+            providers.environmentVariable("KESTREL_GO_DEDICATED_HOSTS").isPresent
+    }
+    // A diagnostic run is recorded as the task's last execution like any other. That it was one is an input, so a normal run after it is a
+    // different run and is not satisfied by it (a host for each test, or every test repeated, says nothing about the suite as it is run).
+    inputs.property("diagnostic", diagnostic)
+    outputs.upToDateWhen { !verifyFresh.get() && !diagnostic.get() }
+    // The suite starts real processes and has no input beyond those declared, so a result produced from the same inputs by another
+    // checkout is as good as one produced here: eligible for the build cache, except filtered and fresh runs.
+    outputs.cacheIf { !verifyFresh.get() && !diagnostic.get() }
+    recordsSuccessIn(layout.buildDirectory.file("verification/goTest.ok"))
     doFirst {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", hostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
         // -Pkestrel.goRun=<regexp> runs only the matching tests (a way to repeat a few rows; a CI run never sets it).
         val only = providers.gradleProperty("kestrel.goRun").orNull
-        commandLine(listOf("go", "test", "-count=1", "-race") + (if (only == null) emptyList() else listOf("-run", only)) + "./...")
+        // -Pkestrel.goParallel=<n> sets go test's -parallel, the number of tests of a package that run at once (default: the
+        // number of processors, at most 16: measured, the suite stops speeding up beyond that). -Pkestrel.goJson=<file> writes
+        // the `go test -json` stream there (per-test durations, harness timings) instead of the console.
+        val parallel = goParallel.get()
+        val json = providers.gradleProperty("kestrel.goJson").orNull
+        // -Pkestrel.goCount=<n> repeats every selected test n times in one run, to hunt a flake (see docs/development/test-determinism.md).
+        val count = providers.gradleProperty("kestrel.goCount").orNull ?: "1"
+        commandLine(
+            listOf("go", "test", "-count=$count", "-race", "-parallel", parallel) + (if (only == null) emptyList() else listOf("-run", only)) +
+                (if (json == null) emptyList() else listOf("-json")) + "./...",
+        )
+        if (json != null) standardOutput = FileOutputStream(File(json).also { it.absoluteFile.parentFile.mkdirs() })
     }
 }
 

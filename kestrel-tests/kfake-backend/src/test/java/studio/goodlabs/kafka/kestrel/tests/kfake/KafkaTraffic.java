@@ -1183,10 +1183,16 @@ final class KafkaTraffic
     public void answers(String hostAndPort) {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, hostAndPort);
-        try (Admin admin = Admin.create(config)) {
+        Admin admin = Admin.create(config);
+        boolean answered = false;
+        try {
             admin.describeCluster().nodes().get(15, TimeUnit.SECONDS);
+            answered = true;
         } catch (Exception e) {
             throw new AssertionError("the broker at " + hostAndPort + " does not answer a Kafka client", e);
+        } finally {
+            // The 15 s bound has decided it; a call still in flight is abandoned, not waited for until the client's own 60 s default API timeout.
+            admin.close(answered ? java.time.Duration.ofSeconds(10) : java.time.Duration.ZERO);
         }
     }
 

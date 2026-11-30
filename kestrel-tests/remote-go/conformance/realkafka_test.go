@@ -55,7 +55,7 @@ func realKafkaTarget() *remotev1.ExecutionTarget {
 }
 
 func TestRealKafka_aGoHarnessSelectsTheRealKafkaBackendByNameRunsItsOwnWorkloadAndEveryAssertionPasses(t *testing.T) {
-	f := newFixture(t)
+	f := fixtureOn(startHost(t), secret()) // a host of its own and no parallelism: real Kafka runs in a container, which this opt-in suite starts one at a time
 	d := &remotev1.ScenarioDefinition{}
 	if err := prototext.Unmarshal([]byte(withheldAcknowledgmentScenario), d); err != nil {
 		t.Fatalf("the scenario does not parse: %v", err)
@@ -97,7 +97,7 @@ func TestRealKafka_aGoHarnessSelectsTheRealKafkaBackendByNameRunsItsOwnWorkloadA
 }
 
 func TestRealKafka_aPhaseTheInterposerCannotOfferIsRefusedUnsupportedAtPreflightNamingTheCapability(t *testing.T) {
-	f := newFixture(t)
+	f := fixtureOn(startHost(t), secret()) // a host of its own and no parallelism: real Kafka runs in a container, which this opt-in suite starts one at a time
 	d := &remotev1.ScenarioDefinition{}
 	text := withheldAcknowledgmentScenario
 	for _, pair := range [][2]string{

@@ -69,6 +69,16 @@ gradle.projectsEvaluated {
     }
 }
 
+// The distribution artifacts are assembled by the distribution gates, never by the ordinary build. kestrel-backend-kfake embeds the
+// SHA-256 of the sidecar of every supported platform, so assembling it means cross-compiling five executables, which establishes
+// nothing about the code a developer is changing. `build` therefore leaves these modules out; verifyDistribution, publishToStaging
+// and the release tasks reach every one of them through their publication tasks, so nothing is published or verified that was not
+// assembled whole, with every platform. There is no partial or development variant of any of these artifacts to mistake for one.
+// (Assembling one on purpose, `:kestrel-dist:<module>:assemble` or `:jar`, still builds it completely.)
+gradle.projectsEvaluated {
+    artifactIds.forEach { id -> project(":kestrel-dist:$id").tasks.named("build") { setDependsOn(emptyList<Any>()) } }
+}
+
 val verifyReproducibleSidecar by tasks.registering {
     description = "Builds the linux-amd64 sidecar twice and requires identical bytes."
     dependsOn(":kestrel-dist:$sidecar:buildSidecar-linux-amd64", ":kestrel-dist:$sidecar:rebuildSidecar-linux-amd64")
@@ -730,7 +740,12 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
     val scratch = rootProject.layout.buildDirectory.dir("remote-pinned")
     doFirst {
         pinnedHostEnvironment(scratch.get().asFile)
-        commandLine("go", "test", "-count=1", "./conformance/...")
+        // The tests of the package share one host and run in parallel, but this run shares its machine with the rest of
+        // verifyDistribution (the cross-compiles, the nested consumer builds, the pin), so its parallelism is bounded and does not
+        // follow the processor count as go test's default does: starved of CPU, a producer's 30 second deadline fails a test that
+        // is correct. -Pkestrel.goParallel raises it, as it does for :kestrel-tests:remote-go:goTest.
+        val parallel = providers.gradleProperty("kestrel.goParallel").orElse("2").get()
+        commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }

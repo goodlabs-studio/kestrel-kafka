@@ -4,9 +4,29 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 
 ## Verification tiers
 
-- **Development:** one Go package, one contract class or one `--tests` filter. Do not run the whole build per change.
+- **Development:** one Go package, one contract class or one `--tests` filter, or a tier: `checkFast` (no real process), `checkBackend` (the backend contract, the real sidecar, the sidecar's Go checks) or `checkRemote` (the host and the Go consumer suite). Choose the tier by the behaviour you changed, not by which is fastest. Do not run the whole build per change.
 - **Milestone:** the module's full suite, plus an immutable numbered pin when a consumer needs the change.
+- **Review readiness:** `./gradlew build -Pkestrel.verify.fresh` (everything runs; nothing recorded or cached stands in for it), and `:kestrel-dist:verifyDistribution` for anything under `kestrel-dist`, the protocol or the release.
 - **Release candidate:** `./gradlew build`, `:kestrel-dist:verifyDistribution`, and the archive reproducibility check below.
+
+What each tier covers and leaves out, what Gradle reuses and when, and how to measure: [build performance](build-performance.md). `build` does not assemble the `kestrel-dist` artifacts (five cross-compiled sidecars among them); only the distribution gates do. A second run of anything unchanged is seconds because Gradle reuses a verified result whose complete inputs are unchanged; `-Pkestrel.verify.fresh` is how to run it again for real (CI does).
+
+## Infrastructure acceptance scripts (on demand, not in CI)
+
+Routine CI verifies the product and its current distributable artifacts. These scripts test the infrastructure that builds, releases and
+documents it, so CI does not repeat them: run the ones that match a change, and say which you ran in the PR. They stay in `.github/scripts/`.
+
+| Changed | Run |
+| --- | --- |
+| The inputs, outputs, caching or up-to-date policy of a Gradle task (the Go tasks, `goTest`, the dist sidecars), the diagnostic modes, or the lifecycle (`checkFast`/`checkBackend`/`checkRemote`, what `build` depends on, the dev/dist split) | `check-build-lifecycle.sh` (seconds), `test-go-incrementality.sh` (about 100 s) and, for the remote suite, `test-remote-go-reuse.sh` (about 4 minutes) |
+| `incrementality-lib.sh` | `test-incrementality-lib.sh` (seconds), then the two above |
+| The release scripts, `releaseGates`, version selection or `accepted-gates.properties` handling | `test-release-flow.sh`, `test-release-gates.sh` |
+| `check-pr-title.sh` | `test-check-pr-title.sh` |
+| `gradle-retry.sh` | `test-gradle-retry.sh` |
+| The documentation toolchain (tool versions, the virtual-environment handling, anything that could make the site differ between builds) | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
+
+The incrementality scripts edit and restore two Go files and refuse to start if either has an uncommitted change. CI still runs the real
+release gates, the PR title check and the normal documentation build. Detail: [build performance](build-performance.md#when-to-run-the-infrastructure-acceptance-scripts).
 
 ## Running Gradle
 
@@ -17,11 +37,11 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 ## Targeted verification
 
 - Go: in `kestrel-backends/kfake`, `go test ./adapter/cluster/ -run '<name>' -count=1` and `go vet ./...` (after `:kestrel-backends:kfake:generateGoWire` in a fresh checkout).
-- Backend contract against the real sidecar, about 5 minutes: `:kestrel-tests:kfake-backend:test --tests '*KfakeBackendContractTest*'`. The counts are in `kestrel-tests/kfake-backend/build/test-results/test/TEST-*KfakeBackendContractTest.xml`. The skipped tests are the conditional ones for capabilities kfake does not advertise; check that they are before accepting a run.
+- Backend contract against the real sidecar, about 2 minutes: `:kestrel-tests:kfake-backend:test --tests '*KfakeBackendContract*'`. The contract is seven partition classes (`KfakeBackendContract<Family>Test`) on parallel forks (`-Pkestrel.test.forks`, default 4), and `KfakeContractCompletenessTest` fails if a contract is in none; a new contract interface goes into a partition (`KfakeContractPartitions`). The counts are in `kestrel-tests/kfake-backend/build/test-results/test/TEST-*KfakeBackendContract*.xml`. The skipped tests are the conditional ones for capabilities kfake does not advertise; check that they are before accepting a run.
 
 - Determinism checks for converted Go tests (see [test-determinism](test-determinism.md)): in `kestrel-backends/kfake`, `go test -race -shuffle=on -count=50 -run '<name>' ./adapter/<pkg>/`, repeated under `GOMAXPROCS=1`, `2` and `8`. `-race` needs cgo and a C compiler. Temporary production mutations to prove a negative assertion bites are restored from a backup copy, and `git diff` must show only intended changes.
-- Remote Go suite, a few rows: `.\gradlew.bat :kestrel-tests:remote-go:goTest '-Pkestrel.goRun=TestC20[678]_'`. A `|` in the expression is split on the way from PowerShell to the wrapper (`'TestC113' is not recognized`): use a character class. After a change of `remote.proto`, `generateRemoteBindings` and `checkRemoteBindings` are two Gradle invocations (Gradle refuses both in one).
-- `:kestrel-tests:backend-contract:test` takes about 14 minutes (the bites tests of each contract wait out their timeouts per deliberate flaw). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
+- Remote Go suite (`-race`, about 20 seconds; a host shared by the session-scoped tests, `-Pkestrel.goParallel`, default `min(16, processors)`; `-Pkestrel.goJson=<file>` writes `go test -json`, `-Pkestrel.goCount=<n>` repeats every test to hunt a flake). A filtered, repeated or JSON run is never recorded or cached as the suite's result. A few rows: `.\gradlew.bat :kestrel-tests:remote-go:goTest '-Pkestrel.goRun=TestC20[678]_'`. A `|` in the expression is split on the way from PowerShell to the wrapper (`'TestC113' is not recognized`): use a character class. After a change of `remote.proto`, `generateRemoteBindings` and `checkRemoteBindings` are two Gradle invocations (Gradle refuses both in one).
+- `:kestrel-tests:backend-contract:test` takes about 15 seconds (`-Pkestrel.test.parallelism`, default 4): a bites double that omits an expected event concludes at a controlled logical deadline, and the flaw expectations in `src/test/resources/flaw-expectations/` say which contract methods must detect each flaw ([test-determinism](test-determinism.md)). For one contract, `--tests '*RetainedResponseContractBitesTest*'` runs its bites and the flawless double. A `--tests` filter after a task name applies to that task only, so one invocation can run a filtered task beside whole ones.
 - A Go change under `kestrel-backends/kfake` is checked first with `go test ./adapter/... -count=1` and `go vet ./...` in that directory; do not run `gofmt -w adapter` over the tree (it reformats test files this change does not own): format only the files you edited.
 
 ## License headers

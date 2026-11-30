@@ -7,24 +7,23 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
  * Proves the response snapshot contract is not vacuous: a double with exactly one deliberate departure from it, whether of the
  * snapshot or of the patch machinery it rides on (the fault not recorded, not attributed, at the wrong phase, or never spent),
- * fails at least one contract test, and the flawless one fails none.
+ * fails at least one contract test, and the flawless one fails none. The double runs on a clock the run controls, so a departure
+ * that records nothing is detected when the logical deadline of the wait for it passes, by the contract test that is meant to
+ * detect it ({@code flaw-expectations/ResponseSnapshotContract.properties}).
  */
 class ResponseSnapshotContractBitesTest {
 
@@ -38,12 +37,15 @@ class ResponseSnapshotContractBitesTest {
         return all;
     }
 
-    private static ResponseSnapshotContract contractFor(
-            ObservingBackend.SnapshotFlaw snapshotFlaw, ObservingBackend.PatchFlaw patchFlaw, Set<CapabilityId> advertised) {
+    private static ContractRunner.Target<ResponseSnapshotContract> contractFor(
+            ObservingBackend.SnapshotFlaw snapshotFlaw, ObservingBackend.PatchFlaw patchFlaw, Set<CapabilityId> advertised,
+            ManualTimeSource time) {
         ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
                 .withPatchFlaw(patchFlaw)
-                .withSnapshotFlaw(snapshotFlaw);
-        return new ResponseSnapshotContract() {
+                .withSnapshotFlaw(snapshotFlaw)
+                .withVirtualTime(time)
+                .withLogicalObservationDeadlines();
+        return new ContractRunner.Target<>(new ResponseSnapshotContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -55,6 +57,11 @@ class ResponseSnapshotContractBitesTest {
             }
 
             @Override
+            public TimeSource observationTimeSource() {
+                return time;
+            }
+
+            @Override
             public Optional<CoordinatorRehashContract.CoordinatorView> snapshotCoordinatorView() {
                 return Optional.of(backend.coordinatorView());
             }
@@ -63,38 +70,25 @@ class ResponseSnapshotContractBitesTest {
             public Optional<ResponsePatchContract.PatchTraffic> snapshotTraffic() {
                 return Optional.of(backend.patchTraffic());
             }
-        };
+        }, backend);
     }
 
-    private static List<String> failures(
-            ObservingBackend.SnapshotFlaw snapshotFlaw, ObservingBackend.PatchFlaw patchFlaw, Set<CapabilityId> advertised)
-            throws IllegalAccessException {
-        ResponseSnapshotContract contract = contractFor(snapshotFlaw, patchFlaw, advertised);
-        List<String> failed = new ArrayList<>();
-        for (Method method : ResponseSnapshotContract.class.getDeclaredMethods()) {
-            if (!method.isAnnotationPresent(Test.class)) {
-                continue;
-            }
-            try {
-                method.invoke(contract);
-            } catch (InvocationTargetException e) {
-                if (!(e.getCause() instanceof TestAbortedException)) {
-                    failed.add(method.getName());
-                }
-            }
-        }
-        return failed;
+    private static ContractRunner.Run run(String label, ObservingBackend.SnapshotFlaw snapshotFlaw,
+            ObservingBackend.PatchFlaw patchFlaw, Set<CapabilityId> advertised) {
+        return ContractRunner.run(label, ResponseSnapshotContract.class,
+                time -> contractFor(snapshotFlaw, patchFlaw, advertised, time));
     }
 
     @Test
-    void aFlawlessDoubleFailsNoContractTest() throws Exception {
-        assertThat(failures(ObservingBackend.SnapshotFlaw.NONE, ObservingBackend.PatchFlaw.NONE, advertised())).isEmpty();
+    void aFlawlessDoubleFailsNoContractTest() {
+        assertThat(run("flawless", ObservingBackend.SnapshotFlaw.NONE, ObservingBackend.PatchFlaw.NONE, advertised())
+                .requireDetectedAsExpected().detectedBy()).isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.SnapshotFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateSnapshotDepartureIsCaught(ObservingBackend.SnapshotFlaw flaw) throws Exception {
-        assertThat(failures(flaw, ObservingBackend.PatchFlaw.NONE, advertised()))
+    void everyDeliberateSnapshotDepartureIsCaught(ObservingBackend.SnapshotFlaw flaw) {
+        assertThat(run("snapshot." + flaw, flaw, ObservingBackend.PatchFlaw.NONE, advertised()).requireDetectedAsExpected().detectedBy())
                 .as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
@@ -103,14 +97,14 @@ class ResponseSnapshotContractBitesTest {
     @EnumSource(value = ObservingBackend.PatchFlaw.class, names = {"NONE", "TOPIC_SELECTOR_MATCHES_EVERY_METADATA_REQUEST",
         "PATCH_CHANGES_THE_CLUSTER", "PERSISTENT_RULE_FIRES_ONCE", "DISARMED_RULE_GOES_ON_PATCHING"},
             mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberatePatchDepartureIsCaughtForCaptureAndReplayToo(ObservingBackend.PatchFlaw flaw) throws Exception {
-        assertThat(failures(ObservingBackend.SnapshotFlaw.NONE, flaw, advertised()))
+    void everyDeliberatePatchDepartureIsCaughtForCaptureAndReplayToo(ObservingBackend.PatchFlaw flaw) {
+        assertThat(run("patch." + flaw, ObservingBackend.SnapshotFlaw.NONE, flaw, advertised()).requireDetectedAsExpected().detectedBy())
                 .as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test
-    void aBackendThatAdvertisesNoSnapshotIsAskedForNothing() throws Exception {
-        assertThat(failures(ObservingBackend.SnapshotFlaw.NONE, ObservingBackend.PatchFlaw.NONE,
-                new HashSet<>(ObservingBackend.ALL_CAPABILITIES))).isEmpty();
+    void aBackendThatAdvertisesNoSnapshotIsAskedForNothing() {
+        assertThat(run("not-advertised", ObservingBackend.SnapshotFlaw.NONE, ObservingBackend.PatchFlaw.NONE,
+                new HashSet<>(ObservingBackend.ALL_CAPABILITIES)).requireNoInfrastructureFailure().detectedBy()).isEmpty();
     }
 }
