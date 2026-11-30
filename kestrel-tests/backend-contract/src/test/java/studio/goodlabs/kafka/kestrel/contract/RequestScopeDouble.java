@@ -132,6 +132,17 @@ final class RequestScopeDouble implements ClusterBackend {
         this.composeFlaw = composeFlaw;
     }
 
+    /** This double on time a test controls, observation waits bounded on it (see {@link ObservingBackend#withLogicalObservationDeadlines}). */
+    RequestScopeDouble onLogicalTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time) {
+        inner.withVirtualTime(time).withLogicalObservationDeadlines();
+        return this;
+    }
+
+    /** The double whose sessions this wraps: what the runner watches for work in flight and for work left scheduled. */
+    ObservingBackend inner() {
+        return inner;
+    }
+
     @Override
     public BackendCapabilities capabilities() {
         return inner.capabilities();
@@ -148,7 +159,7 @@ final class RequestScopeDouble implements ClusterBackend {
         Model model = new Model(inner.scribe(session));
         models.put(session.id().value(), model);
         return (ClusterSession) Proxy.newProxyInstance(
-                ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class}, (proxy, method, args) -> {
+                ClusterSession.class.getClassLoader(), new Class<?>[] {ClusterSession.class, ObservationClock.class}, (proxy, method, args) -> {
                     try {
                         if (method.getName().equals("mutations") && method.getParameterCount() == 0) {
                             ClusterMutationPort delegate = session.mutations();

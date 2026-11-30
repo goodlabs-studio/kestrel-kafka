@@ -7,18 +7,15 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
@@ -35,10 +32,13 @@ class BrokerAvailabilityContractBitesTest {
         return all;
     }
 
-    private static BrokerAvailabilityContract contractFor(ObservingBackend.AvailabilityFlaw flaw, Set<CapabilityId> advertised) {
+    private static ContractRunner.Target<BrokerAvailabilityContract> contractFor(
+            ObservingBackend.AvailabilityFlaw flaw, Set<CapabilityId> advertised, ManualTimeSource time) {
         ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
-                .withAvailabilityFlaw(flaw);
-        return new BrokerAvailabilityContract() {
+                .withAvailabilityFlaw(flaw)
+                .withVirtualTime(time)
+                .withLogicalObservationDeadlines();
+        return new ContractRunner.Target<>(new BrokerAvailabilityContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -55,33 +55,26 @@ class BrokerAvailabilityContractBitesTest {
             }
 
             @Override
+            public TimeSource observationTimeSource() {
+                return time;
+            }
+
+            @Override
             public Optional<ConnectionTraffic> connectionTraffic() {
                 return Optional.of(backend.connectionTraffic());
             }
-        };
+        }, backend);
     }
 
-    private static List<String> failures(ObservingBackend.AvailabilityFlaw flaw, Set<CapabilityId> advertised) throws IllegalAccessException {
-        BrokerAvailabilityContract contract = contractFor(flaw, advertised);
-        List<String> failed = new ArrayList<>();
-        for (Method method : BrokerAvailabilityContract.class.getDeclaredMethods()) {
-            if (!method.isAnnotationPresent(Test.class)) {
-                continue;
-            }
-            try {
-                method.invoke(contract);
-            } catch (InvocationTargetException e) {
-                if (!(e.getCause() instanceof TestAbortedException)) {
-                    failed.add(method.getName());
-                }
-            }
-        }
-        return failed;
+    /** The contract methods that detected the departure, which must be the ones meant to ({@link ContractRunner.Run}). */
+    private static java.util.Set<String> failures(String label, ObservingBackend.AvailabilityFlaw flaw, Set<CapabilityId> advertised) {
+        return ContractRunner.run(label, BrokerAvailabilityContract.class, time -> contractFor(flaw, advertised, time))
+                .requireDetectedAsExpected().detectedBy();
     }
 
     @Test
-    void aFlawlessDoubleFailsNoContractTest() throws Exception {
-        assertThat(failures(ObservingBackend.AvailabilityFlaw.NONE, advertised())).isEmpty();
+    void aFlawlessDoubleFailsNoContractTest() {
+        assertThat(failures("flawless", ObservingBackend.AvailabilityFlaw.NONE, advertised())).isEmpty();
     }
 
     @ParameterizedTest
@@ -89,27 +82,27 @@ class BrokerAvailabilityContractBitesTest {
             value = ObservingBackend.AvailabilityFlaw.class,
             names = {"NONE", "UNADVERTISED_CRASH_EXECUTED"},
             mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateDepartureIsCaught(ObservingBackend.AvailabilityFlaw flaw) throws Exception {
-        assertThat(failures(flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    void everyDeliberateDepartureIsCaught(ObservingBackend.AvailabilityFlaw flaw) {
+        assertThat(failures("flaw." + flaw, flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test
-    void aCrashExecutedThoughNotAdvertisedIsCaught() throws Exception {
+    void aCrashExecutedThoughNotAdvertisedIsCaught() {
         Set<CapabilityId> withoutCrash = advertised();
         withoutCrash.remove(BrokerAvailabilityContract.CRASHED);
 
-        assertThat(failures(ObservingBackend.AvailabilityFlaw.NONE, withoutCrash))
+        assertThat(failures("flawless-without-crash", ObservingBackend.AvailabilityFlaw.NONE, withoutCrash))
                 .as("refusing the crash it does not advertise, naming it, is what the honest double does")
                 .isEmpty();
-        assertThat(failures(ObservingBackend.AvailabilityFlaw.UNADVERTISED_CRASH_EXECUTED, withoutCrash))
+        assertThat(failures("flaw.UNADVERTISED_CRASH_EXECUTED", ObservingBackend.AvailabilityFlaw.UNADVERTISED_CRASH_EXECUTED, withoutCrash))
                 .as("executing a crash it does not advertise must fail the contract")
                 .isNotEmpty();
     }
 
     @Test
-    void aBackendThatAdvertisesNoAvailabilityIsAskedForNothing() throws Exception {
+    void aBackendThatAdvertisesNoAvailabilityIsAskedForNothing() {
         Set<CapabilityId> none = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
 
-        assertThat(failures(ObservingBackend.AvailabilityFlaw.NONE, none)).isEmpty();
+        assertThat(failures("flawless-no-availability", ObservingBackend.AvailabilityFlaw.NONE, none)).isEmpty();
     }
 }

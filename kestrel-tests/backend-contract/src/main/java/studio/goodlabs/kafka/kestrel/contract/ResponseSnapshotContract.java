@@ -326,7 +326,13 @@ public interface ResponseSnapshotContract extends ObservationFixture {
             session.faults().arm(held);
 
             java.util.concurrent.CompletableFuture<ResponsePatchContract.MetadataAnswer> inFlight =
-                    java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0));
+                    // A thread of its own (not the common pool) so it belongs to the test's threads: a harness that has to know
+                    // every thread of a run is blocked (LogicalDeadlineDriver) sees it.
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0), task -> {
+                        Thread requester = new Thread(task, "snapshot-contract-requester");
+                        requester.setDaemon(true);
+                        requester.start();
+                    });
             // The request has reached the withholding boundary when the backend records that the rule was applied to it; no time is
             // waited for that. The client's own side is then asked, not timed: its request has not been answered.
             ScenarioEvent.FaultApplied withheld = probe.awaitFirst(ScenarioEvent.FaultApplied.class,

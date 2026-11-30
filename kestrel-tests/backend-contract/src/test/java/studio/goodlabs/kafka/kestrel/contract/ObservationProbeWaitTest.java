@@ -131,4 +131,115 @@ class ObservationProbeWaitTest {
         }
         backend.assertNoOutstandingVirtualWork();
     }
+
+    private static ScenarioEvent armed(long sequence) {
+        return new ScenarioEvent.RuleArmed(
+                new studio.goodlabs.kafka.kestrel.domain.event.EventId("e" + sequence), sequence, java.time.Instant.EPOCH,
+                new RuleId("r"), Optional.empty());
+    }
+
+    /**
+     * The logical deadline of a wait on a controlled clock is met exactly at its bound: one nanosecond short, the wait is still
+     * blocked in the wait for exactly that deadline; at the bound it ends, reporting the absence of what it waited for. An hour
+     * of logical time passes without an hour of real time, and the test never waits for any of it.
+     */
+    @Test
+    void aLogicalDeadlineEndsTheWaitExactlyAtItsBoundWithoutRealElapsedTime() throws Exception {
+        Duration bound = Duration.ofHours(1);
+        ManualTimeSource time = new ManualTimeSource();
+        ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, time);
+        long start = time.nanoTime();
+        AtomicReference<Boolean> arrived = new AtomicReference<>();
+        Thread waiter = start("waiter", () -> arrived.set(probe.awaitEvents(1, bound)));
+
+        time.awaitWaiterWithDeadline(start + bound.toNanos());
+        time.advance(bound.minusNanos(1));
+        time.awaitWaiterWithDeadline(start + bound.toNanos());
+        assertThat(waiter.isAlive()).as("one nanosecond before the bound the wait is still blocked in the wait for it").isTrue();
+
+        time.advance(Duration.ofNanos(1));
+        waiter.join(WATCHDOG.toMillis());
+        assertThat(waiter.isAlive()).isFalse();
+        assertThat(arrived.get()).as("the bound passed with nothing delivered: false, never taken for success").isFalse();
+        time.assertNoOutstandingWork();
+    }
+
+    /** An event that is delivered before the bound ends the wait with the event, and the clock is never asked to move. */
+    @Test
+    void anEventDeliveredBeforeTheLogicalBoundEndsTheWaitWithTheEvent() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, time);
+        long start = time.nanoTime();
+        AtomicReference<Boolean> arrived = new AtomicReference<>();
+        Thread waiter = start("waiter", () -> arrived.set(probe.awaitEvents(1, Duration.ofSeconds(30))));
+        time.awaitWaiterWithDeadline(start + Duration.ofSeconds(30).toNanos());
+
+        probe.onNext(armed(1));
+        waiter.join(WATCHDOG.toMillis());
+        assertThat(arrived.get()).isTrue();
+        assertThat(time.nanoTime()).as("nothing advanced the clock").isEqualTo(start);
+        time.assertNoOutstandingWork();
+    }
+
+    /**
+     * Incomplete evidence is never a pass: with one of the two events delivered, every way of waiting for the second (by count, by
+     * sequence, by condition, by end of stream) reports false once its bound has passed, and an ended stream that fell short is
+     * not a pass either.
+     */
+    @Test
+    void incompleteEvidenceCannotReportAFalsePass() throws Exception {
+        Duration bound = Duration.ofSeconds(30);
+        ManualTimeSource time = new ManualTimeSource();
+        ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, time);
+        long start = time.nanoTime();
+        probe.onNext(armed(1));
+        AtomicReference<Boolean> byCount = new AtomicReference<>();
+        AtomicReference<Boolean> bySequence = new AtomicReference<>();
+        AtomicReference<Boolean> byCondition = new AtomicReference<>();
+        AtomicReference<Boolean> byEnd = new AtomicReference<>();
+        Thread a = start("by-count", () -> byCount.set(probe.awaitEvents(2, bound)));
+        Thread b = start("by-sequence", () -> bySequence.set(probe.awaitSequence(2, bound)));
+        Thread c = start("by-condition", () -> byCondition.set(probe.awaitMatching(events -> events.size() >= 2, bound)));
+        Thread d = start("by-end", () -> byEnd.set(probe.awaitEnd(bound)));
+        time.awaitWaiters(4);
+
+        time.advance(bound);
+        for (Thread thread : List.of(a, b, c, d)) {
+            thread.join(WATCHDOG.toMillis());
+            assertThat(thread.isAlive()).as(thread.getName()).isFalse();
+        }
+        assertThat(List.of(byCount.get(), bySequence.get(), byCondition.get(), byEnd.get())).containsOnly(false);
+        assertThat(time.nanoTime() - start).isEqualTo(bound.toNanos());
+
+        probe.onComplete(); // a stream that ended short of the evidence is still not the evidence
+        assertThat(probe.awaitEvents(2, bound)).isFalse();
+        assertThat(probe.awaitSequence(2, bound)).isFalse();
+        time.assertNoOutstandingWork();
+    }
+
+    /**
+     * Nothing concludes a wait on a controlled clock that nobody advances (broken synchronization): the independent real-time
+     * watchdog stops it. It is an infrastructure failure of its own type, never an {@link AssertionError} that could be taken for
+     * a contract assertion, and it never reports absence: the logical deadline was not reached.
+     */
+    @Test
+    void aWaitThatNothingConcludesIsStoppedByTheIndependentRealTimeWatchdog() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, time, Duration.ofMillis(200));
+        long start = time.nanoTime();
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread waiter = start("waiter", () -> {
+            try {
+                probe.awaitEvents(1, Duration.ofMillis(50));
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+
+        waiter.join(WATCHDOG.toMillis());
+        assertThat(waiter.isAlive()).isFalse();
+        assertThat(thrown.get()).isInstanceOf(ObservationProbe.WatchdogExpired.class).isNotInstanceOf(AssertionError.class);
+        assertThat(time.nanoTime()).as("the logical deadline was never reached").isEqualTo(start);
+        time.assertNoOutstandingWork();
+    }
 }

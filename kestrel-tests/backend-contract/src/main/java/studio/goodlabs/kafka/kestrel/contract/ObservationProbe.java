@@ -7,12 +7,16 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Flow;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A subscriber that records what an observation subscription delivers and how it ends, so a
@@ -40,7 +44,15 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     /** Every change of what the probe can be asked about (an event, an error, the end, the subscription) is made known here. */
     private final Object changed = new Object();
     private final long initialDemand;
-    private final java.util.concurrent.CountDownLatch subscribed = new java.util.concurrent.CountDownLatch(1);
+    /**
+     * The clock the bounds of the waits are measured on: the system clock for a real backend. A double whose time a test controls
+     * reports that time (see {@link ObservationClock}), so a wait for an event that cannot come ends when the controlled clock
+     * reaches its deadline, and not after the same span of real time.
+     */
+    private final TimeSource time;
+    /** Set when the independent real-time watchdog of a wait on a controlled clock expired: the wait was never concluded. */
+    private boolean watchdogExpired;
+    private final Duration watchdogFloor;
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
     private volatile boolean completed;
@@ -48,13 +60,63 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     /** Counts every change of what the probe can be asked about, so a wait cannot miss one that happens as it is about to wait. */
     private long changes;
 
-    private ObservationProbe(long initialDemand) {
+    private ObservationProbe(long initialDemand, TimeSource time) {
+        this(initialDemand, time, WATCHDOG_FLOOR);
+    }
+
+    private ObservationProbe(long initialDemand, TimeSource time, Duration watchdogFloor) {
         this.initialDemand = initialDemand;
+        this.time = time;
+        this.watchdogFloor = watchdogFloor;
     }
 
     /** A probe attached to nothing, whose callbacks the caller drives: for the tests of the probe itself. */
     static ObservationProbe unattached(long demand) {
-        return new ObservationProbe(demand);
+        return new ObservationProbe(demand, TimeSource.system());
+    }
+
+    /** As {@link #unattached(long)}, with its waits bounded on {@code time}: for the tests of the probe itself. */
+    static ObservationProbe unattached(long demand, TimeSource time) {
+        return new ObservationProbe(demand, time);
+    }
+
+    /** As above, with a real-time watchdog of its own length (the test of the watchdog cannot wait for the default). */
+    static ObservationProbe unattached(long demand, TimeSource time, Duration watchdogFloor) {
+        return new ObservationProbe(demand, time, watchdogFloor);
+    }
+
+    /**
+     * The real-time bound of the independent watchdog of a wait whose deadline is on a controlled clock. The logical deadline is
+     * what a wait is for; the watchdog only stops a wait that nothing concludes (a broken synchronization, nobody advancing the
+     * clock) and never reports absence. It is never shorter than the wait's own bound.
+     */
+    static final Duration WATCHDOG_FLOOR = Duration.ofSeconds(30);
+
+    /**
+     * Raised when the real-time watchdog of a wait on a controlled clock expires. It is an infrastructure failure and deliberately
+     * not an {@link AssertionError}: the event did not fail to arrive within its logical bound, the wait itself was never
+     * concluded, so it is no evidence about the backend and is never counted as a contract assertion catching a flaw.
+     */
+    public static final class WatchdogExpired extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        WatchdogExpired(String message) {
+            super(message);
+        }
+    }
+
+    private static final class Watchdogs {
+        static final ScheduledExecutorService EXECUTOR =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    // In the root group, not the group of whichever run first waited: it belongs to no run.
+                    ThreadGroup root = Thread.currentThread().getThreadGroup();
+                    while (root.getParent() != null) {
+                        root = root.getParent();
+                    }
+                    Thread thread = new Thread(root, runnable, "observation-probe-watchdog");
+                    thread.setDaemon(true);
+                    return thread;
+                });
     }
 
     /** Subscribes with unbounded demand. */
@@ -64,8 +126,14 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** Subscribes requesting only {@code demand} events; the rest are requested with {@link #request}. */
     public static ObservationProbe subscribe(ClusterSession session, ReplayPosition position, long demand) {
-        ObservationProbe probe = new ObservationProbe(demand);
-        session.observations().events(position).subscribe(probe);
+        ObservationProbe probe = new ObservationProbe(
+                demand, session instanceof ObservationClock clock ? clock.observationTime() : TimeSource.system());
+        try {
+            session.observations().events(position).subscribe(probe);
+        } catch (studio.goodlabs.kafka.kestrel.application.port.out.BackendError e) {
+            // A subscription the backend refuses is a failure of what the contract needs from it, not of the harness.
+            throw new AssertionError("the backend refused the subscription: " + e.getMessage(), e);
+        }
         if (position instanceof ReplayPosition.Live) {
             if (!probe.awaitSubscribed(ESTABLISH_TIMEOUT)) {
                 throw new AssertionError("a live subscription was not established within " + ESTABLISH_TIMEOUT
@@ -81,7 +149,6 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     public void onSubscribe(Flow.Subscription subscription) {
         synchronized (changed) {
             this.subscription = subscription;
-            subscribed.countDown();
             changes++;
             changed.notifyAll();
         }
@@ -122,12 +189,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * is the observable point at which a live position has been fixed. False on timeout.
      */
     public boolean awaitSubscribed(Duration timeout) {
-        try {
-            return subscribed.await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        }
+        return await(() -> subscription != null, timeout);
     }
 
     /** Waits until the subscription is established or has ended (a refusal included). False on timeout. */
@@ -216,31 +278,55 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * condition runs with the probe's monitor held, so it must not block.
      */
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (true) {
-            long seen;
-            synchronized (changed) {
-                if (condition.getAsBoolean()) {
-                    return true;
+        // The deadline is absolute on the probe's clock. On a clock a test controls it is a logical deadline, concluded by that clock
+        // reaching it; an independent real-time watchdog, which is never evidence of absence, stops a wait nothing concludes.
+        boolean controlled = time != TimeSource.system();
+        long deadline = time.nanoTime() + timeout.toNanos();
+        ScheduledFuture<?> watchdog = null;
+        if (controlled) {
+            Duration real = timeout.compareTo(watchdogFloor) > 0 ? timeout : watchdogFloor;
+            watchdog = Watchdogs.EXECUTOR.schedule(() -> {
+                synchronized (changed) {
+                    watchdogExpired = true;
+                    changed.notifyAll();
                 }
-                seen = changes;
-            }
-            synchronized (changed) {
-                if (condition.getAsBoolean()) {
-                    return true;
+            }, real.toNanos(), TimeUnit.NANOSECONDS);
+        }
+        try {
+            while (true) {
+                long seen;
+                synchronized (changed) {
+                    if (condition.getAsBoolean()) {
+                        return true;
+                    }
+                    seen = changes;
                 }
-                long left = deadline - System.nanoTime();
-                if (left <= 0) {
-                    return false;
-                }
-                if (changes == seen) {
-                    try {
-                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(changed, left);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return condition.getAsBoolean();
+                synchronized (changed) {
+                    if (condition.getAsBoolean()) {
+                        return true;
+                    }
+                    if (watchdogExpired) {
+                        throw new WatchdogExpired("a wait of " + timeout + " on a controlled clock was not concluded within "
+                                + (timeout.compareTo(watchdogFloor) > 0 ? timeout : watchdogFloor) + " of real time: nothing delivered what it waits for and nothing advanced the"
+                                + " clock to its deadline. That is a failure of the test's synchronization, not evidence about"
+                                + " the backend");
+                    }
+                    if (deadline - time.nanoTime() <= 0) {
+                        return false;
+                    }
+                    if (changes == seen) {
+                        try {
+                            time.waitUntil(changed, deadline);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return condition.getAsBoolean();
+                        }
                     }
                 }
+            }
+        } finally {
+            if (watchdog != null) {
+                watchdog.cancel(false);
             }
         }
     }

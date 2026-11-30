@@ -779,6 +779,29 @@ public final class ObservingBackend implements ClusterBackend {
      */
     private volatile studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource virtualTime;
 
+    private volatile boolean logicalObservation;
+    /** Recordings handed to a delivery thread that it has not yet finished: while any is in flight, the double is not idle. */
+    private final java.util.concurrent.atomic.AtomicInteger deliveriesInFlight = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * The bounds of the observation waits of a probe on this double's sessions are measured on its controlled clock (the one of
+     * {@link #withVirtualTime}), so a wait for an event the double never records ends when that clock reaches its deadline. The
+     * caller owns advancing it (see {@code LogicalDeadlineDriver}); without a driver such a wait is stopped only by the real-time
+     * watchdog of the probe, which reports an infrastructure failure.
+     */
+    public ObservingBackend withLogicalObservationDeadlines() {
+        if (virtualTime == null) {
+            throw new IllegalStateException("logical observation deadlines need a clock the test controls: call withVirtualTime first");
+        }
+        this.logicalObservation = true;
+        return this;
+    }
+
+    /** True while a recording is on its way to a subscriber on a delivery thread: the double is not idle, whatever the threads' states. */
+    public boolean deliveryInFlight() {
+        return deliveriesInFlight.get() > 0;
+    }
+
     /** This double on time the test controls: nothing in it waits for the system clock. */
     public ObservingBackend withVirtualTime(studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time) {
         this.virtualTime = time;
@@ -1936,7 +1959,15 @@ public final class ObservingBackend implements ClusterBackend {
         return new Scribe((Session) session);
     }
 
-    private final class Session implements ClusterSession {
+    private final class Session implements ClusterSession, ObservationClock {
+
+        @Override
+        public studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTime() {
+            studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource time = virtualTime;
+            return logicalObservation && time != null
+                    ? time
+                    : studio.goodlabs.kafka.kestrel.application.service.TimeSource.system();
+        }
 
         private final ClusterSessionId id;
         private final Object lock = new Object();
@@ -2832,6 +2863,7 @@ public final class ObservingBackend implements ClusterBackend {
                     retained.remove(0);
                 }
                 if (delivery != null) {
+                    deliveriesInFlight.incrementAndGet();
                     delivery.execute(this::deliverLater);
                 } else {
                     for (Subscription subscription : List.copyOf(subscriptions)) {
@@ -2856,10 +2888,14 @@ public final class ObservingBackend implements ClusterBackend {
          * another thread is the asynchrony, and what a test needs of the interleaving it establishes with the evidence it awaits.
          */
         private void deliverLater() {
-            synchronized (lock) {
-                for (Subscription subscription : List.copyOf(subscriptions)) {
-                    subscription.drain();
+            try {
+                synchronized (lock) {
+                    for (Subscription subscription : List.copyOf(subscriptions)) {
+                        subscription.drain();
+                    }
                 }
+            } finally {
+                deliveriesInFlight.decrementAndGet();
             }
         }
 

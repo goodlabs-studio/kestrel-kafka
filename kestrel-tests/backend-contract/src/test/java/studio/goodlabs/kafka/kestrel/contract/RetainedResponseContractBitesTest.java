@@ -7,9 +7,6 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -17,8 +14,9 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
 
@@ -31,9 +29,13 @@ class RetainedResponseContractBitesTest {
 
     private static final int RETENTION = 128;
 
-    private static RetainedResponseContract contractFor(ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withRetentionFlaw(flaw).withVirtualTime(new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource());
-        return new RetainedResponseContract() {
+    private static ContractRunner.Target<RetainedResponseContract> contractFor(
+            ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised, ManualTimeSource time) {
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
+                .withRetentionFlaw(flaw)
+                .withVirtualTime(time)
+                .withLogicalObservationDeadlines();
+        return new ContractRunner.Target<>(new RetainedResponseContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -50,33 +52,21 @@ class RetainedResponseContractBitesTest {
             }
 
             @Override
+            public TimeSource observationTimeSource() {
+                return time;
+            }
+
+            @Override
             public Optional<RetentionTraffic> retentionTraffic() {
                 return Optional.of(backend.retentionTraffic());
             }
-        };
+        }, backend);
     }
 
-    private static List<String> failures(ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised) throws IllegalAccessException {
-        RetainedResponseContract contract = contractFor(flaw, advertised);
-        List<String> failed = new ArrayList<>();
-        for (Method method : RetainedResponseContract.class.getDeclaredMethods()) {
-            if (!method.isAnnotationPresent(Test.class)) {
-                continue;
-            }
-            try {
-                try {
-                    method.invoke(contract);
-                } finally {
-                    // The session is closed whether the contract passed or caught the flaw: nothing it scheduled may outlive it.
-                    ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
-                }
-            } catch (InvocationTargetException e) {
-                if (!(e.getCause() instanceof TestAbortedException)) {
-                    failed.add(method.getName());
-                }
-            }
-        }
-        return failed;
+    /** The contract methods that detected the departure, which must be the ones meant to ({@link ContractRunner.Run}). */
+    private static Set<String> failures(String label, ObservingBackend.RetentionFlaw flaw, Set<CapabilityId> advertised) {
+        return ContractRunner.run(label, RetainedResponseContract.class, time -> contractFor(flaw, advertised, time))
+                .requireDetectedAsExpected().detectedBy();
     }
 
     private static Set<CapabilityId> all() {
@@ -84,21 +74,21 @@ class RetainedResponseContractBitesTest {
     }
 
     @Test
-    void aFlawlessDoubleFailsNoContractTest() throws Exception {
-        assertThat(failures(ObservingBackend.RetentionFlaw.NONE, all())).isEmpty();
+    void aFlawlessDoubleFailsNoContractTest() {
+        assertThat(failures("flawless", ObservingBackend.RetentionFlaw.NONE, all())).isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.RetentionFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateDepartureIsCaught(ObservingBackend.RetentionFlaw flaw) throws Exception {
-        assertThat(failures(flaw, all())).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    void everyDeliberateDepartureIsCaught(ObservingBackend.RetentionFlaw flaw) {
+        assertThat(failures("flaw." + flaw, flaw, all())).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test
-    void theDefaultPolicyIsProvenWithoutRetentionToo() throws Exception {
+    void theDefaultPolicyIsProvenWithoutRetentionToo() {
         // A backend that advertises no retention is asked for nothing: every test of the contract is skipped.
         Set<CapabilityId> none = new HashSet<>(ObservingBackend.ALL_CAPABILITIES);
-        assertThat(failures(ObservingBackend.RetentionFlaw.NONE, none)).isEmpty();
+        assertThat(failures("not-advertised", ObservingBackend.RetentionFlaw.NONE, none)).isEmpty();
     }
 
     @Test

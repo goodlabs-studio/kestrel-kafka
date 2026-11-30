@@ -222,7 +222,7 @@ public interface ReadHoldContract extends ObservationFixture {
                             .isGreaterThan(resolved.sequence());
                 }
                 ObservationAsserts.assertOrderAndCausality(probe.events());
-                EventTrace.snapshot(probe.events());
+                ObservationAsserts.validTrace(probe.events());
             }
         }
     }
@@ -268,7 +268,7 @@ public interface ReadHoldContract extends ObservationFixture {
                 assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.ResponseReleased))
                         .as("%d: exactly one release", api).hasSize(1);
                 ObservationAsserts.assertOrderAndCausality(probe.events());
-                EventTrace.snapshot(probe.events());
+                ObservationAsserts.validTrace(probe.events());
             }
         }
     }

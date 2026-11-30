@@ -7,18 +7,15 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
@@ -37,17 +34,16 @@ class MutationTriggerContractBitesTest {
         return all;
     }
 
-    private static MutationTriggerContract contractFor(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised) {
-        return contractFor(flaw, advertised, false);
-    }
-
-    private static MutationTriggerContract contractFor(
-            ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised, boolean viewReadsTrail) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withTriggerFlaw(flaw);
+    private static ContractRunner.Target<MutationTriggerContract> contractFor(
+            ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised, boolean viewReadsTrail, ManualTimeSource time) {
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
+                .withTriggerFlaw(flaw)
+                .withVirtualTime(time)
+                .withLogicalObservationDeadlines();
         if (viewReadsTrail) {
             backend.withRecordedViewReads();
         }
-        return new MutationTriggerContract() {
+        return new ContractRunner.Target<>(new MutationTriggerContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -59,6 +55,11 @@ class MutationTriggerContractBitesTest {
             }
 
             @Override
+            public TimeSource observationTimeSource() {
+                return time;
+            }
+
+            @Override
             public Optional<ObservationTraffic> observationTraffic() {
                 return Optional.of(backend.lifetimeTraffic());
             }
@@ -67,41 +68,25 @@ class MutationTriggerContractBitesTest {
             public Optional<ClusterMutationContract.LeaderView> leaderView() {
                 return Optional.of(backend.leaderView());
             }
-        };
+        }, backend);
     }
 
-    private static List<String> failures(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised) throws IllegalAccessException {
-        return failures(flaw, advertised, false);
-    }
-
-    private static List<String> failures(ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised, boolean viewReadsTrail)
-            throws IllegalAccessException {
-        MutationTriggerContract contract = contractFor(flaw, advertised, viewReadsTrail);
-        List<String> failed = new ArrayList<>();
-        for (Method method : MutationTriggerContract.class.getDeclaredMethods()) {
-            if (!method.isAnnotationPresent(Test.class)) {
-                continue;
-            }
-            try {
-                method.invoke(contract);
-            } catch (InvocationTargetException e) {
-                if (!(e.getCause() instanceof TestAbortedException)) {
-                    failed.add(method.getName());
-                }
-            }
-        }
-        return failed;
+    /** The contract methods that detected the departure, which must be the ones meant to ({@link ContractRunner.Run}). */
+    private static Set<String> failures(String label, ObservingBackend.TriggerFlaw flaw, Set<CapabilityId> advertised,
+            boolean viewReadsTrail) {
+        return ContractRunner.run(label, MutationTriggerContract.class, time -> contractFor(flaw, advertised, viewReadsTrail, time))
+                .requireDetectedAsExpected().detectedBy();
     }
 
     @Test
-    void aFlawlessDoubleFailsNoContractTest() throws Exception {
-        assertThat(failures(ObservingBackend.TriggerFlaw.NONE, advertised())).isEmpty();
+    void aFlawlessDoubleFailsNoContractTest() {
+        assertThat(failures("flawless", ObservingBackend.TriggerFlaw.NONE, advertised(), false)).isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.TriggerFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateDepartureIsCaught(ObservingBackend.TriggerFlaw flaw) throws Exception {
-        assertThat(failures(flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    void everyDeliberateDepartureIsCaught(ObservingBackend.TriggerFlaw flaw) {
+        assertThat(failures("flaw." + flaw, flaw, advertised(), false)).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     /**
@@ -110,20 +95,20 @@ class MutationTriggerContractBitesTest {
      * cursor. That is a partial window, not an invalid trace (the CI failure of PR #288, evt-16 caused by evt-13).
      */
     @Test
-    void aRequestObservedBeforeTheArmingAndConcludedAfterItDoesNotFailAConformingBackend() throws Exception {
-        assertThat(failures(ObservingBackend.TriggerFlaw.NONE, advertised(), true))
+    void aRequestObservedBeforeTheArmingAndConcludedAfterItDoesNotFailAConformingBackend() {
+        assertThat(failures("trail.flawless", ObservingBackend.TriggerFlaw.NONE, advertised(), true))
                 .as("the response of a view read that trails the arming is legitimate evidence outside the replay window")
                 .isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.TriggerFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateDepartureIsStillCaughtWhenAViewReadTrailsTheArming(ObservingBackend.TriggerFlaw flaw) throws Exception {
-        assertThat(failures(flaw, advertised(), true)).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    void everyDeliberateDepartureIsStillCaughtWhenAViewReadTrailsTheArming(ObservingBackend.TriggerFlaw flaw) {
+        assertThat(failures("trail." + flaw, flaw, advertised(), true)).as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test
-    void aBackendThatAdvertisesNoTriggerIsAskedForNothing() throws Exception {
-        assertThat(failures(ObservingBackend.TriggerFlaw.NONE, new HashSet<>(ObservingBackend.ALL_CAPABILITIES))).isEmpty();
+    void aBackendThatAdvertisesNoTriggerIsAskedForNothing() {
+        assertThat(failures("not-advertised", ObservingBackend.TriggerFlaw.NONE, new HashSet<>(ObservingBackend.ALL_CAPABILITIES), false)).isEmpty();
     }
 }

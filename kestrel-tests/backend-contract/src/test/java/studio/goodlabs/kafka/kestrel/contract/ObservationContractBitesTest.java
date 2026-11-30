@@ -8,17 +8,17 @@ package studio.goodlabs.kafka.kestrel.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 
 /**
  * Proves the observation contracts are not vacuous: a backend with exactly one deliberate flaw
@@ -37,8 +37,13 @@ class ObservationContractBitesTest {
             CoordinatorKeysContract, RequestGroupsContract, RequestTopicsContract, ProduceAcksContract,
             ProduceCompressionContract, EndTxnCommitContract {}
 
+    /** The double on real time, for the tests that run a contract method directly. */
     private static AllContracts contractsFor(ObservingBackend.Flaw flaw) {
         ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, flaw);
+        return contractsOn(backend, null);
+    }
+
+    private static AllContracts contractsOn(ObservingBackend backend, ManualTimeSource time) {
         return new AllContracts() {
             @Override
             public ClusterBackend createBackend() {
@@ -59,32 +64,37 @@ class ObservationContractBitesTest {
             public Duration observationTimeout() {
                 return Duration.ofMillis(400);
             }
+
+            @Override
+            public TimeSource observationTimeSource() {
+                return time != null ? time : TimeSource.system();
+            }
         };
     }
 
-    /** The names of the contract tests that fail (not skip) for the backend. */
-    private static List<String> failures(ObservingBackend.Flaw flaw) throws IllegalAccessException {
-        AllContracts contracts = contractsFor(flaw);
-        List<String> failed = new ArrayList<>();
-        for (Class<?> contract : AllContracts.class.getInterfaces()) {
-            for (Method method : contract.getDeclaredMethods()) {
-                if (!method.isAnnotationPresent(Test.class)) {
-                    continue;
-                }
-                try {
-                    method.invoke(contracts);
-                } catch (InvocationTargetException e) {
-                    if (!(e.getCause() instanceof TestAbortedException)) {
-                        failed.add(contract.getSimpleName() + "." + method.getName());
-                    }
-                }
-            }
-        }
-        return failed;
+    /**
+     * The contract tests that fail (not skip) for the backend, as {@code Contract.method}, each run against a double of its own on
+     * a clock the run controls (so a flaw that records nothing is detected at the logical deadline of the wait, not after 400 ms
+     * of real time). They must be the ones meant to ({@code flaw-expectations/ObservationContract.properties}).
+     */
+    /** The contracts a double that advertises all of observation must pass together. */
+    static List<Class<?>> contractsRun() {
+        return List.<Class<?>>of(AllContracts.class.getInterfaces());
+    }
+
+    private static java.util.Set<String> failures(ObservingBackend.Flaw flaw) {
+        return ContractRunner.run("flaw." + flaw, ObservationContract.class, contractsRun(),
+                        (ManualTimeSource time) -> {
+                            ObservingBackend backend = new ObservingBackend(ObservingBackend.ALL_OBSERVATION, RETENTION, flaw)
+                                    .withVirtualTime(time)
+                                    .withLogicalObservationDeadlines();
+                            return new ContractRunner.Target<>(contractsOn(backend, time), backend);
+                        })
+                .requireDetectedAsExpected().detectedBy();
     }
 
     @Test
-    void aFlawlessBackendFailsNoContractTest() throws Exception {
+    void aFlawlessBackendFailsNoContractTest() {
         assertThat(failures(ObservingBackend.Flaw.NONE)).isEmpty();
     }
 
@@ -93,7 +103,7 @@ class ObservationContractBitesTest {
             value = ObservingBackend.Flaw.class,
             names = {"NONE", "CONNECTION_NAMED_WITHOUT_CAPABILITY", "ACKS_NAMED_WITHOUT_CAPABILITY"}, // the latter needs a backend that does not advertise: see its own test
             mode = EnumSource.Mode.EXCLUDE)
-    void eachDeliberateFlawIsCaughtByAContractTest(ObservingBackend.Flaw flaw) throws Exception {
+    void eachDeliberateFlawIsCaughtByAContractTest(ObservingBackend.Flaw flaw) {
         assertThat(failures(flaw)).as("contract tests that fail for %s", flaw).isNotEmpty();
     }
 
@@ -181,7 +191,7 @@ class ObservationContractBitesTest {
     }
 
     @Test
-    void theFlawsAreCaughtByTheContractThatStatesTheirRule() throws Exception {
+    void theFlawsAreCaughtByTheContractThatStatesTheirRule() {
         assertThat(failures(ObservingBackend.Flaw.NO_CURSOR)).anyMatch(n -> n.startsWith("ObservationContract."));
         assertThat(failures(ObservingBackend.Flaw.STARTS_AT_OLDEST))
                 .contains("ObservationContract.anEvictedPositionFailsAtOnceAndNeverStartsFromTheOldestRetained");

@@ -119,7 +119,7 @@ public interface ConnectionIdentityContract extends ObservationFixture {
                     .as("every connection a Produce used was reported closed")
                     .isTrue();
             // The trace refuses a connection closed twice, so building it is part of the assertion.
-            EventTrace trace = EventTrace.snapshot(probe.events());
+            EventTrace trace = ObservationAsserts.validTrace(probe.events());
 
             for (ConnectionId connection : producesConnections(probe.events())) {
                 List<ScenarioEvent.ConnectionClosed> closes = trace.closesOf(connection);
@@ -158,7 +158,7 @@ public interface ConnectionIdentityContract extends ObservationFixture {
                             c -> c.reason() == ConnectionCloseReason.FAULT,
                             observationTimeout())
                     .orElseThrow(() -> new AssertionError("no ConnectionClosed by a fault was delivered"));
-            EventTrace trace = EventTrace.snapshot(catchUp(probe, closed.sequence()));
+            EventTrace trace = ObservationAsserts.validTrace(catchUp(probe, closed.sequence()));
             ScenarioEvent.RequestObserved request =
                     trace.request(closed.requestId().orElseThrow()).orElseThrow().request();
 
@@ -273,6 +273,6 @@ public interface ConnectionIdentityContract extends ObservationFixture {
                         observationTimeout()))
                 .as("the %d Produce requests of the stimulus were observed and answered", expected)
                 .isTrue();
-        return EventTrace.snapshot(probe.events());
+        return ObservationAsserts.validTrace(probe.events());
     }
 }

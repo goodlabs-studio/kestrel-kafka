@@ -434,6 +434,52 @@ class ManualTimeSourceTest {
         assertThat(time.nanoTime() - origin).isEqualTo(Duration.ofSeconds(10).toNanos());
     }
 
+    /**
+     * A woken waiter can go on to advance the clock itself before the driver's advance that woke it has returned. That is the end
+     * of one advance, not two owners: the test's advance waits for it and then runs, from the clock the driver left. A driver's
+     * advance while a test advances is still refused.
+     */
+    @Test
+    void aTestAdvanceThatArrivesWhileADriverAdvanceIsFinishingWaitsForItInsteadOfBeingRefused() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        CountDownLatch insideTask = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        long origin = time.nanoTime();
+        time.schedule(SECOND, "woken waiter", () -> {
+            insideTask.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Thread driver = new Thread(() -> time.advanceAsDriver(SECOND), "driver-advancer");
+        driver.start();
+        AtomicBoolean testAdvanced = new AtomicBoolean();
+        Thread test = new Thread(() -> {
+            time.advance(Duration.ofSeconds(2));
+            testAdvanced.set(true);
+        }, "test-advancer");
+        try {
+            assertThat(insideTask.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> time.advanceAsDriver(SECOND)).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("driver-advancer");
+            test.start();
+            long watchdog = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (test.getState() != Thread.State.TIMED_WAITING) { // blocked in its turn, a state and not a duration
+                assertThat(System.nanoTime()).as("the test's advance waits for the driver's").isLessThan(watchdog);
+                Thread.onSpinWait();
+            }
+            assertThat(testAdvanced.get()).as("it waits for the driver's advance, which has not ended").isFalse();
+        } finally {
+            release.countDown();
+            joinOrFail(driver);
+            joinOrFail(test);
+        }
+        assertThat(testAdvanced.get()).isTrue();
+        assertThat(time.nanoTime() - origin).isEqualTo(Duration.ofSeconds(3).toNanos());
+    }
+
     @Test
     void aScheduledTaskThatAdvancesTheClockItRunsOnIsRefused() {
         ManualTimeSource time = new ManualTimeSource();
