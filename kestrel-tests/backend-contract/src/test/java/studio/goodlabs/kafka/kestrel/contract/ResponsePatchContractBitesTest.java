@@ -7,23 +7,22 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.opentest4j.TestAbortedException;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 
 /**
  * Proves the response patch contract is not vacuous: a double with exactly one deliberate departure from it fails at least
- * one contract test, and the flawless one fails none.
+ * one contract test, and the flawless one fails none. The double runs on a clock the run controls, so a departure that records
+ * nothing is detected when the logical deadline of the wait for it passes (see {@link ContractRunner}), by the contract
+ * test that is meant to detect it ({@code flaw-expectations/ResponsePatchContract.properties}).
  */
 class ResponsePatchContractBitesTest {
 
@@ -36,9 +35,13 @@ class ResponsePatchContractBitesTest {
         return all;
     }
 
-    private static ResponsePatchContract contractFor(ObservingBackend.PatchFlaw flaw, Set<CapabilityId> advertised) {
-        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE).withPatchFlaw(flaw);
-        return new ResponsePatchContract() {
+    private static ContractRunner.Target<ResponsePatchContract> contractFor(
+            ObservingBackend.PatchFlaw flaw, Set<CapabilityId> advertised, ManualTimeSource time) {
+        ObservingBackend backend = new ObservingBackend(advertised, RETENTION, ObservingBackend.Flaw.NONE)
+                .withPatchFlaw(flaw)
+                .withVirtualTime(time)
+                .withLogicalObservationDeadlines();
+        return new ContractRunner.Target<>(new ResponsePatchContract() {
             @Override
             public ClusterBackend createBackend() {
                 return backend;
@@ -50,43 +53,36 @@ class ResponsePatchContractBitesTest {
             }
 
             @Override
+            public TimeSource observationTimeSource() {
+                return time;
+            }
+
+            @Override
             public Optional<PatchTraffic> patchTraffic() {
                 return Optional.of(backend.patchTraffic());
             }
-        };
+        }, backend);
     }
 
-    private static List<String> failures(ObservingBackend.PatchFlaw flaw, Set<CapabilityId> advertised) throws IllegalAccessException {
-        ResponsePatchContract contract = contractFor(flaw, advertised);
-        List<String> failed = new ArrayList<>();
-        for (Method method : ResponsePatchContract.class.getDeclaredMethods()) {
-            if (!method.isAnnotationPresent(Test.class)) {
-                continue;
-            }
-            try {
-                method.invoke(contract);
-            } catch (InvocationTargetException e) {
-                if (!(e.getCause() instanceof TestAbortedException)) {
-                    failed.add(method.getName());
-                }
-            }
-        }
-        return failed;
+    private static ContractRunner.Run run(ObservingBackend.PatchFlaw flaw, Set<CapabilityId> advertised) {
+        return ContractRunner.run("patch." + flaw, ResponsePatchContract.class, time -> contractFor(flaw, advertised, time));
     }
 
     @Test
-    void aFlawlessDoubleFailsNoContractTest() throws Exception {
-        assertThat(failures(ObservingBackend.PatchFlaw.NONE, advertised())).isEmpty();
+    void aFlawlessDoubleFailsNoContractTest() {
+        assertThat(run(ObservingBackend.PatchFlaw.NONE, advertised()).requireDetectedAsExpected().detectedBy()).isEmpty();
     }
 
     @ParameterizedTest
     @EnumSource(value = ObservingBackend.PatchFlaw.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
-    void everyDeliberateDepartureIsCaught(ObservingBackend.PatchFlaw flaw) throws Exception {
-        assertThat(failures(flaw, advertised())).as("a double that %s must fail the contract", flaw).isNotEmpty();
+    void everyDeliberateDepartureIsCaught(ObservingBackend.PatchFlaw flaw) {
+        assertThat(run(flaw, advertised()).requireDetectedAsExpected().detectedBy())
+                .as("a double that %s must fail the contract", flaw).isNotEmpty();
     }
 
     @Test
-    void aBackendThatAdvertisesNoPatchIsAskedForNothing() throws Exception {
-        assertThat(failures(ObservingBackend.PatchFlaw.NONE, new HashSet<>(ObservingBackend.ALL_CAPABILITIES))).isEmpty();
+    void aBackendThatAdvertisesNoPatchIsAskedForNothing() {
+        assertThat(run(ObservingBackend.PatchFlaw.NONE, new HashSet<>(ObservingBackend.ALL_CAPABILITIES))
+                .requireNoInfrastructureFailure().detectedBy()).isEmpty();
     }
 }

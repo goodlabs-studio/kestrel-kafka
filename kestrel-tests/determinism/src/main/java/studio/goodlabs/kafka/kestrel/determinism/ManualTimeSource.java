@@ -132,11 +132,36 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
      * misuse of the scheduler, not something to serialize silently: it fails at once, naming both threads.
      */
     public void advance(Duration by) {
+        advance(by, false);
+    }
+
+    /** The threads that advance as a driver: a test's own {@link #advance} that finds one of them advancing waits its turn. */
+    private final java.util.Set<Thread> drivers = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Moves the clock forward as {@link #advance} does, for a harness that moves the clock to the next deadline only because nothing
+     * else can (see {@code LogicalDeadlineDriver}). The difference is only what happens to the test's own advance that arrives while
+     * this one is finishing: the woken waiter can return from its wait, and go on to advance the clock itself, before this call has
+     * returned. That is not two owners advancing at once, it is the end of one advance, so the test's advance waits for it. Two
+     * test advances, or a driver's advance while a test advances, are still refused.
+     */
+    public void advanceAsDriver(Duration by) {
+        advance(by, true);
+    }
+
+    private void advance(Duration by, boolean asDriver) {
         if (by.isNegative()) {
             throw new IllegalArgumentException("time does not run backwards: " + by);
         }
         Thread self = Thread.currentThread();
+        if (asDriver) {
+            drivers.add(self);
+        }
         Thread owner = advancer.compareAndExchange(null, self);
+        while (owner != null && !asDriver && owner != self && drivers.contains(owner)) {
+            java.util.concurrent.locks.LockSupport.parkNanos(20_000);
+            owner = advancer.compareAndExchange(null, self);
+        }
         if (owner != null) {
             throw new IllegalStateException("the clock is already being advanced by " + owner.getName()
                     + (owner == self ? " (a scheduled task advanced the clock it runs on)" : "")

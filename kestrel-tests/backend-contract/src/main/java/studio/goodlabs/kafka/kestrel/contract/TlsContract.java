@@ -121,7 +121,7 @@ public interface TlsContract extends ObservationFixture {
                     .as("the Produce sent through TLS was observed and its response attributed to it: "
                             + "frames are plaintext to the recorder")
                     .isTrue();
-            EventTrace trace = EventTrace.snapshot(probe.events());
+            EventTrace trace = ObservationAsserts.validTrace(probe.events());
             assertThat(trace.requests().stream().filter(v -> v.request().api().equals(KnownKafkaIds.PRODUCE) && v.response().isPresent()))
                     .isNotEmpty();
         }

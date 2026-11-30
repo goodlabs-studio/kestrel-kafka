@@ -140,7 +140,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
                                     && refused.stream().anyMatch(c -> c.connection().equals(r.connection()))))
                     .as("nothing was read from a refused connection: no request is recorded for it").isEmpty();
             ObservationAsserts.assertOrderAndCausality(probe.events());
-            EventTrace.snapshot(probe.events());
+            ObservationAsserts.validTrace(probe.events());
         }
     }
 

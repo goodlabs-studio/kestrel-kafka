@@ -58,6 +58,16 @@ public interface ObservationFixture extends BackendContractFixture {
     }
 
     /**
+     * The clock the bounds of this fixture's observation waits are measured on. The system clock for a real backend; a test of a
+     * double whose time it controls returns that clock (the double's sessions report the same one, see {@link ObservationClock}),
+     * so a deliberately flawed double that never records an expected event is waited out on logical time, and the real-time
+     * watchdog stays a separate backstop (docs/development/test-determinism.md, section 5).
+     */
+    default studio.goodlabs.kafka.kestrel.application.service.TimeSource observationTimeSource() {
+        return studio.goodlabs.kafka.kestrel.application.service.TimeSource.system();
+    }
+
+    /**
      * A rule that selects the ordinary Produce of {@link ObservationTraffic}, with an action the
      * backend supports. A backend whose supported action differs overrides this; the default is the
      * rule the arming contract already proves.

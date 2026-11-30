@@ -29,6 +29,29 @@ final class ObservationAsserts {
 
     private ObservationAsserts() {}
 
+    /**
+     * The trace of {@code events} as the domain validates it. A trace that contradicts the rules of the event model (a connection
+     * closed twice, a response on another connection than its request's, a cause that is not an earlier event) is a failure of the
+     * contract, so it is raised as the assertion failure it is and not as the {@link IllegalArgumentException} of the model: a
+     * harness that tells a contract's assertion from an infrastructure failure must see this one as the assertion.
+     */
+    static studio.goodlabs.kafka.kestrel.domain.event.EventTrace validTrace(List<ScenarioEvent> events) {
+        try {
+            return studio.goodlabs.kafka.kestrel.domain.event.EventTrace.snapshot(events);
+        } catch (IllegalArgumentException e) {
+            throw new AssertionError("the recorded trace contradicts the event model: " + e.getMessage(), e);
+        }
+    }
+
+    /** As {@link #validTrace}, for a trace that must also be complete (it ends, every request concluded). */
+    static studio.goodlabs.kafka.kestrel.domain.event.EventTrace validCompleteTrace(List<ScenarioEvent> events) {
+        try {
+            return studio.goodlabs.kafka.kestrel.domain.event.EventTrace.completed(events);
+        } catch (IllegalArgumentException e) {
+            throw new AssertionError("the recorded trace contradicts the event model: " + e.getMessage(), e);
+        }
+    }
+
     private static Optional<RequestId> requestOf(ScenarioEvent event) {
         if (event instanceof ScenarioEvent.RequestObserved e) {
             return Optional.of(e.requestId());
