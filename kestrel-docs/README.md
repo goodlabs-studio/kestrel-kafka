@@ -49,7 +49,7 @@ cannot skip the tests that run the examples: the CI job `docs-examples-gate` req
 
 ## Deterministic output
 
-Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with hashes, the JDK toolchain). Javadoc is run with no timestamp and no link to an external JDK documentation, MkDocs shows no build date, and no font or icon is fetched. Two clean builds are compared through `site-manifest.txt`: `.github/scripts/docs-reproducibility.sh` does that, and CI runs it.
+Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with hashes, the JDK toolchain). Javadoc is run with no timestamp and no link to an external JDK documentation, MkDocs shows no build date, and no font or icon is fetched. Two clean builds are compared through `site-manifest.txt`: `.github/scripts/docs-reproducibility.sh` does that; it runs on demand after a change to the documentation toolchain, not in CI.
 
 ## Layout
 

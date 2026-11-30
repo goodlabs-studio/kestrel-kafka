@@ -11,7 +11,22 @@ Verified build, verification and pin procedures for working on KESTREL (Windows 
 
 What each tier covers and leaves out, what Gradle reuses and when, and how to measure: [build performance](build-performance.md). `build` does not assemble the `kestrel-dist` artifacts (five cross-compiled sidecars among them); only the distribution gates do. A second run of anything unchanged is seconds because Gradle reuses a verified result whose complete inputs are unchanged; `-Pkestrel.verify.fresh` is how to run it again for real (CI does).
 
-After a material change to the inputs, outputs, caching or up-to-date policy of a Gradle task of the Go modules or of the remote suite, or to the build lifecycle, run the acceptance of the build model (when exactly: [build performance](build-performance.md#when-to-run-the-build-model-acceptance)): `bash .github/scripts/test-incrementality-lib.sh` (seconds: the negative controls of the checks), `bash .github/scripts/test-go-incrementality.sh` (about 100 s) and, for the remote suite, `bash .github/scripts/test-remote-go-reuse.sh` (about 4 minutes, it runs the whole suite several times; it is on demand and not part of CI). They edit and restore two Go files and refuse to start if either has an uncommitted change.
+## Infrastructure acceptance scripts (on demand, not in CI)
+
+Routine CI verifies the product and its current distributable artifacts. These scripts test the infrastructure that builds, releases and
+documents it, so CI does not repeat them: run the ones that match a change, and say which you ran in the PR. They stay in `.github/scripts/`.
+
+| Changed | Run |
+| --- | --- |
+| The inputs, outputs, caching or up-to-date policy of a Gradle task (the Go tasks, `goTest`, the dist sidecars), the diagnostic modes, or the lifecycle (`checkFast`/`checkBackend`/`checkRemote`, what `build` depends on, the dev/dist split) | `check-build-lifecycle.sh` (seconds), `test-go-incrementality.sh` (about 100 s) and, for the remote suite, `test-remote-go-reuse.sh` (about 4 minutes) |
+| `incrementality-lib.sh` | `test-incrementality-lib.sh` (seconds), then the two above |
+| The release scripts, `releaseGates`, version selection or `accepted-gates.properties` handling | `test-release-flow.sh`, `test-release-gates.sh` |
+| `check-pr-title.sh` | `test-check-pr-title.sh` |
+| `gradle-retry.sh` | `test-gradle-retry.sh` |
+| The documentation toolchain (tool versions, the virtual-environment handling, anything that could make the site differ between builds) | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
+
+The incrementality scripts edit and restore two Go files and refuse to start if either has an uncommitted change. CI still runs the real
+release gates, the PR title check and the normal documentation build. Detail: [build performance](build-performance.md#when-to-run-the-infrastructure-acceptance-scripts).
 
 ## Running Gradle
 

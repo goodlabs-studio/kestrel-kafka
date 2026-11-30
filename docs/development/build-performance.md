@@ -41,6 +41,9 @@ stated. One machine, one run per row except where stated: read them as orders of
 | `docs`, `docker-witness` | 340 s, 235 s | 255 s, 222 s |
 | Total over all jobs | 3,803 s | 2,613 s (-31%) |
 
+That table was measured before the cleanup described next, so its `remote-integration-acceptance` row and the extra work of the `go`
+job no longer exist in CI.
+
 The critical path fell by 27% and the total work by 31%, not to under five minutes: a hosted runner has four processors, so the
 parallel suites have a quarter of the room they have on the reference machine, and the `jvm` job asks for fresh verification (nothing
 cached). One run each, with runner variance, so read these as a direction.
@@ -49,12 +52,33 @@ The `jvm` log timestamps show why it stays above five minutes: it is CPU-bound, 
 the unit tests are done by about 240 s; from there `kfake-backend:test` (which started at 334 s, once its dependencies were built)
 shares the four processors with the `-race` Go tests of the sidecar and the remote suite, and the build ends at 731 s. Real-sidecar
 contract time plus race-enabled Go time is more CPU work than four processors do in five minutes, so reaching five minutes there
-needs more processors (a larger runner) or splitting the job across runners, which spends more compute in total. The `go` job is longer because it now runs
-`test-go-incrementality.sh` and the controls of its checks; it is not on the critical path. `test-remote-go-reuse.sh` (the whole
-remote suite several times) is not run in CI at all: it is an on-demand tool, see "When to run the build-model acceptance" below.
+needs more processors (a larger runner) or splitting the job across runners, which spends more compute in total. The `go` job was longer in that run because it
+then also ran `test-go-incrementality.sh`; none of the infrastructure acceptance scripts runs in CI any more (see below).
 
 The targets of the initiative were provisional: full build under 5 minutes (met, 127 s), a targeted verification under 60 seconds
 (met), an unchanged build under 10 seconds (met), a fresh worktree reusing completed work (met: 7 s).
+
+### CI as configured now
+
+Routine CI verifies the product and its current distributable artifacts; the tests of the infrastructure that builds, releases and
+documents it run on demand, after a change to that infrastructure ([when](#when-to-run-the-infrastructure-acceptance-scripts)).
+
+| Job | What it verifies | No longer in it |
+|---|---|---|
+| `jvm` | `build -Pkestrel.verify.fresh`: compilation, unit tests, backend contract, architecture, Go vet and race, the remote suite against a real host | `check-build-lifecycle.sh` |
+| `go` | `generateGoWire`, then standalone `go build ./...` | `test-incrementality-lib.sh`, `test-go-incrementality.sh` |
+| `dist` | `verifyDistribution` (which includes the pinned-artifacts acceptance: `acceptPinnedRemote`, `acceptPinnedRemoteConsumer`) and `releaseGates`, strict on the release PR | `test-release-flow.sh`, `test-release-gates.sh`, `test-check-pr-title.sh`, `test-gradle-retry.sh` |
+| `docker-witness` | The Docker-network reachability witness | |
+| `docs` | One `docs` build: Javadoc, protobuf reference, Buf lint and breaking, snippets, strict MkDocs, offline site check | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
+| `docs-examples-gate` | Requires `docs`, `jvm` and `dist` | its need of `remote-integration-acceptance` |
+| `title` (pr-title workflow) | The Conventional Commit PR title | |
+
+The `remote-integration-acceptance` job is gone: it ran `acceptPinnedRemote` and `acceptPinnedRemoteConsumer`, which `verifyDistribution`
+already depends on, so the `dist` job runs the same tasks and the obligation (G4) is unchanged. **Branch protection:** if
+`remote-integration-acceptance` (shown as `build / remote-integration-acceptance`) is a required status check, remove it, or the pull
+request waits for a check that no longer reports. The `build-model` job added earlier in this work never became required and is gone too.
+Not changed: fresh verification and the race detector in `jvm`, the sidecar's reproducibility inside `verifyDistribution`, the
+post-merge build on `main`, real-Kafka conformance (opt-in).
 
 ### Work, not only wall-clock
 
@@ -260,20 +284,7 @@ bash .github/scripts/test-go-incrementality.sh     # what Gradle reuses and inva
 bash .github/scripts/test-remote-go-reuse.sh       # when a result of the whole remote suite may satisfy a later run (about 4 minutes)
 ```
 
-### When to run the build-model acceptance
-
-These scripts check Gradle's decisions (what is executed, reused, cached or invalidated), not Kafka behaviour. Only the lifecycle check, the
-library's negative controls and `test-go-incrementality.sh` run in CI; `test-remote-go-reuse.sh` runs the whole remote suite several times
-and is run by the author on demand. Run all of them, and say so in the PR, after a material change to:
-
-- the declared inputs or outputs of a Go task (`goVet`, `goTest`, `checkRemoteBindings`, `buildSidecar`, `generateGoWire`, the dist sidecars),
-  including the toolchain, the environment, the filter or the parallelism a task reads;
-- caching or up-to-date policy (`cacheIf`, `upToDateWhen`, `-Pkestrel.verify.fresh`, path sensitivity, normalizers);
-- the diagnostic modes (`kestrel.goRun`, `kestrel.goCount`, `kestrel.goJson`, `KESTREL_GO_DEDICATED_HOSTS`);
-- the lifecycle: `checkFast`, `checkBackend`, `checkRemote`, what `build` depends on, or the dev/dist split;
-- `incrementality-lib.sh` itself (then also `test-incrementality-lib.sh`).
-
-Changes to Go or Java sources that touch no task wiring do not need them.
+The other scripts of `.github/scripts/` that test infrastructure are listed, with when to run them, below.
 
 `-Pkestrel.perf` writes the per-method durations of the bites matrix to `build/perf/bites-durations.csv`. Clean `build/test-results`
 (`cleanTest`) before reading JUnit XML, or the report mixes old and new runs. Set `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe`
@@ -283,6 +294,27 @@ on Windows and quote every `-P` in PowerShell.
 them with `gradle/perf-budget.properties` (about twice the measured value), warning on an overrun; `-Pkestrel.perf.enforce` makes it
 fail. It costs nothing to run. It is not a CI gate: timings depend on the machine, and a gate that fails on a noisy runner costs
 more than it saves. A wait that comes back shows as one class far over its budget.
+
+### When to run the infrastructure acceptance scripts
+
+Routine CI does not run them: they test how KESTREL is built, released and documented, not what it does, and each costs more than the
+change it would guard on most pull requests. They are kept as regression tools; whoever changes the infrastructure runs the matching
+ones and says so in the PR (the table is also in the [runbook](runbook.md)).
+
+| Script | What it protects | Run after a material change to |
+|---|---|---|
+| `check-build-lifecycle.sh` | the tiers partition `build`; no ordinary task assembles a distribution artifact (task graphs only) | the lifecycle tasks, what `build` depends on, the dev/dist split |
+| `test-incrementality-lib.sh` | the negative controls of the checks below | `incrementality-lib.sh` |
+| `test-go-incrementality.sh` | what Gradle reuses and invalidates for the Go tasks, and what it can never reuse | the declared inputs or outputs, caching or up-to-date policy, the toolchain or environment a Go task reads |
+| `test-remote-go-reuse.sh` | when a result of the whole remote suite may satisfy a later run (runs the whole suite several times) | `goTest` of the remote suite, its parallelism or environment inputs, the diagnostic modes (`kestrel.goRun`, `kestrel.goCount`, `kestrel.goJson`, `KESTREL_GO_DEDICATED_HOSTS`) |
+| `test-release-flow.sh`, `test-release-gates.sh` | the release scripts against a fake `gh`; the gates and the version against Gradle | the release scripts, `releaseGates`, version selection, `accepted-gates.properties` handling |
+| `test-check-pr-title.sh` | the PR title validator | `check-pr-title.sh` |
+| `test-gradle-retry.sh` | the dependency-resolution retry | `gradle-retry.sh` |
+| `docs-venv-recovery.sh`, `docs-reproducibility.sh` | the Python environment recovers when deleted; two clean builds produce the same site | the documentation toolchain: tool versions, the environment handling, anything that could make the site differ between builds |
+
+What CI keeps for each area is the check of the real artifact: the actual `releaseGates` (strict on the release PR), the PR title of
+the actual pull request, the normal `docs` build, and the Gradle behaviour that `build` itself exercises. A change that touches none of
+the infrastructure above, a change to Kafka behaviour included, needs none of these scripts.
 
 ## What remains
 
@@ -313,9 +345,11 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
   producer's 30 s deadline, with the run sharing a four-processor runner with the rest of `verifyDistribution` at go test's default
   parallelism, the processor count); it is bounded to `-parallel 2` (`-Pkestrel.goParallel` raises it) and has passed in CI and locally.
   That one failure is the evidence that a parallel suite on a loaded small machine needs a bound that does not follow the processor count.
-- **`remote-integration-acceptance` repeats the work of `dist`** (#307). `verifyDistribution` already depends on `acceptPinnedRemote` and
-  `acceptPinnedRemoteConsumer`, so the two jobs build the same pin in parallel. It costs compute, not wall-clock. Removing it needs
-  either handing the verified pin to a second job or changing the visible check names; neither was done here.
+- **`remote-integration-acceptance` was removed** (it repeated the work of `dist`). `verifyDistribution` already depends on
+  `acceptPinnedRemote` and `acceptPinnedRemoteConsumer`, so the `dist` job runs the same tasks and the obligation is unchanged. A required
+  check of that name in branch protection must be removed by a repository administrator (this cannot be read or changed from the branch).
+- **The infrastructure acceptance scripts are on demand** (see above): the trade-off is that the author selects the ones a change
+  needs; CI no longer catches a regression in them on an unrelated pull request.
 - **A pre-existing real-time flake (#305):** `ConnectionFaultContract.stallInputReadsUpToTheBoundaryAndNoFurther` failed once, on
   Windows under the load of three other builds, with 2.9999434 s against a 3 s lower bound. The sidecar counts the bound from when it
   first holds input, after the client's `sent`, so by construction the shortfall cannot happen, and it is not explained. A Go

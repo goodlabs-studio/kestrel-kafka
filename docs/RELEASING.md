@@ -64,7 +64,7 @@ The release publishes only after these.
 | JVM compilation and tests, ArchUnit rules, backend contract tests, Go build, vet and the race detector | `./gradlew build`, run by the `build` job |
 | Packaging, POMs, artifact contents, checksums, version coherence between the Java artifacts, the sidecar and the tag | `:kestrel-dist:verifyDistribution` |
 | Credentials isolated from pull requests, the build read-only, the draft published only after verification | `WorkflowSecurityTest` (part of `build`) reads the workflow files |
-| The release scenarios below | `test-release-flow.sh` and `test-release-gates.sh`, run by the `dist` job |
+| The release scenarios below | `test-release-flow.sh` and `test-release-gates.sh`, run on demand after a change to the release scripts or gates (not in CI; the `dist` job runs the real `releaseGates`) |
 | **Pending, recorded and never skipped silently** | `kestrel-dist/pending-gates.properties`, printed by every build and written into the release notes |
 
 Pending gates are of two kinds:
