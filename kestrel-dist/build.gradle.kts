@@ -43,9 +43,12 @@ val core = "kestrel-core"
 val backend = "kestrel-backend-kfake"
 val sidecar = "kestrel-backend-kfake-sidecar"
 val junit = "kestrel-junit5"
-val artifactIds = listOf(core, backend, sidecar, junit)
+// The real Kafka backend (ADR-0021): the backend needs no Docker; the managed provisioner is the artifact that adds a container library.
+val kafkaBackend = "kestrel-backend-kafka"
+val kafkaManaged = "kestrel-backend-kafka-managed"
+val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged)
 val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
-val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-real", "kafka-real-managed")
 
 val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
 
@@ -54,7 +57,7 @@ val cleanStagingRepo by tasks.registering(Delete::class) {
 }
 
 val publishToStaging by tasks.registering {
-    description = "Publishes the four artifacts to the local staging repository, the only place this build publishes to."
+    description = "Publishes the artifacts to the local staging repository, the only place this build publishes to."
     dependsOn(cleanStagingRepo, publishTasks)
 }
 // The repository is emptied before ANY publication task writes to it, not only before the aggregate one:
@@ -184,6 +187,17 @@ val verifyStagedRepository by tasks.registering {
         if (core !in junitDeps) problems += "$junit must depend on $core, its dependencies are $junitDeps"
         if (junitDeps.any { it == backend || it == sidecar || it.contains("grpc") }) problems += "$junit must not choose a backend or transport, its dependencies are $junitDeps"
         if (junitDeps.none { it == "junit-jupiter-api" }) problems += "$junit must depend on junit-jupiter-api, its dependencies are $junitDeps"
+        // The real Kafka backend needs the core and the Kafka client and nothing that needs Docker; the managed provisioner adds the
+        // container library and the backend, and chooses nothing else.
+        val kafkaDeps = (1..50).map { i -> xpath(pom(kafkaBackend), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in kafkaDeps) problems += "$kafkaBackend must depend on $core, its dependencies are $kafkaDeps"
+        if (kafkaDeps.none { it == "kafka-clients" }) problems += "$kafkaBackend must depend on kafka-clients, its dependencies are $kafkaDeps"
+        if (kafkaDeps.any { it == "testcontainers" || it == kafkaManaged || it == backend || it == sidecar || it.contains("grpc") }) {
+            problems += "$kafkaBackend must need no container library, no other backend and no transport, its dependencies are $kafkaDeps"
+        }
+        val managedDeps = (1..50).map { i -> xpath(pom(kafkaManaged), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (kafkaBackend !in managedDeps) problems += "$kafkaManaged must depend on $kafkaBackend, its dependencies are $managedDeps"
+        if (managedDeps.none { it == "testcontainers" }) problems += "$kafkaManaged must depend on testcontainers, its dependencies are $managedDeps"
         fail(problems, "the staged repository is not a valid distribution")
     }
 }
@@ -222,9 +236,29 @@ val verifyArtifactContents by tasks.registering {
         if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
         junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
 
+        // kestrel-backend-kafka: the real Kafka backend's own package, none of the core, none of the managed provisioner, no container library.
+        val kafkaEntries = entries(primaryJar(kafkaBackend))
+        kafkaEntries.filter { it.endsWith(".class") && (!it.startsWith(base + "backends/kafka/") || it.startsWith(base + "backends/kafka/managed/")) }
+            .forEach { problems += "$kafkaBackend contains a class outside the real Kafka backend: $it" }
+        if (kafkaEntries.none { it.endsWith("/RealKafkaBackendProvider.class") }) problems += "$kafkaBackend has no provider"
+        if (kafkaEntries.none { it == "META-INF/services/studio.goodlabs.kafka.kestrel.application.port.out.BackendProvider" }) {
+            problems += "$kafkaBackend does not register its provider for ServiceLoader"
+        }
+        kafkaEntries.filter { it.contains("testcontainers") || it.contains("dockerjava") }
+            .forEach { problems += "$kafkaBackend must need no container library, but contains $it" }
+
+        // kestrel-backend-kafka-managed: the managed provisioner's own package only, registered as a provisioner.
+        val managedEntries = entries(primaryJar(kafkaManaged))
+        managedEntries.filter { it.endsWith(".class") && !it.startsWith(base + "backends/kafka/managed/") }
+            .forEach { problems += "$kafkaManaged contains a class outside the managed provisioner: $it" }
+        if (managedEntries.none { it.endsWith("/ManagedKafkaProvisioner.class") }) problems += "$kafkaManaged has no provisioner"
+        if (managedEntries.none { it == "META-INF/services/studio.goodlabs.kafka.kestrel.backends.kafka.KafkaClusterProvisioner" }) {
+            problems += "$kafkaManaged does not register its provisioner for ServiceLoader"
+        }
+
         // The classes need no newer Java than the declared minimum (kestrel.javaRelease): a consumer on that Java loads them.
         val maxMajor = providers.gradleProperty("kestrel.javaRelease").get().toInt() + 44
-        for (id in listOf(core, backend, junit)) {
+        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged)) {
             val jar = primaryJar(id)
             java.util.zip.ZipFile(jar).use { z ->
                 z.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("META-INF/versions/") }.forEach { e ->

@@ -104,7 +104,11 @@ val surfaces = listOf(
     ),
     Surface(
         "backend-spi", "Backend SPI and adapters",
-        listOf("$rootPackage.application.port.out", "$rootPackage.adapters.compatibility", "$rootPackage.adapters.grpc"),
+        listOf(
+            "$rootPackage.application.port.out", "$rootPackage.adapters.compatibility", "$rootPackage.adapters.grpc",
+            // the real Kafka backend (ADR-0021): its provider, the provisioner port, and the managed provisioner
+            "$rootPackage.backends.kafka", "$rootPackage.backends.kafka.managed",
+        ),
     ),
     Surface("remote-host", "Remote host (Java)", listOf("$rootPackage.host")),
 )

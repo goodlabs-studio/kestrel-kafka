@@ -48,7 +48,19 @@ Known verification gaps, stated rather than hidden:
 - Nothing asserts that a group coordinator move leaves the same key's transaction coordinator alone (the key spaces are separate): untested, not claimed.
 - kfake does not advertise `state.read.log` or `cluster.mutation.expand-partitions`, so their contract tests skip as unadvertised capabilities. These are real gaps; the other contract skips are the absence tests that run against doubles advertising less on purpose, and the POSIX-only `SidecarExecutablesTest` cases that run on Linux CI.
 - That an InitProducerId error leaves producer-id allocation untouched is not witnessed: the -1 id and epoch in the answer are evidence of the response, and the rest is the typed-answer control returning the response as handled. The Java producer's reaction to an InitProducerId authorization error (31, 53) when its record is buffered before the answer is handled is not driven: it needs a hold that answers an InitProducerId with an error, which is advertised for Produce and OffsetCommit only, and a hold does not compose with an error rule on one request (#282). The record-appended-after case is driven.
-- Real-Kafka behavior of these mechanisms is not compared (kfake only).
+- Real-Kafka behavior of these mechanisms is compared for one family only: a Produce response withheld at `BEFORE_SEND` (`produce.lost-ack-retry`, ADR-0021). The rest is kfake only.
+
+## The real Kafka backend (opt-in, needs Docker)
+
+`./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (add `'-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe'` on Windows) runs every test tagged `real-kafka`; it fails, never skips, without a Docker daemon, and is never part of `build`. A filter selects one class: `--tests '*RealKafkaBackendContractTest*'` (the backend contract suite against Apache Kafka 3.9.0, about 3 minutes, one broker container per test), `*LostAckRetryDifferentialTest*` and `*BeforeApplyDisconnectDifferentialTest*` (the comparisons with kfake, which write `build/conformance/<scenario>.json`), `*RealKafkaEffectiveProfileTest*`, `*RealKafkaWitnessIsolationTest*`, `*RealKafkaBackendLifecycleTest*`, `*RealKafkaRemoteScenarioTest*`. A pipe that ends in `grep` hides the Gradle exit code: read `BUILD SUCCESSFUL` or run without the pipe.
+
+A harness written in Go reaches the same backend through a real host with `./gradlew :kestrel-tests:remote-go:goTestRealKafka` (opt-in, the tag `realkafka`; the host carries the managed provisioner; fails, never skips, without Docker).
+
+Without Docker: `:kestrel-backends:kafka-real:test` (the interposer against a scripted upstream, not evidence about Kafka), `:kestrel-tests:kfake-backend:test --tests '*RealKafkaBackendHonestyTest*'` (capability honesty and refusals), `--tests '*InterposerOverKfakeTest*'` (the interposer in front of the kfake sidecar, with pipelined real frames) and `:kestrel-tests:simulator-conformance:test` (the negative controls of the scenario and the catalogue, which re-evaluates the retained results).
+
+The conformance tests read `docs/conformance` and the list of what kfake advertises, and those are declared inputs of the test task, so a change to a row or a retained result alone re-runs them (an undeclared input once let a stale pass hide a changed catalogue).
+
+To retain a new result: run the differential, copy `build/conformance/<scenario>.json` to `docs/conformance/results/`, and update the catalogue row; `FidelityCatalogueTest` then recomputes the verdict from the stored runs and refuses a row that does not follow from them. Container start can fail when Docker cannot bind a pre-chosen host port; the managed provisioner retries with fresh ports and reports any other failure at once.
 
 ## Known failures
 

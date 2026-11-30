@@ -143,15 +143,61 @@ func (s *stream) next(wait time.Duration) (*remotev1.SubscribeResponse, error) {
 	}
 }
 
-func TestC01_creatingASessionOpensAClusterAndReturnsItsEndpointsAndCapabilities(t *testing.T) {
+// C218 over the real sidecar: kfake has one listener, and it is the system under test's, so a session returns no witness address and
+// the host does not make one up; the host says it can carry one (the feature). The Java suite shows the same row with a backend that has
+// such a listener, and the real Kafka backend returns its own.
+func TestC218_aSessionWhoseBackendHasNoListenerNoFaultReachesReturnsNoWitnessAddressAndTheHostAdvertisesThatItCanCarryOne(t *testing.T) {
 	f := newFixture(t)
-	req := createRequest("k1", f.sess)
-	port := freePort(t)
-	req.Specification.Endpoints = &remotev1.EndpointSpec{BindHost: "127.0.0.1", AdvertisedHost: "127.0.0.1", BasePort: port}
-
-	op, err := f.clients.sessions.CreateSession(f.h.principal(), req)
+	caps, err := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	carries := false
+	for _, feature := range caps.GetSupportedFeatures() {
+		carries = carries || feature == "session.witness-endpoints.v1"
+	}
+	if !carries {
+		t.Fatalf("the host does not advertise that it carries a witness address: %v", caps.GetSupportedFeatures())
+	}
+
+	op, err := f.clients.sessions.CreateSession(f.h.principal(), createRequest("k218", f.sess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := op.GetCreateSession().GetOpened()
+	if opened == nil || len(opened.GetBootstrapServers()) != 1 {
+		t.Fatalf("not opened: %v", op)
+	}
+	if len(opened.GetWitnessBootstrapServers()) != 0 {
+		t.Fatalf("kfake has a single listener, so there is no witness address to return, and none may be made up: %v", opened)
+	}
+}
+
+func TestC01_creatingASessionOpensAClusterAndReturnsItsEndpointsAndCapabilities(t *testing.T) {
+	f := newFixture(t)
+	// A port is chosen free and bound later, so another process of a busy machine can take it in between (modules run in parallel in
+	// CI): "address already in use" from the backend is that race and nothing about the contract, and a fresh port is tried. Any other
+	// outcome, and the fifth collision in a row, is reported as it is.
+	var port uint32
+	var op *remotev1.Operation
+	for attempt := 1; ; attempt++ {
+		key := "k1"
+		if attempt > 1 {
+			// the earlier attempt's outcome is remembered under its key: a new attempt is a new request
+			key = "k1-attempt-" + itoa(uint32(attempt))
+		}
+		req := createRequest(key, f.sess)
+		port = freePort(t)
+		req.Specification.Endpoints = &remotev1.EndpointSpec{BindHost: "127.0.0.1", AdvertisedHost: "127.0.0.1", BasePort: port}
+		var err error
+		op, err = f.clients.sessions.CreateSession(f.h.principal(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt < 5 && strings.Contains(op.String(), "address already in use") {
+			continue
+		}
+		break
 	}
 	opened := op.GetCreateSession().GetOpened()
 	if op.GetState() != remotev1.OperationState_SUCCEEDED || opened == nil {

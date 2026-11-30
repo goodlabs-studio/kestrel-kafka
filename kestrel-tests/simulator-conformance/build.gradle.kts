@@ -14,3 +14,10 @@ dependencies {
     api(libs.kafka.clients)
     api(libs.testcontainers)
 }
+
+// The catalogue tests read the catalogue, its retained results and the list of what kfake advertises from the repository. They are
+// inputs of the test task: without them a change to a row or to a result alone is "up to date" and passes without running anything.
+tasks.test {
+    inputs.dir(rootProject.layout.projectDirectory.dir("docs/conformance")).withPropertyName("conformanceEvidence")
+    inputs.file(rootProject.layout.projectDirectory.file("kestrel-backends/kfake/adapter/capability/capability.go")).withPropertyName("kfakeCapabilities")
+}

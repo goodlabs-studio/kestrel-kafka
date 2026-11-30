@@ -17,7 +17,7 @@
 
 **Review:** the G3 review (2026-11-19) approved the **routing policy**: capability-specific routes, the existing wrapper where proven, **no maintained fork now**, and unverified holds stay unsupported; the owner accepted it as the general strategy on 2026-11-27. Acceptance approves no unverified implementation claim: what a backend advertises is `capability.Advertised()`, and what is verified is stated in ADR-0011, ADR-0013 and ADR-0015.
 
-**Implementation:** Partial, and evidence-dependent: it moves only with a test that fails the build. The wrapper routes 1, 5, 5b and 8 (acknowledgment loss, request hold, response hold) are implemented behind their contracts and stay experimental on the terms below (no hold conformance against real Kafka is claimed); the eight patches above are implemented and regression-tested; the sidecar implements a deterministic controller successor (4a) and a simulated broker availability and crash (4b), neither of which is an election or a restart. The sidecar therefore builds against a patched copy of kfake, so "no fork" holds only for the routes that name no patch. No upstream issue or proposal has been made, no fork repository exists and no second backend exists: nothing here left the repository. The per-capability routes that name an upstream proposal, a fork repository or another backend, and the boundaries, are otherwise unimplemented.
+**Implementation:** Partial, and evidence-dependent: it moves only with a test that fails the build. The wrapper routes 1, 5, 5b and 8 (acknowledgment loss, request hold, response hold) are implemented behind their contracts and stay experimental on the terms below (hold conformance against real Kafka is limited to the Produce response withheld in the lost-acknowledgment variant `withhold-before-send`, ADR-0009 and ADR-0021; no other hold is compared); the eight patches above are implemented and regression-tested; the sidecar implements a deterministic controller successor (4a) and a simulated broker availability and crash (4b), neither of which is an election or a restart. The sidecar therefore builds against a patched copy of kfake, so "no fork" holds only for the routes that name no patch. No upstream issue or proposal has been made and no fork repository exists; the only second backend is the real Apache Kafka one, authorised separately by the owner for #299 and decided in ADR-0021: nothing else here left the repository. The per-capability routes that name an upstream proposal, a fork repository or another backend, and the boundaries, are otherwise unimplemented.
 
 ## Context
 
@@ -57,7 +57,7 @@ The route analysis below was written when each capability was first considered (
 | 5 | Hold or delay a response, same-connection ordering | Wrapper, implemented; the ordering is real Kafka behaviour, surfaced not fixed | #58 |
 | 5b | Response retention and release (`BEFORE_SEND`) | Wrapper, implemented behind `HoldContract` and `RetainedResponseContract`; experimental, with the limits stated | #58, #68 |
 | 6 | Move one group's coordinator in isolation | **Native through patch 4** (a per-key coordinator override), authorised by the third amendment's removal of the cap; formerly an Unsupported boundary | #57, #56 |
-| 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 (not authorised here) | #65, #26 |
+| 7 | Faithful ISR, replication, storage | **Unsupported boundary** on kfake; fidelity cases go to a real-Kafka backend via #26 (authorised separately, by the owner, for #299: ADR-0021) | #65, #26 |
 | 8 | `BEFORE_APPLY` request hold with connection-loss detection | Wrapper over documented kfake controls, implemented behind both required tests and `HoldContract`; experimental | #125 |
 | 9 | Request-triggered mutation atomicity | Public API called inside a control, no kfake change; **only contract-verified operations are offered** | #57 |
 
@@ -131,7 +131,7 @@ Two distinctions stay visible wherever these routes are described: **simulated a
 
 **Current state.** kfake offers some public controls (`SetFollowers`, `ShufflePartitionLeaders`, `MoveTopicPartition`) but simulates no replication. #65 asks for Kafka-visible approximations and says not to promise real ISR, replication or storage correctness.
 
-**Recommended.** An **Unsupported boundary** for faithful behaviour on kfake. What the public calls can express is offered as a **labelled approximation**, one capability per control, each with a contract. Fidelity cases go to **a real Kafka/KRaft backend** through the conformance harness (#26, ADR-0009), which is also where "a second backend behind the same ports" (ADR-0003) is eventually proven. No upstream proposal and no fork: making a simulator replicate is not a small change and not kfake's purpose. A real-Kafka backend is a large, outward-facing undertaking and is **not started by this ADR**.
+**Recommended.** An **Unsupported boundary** for faithful behaviour on kfake. What the public calls can express is offered as a **labelled approximation**, one capability per control, each with a contract. Fidelity cases go to **a real Kafka/KRaft backend** through the conformance harness (#26, ADR-0009), which is also where "a second backend behind the same ports" (ADR-0003) is eventually proven. No upstream proposal and no fork: making a simulator replicate is not a small change and not kfake's purpose. A real-Kafka backend is a large, outward-facing undertaking and is **not started by this ADR**; the owner authorised it separately for #299 and ADR-0021 decides it.
 
 ### 8. `BEFORE_APPLY` request hold with connection-loss detection (#125)
 
@@ -178,7 +178,7 @@ Accepting the strategy authorises the wrapper, the eight patches and the Unsuppo
 
 - **Any upstream issue or pull request** to kfake or franz-go (routes 1, 3, 4a, and any patch above that would be offered upstream). None has been made and the proposals are not drafted here as text; drafting them as files is a follow-up under #7 and #90.
 - **A maintained fork repository** of kfake or franz-go (not authorised), or **a patch beyond the eight** listed above (separate architectural authorisation).
-- **Another backend**, including a real Kafka/KRaft one (route 7): a valid option, not authorised.
+- **Another backend** (route 7): a valid option. The real Kafka/KRaft backend was authorised separately by the owner for #299 and is decided in ADR-0021; any further backend is not authorised.
 
 The reconciliation of the accepted ADRs with the facts the patches and routes changed (ADR-0011, ADR-0013, ADR-0015, `docs/ARCHITECTURE.md`) was made with this acceptance.
 

@@ -57,8 +57,9 @@ public final class FidelityCatalogue {
             if (!ID.matcher(id).matches()) {
                 problems.add(id + ": not a stable scenario identifier");
             }
-            if (!seen.add(id)) {
-                problems.add(id + ": listed twice");
+            // A scenario keeps one identity across variants; a row is one scenario in one variant.
+            if (!seen.add(id + "#" + c[13])) {
+                problems.add(id + ": listed twice for variant " + c[13]);
             }
             for (int i = 1; i < c.length; i++) {
                 if (c[i].isBlank()) {
@@ -110,6 +111,83 @@ public final class FidelityCatalogue {
      * another scenario, another release or another client is not evidence for this one.
      */
     /** {@code k=v;k=v} as a map; {@code -} is no configuration. */
+    /**
+     * One thing that was actually verified: a scenario in one variant, against one exact Kafka release and one client library
+     * version with one configuration, with the fidelity its retained result establishes. A cell is derived from retained
+     * evidence and never authored; the {@code kafka_targets} column of the catalogue is only the range a claim is
+     * <em>intended</em> for, and a range is never extrapolated from a cell.
+     */
+    public record Cell(String scenario, String variant, String kafkaRelease, String client, Map<String, String> clientConfig,
+            FidelityClass fidelity) {
+        public Cell {
+            clientConfig = Map.copyOf(clientConfig);
+        }
+
+        public String describe() {
+            return scenario + " [" + variant + "] on Kafka " + kafkaRelease + ", " + client + " " + clientConfig;
+        }
+    }
+
+    /** The cells the retained results of the catalogue establish: one per claimed row that has a result, none for Unverified. */
+    public static List<Cell> verifiedCells(List<String> lines, java.util.function.Function<String, String> retainedResult) {
+        List<Cell> cells = new ArrayList<>();
+        for (String line : lines.subList(1, lines.size())) {
+            String[] c = line.split("\t", -1);
+            if (c.length != HEADER.size() || c[10].equals(FidelityClass.UNVERIFIED.label()) || c[11].equals("-")) {
+                continue;
+            }
+            String document = retainedResult.apply(c[11]);
+            if (document == null) {
+                continue;
+            }
+            RetainedResult.Side reference = RetainedResult.parse(document).reference();
+            cells.add(new Cell(c[0], c[13], reference.kafkaRelease(), reference.client(), reference.clientConfig(),
+                    FidelityClass.ofLabel(c[10])));
+        }
+        return List.copyOf(cells);
+    }
+
+    /**
+     * Whether exactly this was verified. The release is compared as the string the run recorded, never as a prefix or a range:
+     * a result for 3.9.0 says nothing of 3.9.1, and nothing of "3.9".
+     */
+    public static boolean isVerified(
+            List<Cell> cells, String scenario, String variant, String kafkaRelease, String client, Map<String, String> clientConfig) {
+        return cells.stream().anyMatch(cell -> cell.scenario().equals(scenario) && cell.variant().equals(variant)
+                && cell.kafkaRelease().equals(kafkaRelease) && cell.client().equals(client)
+                && cell.clientConfig().equals(clientConfig));
+    }
+
+    /** What a scenario is in the catalogue: the class of each of its variants, kept apart. */
+    public record RollUp(String scenario, Map<String, FidelityClass> byVariant) {
+        public RollUp {
+            byVariant = Map.copyOf(byVariant);
+        }
+
+        /**
+         * A scenario is inapplicable to a target only when every one of its variants is. A variant that does not apply to a
+         * Kafka version or configuration does not make the scenario inapplicable: another variant may still reproduce the
+         * same behaviour.
+         */
+        public boolean inapplicable() {
+            return !byVariant.isEmpty() && byVariant.values().stream().allMatch(f -> f == FidelityClass.INAPPLICABLE);
+        }
+    }
+
+    /** One entry per scenario, with the class of each variant the catalogue lists for it, in catalogue order. */
+    public static List<RollUp> rollUp(List<String> lines) {
+        Map<String, Map<String, FidelityClass>> byScenario = new java.util.LinkedHashMap<>();
+        for (String line : lines.subList(1, lines.size())) {
+            String[] c = line.split("\t", -1);
+            if (c.length == HEADER.size()) {
+                byScenario.computeIfAbsent(c[0], key -> new java.util.LinkedHashMap<>()).put(c[13], FidelityClass.ofLabel(c[10]));
+            }
+        }
+        List<RollUp> rolled = new ArrayList<>();
+        byScenario.forEach((scenario, variants) -> rolled.add(new RollUp(scenario, variants)));
+        return List.copyOf(rolled);
+    }
+
     static Map<String, String> clientConfig(String text) {
         Map<String, String> out = new java.util.TreeMap<>();
         if (!text.equals("-")) {

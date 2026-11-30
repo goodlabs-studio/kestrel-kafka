@@ -27,6 +27,15 @@ val hostClasspath: Configuration by configurations.creating {
     attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME)) }
 }
 
+// The host a Go harness reaches the real Kafka backend through (ADR-0021): the ordinary host plus the backend and its managed
+// provisioner, which needs a Docker daemon. Separate from hostClasspath so the ordinary suite never carries them.
+val realKafkaHostClasspath: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    extendsFrom(hostClasspath)
+    attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME)) }
+}
+
 val nativeClassifier: String = run {
     val os = System.getProperty("os.name").lowercase()
     val arch = System.getProperty("os.arch").lowercase()
@@ -50,6 +59,8 @@ dependencies {
     hostClasspath(project(":kestrel-host"))
     // The kfake BackendProvider the host discovers.
     hostClasspath(project(":kestrel-adapters:grpc"))
+    // The real Kafka backend and its managed provisioner, for the opt-in goTestRealKafka only.
+    realKafkaHostClasspath(project(":kestrel-backends:kafka-real-managed"))
 }
 
 val goDir = layout.projectDirectory
@@ -167,6 +178,23 @@ val goTest by tasks.registering(Exec::class) {
         // -Pkestrel.goRun=<regexp> runs only the matching tests (a way to repeat a few rows; a CI run never sets it).
         val only = providers.gradleProperty("kestrel.goRun").orNull
         commandLine(listOf("go", "test", "-count=1", "-race") + (if (only == null) emptyList() else listOf("-run", only)) + "./...")
+    }
+}
+
+val goTestRealKafka by tasks.registering(Exec::class) {
+    description = "Runs the Go harness against the real Kafka backend through a real host (opt-in: needs a Docker daemon, fails without one)."
+    group = "verification"
+    dependsOn(buildSidecar, realKafkaHostClasspath)
+    workingDir = goDir.asFile
+    inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum"); exclude("build/**") })
+    inputs.files(realKafkaHostClasspath)
+    // never up to date: whether Docker answers, and what real Kafka does, are not inputs Gradle can see
+    outputs.upToDateWhen { false }
+    doFirst {
+        environment("KESTREL_JAVA", javaBinary)
+        environment("KESTREL_HOST_CLASSPATH", realKafkaHostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
+        environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
+        commandLine("go", "test", "-count=1", "-tags", "realkafka", "-run", "TestRealKafka_", "-v", "./conformance/")
     }
 }
 

@@ -2,7 +2,7 @@
 
 **Status:** Accepted.
 
-**Implementation:** Partial. Sessions, rules, event identity and ordering, and the request phases are implemented and exercised by the in-memory double and the kfake backend, and the shared contract suite runs against both. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
+**Implementation:** Partial. Sessions, rules, event identity and ordering, and the request phases are implemented and exercised by the in-memory double, the kfake backend and, for the capabilities it advertises, the real Apache Kafka backend behind an interposer (ADR-0021), and the shared contract suite runs against all three. The portability claim is established in part: two request-processing backends exist (kfake, and real Kafka with a narrower advertised set), while the in-memory double tests orchestration, not Kafka request processing. Further backends, and the capabilities the real backend does not advertise, are not covered.
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
@@ -57,7 +57,7 @@ Protobuf and gRPC are an **infrastructure contract** behind the gRPC adapter, no
 
 ### Proof of portability
 
-An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is still outstanding: running the same scenario against kfake and a second backend that does process requests, with no change to the scenario or application code.
+An in-memory stub validates Java orchestration but is **not** evidence of portability: it processes no requests. The portability proof is partial. A second backend that does process requests now exists, the real Kafka backend (ADR-0021), and it passes the contracts for the capabilities it advertises; one workload, written once and armed and observed through the ports, runs against it and against kfake with the same observations (`produce.lost-ack-retry`, ADR-0009). Running arbitrary scenarios against both with no change to the scenario or application code is not proven: the real backend advertises a small subset.
 
 ## Consequences
 

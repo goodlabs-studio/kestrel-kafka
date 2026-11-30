@@ -111,6 +111,10 @@ One semantic scenario can have several **variants**. The scenario holds what is 
 
 Assertions stay shared. If a variant truly needs a different assertion, that is a different scenario, not a variant.
 
+**What a variant may differ in, and what is verified.** The *invariant* a scenario asserts (the record is stored once, the producer recovers) is the scenario's and is the same in every variant. A variant differs in its stimulus, its capability requirements and the *expected observation values* a conformance comparison states for it (ADR-0009: an error code, a field whose presence depends on a protocol version); those are variant-scoped, so a version-dependent value is never an assertion that differs. A different invariant is a different scenario. A variant that does not apply to a Kafka version or configuration does not make its scenario inapplicable: another variant may still reproduce the same behaviour, and a scenario is inapplicable to a target only when all of its variants are.
+
+*Declared applicability is not verified fidelity.* Applicability is stated through what a broker states (API version ranges, features), never as a range of releases. What was verified is the exact Kafka release, client library version and configuration of a retained conformance result (ADR-0009); a range is not extrapolated from it, and a claim is never wider than its retained cells.
+
 ### Outcomes
 
 ADR-0004's taxonomy gains two outcomes, because the two new failure kinds are neither a backend gap nor a failed property:

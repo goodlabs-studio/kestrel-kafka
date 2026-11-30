@@ -20,6 +20,9 @@ public studio.goodlabs.kafka.kestrel.adapters.compatibility
 public studio.goodlabs.kafka.kestrel.adapters.grpc
 public studio.goodlabs.kafka.kestrel.adapters.junit5
 public studio.goodlabs.kafka.kestrel.host
+# The real Kafka backend (ADR-0021): its provider and the provisioner port, and the managed provisioner. Not yet a published artifact.
+public studio.goodlabs.kafka.kestrel.backends.kafka
+public studio.goodlabs.kafka.kestrel.backends.kafka.managed
 
 # Implementation, whatever module it is in: anything named internal, generated wire types, and the service
 # implementations and runner internals of the application. These never appear in a public signature.

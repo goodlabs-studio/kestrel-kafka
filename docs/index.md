@@ -38,11 +38,14 @@ producer retried, that no record was lost, and that the cluster saw the requests
 * **Your real client.** The application under test is an ordinary Kafka client. KESTREL changes the cluster, not your
   code.
 
-A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL's current backend is a Kafka
+A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL has two backends. The packaged one is a Kafka
 *protocol simulator* ([kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake)): it shows how your client
-reacts to the responses a cluster could give, not whether a real broker would give them. Two fault-free baselines
-have been reproduced against Apache Kafka 3.9.0; fault behaviour has not been compared with real Kafka, and the
-pages above state limits wherever they matter.
+reacts to the responses a cluster could give, not whether a real broker would give them. The other runs real Apache
+Kafka behind a protocol-aware interposer ([Running against real Apache Kafka](guide/real-kafka-backend.md)). Two
+fault-free baselines and two fault scenarios (a lost acknowledgment followed by an idempotent retry, and a connection
+closed before a Produce is applied) have been reproduced against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0; no
+other fault behaviour, release or client has been compared with real Kafka, and the pages above state limits wherever
+they matter.
 
 ## What kinds of tests it enables
 
