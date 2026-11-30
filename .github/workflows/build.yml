@@ -63,6 +63,9 @@ jobs:
       # :kestrel-backends:kfake:check: running them here as well only spends the same compute twice.
       - run: go build ./...
         working-directory: kestrel-backends/kfake
+      # The Go task model of the build (docs/development/build-performance.md): what Gradle reuses, what it invalidates and what it
+      # can never reuse (a filtered, failed or fresh run), against the real tasks.
+      - run: bash .github/scripts/test-go-incrementality.sh
 
   # The distribution as a release would build it, verified against a LOCAL staging repository: POMs,
   # jar contents, checksums, version coherence, reproducible sidecar, the spike kept out. Nothing is
