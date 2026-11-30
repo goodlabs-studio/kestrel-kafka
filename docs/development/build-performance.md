@@ -236,19 +236,22 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
   producer's 30 s deadline, with the run sharing a four-processor runner with the rest of `verifyDistribution` at go test's default
   parallelism, the processor count); it is bounded to `-parallel 2` (`-Pkestrel.goParallel` raises it) and has passed in CI and locally.
   That one failure is the evidence that a parallel suite on a loaded small machine needs a bound that does not follow the processor count.
-- **`remote-integration-acceptance` repeats the work of `dist`.** `verifyDistribution` already depends on `acceptPinnedRemote` and
+- **`remote-integration-acceptance` repeats the work of `dist`** (#307). `verifyDistribution` already depends on `acceptPinnedRemote` and
   `acceptPinnedRemoteConsumer`, so the two jobs build the same pin in parallel. It costs compute, not wall-clock. Removing it needs
   either handing the verified pin to a second job or changing the visible check names; neither was done here.
-- **A pre-existing real-time flake:** `ConnectionFaultContract.stallInputReadsUpToTheBoundaryAndNoFurther` failed once, under the load
-  of several concurrent builds, with 2.9999434 s against a 3 s lower bound. The sidecar counts the bound from when it first holds
-  input, after the client's `sent`, so it is not an ordering error in the test; a skew between the Go timer and the JVM `nanoTime` on
-  Windows is the likely cause and is unconfirmed. Not changed: the only fix is an allowance, which weakens the assertion.
+- **A pre-existing real-time flake (#305):** `ConnectionFaultContract.stallInputReadsUpToTheBoundaryAndNoFurther` failed once, on
+  Windows under the load of three other builds, with 2.9999434 s against a 3 s lower bound. The sidecar counts the bound from when it
+  first holds input, after the client's `sent`, so by construction the shortfall cannot happen, and it is not explained. A Go
+  timer firing early against the JVM clock on Windows was tested and is not the cause (550 samples, none before the bound). It was
+  not reproduced in 24 runs of the test alone under saturating CPU load, about 12 further full-suite runs, or four CI runs on Linux.
+  The assertion is unchanged, because the only fix available is an allowance on an unconfirmed cause; its message now lists every arrival
+  offset so a recurrence shows the cause.
 - **Shared-host accounting** releases and verifies the sessions and runs a test leaves open; it does not fail a test merely for
   leaving one open, because most tests rely on teardown. Failing them is a stricter policy that was not adopted.
 - **The logical-deadline driver reads "every thread is blocked" from thread states**, with a 3 ms stability window when several threads
   are live; on a starved machine a descheduled thread can let the clock move early. The result is a loud failure, never a silent
   pass, and lowering `-Pkestrel.test.parallelism` removes the pressure; an explicit count of waiters and pending deliveries would remove
-  the risk and is the follow-up (see [test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact
+  the risk and is the follow-up (#306; see [test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact
   detector sets, so a regression that stops one of them detecting a flaw is not caught by the matrix.
 - **The recorded flaw expectations** characterise what the runner observed over several runs: they pin current detection exactly but
   are not independent proof that each flaw should be detected by those methods. `ConnectionFaultContractBitesTest` (9 s) is not
