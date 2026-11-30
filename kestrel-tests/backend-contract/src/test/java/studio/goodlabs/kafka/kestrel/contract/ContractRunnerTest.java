@@ -141,6 +141,34 @@ class ContractRunnerTest {
                 .hasMessageContaining("no expectation for");
     }
 
+    /**
+     * A skip is not a failure, so a contract method that is applicable and starts to skip (a capability assumption that no longer holds)
+     * would look like a method that detected nothing. What is skipped is part of the outcome the matrix states: a method that skips
+     * without being expected to, or one expected to skip that runs, is reported, and a flaw whose skips nobody stated is refused.
+     */
+    @Test
+    void aMethodThatStartsToSkipAndOneThatStopsAreReportedAndTheSkipsMustBeStated() {
+        ContractRunner.Run startsToSkip = new ContractRunner.Run("RunnerFakeContract", "intended",
+                List.of(outcome("failsAnAssertion", ContractRunner.Verdict.DETECTED), outcome("passes", ContractRunner.Verdict.SKIPPED)));
+        assertThatThrownBy(startsToSkip::requireDetectedAsExpected).isInstanceOf(AssertionError.class)
+                .hasMessageContaining("the methods that are skipped are not the expected ones")
+                .hasMessageContaining("Now skipped and not expected to be: [passes]");
+
+        ContractRunner.Run stopsSkipping = new ContractRunner.Run("RunnerFakeContract", "skipping",
+                List.of(outcome("failsAnAssertion", ContractRunner.Verdict.DETECTED), outcome("passes", ContractRunner.Verdict.PASSED)));
+        assertThatThrownBy(stopsSkipping::requireDetectedAsExpected).isInstanceOf(AssertionError.class)
+                .hasMessageContaining("expected to be skipped and not: [passes]");
+
+        ContractRunner.Run asStated = new ContractRunner.Run("RunnerFakeContract", "skipping",
+                List.of(outcome("failsAnAssertion", ContractRunner.Verdict.DETECTED), outcome("passes", ContractRunner.Verdict.SKIPPED)));
+        assertThat(asStated.requireDetectedAsExpected().skipped()).containsExactly("passes");
+
+        ContractRunner.Run unstated = new ContractRunner.Run("RunnerFakeContract", "no-skip-statement",
+                List.of(outcome("failsAnAssertion", ContractRunner.Verdict.DETECTED), outcome("passes", ContractRunner.Verdict.PASSED)));
+        assertThatThrownBy(unstated::requireDetectedAsExpected).isInstanceOf(AssertionError.class)
+                .hasMessageContaining("no skip expectation for 'no-skip-statement'");
+    }
+
     @Test
     void aMatrixThatLostAMethodIsReported() {
         ContractRunner.Run fewer = new ContractRunner.Run("RunnerFakeContract", "intended",

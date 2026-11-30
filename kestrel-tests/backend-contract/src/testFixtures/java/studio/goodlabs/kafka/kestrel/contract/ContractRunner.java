@@ -107,7 +107,7 @@ public final class ContractRunner {
             if (!unpinnable.isEmpty()) {
                 requireNoInfrastructureFailure();
             }
-            if (FlawExpectations.recording(contract, label, actual, errors, outcomes.size())) {
+            if (FlawExpectations.recording(contract, label, actual, errors, skipped(), outcomes.size())) {
                 return this;
             }
             Set<String> expected = FlawExpectations.expected(contract, label);
@@ -126,6 +126,20 @@ public final class ContractRunner {
             Set<String> missedErrors = new TreeSet<>(expectedErrors);
             missedErrors.removeAll(errors);
             missedErrors.removeIf(e -> racy.contains(e.substring(0, e.indexOf(':'))));
+            // What is skipped is part of the outcome: a method that was applicable and ran must still run, and one that is skipped must
+            // still be skipped. Otherwise a contract method that starts to skip (a capability assumption that no longer holds) would pass
+            // as not having detected anything, which is what a skip looks like, and no check would see it.
+            Set<String> expectedSkips = FlawExpectations.expectedSkipped(contract, label);
+            Set<String> skipsNow = skipped();
+            Set<String> newlySkipped = new TreeSet<>(skipsNow);
+            newlySkipped.removeAll(expectedSkips);
+            Set<String> noLongerSkipped = new TreeSet<>(expectedSkips);
+            noLongerSkipped.removeAll(skipsNow);
+            if (!newlySkipped.isEmpty() || !noLongerSkipped.isEmpty()) {
+                throw new AssertionError(label + " (" + contract + "): the methods that are skipped are not the expected ones. Now skipped"
+                        + " and not expected to be: " + newlySkipped + "; expected to be skipped and not: " + noLongerSkipped
+                        + ". An applicable contract test that is skipped verifies nothing.");
+            }
             if (!unrelated.isEmpty() || !missed.isEmpty() || !unexpectedErrors.isEmpty() || !missedErrors.isEmpty()) {
                 throw new AssertionError(label + " (" + contract + "): detection is not by the intended contract tests. Expected "
                         + expected + ", detected by " + actual + "; unrelated failures " + unrelated + "; intended but passing "

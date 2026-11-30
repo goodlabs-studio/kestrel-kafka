@@ -40,6 +40,22 @@ final class FlawExpectations {
         return names;
     }
 
+    /**
+     * The contract methods that are expected to be skipped for this flaw (an assumption that a capability is advertised did not hold).
+     * Stated for every flaw, empty when none is: a method that is applicable must run, so one that starts to skip is a change of the
+     * contract's meaning for that double and is reported, not accepted because a skip is not a failure.
+     */
+    static Set<String> expectedSkipped(String contract, String label) {
+        String value = load(contract).getProperty(label + ".skipped");
+        if (value == null) {
+            throw new AssertionError("no skip expectation for '" + label + "' in flaw-expectations/" + contract + ".properties: state which"
+                    + " contract test methods are skipped for it (an empty value if none; record with -Dkestrel.flaw.record=<dir> after review)");
+        }
+        Set<String> names = new TreeSet<>();
+        Arrays.stream(value.split(",")).map(String::trim).filter(x -> !x.isEmpty()).forEach(names::add);
+        return names;
+    }
+
     /** The {@code method:Exception} pairs that are expected to end in a plain exception for this flaw (never counted as detection). */
     static Set<String> expectedErrors(String contract, String label) {
         String value = load(contract).getProperty(label + ".errored");
@@ -87,7 +103,7 @@ final class FlawExpectations {
         }
     }
 
-    static boolean recording(String contract, String label, Set<String> detected, Set<String> errors, int methods) {
+    static boolean recording(String contract, String label, Set<String> detected, Set<String> errors, Set<String> skipped, int methods) {
         if (RECORD_DIR == null || contract.startsWith("RunnerFake")) { // the fakes of the runner's own test have hand-written expectations
             return false;
         }
@@ -99,10 +115,18 @@ final class FlawExpectations {
                     Files.writeString(file, "methods=" + methods + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE);
                 }
                 String existing = Files.readString(file);
+                StringBuilder add = new StringBuilder();
                 if (!existing.contains("\n" + label + "=")) {
-                    Files.writeString(file, label + "=" + String.join(",", detected) + "\n"
-                            + (errors.isEmpty() ? "" : label + ".errored=" + String.join(",", errors) + "\n"), StandardCharsets.UTF_8,
-                            StandardOpenOption.APPEND);
+                    add.append(label).append('=').append(String.join(",", detected)).append('\n');
+                    if (!errors.isEmpty()) {
+                        add.append(label).append(".errored=").append(String.join(",", errors)).append('\n');
+                    }
+                }
+                if (!existing.contains("\n" + label + ".skipped=")) {
+                    add.append(label).append(".skipped=").append(String.join(",", skipped)).append('\n');
+                }
+                if (add.length() > 0) {
+                    Files.writeString(file, add.toString(), StandardCharsets.UTF_8, StandardOpenOption.APPEND);
                 }
             } catch (IOException e) {
                 throw new IllegalStateException(e);
