@@ -81,26 +81,39 @@ final class ScramKafkaTraffic implements ScramRotationContract.ScramTraffic {
 
     @Override
     public boolean aClientChangedACredential(ClusterSession session, SaslMechanism mechanism, String user, String password) {
-        for (String clientId : List.of("outsider", "kestrel-backend")) {
-            Properties config = new Properties();
-            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, KafkaTraffic.bootstrap(session));
-            config.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);
-            config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, "4000");
-            config.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, Integer.toString(BOUND_MS));
-            try (Admin admin = Admin.create(config)) {
+        // Both outsiders ask at once: each is refused or never served, which only its own bound ends, so the bounds overlap
+        // rather than add up. The verdict is the same: whether any of them changed the credential.
+        List<Admin> admins = new java.util.ArrayList<>();
+        List<org.apache.kafka.common.KafkaFuture<Void>> changes = new java.util.ArrayList<>();
+        try {
+            for (String clientId : List.of("outsider", "kestrel-backend")) {
+                Properties config = new Properties();
+                config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, KafkaTraffic.bootstrap(session));
+                config.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);
+                config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, "4000");
+                config.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG, Integer.toString(BOUND_MS));
+                Admin admin = Admin.create(config);
+                admins.add(admin);
                 ScramCredentialInfo info = new ScramCredentialInfo(
                         mechanism == SaslMechanism.SCRAM_SHA_256
                                 ? org.apache.kafka.clients.admin.ScramMechanism.SCRAM_SHA_256
                                 : org.apache.kafka.clients.admin.ScramMechanism.SCRAM_SHA_512,
                         4096);
-                admin.alterUserScramCredentials(List.of(new UserScramCredentialUpsertion(user, info, password)))
-                        .all().get(BOUND_MS + 4_000, TimeUnit.MILLISECONDS);
-                return true;
-            } catch (Exception e) {
-                // refused or not served: the credential was not changed by this client
+                changes.add(admin.alterUserScramCredentials(List.of(new UserScramCredentialUpsertion(user, info, password))).all());
             }
+            boolean changed = false;
+            for (var change : changes) {
+                try {
+                    change.get(BOUND_MS + 4_000, TimeUnit.MILLISECONDS);
+                    changed = true;
+                } catch (Exception e) {
+                    // refused or not served: the credential was not changed by this client
+                }
+            }
+            return changed;
+        } finally {
+            admins.forEach(admin -> admin.close(java.time.Duration.ZERO));
         }
-        return false;
     }
 
     private static Properties config(ClusterSession session, SaslMechanism mechanism, String user, String password) {
