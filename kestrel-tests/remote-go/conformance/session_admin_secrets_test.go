@@ -45,14 +45,14 @@ func certificateReplaceStep(chain, key string) *remotev1.MutateStep {
 
 func produceAsScram(t *testing.T, bootstrap, user, password string, roots *x509.CertPool, bound time.Duration) error {
 	t.Helper()
-	return produceWithOpts(t, scramClientOpts(bootstrap, user, password, roots, bound), bound, false)
+	return produceWithOpts(t, scramClientOpts(bootstrap, user, password, roots, bound), bound, 0)
 }
 
-// produceAsScramRefused is a produce that must be refused: it ends at the first failed connection (the TLS handshake or the SASL
-// authentication refused), see produceWithOpts.
-func produceAsScramRefused(t *testing.T, bootstrap, user, password string, roots *x509.CertPool, bound time.Duration) error {
+// produceAsScramRefused is a produce that must be refused for the stated reason: it ends at the first failed connection that is that
+// refusal (the TLS verification or the SASL authentication refused), see produceUntil; any other failed connection is no evidence.
+func produceAsScramRefused(t *testing.T, want refusal, bootstrap, user, password string, roots *x509.CertPool, bound time.Duration) error {
 	t.Helper()
-	return produceWithOpts(t, scramClientOpts(bootstrap, user, password, roots, bound), bound, true)
+	return produceWithOpts(t, scramClientOpts(bootstrap, user, password, roots, bound), bound, want)
 }
 
 func scramClientOpts(bootstrap, user, password string, roots *x509.CertPool, bound time.Duration) []kgo.Opt {
@@ -94,7 +94,7 @@ func TestC164_aScramPasswordAndATlsCertificateAreChangedOnARunningSessionWithWri
 	if rotated.GetExecuteMutation().GetKind() != "change-scram-credential" {
 		t.Fatalf("the mutation is the rotation: %v", rotated)
 	}
-	if err := produceAsScramRefused(t, bootstrap, "carol", passwordSecret, oldPool, 6*time.Second); err == nil {
+	if err := produceAsScramRefused(t, refusedBySASL, bootstrap, "carol", passwordSecret, oldPool, 6*time.Second); err == nil {
 		t.Fatal("the old password must fail closed once the credential was rotated")
 	}
 	if err := produceAsScram(t, bootstrap, "carol", rotatedPassword, oldPool, 30*time.Second); err != nil {
@@ -109,7 +109,7 @@ func TestC164_aScramPasswordAndATlsCertificateAreChangedOnARunningSessionWithWri
 		said = append(said, err.Error())
 	}
 	said = append(said, missing.String())
-	if err := produceAsScramRefused(t, bootstrap, "nobody", rotatedPassword, oldPool, 6*time.Second); err == nil {
+	if err := produceAsScramRefused(t, refusedBySASL, bootstrap, "nobody", rotatedPassword, oldPool, 6*time.Second); err == nil {
 		t.Fatal("no principal was created")
 	}
 
@@ -131,7 +131,7 @@ func TestC164_aScramPasswordAndATlsCertificateAreChangedOnARunningSessionWithWri
 	if swapped.GetExecuteMutation().GetKind() != "replace-tls-certificate" {
 		t.Fatalf("the mutation is the replacement: %v", swapped)
 	}
-	if err := produceAsScramRefused(t, bootstrap, "carol", rotatedPassword, oldPool, 6*time.Second); err == nil {
+	if err := produceAsScramRefused(t, refusedByTLS, bootstrap, "carol", rotatedPassword, oldPool, 6*time.Second); err == nil {
 		t.Fatal("a new connection presents the new certificate, which a client trusting only the old anchor rejects")
 	}
 	if err := produceAsScram(t, bootstrap, "carol", rotatedPassword, trustOf(t, chain2), 30*time.Second); err != nil {

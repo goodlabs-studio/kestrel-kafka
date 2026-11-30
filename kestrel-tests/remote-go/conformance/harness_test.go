@@ -11,6 +11,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -362,47 +365,146 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// connectFailure reports the first failed connection of a client: a refused dial, a TLS handshake that failed, or a SASL
-// authentication that was refused (franz-go calls the hook after it dialled AND initialised the connection).
-type connectFailure struct {
-	once sync.Once
-	ch   chan error
+// refusal names what a security test proves with a refused connection. A failed connection is evidence of one only if the failure is
+// that refusal: a client that could not reach the broker, was reset, or timed out has been refused nothing.
+type refusal int
+
+const (
+	// refusedByTLS: the client rejected the server's certificate (an unknown authority, an invalid certificate, a name that does not match).
+	refusedByTLS refusal = iota + 1
+	// refusedBySASL: the broker rejected the credentials (SASL authentication failed).
+	refusedBySASL
+)
+
+func (r refusal) String() string {
+	switch r {
+	case refusedByTLS:
+		return "a TLS certificate verification failure"
+	case refusedBySASL:
+		return "a SASL authentication failure"
+	}
+	return "no refusal"
 }
 
-func newConnectFailure() *connectFailure { return &connectFailure{ch: make(chan error, 1)} }
+// refusalKindOf says which refusal err is evidence of, if any. A refused dial, a reset, an end of stream, a timeout and every other
+// transport error are evidence of nothing about security.
+func refusalKindOf(err error) (refusal, bool) {
+	var verify *tls.CertificateVerificationError
+	var unknown x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var host x509.HostnameError
+	switch {
+	case errors.As(err, &verify), errors.As(err, &unknown), errors.As(err, &invalid), errors.As(err, &host):
+		return refusedByTLS, true
+	case errors.Is(err, kerr.SaslAuthenticationFailed):
+		return refusedBySASL, true
+	}
+	return 0, false
+}
 
-func (c *connectFailure) OnBrokerConnect(_ kgo.BrokerMetadata, _ time.Duration, _ net.Conn, err error) {
-	if err != nil {
+// connectEvidence is a client hook that records every failed connection (a refused dial, a TLS handshake that failed, a SASL
+// authentication that was refused: franz-go calls it after it dialled AND initialised the connection) and signals only the first
+// failure that is the refusal the test is about. The rest are kept, to say what the attempt saw instead.
+type connectEvidence struct {
+	want refusal
+	once sync.Once
+	ch   chan error
+	mu   sync.Mutex
+	seen []error
+}
+
+func newConnectEvidence(want refusal) *connectEvidence {
+	return &connectEvidence{want: want, ch: make(chan error, 1)}
+}
+
+func (c *connectEvidence) OnBrokerConnect(_ kgo.BrokerMetadata, _ time.Duration, _ net.Conn, err error) {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	c.seen = append(c.seen, err)
+	c.mu.Unlock()
+	if kind, ok := refusalKindOf(err); ok && kind == c.want {
 		c.once.Do(func() { c.ch <- err })
 	}
 }
 
-// produceWithOpts produces one record with an unmodified client built from opts and returns what ended the attempt: nil when the
-// record was acknowledged, the produce error, or (for mustBeRefused) the first failed connection. A client that is refused
-// retries until its retry bound, which for the tests that prove "fails closed" was a bound waited out three times per test;
-// the refusal itself is an event, so those tests end on it. bound stays the watchdog: a client neither served nor refused
-// within it returns its timeout, and a client that was wrongly served returns nil at once, which the caller fails on.
-func produceWithOpts(t *testing.T, opts []kgo.Opt, bound time.Duration, mustBeRefused bool) error {
-	t.Helper()
-	refusal := newConnectFailure()
-	if mustBeRefused {
-		opts = append(opts, kgo.WithHooks(refusal))
+func (c *connectEvidence) failures() []error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]error(nil), c.seen...)
+}
+
+// attempt is what ended one produce of an unmodified client.
+type attempt struct {
+	served   bool    // the record was acknowledged
+	produced error   // what the produce itself ended with, when it was not served
+	refusal  error   // the first failed connection that is the wanted refusal, nil if there was none
+	seen     []error // every failed connection, for the report of an attempt that saw none that counts
+}
+
+// produceUntil produces one record with an unmodified client built from opts. With want 0 it waits for the record to be
+// acknowledged or the produce to fail. With a wanted refusal it ends at the first failed connection that IS that refusal, the
+// event the test is about, without waiting out the client's retry bound for each of them; any other failed connection is recorded and
+// the client goes on retrying within its bound, as it would have, so an unrelated failure cannot end the attempt. bound stays the
+// watchdog: an attempt that is neither served nor refused as wanted returns what it saw, which is evidence of nothing.
+func produceUntil(opts []kgo.Opt, bound time.Duration, want refusal) (attempt, error) {
+	var evidence *connectEvidence
+	if want != 0 {
+		evidence = newConnectEvidence(want)
+		opts = append(opts, kgo.WithHooks(evidence))
 	}
 	cl, err := kgo.NewClient(opts...)
 	if err != nil {
-		t.Fatal(err)
+		return attempt{}, err
 	}
 	defer cl.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { result <- cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr() }()
+	if evidence == nil {
+		produced := <-result
+		return attempt{served: produced == nil, produced: produced}, nil
+	}
 	select {
-	case err := <-result:
-		return err
-	case err := <-refusal.ch:
+	case produced := <-result:
+		if produced == nil {
+			return attempt{served: true}, nil
+		}
+		// The produce ended first; the wanted refusal may still have been seen before it did.
+		select {
+		case refused := <-evidence.ch:
+			return attempt{produced: produced, refusal: refused, seen: evidence.failures()}, nil
+		default:
+		}
+		return attempt{produced: produced, seen: evidence.failures()}, nil
+	case refused := <-evidence.ch:
 		cancel()
 		<-result
-		return err
+		return attempt{refusal: refused, seen: evidence.failures()}, nil
 	}
+}
+
+// produceWithOpts is produceUntil for a test. It returns nil when the record was acknowledged (the caller fails on that when it wanted
+// a refusal), the produce's error when no refusal was wanted, and, for a wanted refusal, the connection failure that is it. An
+// attempt that ended in some other failure (a refused dial, a reset, a timeout) fails the test: it shows nothing was rejected for the
+// reason the test is about.
+func produceWithOpts(t *testing.T, opts []kgo.Opt, bound time.Duration, want refusal) error {
+	t.Helper()
+	got, err := produceUntil(opts, bound, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case got.served:
+		return nil
+	case want == 0:
+		return got.produced
+	case got.refusal != nil:
+		return got.refusal
+	}
+	t.Fatalf("the attempt was not served, but it saw no %s: it ended with %v after the failed connections %v. Neither is evidence that it was rejected for the reason under test.",
+		want, got.produced, got.seen)
+	return nil
 }

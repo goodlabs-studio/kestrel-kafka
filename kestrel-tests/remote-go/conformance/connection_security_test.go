@@ -640,30 +640,31 @@ func TestC123_anUnmodifiedClientConnectsOverTlsWithTheReturnedTrustAnchorAuthent
 		t.Fatalf("the trust anchor the session returned is a certificate: %q", opened.GetSecurity().GetTlsTrustAnchorPem())
 	}
 
-	produceWith := func(user, password string, roots *x509.CertPool, bound time.Duration, mustBeRefused bool) error {
+	produceWith := func(user, password string, roots *x509.CertPool, bound time.Duration, want refusal) error {
 		opts := []kgo.Opt{
 			kgo.SeedBrokers(bootstrap), kgo.DefaultProduceTopic("t"),
 			kgo.DialTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
 			kgo.SASL(plain.Auth{User: user, Pass: password}.AsMechanism()),
 			kgo.RecordRetries(1), kgo.RetryTimeout(bound), kgo.ProduceRequestTimeout(bound),
 		}
-		return produceWithOpts(t, opts, bound, mustBeRefused)
+		return produceWithOpts(t, opts, bound, want)
 	}
 	produceAs := func(user, password string, roots *x509.CertPool, bound time.Duration) error {
-		return produceWith(user, password, roots, bound, false)
+		return produceWith(user, password, roots, bound, 0)
 	}
-	// refusedAs: a produce that must be refused ends at the first failed connection (see produceWithOpts), not when its bound runs out.
-	refusedAs := func(user, password string, roots *x509.CertPool, bound time.Duration) error {
-		return produceWith(user, password, roots, bound, true)
+	// refusedAs: a produce that must be refused for a stated reason ends at the first failed connection that IS that refusal (see
+	// produceUntil), not when its bound runs out; a failed connection that is something else (a refused dial, a reset) is no evidence.
+	refusedAs := func(want refusal, user, password string, roots *x509.CertPool, bound time.Duration) error {
+		return produceWith(user, password, roots, bound, want)
 	}
 
 	if err := produceAs("alice", passwordSecret, pool, 30*time.Second); err != nil {
 		t.Fatalf("a client with the returned trust anchor and the right credentials produces: %v", err)
 	}
-	if err := refusedAs("alice", passwordSecret, nil, 6*time.Second); err == nil {
+	if err := refusedAs(refusedByTLS, "alice", passwordSecret, nil, 6*time.Second); err == nil {
 		t.Fatal("a client without the trust anchor must fail closed")
 	}
-	if err := refusedAs("alice", passwordSecret+"x", pool, 6*time.Second); err == nil {
+	if err := refusedAs(refusedBySASL, "alice", passwordSecret+"x", pool, 6*time.Second); err == nil {
 		t.Fatal("a client with a wrong password must fail closed")
 	}
 	err := produceAs("bob", passwordSecret+"-bob", pool, 15*time.Second)
