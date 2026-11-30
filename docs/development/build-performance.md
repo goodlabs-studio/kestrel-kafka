@@ -30,6 +30,22 @@ stated. One machine, one run per row except where stated: read them as orders of
 | Go test-only change, then the Go tasks | the sidecar was rebuilt; vet and tests ran on every build | the sidecar is not rebuilt; vet and tests run (4 s) |
 | Go production change, then the Go tasks | the same | sidecar, vet and tests run (4 s) |
 
+### CI (GitHub-hosted runners, one run each: the last green run on `main` and this change)
+
+| Job | `main` | This change |
+|---|---:|---:|
+| `jvm` (`build -Pkestrel.verify.fresh`; the critical path) | 1,096 s | 799 s |
+| `dist` (`verifyDistribution`, `releaseGates`) | 955 s | 468 s |
+| `remote-integration-acceptance` | 908 s | 340 s |
+| `go` | 269 s | 529 s (now also runs the incrementality script) |
+| `docs`, `docker-witness` | 340 s, 235 s | 255 s, 222 s |
+| Total over all jobs | 3,803 s | 2,613 s (-31%) |
+
+The critical path fell by 27% and the total work by 31%, not to under five minutes: a hosted runner has four processors, so the
+parallel suites have a quarter of the room they have on the reference machine, and the `jvm` job asks for fresh verification (nothing
+cached). One run each, with runner variance, so read these as a direction. The `go` job is longer because it now runs
+`test-go-incrementality.sh`; it is not on the critical path.
+
 The targets of the initiative were provisional: full build under 5 minutes (met, 127 s), a targeted verification under 60 seconds
 (met), an unchanged build under 10 seconds (met), a fresh worktree reusing completed work (met: 7 s).
 
@@ -206,7 +222,7 @@ The critical path of a full build is now `kfake-backend` (124 s of 127 s). What 
 Not measured: cold Gradle and Go caches (not safely repeatable without deleting the user's caches), more than two builds at once (the
 parallel suites hold timing bounds of 300-400 ms in some doubles, and the sidecars and hosts are processes; on a machine with fewer
 than the reference's 32 processors lower `-Pkestrel.test.parallelism`, `-Pkestrel.test.forks` and `-Pkestrel.goParallel`),
-CI wall-clock (only a CI run can say). Forks above 4 gain a little (8 forks: 104 s) at the price of memory; raise
+more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at the price of memory; raise
 `-Pkestrel.test.forks` on a machine that has it.
 
 ## Decisions for review
@@ -216,8 +232,10 @@ CI wall-clock (only a CI run can say). Forks above 4 gain a little (8 forks: 104
 - **The remote suite and the Java tests may be restored from the build cache** in a worktree with equal inputs. CI is not affected:
   it passes `-Pkestrel.verify.fresh`.
 - **The distribution run of the Go suite has no `-race`** (`kestrel-dist/build.gradle.kts`, the pinned run); it is the pre-existing
-  difference between the pinned and the source-built suite. It is also now served by the shared host and the default `-parallel`,
-  which could not be run locally: the `dist` CI job is the first run.
+  difference between the pinned and the source-built suite. It also uses the shared host now. Its first CI run failed once (a
+  producer's 30 s deadline, with the run sharing a four-processor runner with the rest of `verifyDistribution` at go test's default
+  parallelism, the processor count); it is bounded to `-parallel 2` (`-Pkestrel.goParallel` raises it) and has passed in CI and locally.
+  That one failure is the evidence that a parallel suite on a loaded small machine needs a bound that does not follow the processor count.
 - **`remote-integration-acceptance` repeats the work of `dist`.** `verifyDistribution` already depends on `acceptPinnedRemote` and
   `acceptPinnedRemoteConsumer`, so the two jobs build the same pin in parallel. It costs compute, not wall-clock. Removing it needs
   either handing the verified pin to a second job or changing the visible check names; neither was done here.
