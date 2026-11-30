@@ -806,7 +806,7 @@ val releaseAssets by tasks.registering {
     }
 }
 
-// The dry run of the archive asset, independent of the release inputs (which a development version never passes): the asset is staged
+// The dry run of the archive asset, independent of a release (it runs for a development version): the asset is staged
 // exactly as `releaseAssets` stages it, its line of SHA256SUMS must carry the checksum of the pin the archive task recorded, and the pin
 // script must accept it by that checksum, as a consumer that fetched it from a release does. A copy with one byte changed must be refused
 // under the same checksum. Nothing is published, tagged or uploaded.

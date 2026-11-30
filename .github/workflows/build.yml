@@ -79,7 +79,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
-      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets
       # What a release would upload, as one directory: the asset names are those the publication expects.
       - name: The release assets
         run: |

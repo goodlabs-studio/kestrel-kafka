@@ -35,9 +35,8 @@ gh release upload "$TAG" "$ASSET_DIR"/* --clobber
 # The draft holds exactly the assets that were built, and nothing a failed earlier attempt left behind.
 expected="$(cd "$ASSET_DIR" && ls | sort)"
 actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
-[ "$expected" = "$actual" ] || fail "the assets of the draft $TAG are not the assets built: expected $(tr '
-' ' ' <<<"$expected"), found $(tr '
-' ' ' <<<"$actual")"
+nl=$'\n'
+[ "$expected" = "$actual" ] || fail "the assets of the draft $TAG are not the assets built: expected ${expected//$nl/ }, found ${actual//$nl/ }"
 
 # The tag is looked for again at the last moment: publishing creates it, and only at the draft's target when it does not exist.
 TAG="$TAG" bash "$here/release-state.sh" tag-absent

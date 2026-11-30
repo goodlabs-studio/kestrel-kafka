@@ -149,8 +149,8 @@ jobs:
       - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.release
 
       # The distribution, the pinned archive, the executables and SHA256SUMS, with the version everywhere equal to the tag.
-      - name: Verify the distribution and build the assets
-        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets -Pkestrel.release
+      - name: Verify the distribution and build the assets (releaseAssets runs verifyDistribution first)
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets -Pkestrel.release
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
