@@ -138,9 +138,9 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
                 StringBuilder report = new StringBuilder("nextDeadline=" + time.nextDeadline() + " busy=" + doubleIsBusy.getAsBoolean());
                 Thread[] threads = new Thread[run.activeCount() + 8];
                 int count = run.enumerate(threads, true);
-        if (count == threads.length) {
-            return null; // enumeration may be truncated; never advance on an incomplete picture
-        }
+                if (count == threads.length) {
+                    report.append("\n  Thread enumeration may be truncated");
+                }
                 for (int i = 0; i < count; i++) {
                     report.append("\n  ").append(threads[i].getName()).append(' ').append(threads[i].getState());
                     for (StackTraceElement frame : threads[i].getStackTrace()) {
