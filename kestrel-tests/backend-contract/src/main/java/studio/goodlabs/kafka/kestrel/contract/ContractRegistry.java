@@ -158,8 +158,11 @@ public final class ContractRegistry {
         if (FetchFaultContract.isFetchId(capability)) {
             return Optional.of(FetchFaultContract.class);
         }
-        if (AdminFaultContract.isAdminId(capability)) {
+        if (AdminFaultContract.isAdminId(capability) || AdminFaultContract.isAdminTopicMatchId(capability)) {
             return Optional.of(AdminFaultContract.class);
+        }
+        if (ResponsePatchContract.isTopicMatchId(capability)) {
+            return Optional.of(ResponsePatchContract.class);
         }
         if (TransactionFaultContract.isTransactionId(capability)) {
             return Optional.of(TransactionFaultContract.class);

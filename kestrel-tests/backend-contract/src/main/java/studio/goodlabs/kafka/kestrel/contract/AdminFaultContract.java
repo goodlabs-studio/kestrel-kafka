@@ -277,29 +277,33 @@ public interface AdminFaultContract extends ObservationFixture {
     @Test
     default void anAdministrationRuleThatNamesATopicIsMatchedOnlyByTheRequestsThatNameIt() {
         Map<Integer, String> targets = Map.of(19, "admin-contract-topic", 20, TOPIC, 37, TOPIC);
-        List<CapabilityId> cells = adminCells().stream()
-                .filter(c -> {
-                    Matcher m = ADMIN_ERROR.matcher(c.value());
-                    return m.matches() && targets.containsKey(Integer.parseInt(m.group(1)))
-                            && createBackend().capabilities().supports(
-                                    new CapabilityId("fault.match.api-" + m.group(1) + ".topic"));
-                })
+        // Driven by the ADVERTISED selector cells, so none can escape: each one needs an administration error of its own API to be
+        // exercised through, and a backend that advertises the selector without one fails here rather than being skipped.
+        List<CapabilityId> selectors = createBackend().capabilities().supported().stream()
+                .filter(AdminFaultContract::isAdminTopicMatchId)
+                .sorted(Comparator.comparing(CapabilityId::value))
                 .toList();
-        Assumptions.assumeFalse(cells.isEmpty(), "no administration topic selector is advertised");
+        Assumptions.assumeFalse(selectors.isEmpty(), "no administration topic selector is advertised");
         requireObservation();
         requireArming();
         AdminTraffic traffic = requireAdminTraffic();
-        Set<Integer> done = new HashSet<>();
-        for (CapabilityId capability : cells) {
-            Matcher cell = ADMIN_ERROR.matcher(capability.value());
+        for (CapabilityId selector : selectors) {
+            Matcher cell = ADMIN_TOPIC_MATCH.matcher(selector.value());
             assertThat(cell.matches()).isTrue();
             int api = Integer.parseInt(cell.group(1));
-            int code = Integer.parseInt(cell.group(2));
-            if (!done.add(api)) {
-                continue;
-            }
+            List<Integer> codes = adminCells().stream()
+                    .map(c -> ADMIN_ERROR.matcher(c.value()))
+                    .filter(m -> m.matches() && Integer.parseInt(m.group(1)) == api)
+                    .map(m -> Integer.parseInt(m.group(2)))
+                    .sorted()
+                    .toList();
+            assertThat(codes)
+                    .as("%s is advertised but no administration error of api %d is, so the selector cannot be exercised: advertise one"
+                            + " or do not advertise the selector", selector, api)
+                    .isNotEmpty();
+            int code = codes.get(0);
             FaultRule other = topicRule("other-" + api, api, "a-topic-no-request-names", code);
-            assertThat(FaultCapabilities.required(other)).extracting(CapabilityId::value).contains("fault.match.api-" + api + ".topic");
+            assertThat(FaultCapabilities.required(other)).extracting(CapabilityId::value).contains(selector.value());
             try (ClusterSession session = createBackend().start(specFor(api))) {
                 ObservationProbe probe = armAndWatch(session, other);
                 assertThat(traffic.run(session, api).completed()).as("api %d: a request that names another topic is not faulted", api).isTrue();
@@ -344,7 +348,9 @@ public interface AdminFaultContract extends ObservationFixture {
         Set<CapabilityId> have = createBackend().capabilities().supported();
         Map<String, FaultRule> cells = Map.of(
                 "an error answered after the topic was created", failing("after", 19, 1, 41, RequestPhase.AFTER_APPLY_BEFORE_RESPONSE),
-                "an error code no contract proves", failing("unproven", 19, 1, 4242, RequestPhase.BEFORE_APPLY));
+                "an error code no contract proves", failing("unproven", 19, 1, 4242, RequestPhase.BEFORE_APPLY),
+                // A topic predicate the backend does not advertise is refused naming its cell: never armed as a rule for every request.
+                "a topic selector the backend does not advertise", topicRule("topic-unproven", 19, "any-topic", 41));
         try (ClusterSession session = createBackend().start(sampleSpec())) {
             cells.forEach((what, rule) -> {
                 Set<CapabilityId> missing = new HashSet<>(FaultCapabilities.required(rule));

@@ -8,6 +8,7 @@ package requestmatch
 import (
 	"encoding/hex"
 
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
@@ -140,15 +141,9 @@ func hasGroup(api int16) bool {
 // id the request declared, so it must never be learned as one.
 var zeroTopicID [16]byte
 
-// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic: Metadata
-// and the administrative topic requests (CreateTopics, DeleteTopics, CreatePartitions).
-func namesTopics(api int16) bool {
-	switch kmsg.Key(api) {
-	case kmsg.Metadata, kmsg.CreateTopics, kmsg.DeleteTopics, kmsg.CreatePartitions:
-		return true
-	}
-	return false
-}
+// namesTopics reports whether requests of this API name topics (without partitions), so that a rule can select one by topic. The
+// list is capability.MatchTopicAPIs, the one source of the cells the backend advertises, so the matcher and the advertisement cannot drift.
+func namesTopics(api int16) bool { return capability.NamesTopics(api) }
 
 // topicsNamedBy is the topics a topic-naming request names, by name or by an id the cluster resolves; nil for a Metadata request for
 // every topic (a null list) and for any other API. An id the cluster does not know is not a name and is left out (the request is then
