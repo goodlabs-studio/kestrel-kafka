@@ -111,6 +111,9 @@ func (p *pendingProduce) mustBeAnswered(t *testing.T, what string) {
 	}
 }
 
+// mustStillWait is bounded absence, inherent to a hold: that a held request or withheld response has not been answered is only
+// ever shown by the answer not arriving. Every caller has already established the hold by an event (a fired or resolved wait),
+// and a later release must answer the client (mustBeAnswered), so a hold that did nothing fails there.
 func (p *pendingProduce) mustStillWait(t *testing.T, what string) {
 	t.Helper()
 	if err, ok := p.answered(400 * time.Millisecond); ok {
@@ -455,7 +458,7 @@ func TestC64_afterTheSessionEndedAReleaseAndAResolvedWaitAreRefusedAsEndedAndARe
 }
 
 func TestC65_aReleaseWhoseEffectIsUnknownIsUnresolvedNeverASuccessKeepsItsRulesBoundaryAndTheTraceReconcilesIt(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	opened := f.create(t, "k1")
 	id := opened.GetSessionId()
 	f.arm(t, id, "a1", holdsRequest("h1"))

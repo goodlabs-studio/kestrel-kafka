@@ -53,6 +53,14 @@ func failedClosed(call string, err error) string {
 // childPIDs lists the direct children of a process: the host's sidecar is one.
 func childPIDs(t *testing.T, pid int) []int {
 	t.Helper()
+	pids, err := listChildPIDs(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pids
+}
+
+func listChildPIDs(pid int) ([]int, error) {
 	var out []byte
 	var err error
 	if runtime.GOOS == "windows" {
@@ -65,7 +73,7 @@ func childPIDs(t *testing.T, pid int) []int {
 		}
 	}
 	if err != nil {
-		t.Fatalf("listing the children of the host process: %v", err)
+		return nil, fmt.Errorf("listing the children of the host process: %w", err)
 	}
 	var pids []int
 	for _, field := range strings.Fields(string(out)) {
@@ -73,7 +81,7 @@ func childPIDs(t *testing.T, pid int) []int {
 			pids = append(pids, n)
 		}
 	}
-	return pids
+	return pids, nil
 }
 
 func processAlive(pid int) bool {
@@ -189,7 +197,7 @@ func refusesConnections(address string) bool {
 }
 
 func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsDeadlineAMutationInFlightIsOfUnknownEffectAndNothingIsLeftRunning(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	opened := f.create(t, "k1")
 	id, broker := opened.GetSessionId(), opened.GetBootstrapServers()[0]
 	f.arm(t, id, "a1", returnsError("r1")) // armed, and no traffic ever meets it
@@ -357,7 +365,7 @@ func TestC71_whenTheHostIsKilledEveryPendingCallFailsClosedUnavailableWithinItsD
 }
 
 func TestC72_aHostStartedAfterTheDeathOfAnotherHonoursNothingOfItNeitherItsInstanceItsSessionNorAnyOfItsKeys(t *testing.T) {
-	dead := newFixture(t)
+	dead := newDedicatedFixture(t)
 	opened := dead.create(t, "k1")
 	id := opened.GetSessionId()
 	dead.arm(t, id, "a1", returnsError("r1"))

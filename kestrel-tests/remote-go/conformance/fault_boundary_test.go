@@ -206,7 +206,11 @@ func TestC49_cancellingAWaitReleasesTheWaiterLeavesTheRuleArmedAndALaterDisarmAl
 		_, err := f.faultsClient().WaitFault(ctx, &remotev1.WaitFaultRequest{SessionId: id, RuleId: "r1", Kind: waitFired, TimeoutMillis: 100000})
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond) // the wait is under way; a cancel before it started would end the same way
+	// No event says that the host has parked the wait: it is a thread of the host, which publishes nothing about a wait that has
+	// not fired. So this pause only decides WHICH path the cancel exercises (the wait under way, or the call still being made);
+	// both end Canceled, leave the rule armed and are asserted identically below, so it never decides a verdict, and a slow
+	// scheduler (a loaded machine, many tests in parallel) can only move the cancel earlier, never turn a pass into a failure.
+	time.Sleep(300 * time.Millisecond)
 
 	cancel()
 
@@ -309,7 +313,7 @@ func TestC51_aCommandOnARuleThatFindsAnotherInFlightIsRefusedBusyCreatesNoRecord
 }
 
 // childProcesses returns the processes whose parent is pid, by process id and name: the sidecar the host launched is one.
-func childProcesses(t *testing.T, pid int) map[int]string {
+func childProcesses(t reporter, pid int) map[int]string {
 	t.Helper()
 	children := map[int]string{}
 	switch runtime.GOOS {
@@ -381,11 +385,15 @@ func (f *fixture) killTheBackend(t *testing.T) {
 		t.Fatalf("ending the sidecar: %v", err)
 	}
 	f.h.backendKilled = true
-	time.Sleep(500 * time.Millisecond) // let the connection notice; the calls that follow are the evidence either way
+	// The sidecar's death is the event: once the process is gone its sockets are closed by the operating system, so the next call
+	// the host makes to it fails; nothing is waited out.
+	if !eventually(30*time.Second, func() bool { return !processAlive(sidecars[0]) }) {
+		t.Fatalf("the sidecar %d did not end within 30s of being killed", sidecars[0])
+	}
 }
 
 func TestC52_anArmWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndItsRuleKeepsItsBoundaryUntilTheSessionEnds(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	id := f.create(t, "k1").GetSessionId()
 	f.killTheBackend(t)
 
@@ -425,7 +433,7 @@ func TestC52_anArmWhoseEffectIsUnknownIsUnresolvedNeverASuccessAndItsRuleKeepsIt
 }
 
 func TestC53_disarmingEverythingThatCannotBeDisarmedReportsEachResidualAndTheOperationStaysASuccessWhoseReportIsTheAnswer(t *testing.T) {
-	f := newFixture(t)
+	f := newDedicatedFixture(t)
 	id := f.create(t, "k1").GetSessionId()
 	f.arm(t, id, "a1", returnsError("r1"))
 	f.arm(t, id, "a2", observes("r2"))
