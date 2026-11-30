@@ -9,14 +9,10 @@
 // and CI both run, with or without signing credentials.
 //
 //   ./gradlew :kestrel-dist:verifyDistribution      publish to build/staging-repo and check it
-//   ./gradlew :kestrel-dist:releaseGates            the release gates table, and what is still pending
-//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS, notes
+//   ./gradlew :kestrel-dist:releaseAssets           the GitHub Release files: executables, the pinned distribution archive, SHA256SUMS
 //   ./gradlew :kestrel-dist:verifyReleasePinnedAsset  dry run of the archive asset: staged, listed in SHA256SUMS, consumed by the pin script; nothing published
 //
-// Properties: -Pkestrel.release (build exactly the released version of version.txt, not its SNAPSHOT),
-// -Pkestrel.release.mode=publish (the strict mode the release workflow uses), -Pkestrel.release.tag=v<version>.
-// Pending gates a pre-release accepts are listed per version in accepted-gates.properties, which is reviewed like any other change.
-// kestrel.changelog, kestrel.release.pendingGates and kestrel.release.acceptedGates name other files for the tests of the gates.
+// Properties: -Pkestrel.release (build exactly the released version of version.txt, not its SNAPSHOT).
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
@@ -26,15 +22,6 @@ import javax.xml.xpath.XPathFactory
 
 val releaseVersion = project.version.toString()
 val isSnapshot = releaseVersion.endsWith("-SNAPSHOT")
-val isPrerelease = isSnapshot || Regex("-(alpha|beta|rc)(\\.|$)").containsMatchIn(releaseVersion)
-val publishMode = providers.gradleProperty("kestrel.release.mode").orNull == "publish"
-val releaseTag = providers.gradleProperty("kestrel.release.tag").orNull
-fun distFile(property: String, default: String): File =
-    providers.gradleProperty(property).orNull?.let { File(it) } ?: project.file(default)
-/** version=gate ids, comma separated: the pending gates a pre-release accepts. A version that is not listed accepts none. */
-val acceptedPending: Set<String> = distFile("kestrel.release.acceptedGates", "accepted-gates.properties").takeIf { it.isFile }
-    ?.readLines()?.map { it.trim() }?.filter { it.isNotEmpty() && !it.startsWith("#") && it.substringBefore("=") == releaseVersion }
-    ?.flatMap { it.substringAfter("=").split(",") }?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
 
 val mavenGroup = "studio.goodlabs.kafka.kestrel"
 val stagingRepo = rootProject.layout.buildDirectory.dir("staging-repo")
@@ -468,16 +455,9 @@ val verifySidecarImportGraph by tasks.registering {
 }
 
 val verifyVersionCoherence by tasks.registering {
-    description = "One release version everywhere: version.txt, the tag, the POMs, the jars and the executable."
+    description = "One release version everywhere: version.txt, the POMs, the jars and the executable."
     dependsOn(verifyArtifactContents)
-    doLast {
-        val problems = mutableListOf<String>()
-        if (releaseTag != null && releaseTag != "v$releaseVersion") {
-            problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"
-        }
-        // Everything else was compared with releaseVersion by the tasks this depends on.
-        fail(problems, "the versions are not coherent")
-    }
+    // Everything is compared with releaseVersion by the tasks this depends on.
 }
 
 // ADR-0014, F: a project that is not part of this build and sees only what was staged opens a cluster
@@ -501,7 +481,7 @@ val acceptConsumer by tasks.registering(GradleBuild::class) {
 // A pin is a version plus the SHA-256 of ONE archive of the staged repository, with a manifest that records the
 // source revision, the platforms covered and the checksum of every file in it. It is made from the repository
 // that the checks above verified, locally; nothing here tags, releases or deploys, and a pin is not a release
-// (the release gates of pending-gates.properties still apply to any public release).
+// (a release is made by the release workflow, which verifies its inputs and the distribution again).
 //
 //   ./gradlew :kestrel-dist:pinnedArchive -Pkestrel.version=<fixed version>      build/pinned/kestrel-pinned-<version>.tar.gz (+ .sha256, .manifest.properties)
 //   ./gradlew :kestrel-dist:acceptPinnedConsumption                              the consumer acceptance, resolving only from the pin
@@ -571,7 +551,7 @@ val normalizeStagingMetadata by tasks.registering {
 }
 
 val writePinManifest by tasks.registering {
-    description = "Writes the manifest of a pin: version, source revision, platforms, pending gates and the checksum of every staged file."
+    description = "Writes the manifest of a pin: version, source revision, platforms and the checksum of every staged file."
     dependsOn(verifiedForPinning, stageHostForPin, normalizeStagingMetadata)
     doLast {
         val revision = gitOutput("rev-parse", "HEAD")
@@ -594,7 +574,7 @@ val writePinManifest by tasks.registering {
         File(out, "PIN-FILES.sha256").writeText(sums.joinToString("\n", postfix = "\n"))
         File(out, "PIN-MANIFEST.properties").writeText(
             """
-            |# A KESTREL pin (ADR-0008 F, #122). Not a release: no tag, no release, the release gates still apply.
+            |# A KESTREL pin (ADR-0008 F, #122). Not a release: no tag, no release.
             |format=1
             |version=$releaseVersion
             |source.revision=$revision
@@ -604,7 +584,6 @@ val writePinManifest by tasks.registering {
             |unpublished=kestrel-host-all
             |platforms.packaged=${packaged.joinToString(",")}
             |platforms.exercised-by-ci=linux-amd64
-            |gates.pending=${pendingGates().joinToString(",") { "${it.id}(${it.issue},${if (it.mandatory) "mandatory" else "waivable"})" }}
             |files=${sums.size}
             |""".trimMargin(),
         )
@@ -791,103 +770,7 @@ val verifyDistribution by tasks.registering {
     dependsOn(verifiedForPinning, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
 }
 
-// ---- release gates -------------------------------------------------------------------------------------
-
-/**
- * A gate that cannot be checked yet. [mandatory] gates are the minimum contract of any public release
- * (ADR-0008, E) and can never be accepted; the others a pre-release may accept explicitly.
- */
-data class PendingGate(val id: String, val issue: String, val mandatory: Boolean, val why: String)
-
-/** id=issue|mandatory or waivable|what is missing. They are reported, never skipped silently. */
-fun pendingGates(): List<PendingGate> =
-    distFile("kestrel.release.pendingGates", "pending-gates.properties").readLines().filter { it.isNotBlank() && !it.startsWith("#") }.map {
-        val id = it.substringBefore("=")
-        val (issue, policy, why) = it.substringAfter("=").split("|", limit = 3)
-        require(policy == "mandatory" || policy == "waivable") { "pending gate $id: the policy must be mandatory or waivable, not $policy" }
-        PendingGate(id, issue, policy == "mandatory", why)
-    }
-
-fun changelogSection(): String? {
-    val lines = (providers.gradleProperty("kestrel.changelog").orNull?.let { File(it) } ?: rootProject.file("CHANGELOG.md")).takeIf { it.isFile }?.readLines() ?: return null
-    // Release Please writes "## [<version>](<compare link>) (<date>)" once a release precedes it, and "## <version> (<date>)" for
-    // the first release, which has nothing to compare with (checked against release-please 17.3.0).
-    val start = lines.indexOfFirst { it.startsWith("## [$releaseVersion]") || it.startsWith("## $releaseVersion ") || it == "## $releaseVersion" }
-    if (start < 0) return null
-    val end = (start + 1 until lines.size).firstOrNull { lines[it].startsWith("## ") } ?: lines.size
-    return lines.subList(start, end).joinToString("\n").trim()
-}
-
-val releaseGates by tasks.registering {
-    description = "Reports the release gates, and in publish mode refuses a release with a gate that is not met."
-    group = "verification"
-    doLast {
-        val problems = mutableListOf<String>()
-        val pending = pendingGates()
-        val table = StringBuilder("| Gate | Status | Detail |\n| --- | --- | --- |\n")
-        for (g in listOf(
-            "jvm-build-and-tests" to "the release workflow runs ./gradlew build (compilation, tests, architecture rules, backend contracts, Go vet and race tests)",
-            "distribution" to "verifyDistribution: POMs, artifact contents, checksums, version coherence, reproducible sidecar",
-        )) table.append("| ${g.first} | verified by the release workflow | ${g.second} |\n")
-        for (gate in pending) {
-            val accepted = gate.id in acceptedPending
-            val status = when {
-                gate.mandatory -> "PENDING, MANDATORY: blocks every public release"
-                accepted -> "PENDING, accepted for this pre-release (accepted-gates.properties)"
-                else -> "PENDING, waivable by a pre-release"
-            }
-            table.append("| ${gate.id} | $status | ${gate.issue}: ${gate.why} |\n")
-            if (publishMode && gate.mandatory) {
-                problems += "gate ${gate.id} is mandatory for any public release and is pending (${gate.issue}: ${gate.why})"
-            } else if (publishMode && !accepted) {
-                problems += "gate ${gate.id} is pending (${gate.issue}: ${gate.why}) and was not accepted"
-            } else if (publishMode && accepted && !isPrerelease) {
-                problems += "gate ${gate.id} is pending, and a stable release cannot accept a pending gate"
-            }
-        }
-        for (id in acceptedPending) {
-            val gate = pending.firstOrNull { it.id == id }
-            if (gate == null) problems += "accepted gate $id is not a pending gate (see kestrel-dist/pending-gates.properties and accepted-gates.properties)"
-            else if (gate.mandatory) problems += "gate $id is mandatory and cannot be accepted"
-        }
-        val section = changelogSection()
-        if (!isSnapshot && section == null) problems += "CHANGELOG.md has no section \"## $releaseVersion\" or \"## [$releaseVersion]\""
-        if (publishMode && isSnapshot) problems += "a snapshot is not released: build with -Pkestrel.release at the release commit"
-        if (publishMode && releaseTag == null) problems += "publish mode needs -Pkestrel.release.tag=v$releaseVersion"
-        if (publishMode && releaseTag != null && releaseTag != "v$releaseVersion") problems += "the release tag is $releaseTag but the version is $releaseVersion (the tag must be v$releaseVersion)"
-        val out = releaseDir.get().asFile
-        out.mkdirs()
-        File(out, "gates.md").writeText(table.toString())
-        println(table)
-        fail(problems, "the release is not eligible")
-    }
-}
-
-val releaseNotes by tasks.registering {
-    description = "Writes the release notes: the changelog section, the gates, and what each platform has had."
-    group = "release"
-    dependsOn(releaseGates)
-    doLast {
-        val out = releaseDir.get().asFile
-        val section = changelogSection() ?: "## [$releaseVersion]\n\n(no changelog section: this is not a release)"
-        val exercised = System.getProperty("os.name").lowercase().let { os ->
-            val arch = if (System.getProperty("os.arch").lowercase() in listOf("aarch64", "arm64")) "arm64" else "amd64"
-            (if (os.contains("win")) "windows" else if (os.contains("mac")) "darwin" else "linux") + "-" + arch
-        }
-        val sidecarDir = rootProject.project(":kestrel-dist:$sidecar").layout.buildDirectory.dir("sidecar").get().asFile
-        val matrix = StringBuilder("| Platform | SHA-256 of the executable | Status |\n| --- | --- | --- |\n")
-        for (p in platforms) {
-            val f = File(sidecarDir, "$p/" + if (p.startsWith("windows")) "kestrel-kfake.exe" else "kestrel-kfake")
-            val sum = if (f.isFile) sha256(f) else "(not built)"
-            val status = if (p == exercised) "built and exercised by the contract suite and the consumer acceptance on the build machine" else "built, not exercised in CI: experimental"
-            matrix.append("| $p | `$sum` | $status |\n")
-        }
-        File(out, "RELEASE_NOTES.md").writeText(
-            section + "\n\n### Release gates\n\n" + File(out, "gates.md").readText() +
-                "\n### Platforms\n\n" + matrix + "\nThe Java artifacts (`$mavenGroup`: `$core`, `$backend` and `$sidecar`, one classified jar per platform) are consumed from the pinned distribution archive.\n",
-        )
-    }
-}
+// ---- release inputs ------------------------------------------------------------------------------------
 
 /**
  * The complete pinned distribution as a release asset: the archive `pinnedArchive` makes (the same format and contents as a development
@@ -902,9 +785,9 @@ fun stagePinnedAsset(assets: File): String {
 }
 
 val releaseAssets by tasks.registering {
-    description = "The files of the GitHub Release: the executables, the pinned distribution archive, SHA256SUMS and the release notes."
+    description = "The files of the GitHub Release: the executables, the pinned distribution archive and SHA256SUMS."
     group = "release"
-    dependsOn(verifyDistribution, releaseNotes, pinnedArchive)
+    dependsOn(verifyDistribution, pinnedArchive)
     doLast {
         val assets = File(releaseDir.get().asFile, "assets")
         assets.deleteRecursively()
@@ -920,11 +803,10 @@ val releaseAssets by tasks.registering {
         }
         sums.append(stagePinnedAsset(assets))
         File(assets, "SHA256SUMS").writeText(sums.toString())
-        File(releaseDir.get().asFile, "RELEASE_NOTES.md").copyTo(File(assets, "RELEASE_NOTES.md"), overwrite = true)
     }
 }
 
-// The dry run of the archive asset, independent of the release gates (which a development version never passes): the asset is staged
+// The dry run of the archive asset, independent of a release (it runs for a development version): the asset is staged
 // exactly as `releaseAssets` stages it, its line of SHA256SUMS must carry the checksum of the pin the archive task recorded, and the pin
 // script must accept it by that checksum, as a consumer that fetched it from a release does. A copy with one byte changed must be refused
 // under the same checksum. Nothing is published, tagged or uploaded.

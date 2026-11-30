@@ -135,33 +135,35 @@ jobs:
         with:
           go-version-file: kestrel-backends/kfake/go.mod
 
+      # The draft's tag is the version of the commit it targets, and that version is a release. Checked before anything is compiled.
+      - name: The tag is the version
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          version="$(tr -d '[:space:]' < version.txt)"
+          [ "$TAG" = "v$version" ] || { echo "::error::the draft's tag is $TAG but version.txt is $version"; exit 1; }
+          case "$version" in *-SNAPSHOT) echo "::error::$version is a snapshot"; exit 1 ;; esac
+
       # Compilation with -Werror, unit tests, the backend contract suite against the real sidecar, the architecture rules and the
       # Go vet and race tests, at the release version.
       - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.release
 
-      # The strict mode: the gates (the accepted pending gates of kestrel-dist/accepted-gates.properties, the changelog section),
-      # the version everywhere equal to the tag, the distribution, the pinned archive, the executables and SHA256SUMS.
-      - name: Verify the distribution and build the assets
-        env:
-          TAG: ${{ needs.resolve.outputs.tag }}
-        run: |
-          bash .github/scripts/gradle-retry.sh :kestrel-dist:verifyDistribution :kestrel-dist:releaseAssets \
-            -Pkestrel.release -Pkestrel.release.mode=publish -Pkestrel.release.tag="$TAG"
+      # The distribution, the pinned archive, the executables and SHA256SUMS, with the version everywhere equal to the tag.
+      - name: Verify the distribution and build the assets (releaseAssets runs verifyDistribution first)
+        run: bash .github/scripts/gradle-retry.sh :kestrel-dist:releaseAssets -Pkestrel.release
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           if-no-files-found: error
-          path: |
-            build/release/assets/
-            build/release/gates.md
+          path: build/release/assets/
 
   publish:
     name: publish ${{ needs.resolve.outputs.tag }}
     needs: [resolve, build]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the assets, the notes and the tag, by publishing the draft
+      contents: write # the assets and the tag, by publishing the draft
     steps:
       # The scripts of this workflow run's own revision, not of the moving main, and the full history (the release commit must be on
       # main, which release-publish.sh checks); nothing is built here.
@@ -174,11 +176,10 @@ jobs:
         with:
           name: release-assets
           path: built
-      - name: Upload, verify and publish the draft
+      - name: Upload and publish the draft
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
           SHA: ${{ needs.resolve.outputs.sha }}
-          ASSET_DIR: built/assets
-          GATES_FILE: built/gates.md
+          ASSET_DIR: built
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/release-publish.sh

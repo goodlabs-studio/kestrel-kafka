@@ -49,7 +49,7 @@ func run(args []string) error {
 // runWith is run with the standard input it watches given, so a test can close it.
 func runWith(args []string, stdin io.Reader) error {
 	if len(args) == 1 && args[0] == "--version" {
-		// The release version stamped at build time; the release gates run it to prove the executable
+		// The release version stamped at build time; the distribution checks run it to prove the executable
 		// is the version of the Java artifacts it ships with.
 		fmt.Println("kestrel-kfake", version)
 		return nil
