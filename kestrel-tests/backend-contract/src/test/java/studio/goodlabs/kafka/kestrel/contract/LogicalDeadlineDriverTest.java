@@ -164,15 +164,16 @@ class LogicalDeadlineDriverTest {
 
     /**
      * The window a thread-state reading cannot see: an actor that has been released from its wait but has not run yet still reports
-     * {@code WAITING}. Here the window is held open on purpose and for as long as the test likes: the actor's wait is over (its
-     * condition holds) and the thread stays parked until the test unparks it. The driver must see it as running and not move the
-     * clock, however many times it looks (hundreds of evaluations: a rule that only held for a few milliseconds would fail here);
-     * once the actor has run and ended, nothing else can cause the event and the clock moves, once, to the deadline.
+     * {@code WAITING}. Here the window is held open on purpose and for as long as the test likes: the actor's condition holds from the
+     * moment it registers its wait (so there is no instant at which it is blocked, and the driver may not move the clock then), and the
+     * thread stays parked until the test unparks it. The driver must see it as running and not move the clock, however many times it
+     * looks (hundreds of evaluations: a rule that only held for a few milliseconds would fail here); once the actor has run and ended,
+     * nothing else can cause the event and the clock moves, once, to the deadline.
      */
     @Test
     void anActorReleasedFromARegisteredWaitButNotYetRunningHoldsTheClockBackForAsLongAsItIsNotRunning() throws Exception {
         try (Run run = new Run()) {
-            AtomicBoolean released = new AtomicBoolean();
+            AtomicBoolean released = new AtomicBoolean(true);
             AtomicBoolean parked = new AtomicBoolean();
             AtomicReference<Thread> actor = new AtomicReference<>();
             run.start(session -> {
@@ -199,9 +200,8 @@ class LogicalDeadlineDriverTest {
             run.time.awaitWaiters(1);
             awaitThreadState(actor.get(), Thread.State.WAITING);
 
-            // Blocked: the actor waits and its condition does not hold, so nothing can cause the event but time: the clock moves.
-            // (That is the other half of the rule, covered by the next test; here the actor is released before the driver can look.)
-            released.set(true);
+            // Released from the start (the condition holds) and parked: the other half of the rule, a thread that waits and whose condition
+            // does not hold, is the next test.
             int seen = run.driver.get().evaluations();
             awaitEvaluations(run, seen + 400);
             assertThat(actor.get().getState()).as("the window is open: the actor is still parked, not running").isEqualTo(Thread.State.WAITING);
