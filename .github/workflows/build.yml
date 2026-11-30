@@ -31,9 +31,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
+      # The build lifecycle contract (docs/development/build-performance.md): the ordinary build and the verification tiers
+      # assemble no distribution artifact, verifyDistribution still builds every platform, and the tiers partition `build`.
+      # It plans task graphs only (--dry-run), so it takes seconds.
+      - run: bash .github/scripts/check-build-lifecycle.sh
       # Compiles with -Werror, runs unit tests, the backend contract suite (including against the real
-      # sidecar), the architecture rules, and the Go vet and race tests of the sidecar.
-      - run: bash .github/scripts/gradle-retry.sh build
+      # sidecar), the architecture rules, the Go vet and race tests of the sidecar (its whole module, the feasibility spike
+      # included) and the Go consumer suite against a real host. CI is the authority on whether a change is verified: it asks for
+      # fresh verification, so no result recorded or cached by an earlier run stands in for this run's evidence.
+      - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh
 
   go:
     runs-on: ubuntu-latest
@@ -52,12 +58,10 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: bash .github/scripts/gradle-retry.sh :kestrel-backends:kfake:generateGoWire
+      # The module builds with plain Go once the bindings are generated, as AGENTS.md says a developer can. Vet and the race
+      # tests (the kfake feasibility spike included, docs/spikes/kfake-feasibility.md) run once, in the jvm job, as
+      # :kestrel-backends:kfake:check: running them here as well only spends the same compute twice.
       - run: go build ./...
-        working-directory: kestrel-backends/kfake
-      - run: go vet ./...
-        working-directory: kestrel-backends/kfake
-      # Includes the kfake feasibility spike tests (see docs/spikes/kfake-feasibility.md).
-      - run: go test -race ./...
         working-directory: kestrel-backends/kfake
 
   # The distribution as a release would build it, verified against a LOCAL staging repository: POMs,

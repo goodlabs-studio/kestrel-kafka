@@ -235,3 +235,6 @@ tasks.register("checkRemote") {
     description = "Remote verification: the host and the Go consumer suite against a real host over the real sidecar."
     dependsOn(leafChecks.filter { it in remoteTier }.map { "$it:check" })
 }
+
+// Where the test time went and whether anything exceeds its budget: `./gradlew perfReport` (docs/development/build-performance.md).
+apply(from = "gradle/perf-report.gradle.kts")
