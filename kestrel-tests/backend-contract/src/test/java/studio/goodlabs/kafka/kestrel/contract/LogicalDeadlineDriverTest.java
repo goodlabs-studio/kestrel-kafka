@@ -470,6 +470,9 @@ class LogicalDeadlineDriverTest {
     @Test
     void aStimulusFromAThreadOutsideTheRunIsRefusedWhereItEntersTheDouble() throws Exception {
         try (Run run = new Run()) {
+            // The run is held open while the stimulus is attempted: an idle run is quiescent, and the driver would conclude the invoker's
+            // wait before this thread looked at it.
+            run.busy = () -> true;
             AtomicReference<ClusterSession> session = new AtomicReference<>();
             run.start(session::set);
             run.driverUp.await();
@@ -479,6 +482,7 @@ class LogicalDeadlineDriverTest {
                     .hasMessageContaining("not a thread of the run")
                     .hasMessageContaining("accepts stimuli only from the threads of its run");
 
+            run.busy = () -> false;
             Observed observed = run.finish();
             assertThat(observed.found()).as("the refused stimulus recorded nothing").isEmpty();
         }
@@ -492,6 +496,7 @@ class LogicalDeadlineDriverTest {
     @Test
     void aStimulusFromAThreadOfAnotherRunOrFromNoRunIsRefused() throws Exception {
         try (Run run = new Run()) {
+            run.busy = () -> true; // held open while the stimuli are attempted, as above
             AtomicReference<ClusterSession> session = new AtomicReference<>();
             run.start(session::set);
             run.driverUp.await();
@@ -521,6 +526,7 @@ class LogicalDeadlineDriverTest {
                         .hasMessageContaining("not bound to a run");
             }
 
+            run.busy = () -> false;
             Observed observed = run.finish();
             assertThat(observed.found()).as("nothing was recorded by either refused stimulus").isEmpty();
         }
