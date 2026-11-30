@@ -2,7 +2,7 @@
 
 **Status:** Accepted.
 
-**Implementation:** Partial. Sessions, rules, event identity and ordering, and the request phases are implemented and exercised by the in-memory double and the kfake backend, and the shared contract suite runs against both. The portability claim itself is not proven: one request-processing backend exists, and the in-memory double tests orchestration, not Kafka request processing.
+**Implementation:** Partial. Sessions, rules, event identity and ordering, and the request phases are implemented and exercised by the in-memory double, the kfake backend and, for the capabilities it advertises, the real Apache Kafka backend behind an interposer (ADR-0021), and the shared contract suite runs against all three. The portability claim is established in part: two request-processing backends exist (kfake, and real Kafka with a narrower advertised set), while the in-memory double tests orchestration, not Kafka request processing. Further backends, and the capabilities the real backend does not advertise, are not covered.
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 

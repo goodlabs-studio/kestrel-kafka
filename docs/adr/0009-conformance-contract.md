@@ -2,7 +2,7 @@
 
 **Status:** Accepted.
 
-**Implementation:** Partial (#26, #299). What is implemented is the comparison of two fault-free baseline scenarios and of two fault scenarios, `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`, against real Kafka through the interposer of the real Kafka backend (ADR-0021); each fault claim is limited to its scenario, variant, Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the retained configuration, and no other fault conformance is claimed. The result record, the verdict function (`Comparison`), the structured result (`kestrel.conformance-result.v1`), the validated fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`) and the real-Kafka reference fixture (one pinned `apache/kafka` broker in KRaft mode in a container, `RealKafkaFixture`) exist in `kestrel-tests/simulator-conformance`, and two differential comparisons run, `produce.acked-durable` and `txn.commit-abort-visibility`, on kfake against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 (`:kestrel-tests:kfake-backend:realKafkaConformance`, opt-in, Docker, never part of `build`), each classified **Reproduced** with its result retained; the evidence is a bounded physical-log scan (`PhysicalLogScan`) that reports completeness and never establishes anything from a partial read. Not done: any fault scenario against real Kafka (the reference has no injection mechanism, so such a comparison is `Inconclusive` by the rules above), a 4.x release, a second client, consumer-group comparisons.
+**Implementation:** Partial (#26, #299). What is implemented is the comparison of two fault-free baseline scenarios and of two fault scenarios, `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`, against real Kafka through the interposer of the real Kafka backend (ADR-0021); each fault claim is limited to its scenario, variant, Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the retained configuration, and no other fault conformance is claimed. The result record, the verdict function (`Comparison`), the structured result (`kestrel.conformance-result.v1`), the validated fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`) and the real-Kafka reference fixture (one pinned `apache/kafka` broker in KRaft mode in a container, `RealKafkaFixture`) exist in `kestrel-tests/simulator-conformance`, and two differential comparisons run, `produce.acked-durable` and `txn.commit-abort-visibility`, on kfake against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 (`:kestrel-tests:kfake-backend:realKafkaConformance`, opt-in, Docker, never part of `build`), each classified **Reproduced** with its result retained; the evidence is a bounded physical-log scan (`PhysicalLogScan`) that reports completeness and never establishes anything from a partial read. Not done: every other fault scenario against real Kafka (the reference has no injection mechanism for it, so such a comparison is `Inconclusive` by the rules above, and the declared variant `disconnect-after-apply` and connection refusal are Unverified), a multi-broker reference, a 4.x release, a second client, consumer-group comparisons.
 
 ## Context
 
@@ -101,7 +101,7 @@ Conformance is a test and reporting concern: it consumes `ScenarioResult`, drive
 
 ## Consequences
 
-- #26 stays open: the baselines are compared, the fault comparisons are not. This ADR is the contract of both.
+- #26 stays open: the baselines and two fault scenarios (`produce.lost-ack-retry` in `withhold-before-send`, `produce.before-apply-disconnect`) are compared; every other fault comparison is not. This ADR is the contract of all of them.
 - A deviation is a first-class, visible artefact, which keeps the simulator's fidelity claims honest.
 
 ## Open questions
@@ -109,7 +109,7 @@ Conformance is a test and reporting concern: it consumes `ScenarioResult`, drive
 Tolerances are settled above (a property of the assertion that states them).
 
 - Reproduction metadata beyond the record table (a scenario definition version or hash, workload identity, fault parameters, a run identifier and a reference/subject pairing identifier).
-- How to induce and verify a fault on real Kafka, so that a fault comparison can be conclusive (#26).
+- How to induce and verify the fault families the interposer of ADR-0021 cannot reach (after apply, coordinator, Fetch and broker-level faults) on real Kafka, so that their comparisons can be conclusive (#26); Produce faults at the two interposer points are settled.
 - A 4.x reference, a second client and consumer-group comparisons.
 
 Resolved: the real-Kafka reference runs in a container (`RealKafkaFixture`, one pinned `apache/kafka` KRaft broker, Docker required) and its effective profile is read from the broker's own `ApiVersions` and finalized features.

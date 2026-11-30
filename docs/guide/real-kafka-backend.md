@@ -54,8 +54,13 @@ An option nobody reads, or a combination that cannot work, is refused when the b
 ## An external cluster
 
 Configure its client listener to advertise the interposer's address (the host in `interposer-advertised-host` and the fixed
-`interposer-port`), and provide a separate witness listener whose advertised addresses do not lead to the interposer. The
-backend cannot check either from outside. Without a witness listener an independent comparison cannot be made.
+`interposer-port`), and provide a separate witness listener whose advertised addresses do not lead to the interposer.
+Before anything starts the backend checks what Kafka's own metadata lets it check: it refuses a bootstrap that is the
+interposer's own endpoint (the same host and port, another name for the address, or a wildcard listen address on that
+port), a witness bootstrap that the interposer would accept, and a witness listener that advertises the interposer's
+endpoint for any broker or cannot be asked. It cannot check that your client listener advertises the interposer's
+address, or the network between the harness and the cluster. Without a witness listener an independent comparison
+cannot be made.
 
 ## The witness is never interposed
 
