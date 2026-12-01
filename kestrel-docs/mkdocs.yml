@@ -105,7 +105,7 @@ nav:
       - Development method: policy/DEVELOPMENT_METHOD.md
       - AI-assisted workflow: development/ai-workflow.md
       - Deterministic tests: development/test-determinism.md
-      - Stabilization and acceptance: development/stabilization.md
+      - System verification: development/system-verification.md
       - Runbook: development/runbook.md
       - Build performance: development/build-performance.md
       - Pinned consumption: development/pinned-consumption.md

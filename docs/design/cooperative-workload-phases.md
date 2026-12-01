@@ -1,6 +1,6 @@
 # Cooperative workload checkpoints (proposed)
 
-Status: proposed stabilization contract; review with ADR-0012 and ADR-0017 before acceptance.
+Status: implemented contract proposal; review with ADR-0012 and ADR-0017 before acceptance.
 
 ## Consumer workflow and guarantees
 

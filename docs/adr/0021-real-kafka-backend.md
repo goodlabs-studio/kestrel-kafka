@@ -60,6 +60,6 @@ A comparison runs one workload, written once, against both backends; the fault i
 
 Multi-broker clusters, broker stop and restore, leader movement, ISR and replication faults, coordinator-targeted faults, Fetch and offset faults, genuine broker-originated error injection, response errors (`observation.field.response-written.errors`, so a remote `recovery` assertion is unsupported), the log witness, Kafka 4.x, a second client, the witness address on a scenario run (a session returns it; a `Run` does not yet), and a release gate of its own for the two artifacts.
 
-## Stabilization implementation note
+## Observation integrity (proposed clarification)
 
-AB1 hardened interposer arming publication, atomic event-log decisions and terminal subscriber isolation. An incomplete interposer shutdown makes its trace unreliable before log closure. These changes passed ordinary native verification through AB1.1; this is not a new real-Kafka conformance result. The retained fidelity catalogue and the separate conformance gate remain authoritative. See [stabilization status](../development/stabilization.md).
+The interposer records rule arming before matching becomes possible, makes cursor and terminal-state decisions atomically, and isolates subscribers from throwing terminal callbacks (ADR-0006). An incomplete interposer shutdown makes its trace unreliable before log closure. These requirements are implemented and pending decision review. They do not extend the scope of real-Kafka conformance: the fidelity catalogue and separate conformance gate remain authoritative.

@@ -37,9 +37,9 @@ An ADR describes the **current decision and its rationale**, not a development j
 | [0020](0020-source-license-headers.md) Source license headers | Accepted | Implemented; copyright ownership of outside contributions, year ranges and REUSE metadata are not decided | `build.gradle.kts`, `gradle/license-header/header.txt` | `./gradlew spotlessCheck`, byte-for-byte comparison of the migration |
 | [0021](0021-real-kafka-backend.md) The real Apache Kafka backend and its interposer | Accepted (#299, 2026-11-29) | Partial: one broker behind an interposer with two interception points, managed and external provisioning, a small advertised set proven against Kafka 3.9.0, two fault scenarios Reproduced, compatibility promised and reported (ADR-0007); multi-broker, other phases, response errors and publication are not built | `kestrel-backends/kafka-real`, `kestrel-backends/kafka-real-managed`, `kestrel-tests/kfake-backend` | `RealKafkaBackendContractTest`, `RealKafkaWitnessIsolationTest`, `RealKafkaBackendLifecycleTest`, `RealKafkaRemoteScenarioTest`, `LostAckRetryDifferentialTest`, `BeforeApplyDisconnectDifferentialTest`, `RealKafkaEffectiveProfileTest`, `KafkaInterposerTest`, `InterposerOverKfakeTest` |
 
-## Stabilization amendments and verification
+## Pending decision review
 
-The owner-verified AB1.1 ordinary build covers the implemented stabilization amendments through recorder replay/admission. The subsequent host shutdown and terminal arbitration candidate is pending native verification. See [stabilization status](../development/stabilization.md) and the [ledger](../../verification/determinism/README.md) for exact checkpoint evidence. A passing build is not formal acceptance of proposed amendments to ADR-0006, ADR-0012, ADR-0014, ADR-0017 or ADR-0021; nor does it establish system acceptance or additional real-Kafka conformance.
+Implemented refinements to ADR-0006, ADR-0012, ADR-0014, ADR-0017 and ADR-0021 remain proposals where marked. Successful tests do not change decision status or extend real-Kafka conformance claims. See [system verification](../development/system-verification.md) for verification requirements.
 
 ## Known gaps between decision and proof
 

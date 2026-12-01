@@ -1,6 +1,6 @@
-# Deterministic execution substrate and scenario semantics (A2 candidate)
+# Deterministic execution and scenario semantics
 
-This is an implementation proposal supplementing ADR-0012/0017; it does not promote the earlier proposals to accepted decisions.
+**Status:** Implemented design proposal, pending review of the corresponding ADR-0012 and ADR-0017 changes. It does not supersede accepted decisions until approved.
 
 ## Acceptance scenarios
 

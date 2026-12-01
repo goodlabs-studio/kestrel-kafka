@@ -90,6 +90,6 @@ To retain a new result: run the differential, copy `build/conformance/<scenario>
 | `writePinManifest`: working tree has uncommitted changes | dirty tree | commit it |
 | A test sidecar outlives its build | the owner JVM or Gradle worker is still running | the sidecar is started with `--exit-on-stdin-eof`; check the parent process before stopping anything |
 
-## Consolidated stabilization acceptance
+## System verification
 
-For a clean local candidate revision, run the [acceptance campaign](stabilization.md). It records each stage and the exact revision, runs ordinary verification, documentation, pinned distribution, separate real-Kafka suites, regression controls and repeated verification without retries. Do not use `kestrel.pin.allowDirty`, omit Docker-dependent stages, or treat a reduced campaign as full acceptance.
+For a clean local candidate revision, run the [acceptance campaign](system-verification.md). It records each stage and the exact revision, runs ordinary verification, documentation, pinned distribution, separate real-Kafka suites, regression controls and repeated verification without retries. Do not use `kestrel.pin.allowDirty`, omit Docker-dependent stages, or treat a reduced campaign as full acceptance.

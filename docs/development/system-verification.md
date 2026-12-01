@@ -1,19 +1,18 @@
-# Determinism stabilization and acceptance
+# System verification
 
-## Contract and status
+## Implementation and verification boundaries
 
 KESTREL controls scenario operations and supported fault/evidence boundaries; it does not control arbitrary client threads, network delivery or Kafka itself. The public Java and remote scenario models share one validator and engine. Controlled execution has explicit run-owned readiness and clock advancement, whereas production transport execution uses system time. See [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0017](../adr/0017-remote-control-api.md) and [Deterministic tests](test-determinism.md).
 
-The detailed [stabilization ledger](../../verification/determinism/README.md) is authoritative for checkpoints, decisions, verification and remaining audit findings. The owner verified ordinary builds through AB1.1; the A2.1 nested pinned-consumer acceptance also passed on Windows, though its outer build summary was not captured. The finalization candidate described here is not yet owner verified. Earlier green builds do not certify later source changes. Candidate ADR amendments still require review.
+The following describes the implementation, including refinements marked as proposed in the ADRs. Verification is not a substitute for decision review.
 
-| Boundary | Current implementation and residual limit |
+| Boundary | Behaviour and limit |
 | --- | --- |
 | Scenario definition | Explicit start/await and prepared observations; cooperative checkpoints for late arming; quiescent mutations unless intentionally active; WAIT_ALL; bounded expanded definitions. External quiescence is a workload claim, not a measured guarantee. |
-| Controlled execution | Actor registration and committed park/clock boundary, explicit notification-driven scenario/restoration witness. Native waits and foreign synchronization still have a fallback; no claim of globally deterministic scheduling. |
+| Controlled execution | Actor registration and committed park/clock boundary, notification-driven engine waits and restoration demonstrated in a controlled scenario. Native waits and foreign synchronization still have a fallback; no claim of globally deterministic scheduling. |
 | Evidence | Atomic recorder decisions, loss and failure cannot be interpreted as absence, terminal snapshots freeze. Closed internal replay is distinct from public subscription admission. |
-| Lifecycle | Owned actors join before restoration, late host creations cannot publish after shutdown seal, failed releases retain ownership; uncooperative calls cannot be forcibly stopped. |
-| External and backend audit | F-CONN-1/#301 remains open; no verified root cause or fix. Full kfake request/hold/response semantic audit, asynchronous evidence/deadline arbitration and repository-wide audit remain incomplete. |
-| Conformance | The retained [fidelity catalogue](../conformance/fidelity-catalogue.tsv) is the scope of historical real-Kafka claims; current acceptance is a separate run. |
+| Lifecycle | Restoration requires termination of owned work actors; late host creations cannot publish after shutdown seal, failed releases retain ownership; uncooperative calls cannot be forcibly stopped. |
+| Conformance | The [fidelity catalogue](../conformance/fidelity-catalogue.tsv) bounds real-Kafka claims by scenario, variant, versions and configuration; rerun conformance for the revision under review. |
 
 ## Acceptance campaign
 
@@ -44,4 +43,4 @@ The script stops on failure and writes `result.txt`, `environment.log`, `complet
 
 These are empirical repetition targets, not proof of all interleavings. The 100-run target applies to the explicitly enumerated standalone probe groups, not every repository test. The campaign does not vary hardware or OS; additional environments require their own evidence. For a reduced diagnostic campaign set `KESTREL_CONTROLLED_RUNS` and `KESTREL_FULL_RUNS` to positive counts. A reduced run is not full acceptance. No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted.
 
-The script does not merge, tag or publish. A passing campaign alone does not close the semantic audit or F-CONN-1/#301. Record the exact revision, complete logs, remaining known defects and review decisions in the ledger before declaring stabilization complete.
+The script does not merge, tag or publish. Keep the checkout and its revision unchanged throughout the campaign; use a separate worktree for concurrent development. A passing campaign does not establish formal ADR acceptance, resolve known correctness findings, or prove untested behaviour. Record the exact revision, complete logs, disposition of known defects and review decisions in the associated issue or PR.

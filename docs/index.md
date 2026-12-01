@@ -14,7 +14,7 @@ producer retried, that no record was lost, and that the cluster saw the requests
     The remote API (`kestrel.remote.v1`) is an accepted experimental contract: its wire may still change by a
     reviewed decision, and its host is not published. The backend implements a broad set of faults, holds, witnesses
     and cluster changes, but only a few have runnable guide examples. [What can I test?](guide/what-can-i-test.md)
-    says exactly which. See [stabilization status](development/stabilization.md) for verification evidence and open limits.
+    says exactly which. See [system verification](development/system-verification.md) for determinism guarantees and verification boundaries.
 
 ## Start here
 

@@ -47,7 +47,7 @@ The JUnit 5 adapter maps outcomes to test results. `Passed` is a passing test; `
 
 ## Precedence
 
-When more than one thing applies, a cancelled run is reported as cancelled, then a passed deadline as a failure, then the assertions' verdict. A run that reaches its absolute deadline never passes, including an operation that completes exactly at that deadline. In parallel, branch outcomes use fixed precedence and declaration order to break ties, not completion order. Cleanup failure or incomplete termination is not evidence of success; diagnostic assertions remain separate from verdict assertions. A typed backend cancellation or refusal carrying suppressed cleanup failures is reported as infrastructure failure at the execution-service boundary. The exact precedence and restoration rules, including the stabilization amendments pending review, are in ADR-0012.
+When more than one thing applies, a cancelled run is reported as cancelled, then a passed deadline as a failure, then the assertions' verdict. A run that reaches its absolute deadline never passes, including an operation that completes exactly at that deadline. In parallel, branch outcomes use fixed precedence and declaration order to break ties, not completion order. Cleanup failure or incomplete termination is not evidence of success; diagnostic assertions remain separate from verdict assertions. A typed backend cancellation or refusal carrying suppressed cleanup failures is reported as infrastructure failure at the execution-service boundary. The exact precedence and restoration rules, including proposed contract clarifications pending review, are in ADR-0012.
 
 ## Further reading
 
