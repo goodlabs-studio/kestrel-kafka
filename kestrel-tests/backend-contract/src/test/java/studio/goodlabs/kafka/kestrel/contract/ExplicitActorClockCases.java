@@ -618,6 +618,42 @@ public final class ExplicitActorClockCases {
         }
     }
 
+    /** The readiness owner must refuse a stale generation at the actual clock commit. */
+    public static void staleCommitRejected() throws Exception {
+        try (Run run = new Run()) {
+            run.time.schedule(BOUND, "pending", () -> {});
+            long observed = run.waits.readinessGeneration();
+            boolean moved = run.time.advanceToNextDeadlineIf(() -> {
+                run.waits.readinessChanged();
+                return true;
+            }, move -> run.waits.commitIfGeneration(observed, move));
+            require(!moved && run.time.nanoTime() == run.origin, "stale generation committed clock move");
+            long fresh = run.waits.readinessGeneration();
+            require(run.time.advanceToNextDeadlineIf(() -> true, move -> run.waits.commitIfGeneration(fresh, move)), "fresh commit refused");
+            require(run.time.nanoTime() - run.origin == BOUND.toNanos(), "wrong deadline");
+        }
+    }
+
+    /** A controlled gate notifies before an unrelated fallback could authorize another advance. */
+    public static void controlledGateAndTask() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                RunWaits.Gate gate = new RunWaits.Gate(1);
+                RunWaits.Task<Integer> task = new RunWaits.Task<>(() -> { RunWaits.await(gate); return 42; });
+                try (LogicalDeadlineDriver driver = new LogicalDeadlineDriver(run.time, run.waits, () -> false,
+                        t -> false, () -> {}, 60_000)) {
+                    run.time.schedule(BOUND, "open owned gate", gate::countDown);
+                    Thread worker = RunWaits.fork("owned-task", task);
+                    require(RunWaits.get(task, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS) == 42, "task result");
+                    RunWaits.join(worker, WATCHDOG_MILLIS);
+                    require(run.time.nanoTime() - run.origin == BOUND.toNanos(), "wrong controlled gate deadline");
+                    require(driver.failure() == null, "driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         pendingLaunchHoldsClock();
         joinsParticipateInReadiness();
@@ -642,6 +678,8 @@ public final class ExplicitActorClockCases {
         timerNotificationWakesDriver();
         parkNotificationWakesDriver();
         generationChangeInvalidatesSnapshot();
-        System.out.println("ExplicitActorClockCases: 23/23 passed");
+        staleCommitRejected();
+        controlledGateAndTask();
+        System.out.println("ExplicitActorClockCases: 25/25 passed");
     }
 }

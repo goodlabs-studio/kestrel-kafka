@@ -12,8 +12,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Assumptions;
@@ -221,13 +219,13 @@ public interface TopologyContract extends BackendContractFixture {
     // --- D1-13: concurrent mutations ---
 
     private static <T> List<Throwable> runConcurrently(int count, java.util.function.IntFunction<Runnable> task) throws Exception {
-        CountDownLatch start = new CountDownLatch(1);
+        RunWaits.Gate start = new RunWaits.Gate(1);
         List<Thread> actors = new ArrayList<>();
-        List<FutureTask<Throwable>> futures = new ArrayList<>();
+        List<RunWaits.Task<Throwable>> futures = new ArrayList<>();
         try {
             for (int i = 0; i < count; i++) {
                 Runnable work = task.apply(i);
-                FutureTask<Throwable> future = new FutureTask<>(() -> {
+                RunWaits.Task<Throwable> future = new RunWaits.Task<>(() -> {
                     RunWaits.await(start);
                     try {
                         work.run();
@@ -242,7 +240,7 @@ public interface TopologyContract extends BackendContractFixture {
             }
             start.countDown();
             List<Throwable> outcomes = new ArrayList<>();
-            for (FutureTask<Throwable> future : futures) {
+            for (RunWaits.Task<Throwable> future : futures) {
                 outcomes.add(RunWaits.get(future, 60, TimeUnit.SECONDS));
             }
             return outcomes;

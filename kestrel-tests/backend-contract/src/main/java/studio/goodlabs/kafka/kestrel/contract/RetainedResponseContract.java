@@ -15,7 +15,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -608,7 +607,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 Retained held = new Retained(session, probe, traffic, api, rule, observationTimeout());
                 AtomicReference<List<HoldOutcome>> outcome = new AtomicReference<>();
                 AtomicReference<Throwable> failure = new AtomicReference<>();
-                CountDownLatch go = new CountDownLatch(1);
+                RunWaits.Gate go = new RunWaits.Gate(1);
                 Thread release = RunWaits.fork("retention-release", () -> {
                     try {
                         RunWaits.await(go);

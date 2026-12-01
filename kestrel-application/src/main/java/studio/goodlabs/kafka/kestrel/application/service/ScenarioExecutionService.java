@@ -81,22 +81,26 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
     @Override
     public ScenarioResult run(Scenario scenario, StepProgress progress) {
-        if (scenario.isResolved()) {
-            // Selection needs every variant to know none other applies; a resolved plan has lost them.
-            return new ScenarioResult(
-                    new ScenarioOutcome.Invalid("scenario " + scenario.name() + " is already resolved to a variant ("
-                            + scenario.resolvedFrom().orElseThrow() + "); submit the scenario with all its variants, "
-                            + "so that exactly one is selected"),
-                    Optional.empty());
+        try {
+            if (scenario.isResolved()) {
+                // Selection needs every variant to know none other applies; a resolved plan has lost them.
+                return new ScenarioResult(
+                        new ScenarioOutcome.Invalid("scenario " + scenario.name() + " is already resolved to a variant ("
+                                + scenario.resolvedFrom().orElseThrow() + "); submit the scenario with all its variants, "
+                                + "so that exactly one is selected"),
+                        Optional.empty());
+            }
+            Optional<ScenarioOutcome> invalid = invalidDefinition(scenario);
+            if (invalid.isPresent()) {
+                return new ScenarioResult(invalid.get(), Optional.empty());
+            }
+            AtomicReference<VariantSelection> selected = new AtomicReference<>();
+            ScenarioOutcome outcome = execute(scenario, selected, progress);
+            progress.finish();
+            return new ScenarioResult(outcome, Optional.ofNullable(selected.get()), progress.snapshot(), progress.evidence());
+        } finally {
+            progress.finish();
         }
-        Optional<ScenarioOutcome> invalid = invalidDefinition(scenario);
-        if (invalid.isPresent()) {
-            return new ScenarioResult(invalid.get(), Optional.empty());
-        }
-        AtomicReference<VariantSelection> selected = new AtomicReference<>();
-        ScenarioOutcome outcome = execute(scenario, selected, progress);
-        progress.finish();
-        return new ScenarioResult(outcome, Optional.ofNullable(selected.get()), progress.snapshot(), progress.evidence());
     }
 
     /**

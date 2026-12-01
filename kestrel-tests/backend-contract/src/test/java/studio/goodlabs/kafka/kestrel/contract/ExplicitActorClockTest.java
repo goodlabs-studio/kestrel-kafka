@@ -33,4 +33,6 @@ final class ExplicitActorClockTest {
     @Test void timerNotificationWakesDriver() throws Exception { ExplicitActorClockCases.timerNotificationWakesDriver(); }
     @Test void parkNotificationWakesDriver() throws Exception { ExplicitActorClockCases.parkNotificationWakesDriver(); }
     @Test void generationChangeInvalidatesSnapshot() throws Exception { ExplicitActorClockCases.generationChangeInvalidatesSnapshot(); }
+    @Test void staleCommitRejected() throws Exception { ExplicitActorClockCases.staleCommitRejected(); }
+    @Test void controlledGateAndTask() throws Exception { ExplicitActorClockCases.controlledGateAndTask(); }
 }

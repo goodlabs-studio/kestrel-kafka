@@ -50,10 +50,23 @@ public final class RunWaits implements AutoCloseable {
     private final Object readiness = new Object();
     private long readinessGeneration;
 
-    void readinessChanged() {
+    void readinessChanged() { changeReadiness(() -> {}); }
+
+    /** Publish a controlled state transition and invalidate decisions atomically. No clock calls or foreign code. */
+    void changeReadiness(Runnable transition) {
         synchronized (readiness) {
+            transition.run();
             readinessGeneration++;
             readiness.notifyAll();
+        }
+    }
+
+    /** The clock owns its queue guard when calling this; only the actual clock write runs under readiness. */
+    boolean commitIfGeneration(long expected, Runnable clockMove) {
+        synchronized (readiness) {
+            if (readinessGeneration != expected) return false;
+            clockMove.run();
+            return true;
         }
     }
 
@@ -99,10 +112,11 @@ public final class RunWaits implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        closed = true;
+        changeReadiness(() -> {
+            closed = true;
+            waiting.clear();
+        });
         if (closedAndStopped()) RUNS.remove(group, this);
-        waiting.clear();
-        readinessChanged();
     }
 
     private synchronized boolean closedAndStopped() {
@@ -111,10 +125,10 @@ public final class RunWaits implements AutoCloseable {
 
     /** Register a NEW actor before it can execute. Used also by the double's delivery thread factory. */
     synchronized void register(Thread actor) {
-        if (closed || !inGroup(actor) || actor.getState() != Thread.State.NEW || !actors.add(actor)) {
+        if (closed || !inGroup(actor) || actor.getState() != Thread.State.NEW || actors.contains(actor)) {
             throw new IllegalStateException("cannot register actor " + actor.getName() + " in " + group.getName());
         }
-        readinessChanged();
+        changeReadiness(() -> actors.add(actor));
         Thread.UncaughtExceptionHandler previous = actor.getUncaughtExceptionHandler();
         actor.setUncaughtExceptionHandler((thread, failure) -> {
             noteInfrastructureFailure(failure);
@@ -128,7 +142,7 @@ public final class RunWaits implements AutoCloseable {
         try {
             actor.start();
         } catch (RuntimeException | Error e) {
-            actors.remove(actor);
+            changeReadiness(() -> actors.remove(actor));
             throw e;
         } finally {
             readinessChanged();
@@ -137,7 +151,11 @@ public final class RunWaits implements AutoCloseable {
 
     /** Launch a contract actor. It is registered before it can act. Outside a logical run, use a normal daemon thread. */
     public static Thread fork(String name, Runnable body) {
-        Thread actor = new Thread(body, name);
+        RunWaits run = current();
+        Thread actor = new Thread(() -> {
+            try { body.run(); }
+            finally { if (run != null) run.readinessChanged(); }
+        }, name);
         actor.setDaemon(true);
         startActor(actor);
         return actor;
@@ -163,9 +181,8 @@ public final class RunWaits implements AutoCloseable {
     void interruptActors() {
         List<Thread> owned;
         synchronized (this) {
-            closed = true;
+            changeReadiness(() -> closed = true);
             owned = actors();
-            readinessChanged();
         }
         for (Thread actor : owned) {
             if (actor != Thread.currentThread() && actor.isAlive()) actor.interrupt();
@@ -181,7 +198,7 @@ public final class RunWaits implements AutoCloseable {
     }
 
     void noteInfrastructureFailure(Throwable failure) {
-        if (infrastructureFailure.compareAndSet(null, failure)) readinessChanged();
+        changeReadiness(() -> infrastructureFailure.compareAndSet(null, failure));
     }
 
     Throwable infrastructureFailure() { return infrastructureFailure.get(); }
@@ -217,6 +234,61 @@ public final class RunWaits implements AutoCloseable {
         }
     }
 
+    /** A run-owned gate: countdown and its readiness notification are one transaction. */
+    public static final class Gate {
+        private final RunWaits owner = current();
+        private final CountDownLatch latch;
+
+        public Gate(int count) { latch = new CountDownLatch(count); }
+
+        public void countDown() {
+            if (owner == null) {
+                latch.countDown();
+            } else {
+                owner.requireActor(Thread.currentThread());
+                owner.changeReadiness(latch::countDown);
+            }
+        }
+    }
+
+    public static void await(Gate gate) throws InterruptedException {
+        requireGateOwner(gate);
+        await(gate.latch);
+    }
+
+    public static boolean await(Gate gate, long timeout, TimeUnit unit) throws InterruptedException {
+        requireGateOwner(gate);
+        return await(gate.latch, timeout, unit);
+    }
+
+    private static void requireGateOwner(Gate gate) {
+        RunWaits run = current();
+        if (gate.owner == run) return;
+        IllegalStateException failure = new IllegalStateException("gate belongs to another run");
+        if (run != null) run.noteInfrastructureFailure(failure);
+        if (gate.owner != null) gate.owner.noteInfrastructureFailure(failure);
+        throw failure;
+    }
+
+    /** A future completed by its registered owner actor, with an explicit readiness notification. */
+    public static final class Task<T> extends FutureTask<T> {
+        private final RunWaits owner = current();
+
+        public Task(java.util.concurrent.Callable<T> body) { super(body); }
+
+        @Override public void run() {
+            if (owner != null) owner.requireActor(Thread.currentThread());
+            super.run();
+        }
+
+        @Override public boolean cancel(boolean interrupt) {
+            if (owner != null) owner.requireActor(Thread.currentThread());
+            return super.cancel(interrupt);
+        }
+
+        @Override protected void done() { if (owner != null) owner.readinessChanged(); }
+    }
+
     /** A future's completion is the release condition; expiry in a logical run is infrastructure failure. */
     public static <T> T get(Future<T> future, long timeout, TimeUnit unit)
             throws InterruptedException, ExecutionException, TimeoutException {
@@ -227,8 +299,9 @@ public final class RunWaits implements AutoCloseable {
         try {
             // Future.get declares two checked exceptions; preserve them at the public boundary.
             BooleanSupplier released = () -> future.isDone() || self.isInterrupted() || System.nanoTime() - expires >= 0;
+            if (future instanceof Task<?> task) run.requirePrimitive(task.owner == run, "task belongs to another run");
             // A foreign implementation or subclass may execute arbitrary code in get/isDone.
-            run.requirePrimitive(future.getClass() == FutureTask.class || future.getClass() == CompletableFuture.class,
+            run.requirePrimitive(future.getClass() == FutureTask.class || future.getClass() == CompletableFuture.class || future.getClass() == Task.class,
                     "unsupported future implementation: " + future.getClass().getName());
             return RunWaits.<T, Exception>committedWait(released, () -> future.get(timeout, unit));
         } catch (TimeoutException e) {
@@ -297,22 +370,24 @@ public final class RunWaits implements AutoCloseable {
             @Override public void parked() {
                 if (mine != null || Thread.currentThread() != self) throw new IllegalStateException("invalid wait entry");
                 run.requireActor(self);
-                mine = new Entry(released, run.registrations.incrementAndGet(), committed);
-                outer = run.waiting.put(self, mine);
-                run.readinessChanged();
+                run.changeReadiness(() -> {
+                    mine = new Entry(released, run.registrations.incrementAndGet(), committed);
+                    outer = run.waiting.put(self, mine);
+                });
             }
 
             @Override public void resumed() {
                 if (mine == null || Thread.currentThread() != self) throw new IllegalStateException("invalid wait exit");
-                if (outer == null) {
-                    run.waiting.remove(self, mine);
-                } else {
-                    // Returning from a nested wait changes the readiness epoch.
-                    run.waiting.put(self, new Entry(outer.released(), run.registrations.incrementAndGet(), outer.committedPark()));
-                }
-                mine = null;
-                outer = null;
-                run.readinessChanged();
+                run.changeReadiness(() -> {
+                    if (outer == null) {
+                        run.waiting.remove(self, mine);
+                    } else {
+                        // Returning from a nested wait changes the readiness epoch.
+                        run.waiting.put(self, new Entry(outer.released(), run.registrations.incrementAndGet(), outer.committedPark()));
+                    }
+                    mine = null;
+                    outer = null;
+                });
             }
         };
     }

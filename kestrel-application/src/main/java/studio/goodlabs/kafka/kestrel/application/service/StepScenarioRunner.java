@@ -369,7 +369,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private final java.util.Map<String, StateSnapshot> witnesses =
                 java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         /** Witness steps that wait for the workload to finish. */
-        private final List<Step.Witness> afterWorkload = java.util.Collections.synchronizedList(new ArrayList<>());
+        private final Map<String, Step.Witness> afterWorkload = new java.util.concurrent.ConcurrentHashMap<>();
+        private final List<String> deferredOrder = new ArrayList<>();
 
         Run(Scenario scenario, ClusterSession session, StepProgress progress) {
             this.scenario = scenario;
@@ -439,9 +440,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
             WorkloadObservations observations = completedWorkload;
             // State is read while the session is still open, now that the workload has finished: the
             // session is never read after it closes (ADR-0012, #133).
-            for (Step.Witness deferred : List.copyOf(afterWorkload)) {
-                takeWitness(deferred, "");
-                requireRunning("witness " + deferred.name());
+            // Declaration order is stable even when registration came from concurrent branches.
+            for (String path : deferredOrder) {
+                Step.Witness deferred = afterWorkload.get(path);
+                if (deferred != null) completeDeferredWitness(path, deferred);
             }
             List<String> survivors = stopWork();
             if (!survivors.isEmpty()) {
@@ -496,7 +498,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 return new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted while the assertions "
                         + "were evaluated, so their verdict is not reported", decided(verdict));
             }
-            if (time.nanoTime() - deadline > 0) {
+            if (time.nanoTime() - deadline >= 0) {
                 return new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
                         decided(verdict),
@@ -776,6 +778,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 String path = child(prefix, i + 1);
                 Step step = steps.get(i);
                 progress.declare(path, Steps.kind(step));
+                if (step instanceof Step.Witness witness && witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
+                    deferredOrder.add(path);
+                }
                 if (step instanceof Step.Parallel parallel) {
                     for (Step.Branch branch : parallel.branches()) {
                         declare(path + "." + branch.name(), branch.steps());
@@ -801,9 +806,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
             requireWorkOpen(path);
             progress.start(path);
             try {
+                requireRunning("before step " + path);
                 dispatch(path, step, scope);
                 requireWorkOpen(path);
-                progress.end(path, StepStatus.COMPLETED, "");
+                requireRunning("step " + path);
+                if (!(step instanceof Step.Witness witness && witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD)) {
+                    progress.end(path, StepStatus.COMPLETED, "");
+                }
             } catch (Abort abort) {
                 progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
                         describe(abort.outcome));
@@ -860,7 +869,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 awaitObservation(path, await);
             } else if (step instanceof Step.Witness witness) {
                 if (witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
-                    afterWorkload.add(witness);
+                    afterWorkload.put(path, witness);
                 } else {
                     takeWitness(witness, scope.iterations());
                 }
@@ -1103,6 +1112,22 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * asked (another kind of query, or a weaker guarantee than the step required) is a backend defect, and
          * a refusal propagates as the typed error it is.
          */
+        private void completeDeferredWitness(String path, Step.Witness witness) {
+            try {
+                requireRunning("before deferred witness " + witness.name());
+                takeWitness(witness, "");
+                requireRunning("deferred witness " + witness.name());
+                progress.end(path, StepStatus.COMPLETED, "");
+            } catch (Abort abort) {
+                progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
+                        describe(abort.outcome));
+                throw abort;
+            } catch (RuntimeException | Error failure) {
+                progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                throw failure;
+            }
+        }
+
         private void takeWitness(Step.Witness step, String iterations) {
             StateSnapshot snapshot = session.state().snapshot(step.request());
             if (snapshot == null) {
@@ -1211,7 +1236,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (Thread.currentThread().isInterrupted()) {
                 throw new Abort(new ScenarioOutcome.Cancelled("cancelled: the thread was interrupted after " + after));
             }
-            if (time.nanoTime() - deadline > 0) {
+            if (time.nanoTime() - deadline >= 0) {
                 throw new Abort(new ScenarioOutcome.Failed(
                         FailureReason.DEADLINE_EXCEEDED,
                         List.of(),
@@ -1367,16 +1392,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
             try {
                 while (true) {
                     failIfUnreliable();
-                    T value = ready.get();
-                    if (value != null) {
-                        return value;
-                    }
                     long remaining = deadline - time.nanoTime();
                     if (remaining <= 0) {
                         throw new Abort(new ScenarioOutcome.Failed(
                                 FailureReason.DEADLINE_EXCEEDED,
                                 List.of(),
                                 "the deadline of " + scenario.deadline() + " passed while waiting for " + what));
+                    }
+                    T value = ready.get();
+                    if (value != null) {
+                        return value;
                     }
                     signal.awaitUntil(deadline);
                 }

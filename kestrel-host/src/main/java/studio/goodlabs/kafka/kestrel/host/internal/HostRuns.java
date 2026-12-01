@@ -379,15 +379,24 @@ final class HostRuns {
         /** What becomes of each step; the engine writes it while the run goes. */
         final StepProgress progress = StepProgress.create();
         private List<StepResult> finalSteps = List.of();
+        private int publishedStepChanges;
 
         Run(String id, RemoteScenarios.Launch launch) {
             this.id = id;
             this.launch = launch;
             this.plan = launch.plan();
-            progress.onChange(step -> append(RemoteProto.RunEvent.newBuilder()
-                    .setStepChanged(RemoteScenarios.stepsToWire(List.of(step)).get(0))));
+            progress.onChange(step -> publishStepChanges());
             append(RemoteProto.RunEvent.newBuilder()
                     .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)));
+        }
+
+        /** The journal is authoritative even when a progress notification is still in flight. */
+        private synchronized void publishStepChanges() {
+            for (StepResult step : progress.changesSince(publishedStepChanges)) {
+                append(RemoteProto.RunEvent.newBuilder()
+                        .setStepChanged(RemoteScenarios.stepsToWire(List.of(step)).get(0)));
+                publishedStepChanges++;
+            }
         }
 
         /** Records an event under the next sequence, dropping the oldest beyond the window. */
@@ -626,6 +635,7 @@ final class HostRuns {
             finalSelection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, plan)).orElse(null);
             // What the steps came to is as final as the outcome: a step still pending was never reached.
             progress.finish();
+            publishStepChanges();
             finalSteps = progress.snapshot();
             finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
             // The report is made once, here, from the same things the run now states: it can never disagree with them or change.

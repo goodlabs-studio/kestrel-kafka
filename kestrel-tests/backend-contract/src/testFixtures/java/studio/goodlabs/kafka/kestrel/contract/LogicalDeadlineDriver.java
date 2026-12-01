@@ -51,6 +51,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private volatile boolean closed;
     private volatile int advances;
     private volatile int snapshotRejections;
+    private long validatedGeneration; // driver thread only
     private final Runnable betweenLooks;
     private final long fallbackMillis;
     private final ManualTimeSource.ChangeSubscription clockChanges;
@@ -154,7 +155,11 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
                     // The decision is taken again while this call owns advancement and before anything moves (the condition is evaluated
                     // by the clock under its ownership), and the deadline is read and the clock moved under the same ownership: nothing
                     // that was decided a moment ago, or read a moment ago, is acted on.
-                    if (time.advanceToNextDeadlineIf(this::quiescent)) {
+                    if (time.advanceToNextDeadlineIf(this::quiescent, move -> {
+                        boolean committed = waits.commitIfGeneration(validatedGeneration, move);
+                        if (!committed) snapshotRejections++;
+                        return committed;
+                    })) {
                         advances++;
                         continue;
                     }
@@ -218,6 +223,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
             snapshotRejections++;
             return false;
         }
+        validatedGeneration = generation;
         return true;
     }
 
