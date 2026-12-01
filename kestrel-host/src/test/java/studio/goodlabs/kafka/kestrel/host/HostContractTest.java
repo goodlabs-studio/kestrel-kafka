@@ -4275,7 +4275,8 @@ class HostContractTest {
                                 new studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget(
                                         new studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease(3, 7), Map.of())),
                         Set.of(),
-                        List.of(),
+                        List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(),
+                                new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload()),
                         List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(
                                 java.util.Optional.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0)), required)),
                         java.time.Duration.ofSeconds(60));
@@ -4926,7 +4927,7 @@ class HostContractTest {
     }
 
     private static RemoteProto.BranchSpec branch(String name, RemoteProto.ScenarioStep... steps) {
-        return RemoteProto.BranchSpec.newBuilder().setName(name).addAllSteps(List.of(steps)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        return RemoteProto.BranchSpec.newBuilder().setName(name).addAllSteps(List.of(steps)).build();
     }
 
     private static RemoteProto.ScenarioStep parallelStep(String name, RemoteProto.JoinPolicy join, RemoteProto.BranchSpec... branches) {
@@ -5435,6 +5436,13 @@ class HostContractTest {
         return RemoteProto.VariantSpec.newBuilder().setName(name).addAllApplicability(applicability).addAllSteps(List.of(steps)).build();
     }
 
+    /** A complete variant whose preparation steps run before activating an external workload. */
+    private static RemoteProto.VariantSpec workloadVariant(String name, List<RemoteProto.CompatibilityRequirementSpec> applicability,
+            RemoteProto.ScenarioStep... preparation) {
+        return variant(name, applicability, preparation).toBuilder()
+                .addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+    }
+
     private static RemoteProto.ClientProfileSpec clientProfile(String... modes) {
         return RemoteProto.ClientProfileSpec.newBuilder().setLibrary("test").addAllModes(List.of(modes)).build();
     }
@@ -5442,8 +5450,8 @@ class HostContractTest {
     /** A definition whose variant is chosen by the declared client mode: "classic" takes one witness step, "consumer" two. */
     private static RemoteProto.ScenarioDefinition.Builder byClientMode(String name, String declared) {
         RemoteProto.ScenarioDefinition.Builder d = definition(name)
-                .addVariants(variant("classic", List.of(clientMode("classic")), witnessStep("c", "t", 0)))
-                .addVariants(variant("consumer", List.of(clientMode("consumer")), witnessStep("g", "t", 0), witnessStep("g2", "t", 0)));
+                .addVariants(workloadVariant("classic", List.of(clientMode("classic")), witnessStep("c", "t", 0)))
+                .addVariants(workloadVariant("consumer", List.of(clientMode("consumer")), witnessStep("g", "t", 0), witnessStep("g2", "t", 0)));
         return declared == null ? d : d.setClient(clientProfile(declared));
     }
 
@@ -5451,31 +5459,35 @@ class HostContractTest {
     void c95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClusterAndAValidOneAnswersWhatEachVariantNeeds() {
         scriptPartitionEnd(1);
         RemoteProto.ScenarioStep w = witnessStep("w", "t", 0);
-        RemoteProto.VariantSpec classic = variant("classic", List.of(clientMode("classic")), w);
+        RemoteProto.VariantSpec classic = workloadVariant("classic", List.of(clientMode("classic")), w);
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
         invalid.put("shared steps next to variants", definition("n").addSteps(w).addVariants(classic).build());
         invalid.put("a repeated variant name", definition("n").addVariants(classic).addVariants(classic).build());
-        invalid.put("an unnamed variant", definition("n").addVariants(variant("", List.of(clientMode("classic")), w)).build());
-        invalid.put("an unset requirement", definition("n").addVariants(variant("v", List.of(RemoteProto.CompatibilityRequirementSpec.getDefaultInstance()), w)).build());
+        invalid.put("an unnamed variant", definition("n").addVariants(workloadVariant("", List.of(clientMode("classic")), w)).build());
+        invalid.put("an unset requirement", definition("n").addVariants(workloadVariant("v", List.of(RemoteProto.CompatibilityRequirementSpec.getDefaultInstance()), w)).build());
         invalid.put("an unset shared requirement", definition("n").addRequirements(RemoteProto.CompatibilityRequirementSpec.getDefaultInstance()).addVariants(classic).build());
-        invalid.put("an API range with no key (0 is Produce)", definition("n").addVariants(variant("v", List.of(apiVersions(null, 1, 2)), w)).build());
-        invalid.put("an API range with no lower bound", definition("n").addVariants(variant("v", List.of(apiVersions(0, null, 2)), w)).build());
-        invalid.put("an inverted API range", definition("n").addVariants(variant("v", List.of(apiVersions(0, 5, 2)), w)).build());
-        invalid.put("an unspecified feature state", definition("n").addVariants(variant("v",
+        invalid.put("an API range with no key (0 is Produce)", definition("n").addVariants(workloadVariant("v", List.of(apiVersions(null, 1, 2)), w)).build());
+        invalid.put("an API range with no lower bound", definition("n").addVariants(workloadVariant("v", List.of(apiVersions(0, null, 2)), w)).build());
+        invalid.put("an inverted API range", definition("n").addVariants(workloadVariant("v", List.of(apiVersions(0, 5, 2)), w)).build());
+        invalid.put("an unspecified feature state", definition("n").addVariants(workloadVariant("v",
                 List.of(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_UNSPECIFIED)), w)).build());
-        invalid.put("a feature required both enabled and disabled", definition("n").addVariants(variant("v", List.of(
+        invalid.put("a feature required both enabled and disabled", definition("n").addVariants(workloadVariant("v", List.of(
                 feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED),
                 feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED)), w)).build());
         invalid.put("a variant contradicting the shared requirements", definition("n")
                 .addRequirements(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED))
-                .addVariants(variant("v", List.of(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED)), w)).build());
+                .addVariants(workloadVariant("v", List.of(feature("f", RemoteProto.FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED)), w)).build());
         invalid.put("an unset premise", definition("n").addVariants(
                 classic.toBuilder().addPremises(RemoteProto.PremiseSpec.getDefaultInstance())).build());
         invalid.put("a premise with an inverted range", definition("n").addVariants(classic.toBuilder().addPremises(observedVersion(0, 9, 3))).build());
-        invalid.put("a variant step the engine refuses", definition("n").addVariants(variant("v", List.of(clientMode("classic")), barrierStep("go"))).build());
+        invalid.put("a variant step the engine refuses", definition("n").addVariants(workloadVariant("v", List.of(clientMode("classic")), barrierStep("go"))).build());
         invalid.put("a client profile with a blank mode", definition("n").setClient(clientProfile("")).addVariants(classic).build());
-        invalid.put("a client profile with no external workload to be the client of",
-                definition("n").setExternalWorkload(false).setClient(clientProfile("classic")).addVariants(classic).build());
+        RemoteProto.ScenarioDefinition noWorkloadClient = definition("n").setExternalWorkload(false)
+                .setClient(clientProfile("classic")).addVariants(variant("classic", List.of(clientMode("classic")), w)).build();
+        invalid.put("a client profile with no external workload to be the client of", noWorkloadClient);
+        RemoteProto.ScenarioDefinition missingLifecycle = definition("n").setClient(clientProfile("classic"))
+                .addVariants(classic).addVariants(variant("consumer", List.of(clientMode("consumer")), w)).build();
+        invalid.put("even an unselected variant must declare its lifecycle", missingLifecycle);
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
                     .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -5483,13 +5495,18 @@ class HostContractTest {
                     .as("creating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
 
+        assertThat(refusal(() -> principal.scenarios.validateScenario(validating(noWorkloadClient))).getMessage())
+                .contains("a client profile describes the external workload's client");
+        assertThat(refusal(() -> principal.scenarios.validateScenario(validating(missingLifecycle))).getMessage())
+                .contains("variant 'consumer'", "requires explicit StartWorkload and AwaitWorkload");
+
         RemoteProto.ScenarioDefinition valid = byClientMode("c95", "classic")
-                .addVariants(variant("plain", List.of(clientMode("plain"))))
+                .addVariants(workloadVariant("plain", List.of(clientMode("plain"))))
                 .build();
         RemoteProto.ValidateScenarioResponse answer = principal.scenarios.validateScenario(validating(valid));
         assertThat(answer.getVariantsList()).extracting(RemoteProto.VariantCapabilities::getVariant).containsExactly("classic", "consumer", "plain");
         assertThat(answer.getVariants(0).getRequiredCapabilityIdsList()).contains("state.inspection", "state.read.partition-offsets");
-        assertThat(answer.getVariants(2).getRequiredCapabilityIdsList()).as("a variant with no steps needs only what the assertions need")
+        assertThat(answer.getVariants(2).getRequiredCapabilityIdsList()).as("a lifecycle-only variant needs only what the assertions need")
                 .doesNotContain("state.read.partition-offsets");
         assertThat(answer.getRequiredCapabilityIdsList()).as("the union over every variant").contains("state.read.partition-offsets", "observation.events");
         assertThat(backend.sessions).as("no cluster was provisioned for any of them").isEmpty();
@@ -5528,7 +5545,7 @@ class HostContractTest {
         // No variant applying, two applying and an undecided selection are runs that end so, never a run of some variant.
         RemoteProto.Run none = awaitTerminal(runIdOf(createRun("k3", byClientMode("c96c", "streams").build())));
         RemoteProto.Run two = awaitTerminal(runIdOf(createRun("k4", definition("c96d")
-                .addVariants(variant("a", List.of())).addVariants(variant("b", List.of())).build())));
+                .addVariants(workloadVariant("a", List.of())).addVariants(workloadVariant("b", List.of())).build())));
         RemoteProto.Run undecided = awaitTerminal(runIdOf(createRun("k5", byClientMode("c96e", null).build())));
         assertThat(none.getOutcome().getKind()).as("none applies").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INAPPLICABLE);
         assertThat(two.getOutcome().getKind()).as("two apply").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
@@ -5542,7 +5559,7 @@ class HostContractTest {
     void c97_aVariantsRuntimePremiseIsJudgedOnTheCompleteTraceAndAViolatedOneEndsTheRunInvalid() {
         backend.compatibilityPresented = true;
         RemoteProto.ScenarioDefinition holds = definition("c97").addVariants(
-                variant("v", List.of()).toBuilder().addPremises(observedVersion(0, 9, 9))).build();
+                workloadVariant("v", List.of()).toBuilder().addPremises(observedVersion(0, 9, 9))).build();
         String ok = runIdOf(createRun("k1", holds));
         awaitPublished(ok);
         backend.last().request();
@@ -5550,7 +5567,7 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(awaitTerminal(ok))).as("the traffic satisfies the premise").isTrue();
 
         RemoteProto.ScenarioDefinition broken = definition("c97b").addVariants(
-                variant("v", List.of()).toBuilder().addPremises(observedVersion(0, 100, 100))).build();
+                workloadVariant("v", List.of()).toBuilder().addPremises(observedVersion(0, 100, 100))).build();
         String bad = runIdOf(createRun("k2", broken));
         awaitPublished(bad);
         backend.last().request();

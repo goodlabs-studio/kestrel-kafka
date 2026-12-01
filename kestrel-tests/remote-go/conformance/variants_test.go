@@ -8,6 +8,8 @@ package conformance
 import (
 	"fmt"
 	"regexp"
+	"sort"
+	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -120,16 +122,38 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 			d.Variants = []*remotev1.VariantSpec{classic}
 		}),
 	}
-	noWorkload := with(variants(classic))
+	withoutLifecycle := proto.Clone(classic).(*remotev1.VariantSpec)
+	withoutLifecycle.Steps = []*remotev1.ScenarioStep{w}
+	noWorkload := with(variants(withoutLifecycle))
 	noWorkload.ExternalWorkload = false
 	noWorkload.Client = clientProfile("classic")
 	invalid["a client profile with no external workload to be the client of"] = noWorkload
-	for what, def := range invalid {
+	missing := proto.Clone(withoutLifecycle).(*remotev1.VariantSpec)
+	missing.Name = "consumer"
+	missing.Applicability = reqs(clientMode("consumer"))
+	missingLifecycle := with(variants(classic, missing))
+	missingLifecycle.Client = clientProfile("classic")
+	invalid["even an unselected variant must declare its lifecycle"] = missingLifecycle
+	// Stable test-case order, and ensure the newly migrated negative cases fail for their intended reason.
+	keys := make([]string, 0, len(invalid))
+	for what := range invalid {
+		keys = append(keys, what)
+	}
+	sort.Strings(keys)
+	for _, what := range keys {
+		def := invalid[what]
 		mustBeInvalid(t, f, what, def)
 		_, err := f.createRunRaw("bad", def)
 		if kind, _ := errorKind(err); kind != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
 			t.Fatalf("creating %q: refused with %v, want invalid-argument (%v)", what, kind, err)
 		}
+	}
+
+	if _, err := f.validate(noWorkload); err == nil || !strings.Contains(err.Error(), "a client profile describes the external workload's client") {
+		t.Fatalf("client profile must be rejected for lack of an external workload: %v", err)
+	}
+	if _, err := f.validate(missingLifecycle); err == nil || !strings.Contains(err.Error(), "variant 'consumer'") || !strings.Contains(err.Error(), "requires explicit StartWorkload and AwaitWorkload") {
+		t.Fatalf("the unselected variant must be rejected for its missing lifecycle: %v", err)
 	}
 
 	valid := byClientMode("c95", "classic")

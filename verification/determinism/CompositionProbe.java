@@ -107,6 +107,27 @@ public class CompositionProbe {
         check("unordered activation and completion", problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", start), branch("b", finish))), "conflicting effects");
         check("driver without lifecycle", Steps.workloadProblem(List.of(), true), "explicit StartWorkload");
         check("lifecycle without driver", Steps.workloadProblem(List.of(start, finish), false), "no workload");
+        // Host C84/C85 fixtures: only a complete definition declares the lifecycle, not each branch.
+        var branches = parallel("both", Step.JoinPolicy.WAIT_ALL, branch("a", offsets("wa", "t")), branch("b", offsets("wb", "t")));
+        check("C84 lifecycle outside barrier-ordered branches", problem(w,
+                parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", offsets("wa", "t"), x), branch("b", x, offsets("wb", "t"))),
+                new Step.Conditional("c", c, List.of(offsets("yes", "t")), List.of()),
+                new Step.Repeat("r", 3, List.of(offsets("again", "t")), Optional.empty()), start, new Step.AwaitSignal("ready"), finish), null);
+        check("C85 lifecycle outside parallel witnesses", problem(start, new Step.AwaitSignal("produced"), w,
+                new Step.Conditional("c", c, List.of(offsets("yes", "t")), List.of(offsets("no", "t"))), branches, finish), null);
+        check("duplicate lifecycle introduced by branch helper", problem(start,
+                parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", offsets("wa", "t"), start, finish),
+                        branch("b", offsets("wb", "t"), start, finish)), finish), "exactly one");
+        for (var preparation : List.of(List.<Step>of(), List.<Step>of(offsets("classic", "t")),
+                List.<Step>of(offsets("g", "t"), offsets("g2", "t")))) {
+            var complete = new java.util.ArrayList<>(preparation);
+            complete.add(start);
+            complete.add(finish);
+            check("C81/C95-C97 complete lifecycle with " + preparation.size() + " preparation steps", Steps.problem(complete), null);
+            check("C81/C95-C97 supplied driver with " + preparation.size() + " preparation steps", Steps.workloadProblem(complete, true), null);
+            check("C81/C95-C97 missing lifecycle with " + preparation.size() + " preparation steps", Steps.workloadProblem(preparation, true), "explicit StartWorkload");
+        }
+        check("no-driver variant with witness remains valid", Steps.workloadProblem(List.of(w), false), null);
         if (failures != 0) System.exit(1);
     }
     private static int failures;
