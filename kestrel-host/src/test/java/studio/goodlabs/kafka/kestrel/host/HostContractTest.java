@@ -4119,6 +4119,85 @@ class HostContractTest {
         assertThat(runId).isNotBlank();
     }
 
+    private static RemoteProto.ScenarioStep checkpointStep(String name) {
+        return RemoteProto.ScenarioStep.newBuilder().setAwaitWorkloadCheckpoint(
+                RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName(name)).build();
+    }
+
+    private static RemoteProto.ScenarioStep resumeStep(String name) {
+        return RemoteProto.ScenarioStep.newBuilder().setResumeWorkload(
+                RemoteProto.ResumeWorkloadStep.newBuilder().setName(name)).build();
+    }
+
+    private RemoteProto.Run checkpointArrival(String id, String name) {
+        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint(name).build());
+    }
+
+    @Test
+    void cooperativeCheckpointArrivalIsNotPermissionToResumeAndLatePreparationTargetsLaterTraffic() {
+        RemoteProto.ScenarioStep prepare = RemoteProto.ScenarioStep.newBuilder().setPrepareObservation(
+                RemoteProto.PrepareObservationStep.newBuilder().setRuleId("late").setSelector(produceOfT0())).build();
+        RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder().setAwaitObservation(
+                RemoteProto.AwaitObservationStep.newBuilder().setRuleId("late")).build();
+        var d = definition("checkpoint").addSteps(startWorkloadStep()).addSteps(checkpointStep("first"))
+                .addSteps(awaitSignalStep("intervene")).addSteps(prepare).addSteps(resumeStep("first"))
+                .addSteps(await).addSteps(checkpointStep("second")).addSteps(resumeStep("second"))
+                .addSteps(awaitWorkloadStep()).build();
+        var validation = principal.scenarios.validateScenario(validating(d));
+        assertThat(validation.getRequiredCapabilityIdsList()).contains("fault.observe.api-0");
+        var renamed = d.toBuilder().setSteps(1, checkpointStep("other")).setSteps(4, resumeStep("other")).build();
+        assertThat(principal.scenarios.validateScenario(validating(renamed)).getDefinitionDigest()).isNotEqualTo(validation.getDefinitionDigest());
+        assertThat(refusedWith(() -> createRun("bad-checkpoint", d.toBuilder().setSteps(4, resumeStep("wrong")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+        String id = runIdOf(createRun("checkpoint", d));
+        var running = awaitPublished(id);
+        assertThat(running.getWorkloadCheckpointsList()).containsExactly("first", "second");
+        assertThat(refusedWith(() -> checkpointArrival(id, "second"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> checkpointArrival(id, ""))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> signal(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        backend.last().request();
+        var arrived = checkpointArrival(id, "first");
+        assertThat(arrived.getArrivedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(arrived.getResumedWorkloadCheckpointsList()).isEmpty();
+        assertThat(checkpointArrival(id, "first").getArrivedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(backend.last().ruleOf("late")).isNull();
+        assertThat(refusedWith(() -> signal(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        signalBarrier(id, "intervene");
+        var resumed = awaitRun(id, r -> r.getResumedWorkloadCheckpointsList().contains("first") || r.hasOutcome());
+        assertThat(resumed.getResumedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(backend.last().ruleOf("late")).isNotNull();
+        backend.last().matched("late");
+        checkpointArrival(id, "second");
+        var both = awaitRun(id, r -> r.getResumedWorkloadCheckpointsList().contains("second") || r.hasOutcome());
+        assertThat(both.getResumedWorkloadCheckpointsList()).containsExactly("first", "second");
+        signal(id);
+        var done = awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.getArrivedWorkloadCheckpointsList()).containsExactly("first", "second");
+        assertThat(streamAll(id, null).stream().filter(RemoteProto.RunEvent::hasWorkloadCheckpointChanged)
+                .map(RemoteProto.RunEvent::getWorkloadCheckpointChanged)
+                .map(event -> event.getName() + ":" + event.getResumed()).toList())
+                .containsExactly("first:false", "first:true", "second:false", "second:true");
+    }
+
+    @Test
+    void cancellingAPausedRemoteWorkloadNeverIssuesResumePermission() {
+        var d = definition("cancel-checkpoint").addSteps(startWorkloadStep()).addSteps(checkpointStep("pause"))
+                .addSteps(awaitSignalStep("never")).addSteps(resumeStep("pause")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("cancel-checkpoint", d));
+        awaitPublished(id);
+        checkpointArrival(id, "pause");
+        var waiting = awaitRun(id, r -> stepStates(r).get("3") == RemoteProto.StepState.STEP_STATE_RUNNING || r.hasOutcome());
+        assertThat(stepStates(waiting).get("3")).isEqualTo(RemoteProto.StepState.STEP_STATE_RUNNING);
+        cancel(id);
+        var done = awaitTerminal(id);
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(done.getArrivedWorkloadCheckpointsList()).containsExactly("pause");
+        assertThat(done.getResumedWorkloadCheckpointsList()).isEmpty();
+        assertThat(checkpointArrival(id, "pause")).isEqualTo(done);
+    }
+
     @Test
     void c75_aRunWithAnExternalWorkloadPublishesItsBootstrapServersIsSignalledAndEndsPassedWithItsAssertionsEvaluatedOnTheCompleteTrace() {
         String runId = runIdOf(createRun("run-1", definition("c75").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
@@ -4361,7 +4440,7 @@ class HostContractTest {
     @Test
     void c83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutScenariosIsExactlyThePreviousSurface() throws IOException {
         RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
-        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1", "scenario.prepared-observation.v1", "scenario.explicit-workload.v1");
+        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1", "scenario.prepared-observation.v1", "scenario.explicit-workload.v1", "scenario.workload-checkpoint.v1");
         assertThat(capabilities.getLimits().getMaxRunsPerPrincipal()).isEqualTo(RunLimits.defaults().maxRunsPerPrincipal());
         assertThat(capabilities.getLimits().getMaxConcurrentRuns()).isEqualTo(RunLimits.defaults().maxConcurrentRuns());
         assertThat(capabilities.getLimits().getMaxDefinitionBytes()).isEqualTo(RunLimits.defaults().maxDefinitionBytes());

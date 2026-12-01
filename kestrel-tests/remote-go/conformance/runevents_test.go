@@ -273,7 +273,7 @@ func readRunStream(events []*remotev1.RunEvent) (result runStreamResult, ignored
 		}
 		expected++
 		switch e.GetBody().(type) {
-		case *remotev1.RunEvent_StateChanged, *remotev1.RunEvent_StepChanged, *remotev1.RunEvent_BarrierSignalled:
+		case *remotev1.RunEvent_StateChanged, *remotev1.RunEvent_StepChanged, *remotev1.RunEvent_BarrierSignalled, *remotev1.RunEvent_WorkloadCheckpointChanged:
 		case *remotev1.RunEvent_Terminal:
 			run := &remotev1.Run{State: remotev1.RunState_RUN_STATE_TERMINAL, Outcome: e.GetTerminal().GetOutcome()}
 			if e.GetTerminal().GetOutcome() == nil || readRun(run) != runTerminal {

@@ -220,6 +220,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
         Optional<String> lifecycle = Steps.workloadProblem(scenario.steps(), workload != null);
         if (lifecycle.isPresent()) return invalid(lifecycle.get());
+        if (!Steps.workloadCheckpoints(scenario.steps()).isEmpty() && !(workload instanceof WorkloadDriver.Cooperative)) {
+            return invalid("workload checkpoints require a cooperative workload driver");
+        }
         if (signals == null) {
             for (Step step : Steps.flatten(scenario.steps())) {
                 if (step instanceof Step.AwaitSignal await) {
@@ -348,6 +351,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private volatile Thread workloadThread;
         private volatile CompletableFuture<WorkloadObservations> workloadResult;
         private volatile WorkloadObservations completedWorkload;
+        private final List<String> checkpointNames;
+        // All checkpoint transitions are protected by the same lock as run observation and deadline waits.
+        private int resumedCheckpoints;
+        private String arrivedCheckpoint;
+        private String checkpointViolation;
+        private boolean checkpointsStopped;
         private final java.util.Map<RuleId, Long> observationCursors = new java.util.concurrent.ConcurrentHashMap<>();
         private final StepProgress progress;
         // Branches of a parallel step run these from their own threads.
@@ -363,6 +372,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             this.scenario = scenario;
             this.session = session;
             this.progress = progress;
+            this.checkpointNames = Steps.workloadCheckpoints(scenario.steps());
             this.deadline = deadlineFrom(time.nanoTime(), scenario.deadline());
         }
 
@@ -475,6 +485,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private boolean stopWorkload() {
+            signal.lock.lock();
+            try {
+                checkpointsStopped = true;
+                signal.changed.signalAll();
+            } finally {
+                signal.lock.unlock();
+            }
             Thread thread = workloadThread;
             if (thread == null || !thread.isAlive()) return true;
             thread.interrupt();
@@ -787,6 +804,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 startWorkload();
             } else if (step instanceof Step.AwaitWorkload) {
                 completedWorkload = awaitWorkload();
+            } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
+                awaitCheckpoint(checkpoint.name());
+            } else if (step instanceof Step.ResumeWorkload resume) {
+                resumeCheckpoint(resume.name());
             } else if (step instanceof Step.Inject inject) {
                 // Tracked before the call: an arm that throws is effect-unknown, so restore() disarms it by its id.
                 this.armed.add(inject.rule().id());
@@ -1168,7 +1189,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
             workloadThread = new Thread(
                     () -> {
                         try {
-                            workloadResult.complete(workload.run(session.bootstrapEndpoints()));
+                            WorkloadObservations report = workload instanceof WorkloadDriver.Cooperative cooperative
+                                    ? cooperative.run(session.bootstrapEndpoints(), new Checkpoints())
+                                    : workload.run(session.bootstrapEndpoints());
+                            signal.lock.lock();
+                            try {
+                                if (checkpointViolation != null || resumedCheckpoints != checkpointNames.size()) {
+                                    throw new IllegalStateException(checkpointViolation != null ? checkpointViolation
+                                            : "workload completed before all mandatory checkpoints resumed");
+                                }
+                                workloadResult.complete(report);
+                            } finally {
+                                signal.lock.unlock();
+                            }
                         } catch (Throwable t) {
                             workloadResult.completeExceptionally(t);
                         }
@@ -1176,6 +1209,55 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     "kestrel-workload");
             workloadThread.setDaemon(true);
             workloadThread.start();
+        }
+
+        /** Run-owned rendezvous: arrival is published before waiting, permission only after interventions. */
+        private final class Checkpoints implements WorkloadDriver.Checkpoints {
+            @Override public List<String> names() { return checkpointNames; }
+
+            @Override public void checkpoint(String name) throws InterruptedException {
+                signal.lock.lockInterruptibly();
+                try {
+                    if (checkpointsStopped) throw new InterruptedException("workload stopped");
+                    if (Thread.currentThread() != workloadThread || checkpointViolation != null
+                            || resumedCheckpoints >= checkpointNames.size()
+                            || !checkpointNames.get(resumedCheckpoints).equals(name) || arrivedCheckpoint != null) {
+                        checkpointViolation = "unexpected workload checkpoint " + name + " (wrong actor, order or duplicate)";
+                        signal.changed.signalAll();
+                        throw new IllegalStateException(checkpointViolation);
+                    }
+                    int index = resumedCheckpoints;
+                    arrivedCheckpoint = name;
+                    signal.changed.signalAll();
+                    // The runner owns the scenario deadline. On timeout or failure it interrupts this actor;
+                    // a checkpoint must never release itself because a timer or a spurious wakeup fired.
+                    while (resumedCheckpoints == index && !checkpointsStopped && checkpointViolation == null) signal.changed.await();
+                    if (checkpointViolation != null) throw new IllegalStateException(checkpointViolation);
+                    if (checkpointsStopped || Thread.currentThread().isInterrupted()) throw new InterruptedException("workload cancelled");
+                } finally {
+                    signal.lock.unlock();
+                }
+            }
+        }
+
+        private void awaitCheckpoint(String name) {
+            await("workload checkpoint " + name, () -> name.equals(arrivedCheckpoint) ? Boolean.TRUE : null);
+        }
+
+        private void resumeCheckpoint(String name) {
+            signal.lock.lock();
+            try {
+                failIfUnreliable();
+                requireRunning("before resuming workload checkpoint " + name);
+                if (checkpointsStopped || !name.equals(arrivedCheckpoint)) {
+                    throw new Abort(new ScenarioOutcome.InfrastructureError("workload checkpoint not arrived: " + name));
+                }
+                arrivedCheckpoint = null;
+                resumedCheckpoints++;
+                signal.changed.signalAll();
+            } finally {
+                signal.lock.unlock();
+            }
         }
 
         /** Waits for the explicitly activated workload to finish and returns its non-null report. */
@@ -1258,6 +1340,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private void failIfUnreliable() {
             signal.lock.lock();
             try {
+                if (checkpointViolation != null) {
+                    throw new Abort(new ScenarioOutcome.InfrastructureError(checkpointViolation));
+                }
                 Optional<Throwable> failure = trace.failure();
                 if (failure.isPresent()) {
                     Throwable cause = failure.get();

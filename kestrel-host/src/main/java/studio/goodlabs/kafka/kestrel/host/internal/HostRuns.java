@@ -225,11 +225,19 @@ final class HostRuns {
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
-    RemoteProto.Run signal(String runId, String barrier, RemoteProto.WorkloadReport report) {
+    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
         Run run = find(runId);
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
+        }
+        if (checkpoint != null) {
+            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
+            }
+            run.arriveCheckpoint(checkpoint);
+            return run.snapshot();
         }
         KafkaWorkloadReport domainReport = null;
         if (report != null) {
@@ -283,7 +291,7 @@ final class HostRuns {
         }
         ScenarioResult result;
         try {
-            WorkloadDriver driver = new WorkloadDriver() {
+            WorkloadDriver driver = new WorkloadDriver.Cooperative() {
                 @Override
                 public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() {
                     // The client the caller declared: a claim, which a client requirement is evaluated against and never evidence.
@@ -291,8 +299,14 @@ final class HostRuns {
                 }
 
                 @Override
-                public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
-                    run.publish(endpoints.addresses());
+                public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
+                        WorkloadDriver.Checkpoints checkpoints) throws Exception {
+                    run.publish(endpoints.addresses(), checkpoints.names());
+                    for (String checkpoint : checkpoints.names()) {
+                        run.awaitCheckpointArrival(checkpoint);
+                        checkpoints.checkpoint(checkpoint);
+                        run.resumeCheckpoint(checkpoint);
+                    }
                     run.awaitSignal();
                     // What the caller reported, if it reported: client reported evidence, never a broker witness.
                     KafkaWorkloadReport reported = run.workloadReport();
@@ -346,6 +360,10 @@ final class HostRuns {
         private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
         private boolean signalled;
+        private boolean cancellationRequested;
+        private List<String> checkpoints = List.of();
+        private final List<String> arrivedCheckpoints = new java.util.ArrayList<>();
+        private final List<String> resumedCheckpoints = new java.util.ArrayList<>();
         /** The report given with the final signal, as sent and as the domain reads it: a claim, recorded once. */
         private RemoteProto.WorkloadReport report;
         private KafkaWorkloadReport workloadReport;
@@ -451,6 +469,9 @@ final class HostRuns {
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
                     .setProvenance(plan.provenance()).setExecution(launch.provenance())
                     .addAllSignalledBarriers(barriers)
+                    .addAllWorkloadCheckpoints(checkpoints)
+                    .addAllArrivedWorkloadCheckpoints(arrivedCheckpoints)
+                    .addAllResumedWorkloadCheckpoints(resumedCheckpoints)
                     .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                 run.addAllBootstrapServers(endpoints);
@@ -479,10 +500,40 @@ final class HostRuns {
             return true;
         }
 
-        synchronized void publish(List<String> addresses) {
-            if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
+        synchronized void publish(List<String> addresses, List<String> selectedCheckpoints) {
+            if (state == RemoteProto.RunState.RUN_STATE_RUNNING && !cancellationRequested) {
                 endpoints = List.copyOf(addresses);
+                checkpoints = List.copyOf(selectedCheckpoints);
             }
+        }
+
+        /** Only the next selected checkpoint can arrive; acknowledged arrivals are idempotent. */
+        synchronized void arriveCheckpoint(String name) {
+            if (arrivedCheckpoints.contains(name)) return;
+            if (state != RemoteProto.RunState.RUN_STATE_RUNNING || cancellationRequested || endpoints.isEmpty()
+                    || resumedCheckpoints.size() >= checkpoints.size()
+                    || !checkpoints.get(resumedCheckpoints.size()).equals(name)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "checkpoint is not the next active workload checkpoint: " + name);
+            }
+            arrivedCheckpoints.add(name);
+            append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
+                    RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(name).setResumed(false)));
+        }
+
+        synchronized void awaitCheckpointArrival(String name) throws InterruptedException {
+            while (!arrivedCheckpoints.contains(name)) wait();
+        }
+
+        /** Called only after the shared Java gate issued permission. */
+        synchronized void resumeCheckpoint(String name) throws InterruptedException {
+            if (Thread.currentThread().isInterrupted() || state != RemoteProto.RunState.RUN_STATE_RUNNING
+                    || cancellationRequested) {
+                throw new InterruptedException("run cancelled before checkpoint publication");
+            }
+            resumedCheckpoints.add(name);
+            append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
+                    RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(name).setResumed(true)));
         }
 
         /** Blocks until the caller signals, or the thread is interrupted (cancellation, the end of the run, the deadline). */
@@ -521,6 +572,10 @@ final class HostRuns {
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && endpoints.isEmpty()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "the workload has not been activated; await publication of its bootstrap servers before signalling completion");
+            }
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && resumedCheckpoints.size() != checkpoints.size()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "workload completion requires all mandatory checkpoints to resume");
             }
             if (given != null) {
                 if (report != null ? !report.equals(given) : signalled) {
@@ -603,6 +658,7 @@ final class HostRuns {
                 synchronized (this) {
                     if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                         // Interrupted under the monitor, so it can never reach a thread that went back to the pool.
+                        cancellationRequested = true;
                         thread.interrupt();
                     } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
                         // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.

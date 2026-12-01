@@ -91,6 +91,10 @@ public final class Steps {
             return "start-workload";
         } else if (step instanceof Step.AwaitWorkload) {
             return "await-workload";
+        } else if (step instanceof Step.AwaitWorkloadCheckpoint) {
+            return "await-workload-checkpoint";
+        } else if (step instanceof Step.ResumeWorkload) {
+            return "resume-workload";
         } else if (step instanceof Step.PrepareObservation) {
             return "prepare-observation";
         } else if (step instanceof Step.AwaitObservation) {
@@ -151,6 +155,12 @@ public final class Steps {
         }
         checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
         return checker.problem == null ? ScenarioCausality.problem(steps) : Optional.of(checker.problem);
+    }
+
+    /** Mandatory checkpoint names, in execution order, for a validated selected scenario. */
+    public static List<String> workloadCheckpoints(List<Step> steps) {
+        return steps.stream().filter(Step.AwaitWorkloadCheckpoint.class::isInstance)
+                .map(Step.AwaitWorkloadCheckpoint.class::cast).map(Step.AwaitWorkloadCheckpoint::name).toList();
     }
 
     /** Complete-scenario check: workload availability must agree with the explicitly declared lifecycle. */
@@ -367,6 +377,10 @@ public final class Steps {
                     repeat.until().map(condition -> condition.map(text)));
         } else if (step instanceof Step.Barrier barrier) {
             return new Step.Barrier(text.apply(barrier.name()));
+        } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
+            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()));
+        } else if (step instanceof Step.ResumeWorkload resume) {
+            return new Step.ResumeWorkload(text.apply(resume.name()));
         } else if (step instanceof Step.AwaitSignal signal) {
             return new Step.AwaitSignal(text.apply(signal.name()));
         }

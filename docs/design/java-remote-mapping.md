@@ -239,3 +239,15 @@ Former field 1 / `wait_for` is reserved. Both operations participate in definiti
 | `Step.AwaitWorkload()` | `await_workload` (15) | Waits for the workload report, within the scenario deadline |
 
 The explicit pair is required if and only if a workload is supplied. Both steps participate in semantic fingerprinting. Feature: `scenario.explicit-workload.v1`. See ADR-0012 and ADR-0017.
+
+
+### Cooperative workload checkpoint mapping (stabilization candidate)
+
+| Java | Remote | Semantics |
+|---|---|---|
+| `Step.AwaitWorkloadCheckpoint(name)` | `await_workload_checkpoint` (16) | Wait for the next mandatory quiescent arrival |
+| `Step.ResumeWorkload(name)` | `resume_workload` (17) | Grant permission after intervening steps complete |
+| `WorkloadDriver.Cooperative` and `Checkpoints.checkpoint(name)` | `SignalWorkload.checkpoint` plus `Run.resumed_workload_checkpoints` | A claim and a grant, not backend evidence |
+| `Checkpoints.names()` | `Run.workload_checkpoints` | Selected variant's ordered checkpoints |
+
+See [the shared contract](cooperative-workload-phases.md). Feature `scenario.workload-checkpoint.v1`; no backend SPI change. Both representations use the same domain validator and run-owned controller.

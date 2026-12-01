@@ -15,7 +15,7 @@ import java.util.Set;
 /** Causal validation shared by Java and remote definitions. Workload lifecycle is explicit. */
 final class ScenarioCausality {
     private enum Effect { ARM, MUTATE, RELEASE, READ, START, FINISH, SIGNAL }
-    private enum Phase { PREPARING, RUNNING, COMPLETED }
+    private enum Phase { PREPARING, RUNNING, PAUSED, COMPLETED }
 
     private ScenarioCausality() {}
 
@@ -27,12 +27,36 @@ final class ScenarioCausality {
             if (starts > 1 || finishes > 1 || starts != finishes) {
                 throw new Invalid("workload lifecycle requires exactly one StartWorkload and one AwaitWorkload, or neither");
             }
+            validateCheckpoints(steps);
             Phase end = sequence(steps, Phase.PREPARING, false);
             if (starts == 1 && end != Phase.COMPLETED) throw new Invalid("workload does not certainly complete");
             return Optional.empty();
         } catch (Invalid invalid) {
             return Optional.of(invalid.getMessage());
         }
+    }
+
+    /** Checkpoints are mandatory top-level pairs; nested interventions cannot change their ownership. */
+    private static void validateCheckpoints(List<Step> steps) {
+        Set<String> names = new java.util.HashSet<>();
+        String paused = null;
+        for (Step step : steps) {
+            for (Step child : Steps.flatten(Steps.children(step))) {
+                if (child instanceof Step.AwaitWorkloadCheckpoint || child instanceof Step.ResumeWorkload) {
+                    throw new Invalid("workload checkpoints must be top-level mandatory steps");
+                }
+            }
+            if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
+                if (paused != null || !names.add(checkpoint.name())) {
+                    throw new Invalid("overlapping or duplicate workload checkpoint " + checkpoint.name());
+                }
+                paused = checkpoint.name();
+            } else if (step instanceof Step.ResumeWorkload resume) {
+                if (!resume.name().equals(paused)) throw new Invalid("resume does not match an open workload checkpoint " + resume.name());
+                paused = null;
+            }
+        }
+        if (paused != null) throw new Invalid("workload checkpoint " + paused + " has no resume");
     }
 
     private static Phase sequence(List<Step> steps, Phase phase, boolean optional) {
@@ -43,10 +67,18 @@ final class ScenarioCausality {
             } else if (step instanceof Step.AwaitWorkload) {
                 if (optional || phase != Phase.RUNNING) throw new Invalid("AwaitWorkload must be certainly after StartWorkload on a mandatory causal path");
                 phase = Phase.COMPLETED;
-            } else if (step instanceof Step.Inject inject && phase != Phase.PREPARING) {
+            } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
+                if (phase != Phase.RUNNING) throw new Invalid("checkpoint " + checkpoint.name() + " requires an active workload");
+                phase = Phase.PAUSED;
+            } else if (step instanceof Step.ResumeWorkload resume) {
+                if (phase != Phase.PAUSED) throw new Invalid("resume " + resume.name() + " requires a paused workload");
+                phase = Phase.RUNNING;
+            } else if (step instanceof Step.Inject inject && phase != Phase.PREPARING && phase != Phase.PAUSED) {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
-            } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING) {
+            } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED) {
                 throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
+                throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
             } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
                 throw new Invalid(Steps.kind(step) + " requires a causal predecessor StartWorkload; awaiting traffic never starts a workload");
             } else if (step instanceof Step.Conditional c) {

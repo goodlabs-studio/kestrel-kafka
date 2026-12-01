@@ -19,7 +19,9 @@ Steps run in order. Core step kinds include:
 | Mutate | Changes the cluster, for example moving a partition leader, so a client has to rediscover it. Available only where the backend advertises the mutation ([capabilities](capabilities.md)). |
 | StartWorkload | Explicitly activates the supplied workload. |
 | AwaitWorkload | Waits for the workload report before advancing to subsequent steps. |
-| PrepareObservation | Arms a named observation rule before traffic starts, for example "the second Produce to `orders-0`". It has no fault effect. |
+| AwaitWorkloadCheckpoint | Waits for a cooperative workload to report that all its traffic is quiescent at a named point. |
+| ResumeWorkload | Permits that workload to continue after the intervening steps finish. |
+| PrepareObservation | Arms a named observation rule before traffic starts or at an established checkpoint, for example "the second Produce to `orders-0`". It has no fault effect. |
 | AwaitObservation | Waits for the backend’s recorded match of a prepared observation by id. A match already recorded satisfies the await; repeating an await does not consume or rearm it. See [evidence](evidence.md). |
 
 The excerpt below is the complete scenario of the Java quickstart: one injected error, then a wait for the retry, then two assertions.
@@ -30,8 +32,8 @@ The excerpt below is the complete scenario of the Java quickstart: one injected 
 
 Two ordering rules follow from how Kafka clients behave, and the runner enforces them:
 
-- A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a fault or observation after possible workload startup is refused as `Invalid` before anything runs.
-- A scenario with a supplied workload must explicitly declare one `StartWorkload` followed by one `AwaitWorkload`. Prepare all rules before activation. Waiting for a signal, observation or hold does not start traffic.
+- A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a fault or observation during active traffic without an established cooperative checkpoint is refused as `Invalid` before anything runs.
+- A scenario with a supplied workload must explicitly declare one `StartWorkload` followed by one `AwaitWorkload`. Prepare the initial rules before activation; later rules require a cooperative checkpoint. Waiting for a signal, observation or hold does not start traffic.
 
 ## Where your application fits
 
@@ -40,6 +42,8 @@ Your code is supplied as a **workload**: a small piece of code that is handed th
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:workload"
 ```
+
+For an intervention between traffic phases, use a `WorkloadDriver.Cooperative` in Java. The workload completes its in-flight operations and stops background traffic, then calls `checkpoints.checkpoint("before-next-request")`. The scenario awaits that checkpoint, installs its next rules, and explicitly resumes it. The caller must guarantee quiescence; KESTREL cannot automatically pause an arbitrary Kafka client. For a remote workload, the equivalent arrival is `SignalWorkload.checkpoint`, and the caller waits for the named grant in `Run.resumed_workload_checkpoints`. See the [shared checkpoint contract](../../design/cooperative-workload-phases.md).
 
 If your test needs to drive the system under test and its assertions itself, without KESTREL running steps, use the cluster handle instead; both modes are supported ([ADR-0014](../../adr/0014-cluster-handle.md)).
 

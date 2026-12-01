@@ -450,6 +450,10 @@ final class RemoteScenarios {
                     return List.of(new Step.StartWorkload());
                 case AWAIT_WORKLOAD:
                     return List.of(new Step.AwaitWorkload());
+                case AWAIT_WORKLOAD_CHECKPOINT:
+                    return List.of(new Step.AwaitWorkloadCheckpoint(wire.getAwaitWorkloadCheckpoint().getName()));
+                case RESUME_WORKLOAD:
+                    return List.of(new Step.ResumeWorkload(wire.getResumeWorkload().getName()));
                 case PREPARE_OBSERVATION:
                     if (!wire.getPrepareObservation().hasSelector()) {
                         throw invalid(label + " must state its selector");

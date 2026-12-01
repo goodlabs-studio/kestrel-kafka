@@ -637,6 +637,14 @@ final class Fingerprint {
             case AWAIT_WORKLOAD:
                 one.append("await-workload\n");
                 break;
+            case AWAIT_WORKLOAD_CHECKPOINT:
+                one.append("await-workload-checkpoint\n");
+                field(one, "name", step.getAwaitWorkloadCheckpoint().getName());
+                break;
+            case RESUME_WORKLOAD:
+                one.append("resume-workload\n");
+                field(one, "name", step.getResumeWorkload().getName());
+                break;
             case PREPARE_OBSERVATION:
                 one.append("prepare-observation\n");
                 field(one, "rule", step.getPrepareObservation().getRuleId());

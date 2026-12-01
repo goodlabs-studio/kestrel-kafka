@@ -24,7 +24,7 @@ public sealed interface Step {
     /** What a backend must provide to execute this step. */
     Set<CapabilityId> requiredCapabilities();
 
-    /** Activate the one supplied workload. All required traffic rules must already be acknowledged. */
+    /** Activate the one supplied workload. Rules for initial traffic must already be acknowledged. */
     record StartWorkload() implements Step {
         @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
     }
@@ -34,7 +34,19 @@ public sealed interface Step {
         @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
     }
 
-    /** Install a named observation-only rule before traffic can start. Counts are backend-owned. */
+    /** Wait for the cooperative workload to reach a named quiescent checkpoint. */
+    record AwaitWorkloadCheckpoint(String name) implements Step {
+        public AwaitWorkloadCheckpoint { Steps.segment("a workload checkpoint", name); }
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Permit the workload to leave the matching checkpoint after all interventions completed. */
+    record ResumeWorkload(String name) implements Step {
+        public ResumeWorkload { Steps.segment("a workload checkpoint", name); }
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Install a named observation-only rule before traffic starts or at a quiescent checkpoint. Counts are backend-owned. */
     record PrepareObservation(RuleId id, RequestSelector selector) implements Step {
         public PrepareObservation {
             Objects.requireNonNull(id, "id");

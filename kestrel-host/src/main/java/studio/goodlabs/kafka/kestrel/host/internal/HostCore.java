@@ -118,6 +118,7 @@ public final class HostCore {
             "fault.hold.retain.v1", "fault.hold.answer-error.v1");
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
+    static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
     static final String FEATURE_PREPARED_OBSERVATION = "scenario.prepared-observation.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b). */
@@ -205,6 +206,7 @@ public final class HostCore {
             all.add(FEATURE_SCENARIO);
             all.add(FEATURE_PREPARED_OBSERVATION);
             all.add(FEATURE_EXPLICIT_WORKLOAD);
+            all.add(FEATURE_WORKLOAD_CHECKPOINT);
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_VARIANTS);
@@ -1481,8 +1483,8 @@ public final class HostCore {
         runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
     }
 
-    public RemoteProto.Run signalWorkload(String runId, String barrier, RemoteProto.WorkloadReport report) {
-        return runs.signal(runId, barrier, report);
+    public RemoteProto.Run signalWorkload(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
+        return runs.signal(runId, barrier, checkpoint, report);
     }
 
     public RemoteProto.Run cancelRun(String runId) {
