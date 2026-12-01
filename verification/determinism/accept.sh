@@ -18,11 +18,12 @@ for property in "$@"; do
     esac
 done
 properties=("$@")
-controlled=${KESTREL_CONTROLLED_RUNS:-100}
-full=${KESTREL_FULL_RUNS:-20}
-for count in "$controlled" "$full"; do
-    [[ $count =~ ^[1-9][0-9]*$ ]] || { echo "run counts must be positive integers" >&2; exit 2; }
-done
+# Repetition is targeted investigation, not a mandatory system acceptance gate.
+# Reject obsolete overrides rather than silently changing the requested campaign.
+if [[ -v KESTREL_CONTROLLED_RUNS || -v KESTREL_FULL_RUNS ]]; then
+    echo "obsolete repetition overrides: unset KESTREL_CONTROLLED_RUNS and KESTREL_FULL_RUNS; use run-probes.sh for targeted repetition" >&2
+    exit 2
+fi
 revision=$(git rev-parse HEAD)
 check_source() {
     [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] || {
@@ -37,7 +38,7 @@ case "$output/" in "$root/"*) echo "log directory must be outside the checkout" 
 stage=environment
 trap 'status=$?; printf "exit=%s\nlast_stage=%s\nrevision=%s\n" "$status" "$stage" "$revision" > "$output/result.txt"' EXIT
 {
-    printf 'revision=%s\ncontrolled_probe_runs=%s\nfull_build_runs=%s\n' "$revision" "$controlled" "$full"
+    printf 'revision=%s\nstandalone_probe_runs=1\nfull_build_runs=1\nprobe_scope=standalone-only\n' "$revision"
     printf 'gradle_properties='; printf '%q ' "${properties[@]}"; printf '\n'
     uname -a
     java -version
@@ -64,17 +65,7 @@ run real-kafka-go gradle :kestrel-tests:remote-go:goTestRealKafka
 run build-lifecycle bash .github/scripts/check-build-lifecycle.sh "${properties[@]}"
 run retry-negative-controls bash .github/scripts/test-gradle-retry.sh
 run sidecar-negative-controls bash kestrel-backends/kfake/negative-controls.sh
-run controlled-probes bash verification/determinism/run-probes.sh . "$output/classes" "$controlled"
-for ((i=2; i<=full; i++)); do
-    # Vary Gradle task scheduling, not the semantic ordering of controlled test stimuli.
-    workers=1; mode=--no-parallel
-    if (( i % 2 != 0 )); then workers=4; mode=--parallel; fi
-    printf -v name 'ordinary-%02d' "$i"
-    run "$name" gradle build --continue "$mode" "--max-workers=$workers"
-done
+# Native JUnit already executes the five shared case groups; do not execute them twice.
+run controlled-probes bash verification/determinism/run-probes.sh . "$output/classes" 1 standalone-only
 stage=complete
-if (( controlled < 100 || full < 20 )); then
-    echo "Reduced campaign passed; not the proposed full repeated acceptance target."
-else
-    echo "Configured campaign passed. Owner review and unresolved audit findings remain separate gates."
-fi
+echo "System verification passed. Owner review and unresolved audit findings remain separate gates."

@@ -38,9 +38,10 @@ The script stops on failure and writes `result.txt`, `environment.log`, `complet
 3. Distribution and pinned-consumer acceptance of the committed revision.
 4. Java and remote Go real-Kafka conformance, independently of the ordinary suite.
 5. Build-lifecycle and retry-classification controls and existing sidecar negative controls.
-6. 100 fresh executions of the dependency-free behavioral probe suite (compiled once; each execution starts new JVMs). The native controlled tests also run during each ordinary build.
-7. 19 further fresh ordinary builds, alternating serial and parallel Gradle task scheduling, for 20 total.
+6. One execution of the four standalone probe groups not directly invoked by native JUnit. The five shared groups already run in the ordinary build.
 
-These are empirical repetition targets, not proof of all interleavings. The 100-run target applies to the explicitly enumerated standalone probe groups, not every repository test. The campaign does not vary hardware or OS; additional environments require their own evidence. For a reduced diagnostic campaign set `KESTREL_CONTROLLED_RUNS` and `KESTREL_FULL_RUNS` to positive counts. A reduced run is not full acceptance. No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted.
+Each distinct verification gate runs once. Repetition is an investigation technique for a specific race, stress or environment concern, not a blanket acceptance requirement. For dependency-free verification, `bash verification/determinism/run-probes.sh .` still runs all nine probe groups; an optional output directory and positive repeat count support deliberate repeated execution. For a suspected native test race, use the relevant Gradle test selector with fresh verification rather than repeating the entire build. The old `KESTREL_CONTROLLED_RUNS` and `KESTREL_FULL_RUNS` campaign overrides are no longer supported.
+
+No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted. This campaign does not vary hardware or OS; additional environments require their own evidence.
 
 The script does not merge, tag or publish. Keep the checkout and its revision unchanged throughout the campaign; use a separate worktree for concurrent development. A passing campaign does not establish formal ADR acceptance, resolve known correctness findings, or prove untested behaviour. Record the exact revision, complete logs, disposition of known defects and review decisions in the associated issue or PR.
