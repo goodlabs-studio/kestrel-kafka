@@ -7,12 +7,15 @@ package studio.goodlabs.kafka.kestrel.contract;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
 
 /** Executable acceptance cases shared by the standalone verifier and native JUnit suite. */
 public final class ExplicitActorClockCases {
@@ -282,6 +285,226 @@ public final class ExplicitActorClockCases {
         }
     }
 
+    /** A committed monitor park is visible before native blocking; its logical deadline is already registered. */
+    public static void committedParkBeforeNativeBlock() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                Object monitor = new Object();
+                long deadline = run.origin + BOUND.toNanos();
+                AtomicBoolean firstTimerRan = new AtomicBoolean();
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    run.time.schedule(BOUND.dividedBy(2), "pre-park decision", () -> firstTimerRan.set(true));
+                    TimeSource.WaitBoundary delegate = RunWaits.parkBoundary(() -> run.time.nanoTime() >= deadline);
+                    synchronized (monitor) {
+                        run.time.waitUntil(monitor, deadline, new TimeSource.WaitBoundary() {
+                            @Override public void parked() {
+                                require(run.time.outstanding().contains("a thread waiting on this time source"),
+                                        "park published before deadline registration");
+                                delegate.parked();
+                                // Test-only seam: delay the mechanical wait after commitment without performing any stimulus.
+                                // A driver requiring native WAITING cannot run the earlier timer while this actor is runnable.
+                                int seen = d.evaluations();
+                                until(() -> firstTimerRan.get() || d.evaluations() >= seen + 100,
+                                        "driver did not evaluate the committed park");
+                                require(firstTimerRan.get(), "committed park still depends on native thread state");
+                            }
+                            @Override public void resumed() { delegate.resumed(); }
+                        });
+                    }
+                    require(run.time.nanoTime() == deadline, "monitor wait ended at wrong logical time");
+                    require(run.waits.look(Thread.currentThread()).isEmpty(), "park was not withdrawn on return");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** A real observation probe publishes its precise park after setting up the deadline, not around caller work. */
+    public static void observationParkIsCommitted() throws Exception {
+        try (Run run = new Run()) {
+            AtomicBoolean busy = new AtomicBoolean(true);
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, busy::get)) {
+                    ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, run.time);
+                    require(!probe.awaitEvents(1, BOUND), "missing observation was reported present");
+                    require(run.time.nanoTime() == run.origin + BOUND.toNanos(), "observation deadline not exact");
+                    require(run.waits.look(Thread.currentThread()).isEmpty(), "observation park leaked");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.time.awaitWaiterWithDeadline(run.origin + BOUND.toNanos());
+            until(() -> run.waits.look(run.root).map(RunWaits.Look::committedPark).orElse(false) || !run.root.isAlive(),
+                    "observation did not publish a committed park");
+            require(run.root.isAlive(), "observation terminated without a clock advance");
+            require(run.time.nanoTime() == run.origin, "busy double permitted advancement");
+            busy.set(false);
+            run.finish();
+        }
+    }
+
+    /** An already satisfied deadline is not a registered wait. */
+    public static void elapsedDeadlineDoesNotPark() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                Object monitor = new Object();
+                AtomicInteger notifications = new AtomicInteger();
+                synchronized (monitor) {
+                    run.time.waitUntil(monitor, run.origin, new TimeSource.WaitBoundary() {
+                        @Override public void parked() { notifications.incrementAndGet(); }
+                        @Override public void resumed() { notifications.incrementAndGet(); }
+                    });
+                }
+                require(notifications.get() == 0, "elapsed deadline manufactured a park");
+                require(run.time.outstanding().isEmpty(), "elapsed deadline left work scheduled");
+            });
+            run.finish();
+        }
+    }
+
+    /** Interruption withdraws the park and removes the clock's timer even though time has not advanced. */
+    public static void interruptionWithdrawsPark() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                Object monitor = new Object();
+                synchronized (monitor) {
+                    try {
+                        run.time.waitUntil(monitor, run.origin + BOUND.toNanos(), RunWaits.parkBoundary(() -> false));
+                        throw new AssertionError("interrupted wait returned normally");
+                    } catch (InterruptedException expected) {
+                        require(run.waits.look(Thread.currentThread()).isEmpty(), "interruption leaked committed park");
+                        require(run.time.outstanding().isEmpty(), "interruption leaked timer");
+                        require(run.time.nanoTime() == run.origin, "interruption moved time");
+                    }
+                }
+            });
+            until(() -> run.waits.look(run.root).map(RunWaits.Look::committedPark).orElse(false), "wait was not committed");
+            run.root.interrupt();
+            run.finish();
+        }
+    }
+
+    /** Foreign blocking code cannot claim the trusted mechanical park contract. */
+    public static void foreignPrimitivesRefusedBeforeExecution() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                AtomicBoolean invoked = new AtomicBoolean();
+                FutureTask<Integer> foreign = new FutureTask<>(() -> 1) {
+                    @Override public Integer get(long timeout, TimeUnit unit) {
+                        invoked.set(true);
+                        return 1;
+                    }
+                };
+                try {
+                    RunWaits.get(foreign, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                    throw new AssertionError("foreign future was accepted");
+                } catch (IllegalStateException expected) {
+                    require(run.waits.infrastructureFailure() == expected, "foreign future refusal was lost");
+                }
+                CountDownLatch latch = new CountDownLatch(0) {
+                    @Override public void await() { invoked.set(true); }
+                };
+                try {
+                    RunWaits.await(latch);
+                    throw new AssertionError("foreign latch was accepted");
+                } catch (IllegalStateException expected) {
+                    require(expected.getMessage().contains("unsupported latch"), "wrong refusal");
+                }
+                require(!invoked.get(), "foreign blocking code executed");
+            });
+            run.finish();
+        }
+    }
+
+    /** The other future implementation used by shared contracts participates in committed readiness. */
+    public static void completableFuturePark() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    CompletableFuture<Integer> future = new CompletableFuture<>();
+                    run.time.schedule(BOUND, "complete future", () -> future.complete(42));
+                    require(RunWaits.get(future, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS) == 42, "wrong future result");
+                    require(run.time.nanoTime() == run.origin + BOUND.toNanos(), "future deadline not exact");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** A released committed park is runnable even if its mechanical wait has not returned. */
+    public static void releasedCommittedParkHoldsClock() throws Exception {
+        try (Run run = new Run()) {
+            Object monitor = new Object();
+            AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+            AtomicBoolean wake = new AtomicBoolean();
+            CountDownLatch parked = new CountDownLatch(1);
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    driver.set(d);
+                    // Synthetic seam: hold the released-before-rescheduling window open. No caller work is performed here.
+                    TimeSource.WaitBoundary delegate = RunWaits.parkBoundary(() -> true);
+                    synchronized (monitor) {
+                        while (!wake.get()) {
+                            run.time.waitUntil(monitor, run.origin + BOUND.toNanos(), new TimeSource.WaitBoundary() {
+                                @Override public void parked() { delegate.parked(); parked.countDown(); }
+                                @Override public void resumed() { delegate.resumed(); }
+                            });
+                            require(run.time.nanoTime() == run.origin, "released committed park permitted clock advancement");
+                        }
+                    }
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            require(parked.await(WATCHDOG_MILLIS, TimeUnit.MILLISECONDS), "released park was not registered");
+            int seen = driver.get().evaluations();
+            until(() -> driver.get().evaluations() >= seen + 100 || !run.root.isAlive(), "driver did not evaluate released park");
+            try {
+                require(run.time.nanoTime() == run.origin, "released committed park permitted clock advancement");
+            } finally {
+                synchronized (monitor) { wake.set(true); monitor.notifyAll(); }
+            }
+            run.finish();
+            require(driver.get().advances() == 0, "released park advanced time");
+        }
+    }
+
+    /** Early notifications withdraw the old park; reusing a boundary publishes a fresh epoch. */
+    public static void earlyWakeCreatesNewParkEpoch() throws Exception {
+        try (Run run = new Run()) {
+            Object monitor = new Object();
+            AtomicInteger released = new AtomicInteger();
+            CountDownLatch[] parked = {new CountDownLatch(1), new CountDownLatch(1)};
+            long[] epochs = new long[2];
+            run.start(() -> {
+                TimeSource.WaitBoundary delegate = RunWaits.parkBoundary(() -> false);
+                for (int i = 0; i < 2; i++) {
+                    int round = i;
+                    synchronized (monitor) {
+                        while (released.get() <= round) {
+                            run.time.waitUntil(monitor, run.origin + BOUND.toNanos(), new TimeSource.WaitBoundary() {
+                                @Override public void parked() {
+                                    delegate.parked();
+                                    epochs[round] = run.waits.look(Thread.currentThread()).orElseThrow().registration();
+                                    parked[round].countDown();
+                                }
+                                @Override public void resumed() { delegate.resumed(); }
+                            });
+                            require(run.waits.look(Thread.currentThread()).isEmpty(), "early wake left stale park");
+                        }
+                    }
+                }
+                require(epochs[1] > epochs[0], "reused park did not establish a new epoch");
+                require(run.time.nanoTime() == run.origin, "early notifications advanced time");
+            });
+            for (int i = 0; i < 2; i++) {
+                require(parked[i].await(WATCHDOG_MILLIS, TimeUnit.MILLISECONDS), "park not established in round " + i);
+                synchronized (monitor) { released.incrementAndGet(); monitor.notifyAll(); }
+            }
+            run.finish();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         pendingLaunchHoldsClock();
         joinsParticipateInReadiness();
@@ -293,6 +516,14 @@ public final class ExplicitActorClockCases {
         uncaughtActorFailureRetained();
         pendingJoinIsRejected();
         sealedScopeRefusesSurvivorLaunch();
-        System.out.println("ExplicitActorClockCases: 10/10 passed");
+        committedParkBeforeNativeBlock();
+        observationParkIsCommitted();
+        elapsedDeadlineDoesNotPark();
+        interruptionWithdrawsPark();
+        foreignPrimitivesRefusedBeforeExecution();
+        completableFuturePark();
+        releasedCommittedParkHoldsClock();
+        earlyWakeCreatesNewParkEpoch();
+        System.out.println("ExplicitActorClockCases: 18/18 passed");
     }
 }

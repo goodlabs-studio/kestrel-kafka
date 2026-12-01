@@ -402,7 +402,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     }
 
     @Override
-    public void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
+    public void waitUntil(Object monitor, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
         Waiter waiter = new Waiter();
         Timer timer = register(deadlineNanos, () -> {
             synchronized (monitor) {
@@ -414,7 +414,12 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             return;
         }
         try {
-            monitor.wait();
+            boundary.parked();
+            try {
+                monitor.wait();
+            } finally {
+                boundary.resumed();
+            }
         } finally {
             leave(timer, waiter);
         }

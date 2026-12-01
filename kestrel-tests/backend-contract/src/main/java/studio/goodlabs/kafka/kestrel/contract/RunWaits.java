@@ -10,13 +10,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
 
 /**
  * The waits of a contract run whose release is an explicit condition, which a harness that must know every thread of the run is
@@ -27,8 +30,10 @@ import java.util.function.BooleanSupplier;
  * scheduler runs it, however long that takes on a loaded machine, so a harness that read "everything is waiting" from states could
  * take a thread that is about to act for one that is blocked. A wait registered here is asked instead: it carries the condition that
  * releases it (the probe's own predicate, the latch having reached zero), and the harness evaluates it. A wait is blocked only if
- * its thread is waiting <em>and</em> its condition does not hold; the moment the condition holds the thread counts as running,
- * whether or not it has been scheduled yet. No elapsed time is involved.
+ * its release condition does not hold and either a known mechanical park is committed or an opaque test wait is actually blocked.
+ * A committed park has no caller work left before blocking, so native scheduling cannot delay recognition of that state.
+ * The moment the condition holds the actor counts as running, whether or not it has been scheduled yet. No elapsed time is used
+ * to establish readiness.
  *
  * <p>Outside a run that a harness has opened (a contract run against a real backend, by a consumer) every method here does what
  * the plain construct does and records nothing. The thread group supplies the run context, but membership is explicit: register each actor before it starts.
@@ -39,7 +44,7 @@ public final class RunWaits implements AutoCloseable {
     private static final Map<ThreadGroup, RunWaits> RUNS = new ConcurrentHashMap<>();
 
     /** One registered wait: what releases it, and which wait it is (numbered in the order they were entered, so two are never the same). */
-    private record Entry(BooleanSupplier released, long id) {}
+    private record Entry(BooleanSupplier released, long id, boolean committedPark) {}
 
     private final ThreadGroup group;
     private final Set<Thread> actors = new LinkedHashSet<>();
@@ -169,7 +174,7 @@ public final class RunWaits implements AutoCloseable {
         if (millis <= 0) throw new IllegalArgumentException("a logical run requires a positive join watchdog");
         Thread self = Thread.currentThread();
         long expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-        waiting(() -> !actor.isAlive() || self.isInterrupted() || System.nanoTime() - expires >= 0, () -> {
+        committedWait(() -> !actor.isAlive() || self.isInterrupted() || System.nanoTime() - expires >= 0, () -> {
             actor.join(millis);
             return null;
         });
@@ -187,8 +192,11 @@ public final class RunWaits implements AutoCloseable {
         long expires = System.nanoTime() + unit.toNanos(timeout);
         try {
             // Future.get declares two checked exceptions; preserve them at the public boundary.
-            return RunWaits.<T, Exception>waiting(() -> future.isDone() || self.isInterrupted() || System.nanoTime() - expires >= 0,
-                    () -> future.get(timeout, unit));
+            BooleanSupplier released = () -> future.isDone() || self.isInterrupted() || System.nanoTime() - expires >= 0;
+            // A foreign implementation or subclass may execute arbitrary code in get/isDone.
+            run.requirePrimitive(future.getClass() == FutureTask.class || future.getClass() == CompletableFuture.class,
+                    "unsupported future implementation: " + future.getClass().getName());
+            return RunWaits.<T, Exception>committedWait(released, () -> future.get(timeout, unit));
         } catch (TimeoutException e) {
             throw new ObservationProbe.WatchdogExpired("a future of the run did not complete within " + timeout + " " + unit);
         } catch (InterruptedException | ExecutionException | RuntimeException e) {
@@ -198,36 +206,79 @@ public final class RunWaits implements AutoCloseable {
         }
     }
 
+    private void requirePrimitive(boolean supported, String detail) {
+        if (!supported) {
+            IllegalStateException failure = new IllegalStateException(detail);
+            noteInfrastructureFailure(failure);
+            throw failure;
+        }
+    }
+
     /** What a registered wait runs: the blocking call itself. */
     @FunctionalInterface
-    public interface Blocking<T, E extends Exception> {
+    interface Blocking<T, E extends Exception> {
         T run() throws E;
     }
 
     /**
      * Runs {@code body}, a blocking call, registered as a wait that is over when {@code released} holds. The condition must be safe to
      * evaluate from another thread and must not block (a volatile read, a count, a thread's liveness). The registration ends when the
-     * body does, however it does.
+     * body does, however it does. Package-private seam for adversarial tests of the driver's conservative fallback;
+     * shared contracts must use the supported primitives instead.
      */
-    public static <T, E extends Exception> T waiting(BooleanSupplier released, Blocking<T, E> body) throws E {
-        RunWaits run = current();
-        if (run == null) {
-            return body.run();
-        }
-        Thread self = Thread.currentThread();
-        run.requireActor(self);
-        Entry mine = new Entry(released, run.registrations.incrementAndGet());
-        Entry outer = run.waiting.put(self, mine);
+    static <T, E extends Exception> T waiting(BooleanSupplier released, Blocking<T, E> body) throws E {
+        return registeredWait(released, body, false);
+    }
+
+    /** A known mechanical blocking operation, with no caller work between registration and the actual park. */
+    private static <T, E extends Exception> T committedWait(BooleanSupplier released, Blocking<T, E> body) throws E {
+        return registeredWait(released, body, true);
+    }
+
+    private static <T, E extends Exception> T registeredWait(BooleanSupplier released, Blocking<T, E> body,
+            boolean committed) throws E {
+        TimeSource.WaitBoundary boundary = boundary(released, committed);
+        boundary.parked();
         try {
             return body.run();
         } finally {
-            if (outer == null) {
-                run.waiting.remove(self, mine);
-            } else {
-                // Restoring an outer wait is a new readiness epoch, not the original wait.
-                run.waiting.put(self, new Entry(outer.released(), run.registrations.incrementAndGet()));
-            }
+            boundary.resumed();
         }
+    }
+
+    /** A clock installs its deadline before publishing this boundary, and withdraws it before returning to caller code. */
+    static TimeSource.WaitBoundary parkBoundary(BooleanSupplier released) {
+        return boundary(released, true);
+    }
+
+    private static TimeSource.WaitBoundary boundary(BooleanSupplier released, boolean committed) {
+        RunWaits run = current();
+        if (run == null) return TimeSource.WaitBoundary.NONE;
+        Thread self = Thread.currentThread();
+        run.requireActor(self);
+        return new TimeSource.WaitBoundary() {
+            private Entry mine;
+            private Entry outer;
+
+            @Override public void parked() {
+                if (mine != null || Thread.currentThread() != self) throw new IllegalStateException("invalid wait entry");
+                run.requireActor(self);
+                mine = new Entry(released, run.registrations.incrementAndGet(), committed);
+                outer = run.waiting.put(self, mine);
+            }
+
+            @Override public void resumed() {
+                if (mine == null || Thread.currentThread() != self) throw new IllegalStateException("invalid wait exit");
+                if (outer == null) {
+                    run.waiting.remove(self, mine);
+                } else {
+                    // Returning from a nested wait changes the readiness epoch.
+                    run.waiting.put(self, new Entry(outer.released(), run.registrations.incrementAndGet(), outer.committedPark()));
+                }
+                mine = null;
+                outer = null;
+            }
+        };
     }
 
     /**
@@ -244,7 +295,8 @@ public final class RunWaits implements AutoCloseable {
         }
         Thread self = Thread.currentThread();
         long expires = System.nanoTime() + unit.toNanos(timeout);
-        boolean reached = waiting(latchReleased(latch, self, expires), () -> latch.await(timeout, unit));
+        run.requirePrimitive(latch.getClass() == CountDownLatch.class, "unsupported latch implementation: " + latch.getClass().getName());
+        boolean reached = committedWait(latchReleased(latch, self, expires), () -> latch.await(timeout, unit));
         if (!reached) {
             throw new ObservationProbe.WatchdogExpired("a latch of the run was not released within " + timeout + " " + unit
                     + " of real time: a bound of the harness on the test, never evidence about the backend");
@@ -254,8 +306,14 @@ public final class RunWaits implements AutoCloseable {
 
     /** {@link CountDownLatch#await()}, registered: released by the latch reaching zero or by the interruption of the waiting thread. */
     public static void await(CountDownLatch latch) throws InterruptedException {
+        RunWaits run = current();
+        if (run == null) {
+            latch.await();
+            return;
+        }
+        run.requirePrimitive(latch.getClass() == CountDownLatch.class, "unsupported latch implementation: " + latch.getClass().getName());
         Thread self = Thread.currentThread();
-        waiting(() -> latch.getCount() == 0 || self.isInterrupted(), () -> {
+        committedWait(() -> latch.getCount() == 0 || self.isInterrupted(), () -> {
             latch.await();
             return null;
         });
@@ -284,15 +342,15 @@ public final class RunWaits implements AutoCloseable {
         }
         // The release state and the identity come from the one entry; and if the thread left that wait while its condition was being
         // evaluated, the answer is not about the wait it is in now, and says so.
-        return Optional.of(new Look(released, entry.id(), waiting.get(thread) == entry));
+        return Optional.of(new Look(released, entry.id(), waiting.get(thread) == entry, entry.committedPark()));
     }
 
     /**
-     * What a look at a registered wait found: whether it is over, which wait it is (a number never the same for two waits, so a thread that
+     * What a look at a registered wait found: whether it is over, whether the park is committed, which wait it is (a number never the same for two waits, so a thread that
      * was released, ran, and entered another wait between two looks is not mistaken for one that stayed blocked), and whether the thread was
      * still in that wait when the look ended.
      */
-    public record Look(boolean released, long registration, boolean consistent) {}
+    public record Look(boolean released, long registration, boolean consistent, boolean committedPark) {}
 
     /** Membership is identity-based and requires registration, not just a matching thread group. */
     public synchronized boolean owns(Thread thread) {

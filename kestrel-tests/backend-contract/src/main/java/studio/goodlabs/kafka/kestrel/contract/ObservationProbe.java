@@ -282,12 +282,11 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         // The deadline is absolute on the probe's clock. On a clock a test controls it is a logical deadline, concluded by that clock
         // reaching it; an independent real-time watchdog, which is never evidence of absence, stops a wait nothing concludes.
         long deadline = time.nanoTime() + timeout.toNanos();
-        // The wait is registered with every way it can end (see RunWaits): the condition it waits for, the real-time watchdog having
-        // fired, and its deadline having been reached. A harness that has to know every thread of the run is blocked asks that, instead
-        // of reading the thread's state, which says "waiting" until the scheduler has run a thread that has just been woken, whatever
-        // woke it: an event, the watchdog, or the clock reaching the deadline.
-        return RunWaits.waiting(
-                releaseCondition(condition, () -> watchdogExpired, time, deadline), () -> awaitRegistered(condition, timeout, deadline));
+        // Publish readiness only at the actual monitor wait, after the clock has registered the deadline. Predicate evaluation,
+        // watchdog setup and post-wakeup processing are active work, not part of a parked actor.
+        TimeSource.WaitBoundary boundary = RunWaits.parkBoundary(
+                releaseCondition(condition, () -> watchdogExpired, time, deadline));
+        return awaitRegistered(condition, timeout, deadline, boundary);
     }
 
     /**
@@ -299,7 +298,8 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return () -> watchdogExpired.getAsBoolean() || condition.getAsBoolean() || deadline - time.nanoTime() <= 0;
     }
 
-    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout, long deadline) {
+    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout, long deadline,
+            TimeSource.WaitBoundary boundary) {
         boolean controlled = time != TimeSource.system();
         ScheduledFuture<?> watchdog = null;
         if (controlled) {
@@ -335,7 +335,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
                     }
                     if (changes == seen) {
                         try {
-                            time.waitUntil(changed, deadline);
+                            time.waitUntil(changed, deadline, boundary);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             return condition.getAsBoolean();

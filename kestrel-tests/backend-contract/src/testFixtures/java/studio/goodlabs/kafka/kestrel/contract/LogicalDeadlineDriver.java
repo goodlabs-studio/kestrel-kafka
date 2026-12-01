@@ -27,11 +27,12 @@ import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
  * <p>An idle double is not a completed one (docs/development/test-determinism.md, section 3): a double that is only quiet while another
  * thread is about to record has a runnable thread, or a recording in flight, and the driver does not advance.
  *
- * <p>Whether a thread is blocked is asked of the thread, never inferred from how long its state has stayed the same. A thread that
- * has just been woken still reports {@code WAITING} until the scheduler runs it, so a state says "waiting", never "not released". A
- * wait registered in {@link RunWaits} (a probe's wait, a latch of a contract or of the double) carries the condition that releases it,
- * and the thread counts as blocked only if it waits <em>and</em> that condition does not hold. A registered join is blocked
- * while the joined actor lives. Anything else can act and the clock does not move: the driver fails closed. The decision is re-validated by the clock under its ownership of advancement, immediately before the move. The driver is a
+ * <p>Normal contract waits publish a committed mechanical park in {@link RunWaits}, after establishing the deadline and before
+ * blocking. An actor cannot perform caller work after commitment without withdrawing it. The release condition takes precedence
+ * over the park: even a thread that has not yet been scheduled after wakeup is runnable once its release condition holds.
+ * Opaque wait bodies (adversarial test seams) additionally require native WAITING/TIMED_WAITING, which never suffices by itself.
+ * Anything not established as blocked can act and the clock does not move: the driver fails closed. The decision is re-validated
+ * by the clock under its ownership of advancement, immediately before the move. The driver is a
  * test-infrastructure thread: it decides no verdict, and its own real-time bound is the watchdog of whoever runs it.
  */
 public final class LogicalDeadlineDriver implements AutoCloseable {
@@ -158,9 +159,10 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
      * the probe's real-time watchdog, which is an infrastructure failure and never a detection).
      *
      * <ul>
-     *   <li>A thread that is running, contending for a monitor, or not yet started can act.
-     *   <li>A thread in a registered wait ({@link RunWaits}) is blocked exactly when its release condition does not hold. It is asked,
-     *       not sampled: a thread that was just released reports {@code WAITING} until it is scheduled, and its condition already holds.
+     *   <li>A pending launch or an actor without a registered wait can act.
+     *   <li>A committed mechanical park is blocked exactly when its release condition does not hold, independently of the JVM's
+     *       native blocked-state report. A just-released actor can act even while it still reports WAITING.
+     *   <li>For an opaque test wait body, native blocked state is additionally required; it cannot claim a committed park.
      *   <li>A join registered with {@link RunWaits#join} is blocked exactly while its target is alive and its watchdog has not expired.
      *   <li>A thread in any other wait (a queue, a lock, a latch or future the harness does not own) cannot be shown to be blocked, so it
      *       can act. There is no inference from how long its state has stayed the same.
@@ -204,14 +206,21 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         boolean invokerBlocked = false;
         for (Thread actor : waits.actors()) {
             if (actor == thread || deliveryThread.test(actor)) continue;
-            Thread.State state = actor.getState();
-            if (state == Thread.State.TERMINATED) continue;
-            // NEW is not quiescent. Registration precedes launch; a pending launch is runnable work.
-            if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) return null;
+            // Distinguish terminal actors from registered pending launches. Neither requires blocked-state sampling.
+            if (!actor.isAlive()) {
+                if (actor.getState() == Thread.State.TERMINATED) continue;
+                return null;
+            }
             java.util.Optional<RunWaits.Look> looked = waits.look(actor);
             if (looked.isEmpty()) return null;
             RunWaits.Look wait = looked.get();
             if (wait.released() || !wait.consistent()) return null;
+            // A committed mechanical park has an installed release condition and no further caller work before blocking.
+            // Only opaque blocking bodies require a JVM-state check as additional (not sufficient) evidence of blocking.
+            if (!wait.committedPark()) {
+                Thread.State state = actor.getState();
+                if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) return null;
+            }
             picture.put(actor, wait.registration());
             if (actor == invoker) invokerBlocked = true;
         }

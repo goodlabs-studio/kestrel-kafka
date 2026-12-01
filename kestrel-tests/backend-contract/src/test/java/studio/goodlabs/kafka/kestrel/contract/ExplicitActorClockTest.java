@@ -20,4 +20,12 @@ final class ExplicitActorClockTest {
     @Test void actorErrorIsRetained() throws Exception { ExplicitActorClockCases.uncaughtActorFailureRetained(); }
     @Test void joinCannotCompleteBeforeLaunch() throws Exception { ExplicitActorClockCases.pendingJoinIsRejected(); }
     @Test void aSurvivorCannotLaunchAfterClosure() throws Exception { ExplicitActorClockCases.sealedScopeRefusesSurvivorLaunch(); }
+    @Test void committedParkBeforeNativeBlock() throws Exception { ExplicitActorClockCases.committedParkBeforeNativeBlock(); }
+    @Test void observationParkIsCommitted() throws Exception { ExplicitActorClockCases.observationParkIsCommitted(); }
+    @Test void elapsedDeadlineDoesNotPark() throws Exception { ExplicitActorClockCases.elapsedDeadlineDoesNotPark(); }
+    @Test void interruptionWithdrawsPark() throws Exception { ExplicitActorClockCases.interruptionWithdrawsPark(); }
+    @Test void foreignPrimitivesRefused() throws Exception { ExplicitActorClockCases.foreignPrimitivesRefusedBeforeExecution(); }
+    @Test void completableFuturePark() throws Exception { ExplicitActorClockCases.completableFuturePark(); }
+    @Test void releasedCommittedParkHoldsClock() throws Exception { ExplicitActorClockCases.releasedCommittedParkHoldsClock(); }
+    @Test void earlyWakeCreatesNewParkEpoch() throws Exception { ExplicitActorClockCases.earlyWakeCreatesNewParkEpoch(); }
 }
