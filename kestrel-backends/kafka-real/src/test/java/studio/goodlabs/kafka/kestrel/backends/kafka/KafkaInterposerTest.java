@@ -202,15 +202,18 @@ class KafkaInterposerTest {
     void closingTheSessionDiscardsAHeldResponseAndNothingIsWritten() throws Exception {
         rules.arm(rule("hold", RequestPhase.BEFORE_SEND, new RuleAction.WithholdResponse()));
 
-        try (KafkaProducer<byte[], byte[]> producer = producer()) {
-            producer.send(new ProducerRecord<>("t", 0, null, "x".getBytes()));
+        // The producer helper's short request timeout deliberately tests peer loss elsewhere, but must not race this shutdown.
+        try (java.net.Socket client = new java.net.Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
+            client.setSoTimeout(30_000);
+            client.getOutputStream().write(ProduceFrames.framed(77, 1, (short) 1));
+            client.getOutputStream().flush();
             ScenarioEvent.ResponseWithheld withheld = events.awaitFirst(ScenarioEvent.ResponseWithheld.class, w -> true).orElseThrow();
             interposer.close();
             ScenarioEvent.ResponseReleased released = events.awaitFirst(ScenarioEvent.ResponseReleased.class,
                     r -> r.requestId().equals(withheld.requestId())).orElseThrow();
             assertThat(released.state()).isEqualTo(HoldState.DISCARDED);
             assertThat(released.cause()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.event.HoldCause.SESSION_CLOSED);
-            producer.close(Duration.ZERO);
+            assertThat(KafkaInterposer.readFrame(client.getInputStream())).isNull();
         }
     }
 

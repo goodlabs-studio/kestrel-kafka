@@ -91,7 +91,7 @@ const (
 	countRequests = remotev1.CountTarget_COUNT_TARGET_REQUESTS
 	countAtLeast  = remotev1.CountComparison_COUNT_COMPARISON_AT_LEAST
 	countExactly  = remotev1.CountComparison_COUNT_COMPARISON_EXACTLY
-	stateEq  = remotev1.StateComparison_STATE_COMPARISON_EXACTLY
+	stateEq       = remotev1.StateComparison_STATE_COMPARISON_EXACTLY
 )
 
 func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingAreRefusedBeforeAnyRunRecordOrClusterAndAValidDefinitionAnswersWhatItNeeds(t *testing.T) {
@@ -102,7 +102,7 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 	after := remotev1.WitnessTiming_WITNESS_TIMING_AFTER_WORKLOAD
 	with := func(steps []*remotev1.ScenarioStep, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition("n")
-		d.Steps = steps
+		d.Steps = append(append([]*remotev1.ScenarioStep{}, steps...), startWorkloadStep(), awaitWorkloadStep())
 		d.Assertions = append(d.Assertions, assertions...)
 		return d
 	}
@@ -110,6 +110,7 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 	noExternal := with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultEffectiveness{
 		FaultEffectiveness: &remotev1.FaultEffectivenessAssertion{Rules: []string{"r1"}}}})
 	noExternal.ExternalWorkload = false
+	noExternal.Steps = nil
 	noExternal.Assertions = noExternal.Assertions[1:]
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"an unset mutation kind": with(steps(mutationStep(&remotev1.MutateStep{}))),
@@ -126,22 +127,22 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 			Name: "w", Partitions: []*remotev1.TopicPartitionRef{tpRef("t", 0)}, Query: offsets, Minimum: unordered, Timing: after}}})),
 		"a witness with a query and no stated minimum": with(steps(&remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Witness{Witness: &remotev1.WitnessStep{
 			Name: "w", Query: offsets, Timing: after}}})),
-		"an unset assertion kind": with(nil, &remotev1.ScenarioAssertion{}),
-		"a count with no target": with(nil, countAssertion(i32p(0), remotev1.CountTarget_COUNT_TARGET_UNSPECIFIED, countAtLeast, u64p(1))),
-		"a count with no comparison": with(nil, countAssertion(i32p(0), countRequests, remotev1.CountComparison_COUNT_COMPARISON_UNSPECIFIED, u64p(1))),
+		"an unset assertion kind":                       with(nil, &remotev1.ScenarioAssertion{}),
+		"a count with no target":                        with(nil, countAssertion(i32p(0), remotev1.CountTarget_COUNT_TARGET_UNSPECIFIED, countAtLeast, u64p(1))),
+		"a count with no comparison":                    with(nil, countAssertion(i32p(0), countRequests, remotev1.CountComparison_COUNT_COMPARISON_UNSPECIFIED, u64p(1))),
 		"a count with no expected value (0 is a claim)": with(nil, countAssertion(i32p(0), countRequests, countAtLeast, nil)),
-		"a count with no API (0 is Produce)": with(nil, countAssertion(nil, countRequests, countAtLeast, u64p(1))),
-		"a never-observed with no API": with(nil, neverObservedAssertion(nil, nil)),
-		"an empty observed order": with(nil, observedOrderAssertion()),
+		"a count with no API (0 is Produce)":            with(nil, countAssertion(nil, countRequests, countAtLeast, u64p(1))),
+		"a never-observed with no API":                  with(nil, neverObservedAssertion(nil, nil)),
+		"an empty observed order":                       with(nil, observedOrderAssertion()),
 		"a recovery with no bound": with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_Recovery{
 			Recovery: &remotev1.RecoveryAssertion{RuleId: "r1", ApiKey: i32p(0)}}}),
-		"a state invariant with no invariants": with(nil, stateInvariantAssertion("empty")),
-		"an unset state invariant": with(nil, stateInvariantAssertion("unset", &remotev1.StateInvariantSpec{})),
+		"a state invariant with no invariants":       with(nil, stateInvariantAssertion("empty")),
+		"an unset state invariant":                   with(nil, stateInvariantAssertion("unset", &remotev1.StateInvariantSpec{})),
 		"an end offset with no value (0 is a claim)": with(steps(w), stateInvariantAssertion("no value", endOffsetInvariant("w", "t", 0, stateEq, nil))),
 		"an end offset with no comparison": with(steps(w), stateInvariantAssertion("no comparison",
 			endOffsetInvariant("w", "t", 0, remotev1.StateComparison_STATE_COMPARISON_UNSPECIFIED, u64p(1)))),
 		"an assertion reading the workload report with no external workload": noExternal,
-		"a no-loss assertion naming no log witness": with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{}}}),
+		"a no-loss assertion naming no log witness":                          with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{}}}),
 	}
 	for what, def := range invalid {
 		mustBeInvalid(t, f, what, def)
@@ -168,7 +169,13 @@ func TestC100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceA
 	f := newFixture(t)
 	base := func(assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition("c100")
-		d.Steps = []*remotev1.ScenarioStep{createTopicStep("u", 1), witnessAfter("ends", "t", 0), witnessAfter("fresh", "u", 0)}
+		d.Steps = []*remotev1.ScenarioStep{
+			createTopicStep("u", 1),
+			witnessAfter("ends", "t", 0),
+			witnessAfter("fresh", "u", 0),
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		d.Assertions = append(d.Assertions, assertions...)
 		return d
 	}
@@ -194,8 +201,8 @@ func TestC100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceA
 	}
 
 	falsified := map[string]*remotev1.ScenarioDefinition{
-		"a count that is not exact":          base(countAssertion(i32p(0), countRequests, countExactly, u64p(5))),
-		"an absence that is false":           base(neverObservedAssertion(i32p(0), nil)),
+		"a count that is not exact":           base(countAssertion(i32p(0), countRequests, countExactly, u64p(5))),
+		"an absence that is false":            base(neverObservedAssertion(i32p(0), nil)),
 		"an end offset that is not the state": base(stateInvariantAssertion("end", endOffsetInvariant("ends", "t", 0, stateEq, u64p(7)))),
 	}
 	n := 2
@@ -220,8 +227,12 @@ func TestC100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceA
 func TestC101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsupportedNamingTheCapabilityIdsAndIsNeverAppliedOrSubstituted(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c101")
-	d.Steps = []*remotev1.ScenarioStep{mutationStep(&remotev1.MutateStep{Mutation: &remotev1.MutateStep_ExpandPartitions{
-		ExpandPartitions: &remotev1.ExpandPartitionsMutation{Topic: "t", Partitions: u32p(2)}}})}
+	d.Steps = []*remotev1.ScenarioStep{
+		mutationStep(&remotev1.MutateStep{Mutation: &remotev1.MutateStep_ExpandPartitions{
+			ExpandPartitions: &remotev1.ExpandPartitionsMutation{Topic: "t", Partitions: u32p(2)}}}),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	expand := f.awaitTerminal(t, f.createRun(t, "k1", d))
 	if expand.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
 		!contains(expand.GetOutcome().GetMissingCapabilityIds(), "cluster.mutation.expand-partitions") || isRunPass(expand) {
@@ -229,7 +240,11 @@ func TestC101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsu
 	}
 
 	l := scenarioDefinition("c101b")
-	l.Steps = []*remotev1.ScenarioStep{witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED)}
+	l.Steps = []*remotev1.ScenarioStep{
+		witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	log := f.awaitTerminal(t, f.createRun(t, "k2", l))
 	if log.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
 		!contains(log.GetOutcome().GetMissingCapabilityIds(), "state.read.log") || isRunPass(log) {
@@ -241,7 +256,11 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 	f := newFixture(t)
 	// A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
 	d := scenarioDefinition("c102")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	plain := f.createRun(t, "k1", d)
 	published := f.awaitPublished(t, plain)
 	_, err := f.signalWithReport(plain, workloadReport("a", 1))
@@ -265,7 +284,11 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 	// An oracle that reads the report records it once: the same one is idempotent and a different one is refused.
 	effective := func(name string) *remotev1.ScenarioDefinition {
 		e := scenarioDefinition(name)
-		e.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}}
+		e.Steps = []*remotev1.ScenarioStep{
+			{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}},
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		e.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_FaultEffectiveness{
 			FaultEffectiveness: &remotev1.FaultEffectivenessAssertion{Rules: []string{"r1"}}}}}
 		return e
@@ -297,7 +320,11 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 
 	// The oracles over a log the backend cannot serve are unsupported, not judged.
 	n := scenarioDefinition("c102d")
-	n.Steps = []*remotev1.ScenarioStep{witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED)}
+	n.Steps = []*remotev1.ScenarioStep{
+		witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	n.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{LogWitnesses: []string{"log"}}}}}
 	noLog := f.awaitTerminal(t, f.createRun(t, "k4", n))
 	if noLog.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED || !contains(noLog.GetOutcome().GetMissingCapabilityIds(), "state.read.log") || isRunPass(noLog) {

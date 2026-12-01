@@ -1063,6 +1063,7 @@ func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		<-s.done
 		return
 	}
 	s.closed = true

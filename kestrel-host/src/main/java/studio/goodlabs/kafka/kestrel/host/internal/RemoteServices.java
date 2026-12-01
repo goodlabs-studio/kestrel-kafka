@@ -326,7 +326,7 @@ public final class RemoteServices {
         public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request.getRunId(), request.getBarrier(), request.hasReport() ? request.getReport() : null);
+                return core.signalWorkload(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null, request.hasReport() ? request.getReport() : null);
             });
         }
 

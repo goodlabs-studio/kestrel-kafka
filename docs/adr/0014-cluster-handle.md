@@ -225,3 +225,9 @@ The first implementing slice fixed these spellings and limits where the accepted
 - **P-b.** May `close()` be called from a subscriber callback? The draft promises it only after a test.
 - **P-c (resolved at G2).** A second `finish()` returns the previously recorded result (P2); it does not throw `Closed`.
 - **P-d.** Should the finisher cap the recorded prefix by a caller-supplied bound in addition to the backend's retention?
+
+### Owned process death and cached ports (proposed clarification)
+
+OS-confirmed death of the specific owned sidecar is sufficient evidence of resource release, not of observation completeness. External address unreachability is not proof of death. Cached session ports check admission on invocation, including during close; a failed close leaves ownership and retry available as above. Interruption is restored after bounded child cleanup and output-drain termination. This clarification requires review; it does not change the ADR acceptance status.
+
+The host retains failed unpublished-handle releases in host ownership as well as registry ownership and exposes shutdown failure; the registry remains the final owner. It does not claim that arbitrary calls already admitted can be safely killed, or that direct port invocation and close are globally serialized. See ADR-0017's proposed shutdown clarification.

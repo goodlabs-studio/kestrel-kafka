@@ -224,7 +224,7 @@ class EvidenceRunnerTest {
         };
 
         ScenarioResult result = new ScenarioExecutionService(cluster, StepScenarioRunner.withWorkload(driver)).run(
-                new Scenario("evidence", SPEC, Set.of(), List.of(), List.of(
+                new Scenario("evidence", SPEC, Set.of(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(
                         new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 2),
                         new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 0)), Duration.ofSeconds(20)),
                 StepProgress.create());
@@ -269,7 +269,7 @@ class EvidenceRunnerTest {
         };
 
         ScenarioResult result = new ScenarioExecutionService(cluster, StepScenarioRunner.withWorkload(driver)).run(
-                new Scenario("evidence", SPEC, Set.of(), List.of(),
+                new Scenario("evidence", SPEC, Set.of(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.AT_LEAST, 1)), Duration.ofSeconds(20)),
                 StepProgress.create());
 

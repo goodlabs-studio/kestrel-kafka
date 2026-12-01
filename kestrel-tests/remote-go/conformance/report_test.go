@@ -37,7 +37,11 @@ func (f *fixture) mustExport(t *testing.T, id string) (*remotev1.RunReportExport
 func TestC103_aTerminalRunExportsItsEvidenceAsOneDeterministicDocumentThatAgreesWithTheRunAndStatesWhatItDidNotKnow(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c103")
-	d.Steps = []*remotev1.ScenarioStep{witnessAfter("ends", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessAfter("ends", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	d.Assertions = append(d.Assertions, stateInvariantAssertion("end of t-0", endOffsetInvariant("ends", "t", 0, stateEq, u64p(1))))
 	done := f.runToEnd(t, "k1", d)
 	if !isRunPass(done) {
@@ -83,7 +87,11 @@ func TestC103_aTerminalRunExportsItsEvidenceAsOneDeterministicDocumentThatAgrees
 	}
 
 	wait := scenarioDefinition("c103c")
-	wait.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	wait.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	waiting := f.createRun(t, "k3", wait)
 	f.awaitPublished(t, waiting)
 	cancelled := f.cancelRun(t, waiting)
@@ -98,7 +106,11 @@ func TestC103_aTerminalRunExportsItsEvidenceAsOneDeterministicDocumentThatAgrees
 func TestC104_aRunThatIsNotTerminalExportsNothingAndSaysToRetryAnUnknownRunIsNotFoundAndAnUnknownFeatureIsRefusedBeforeAnythingIsRead(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c104")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	waiting := f.createRun(t, "k1", d)
 	f.awaitPublished(t, waiting)
 
@@ -126,7 +138,11 @@ func TestC104_aRunThatIsNotTerminalExportsNothingAndSaysToRetryAnUnknownRunIsNot
 func TestC137_aReportStatesTheDefinitionAndExecutionProvenanceKeepsVerdictAndDiagnosticAssertionsApartSaysWhenEvidenceWasNotCompleteAndNeverCarriesASecretOrAWitnessValue(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c137")
-	d.Steps = []*remotev1.ScenarioStep{witnessAfter("ends", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessAfter("ends", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	d.Assertions = append(d.Assertions, stateInvariantAssertion("end of t-0", endOffsetInvariant("ends", "t", 0, stateEq, u64p(1))))
 	op, err := f.createRunOn("k1", d, protectedTarget(t)) // TLS, SASL and endpoint settings: private configuration of the target
 	if err != nil {
@@ -165,7 +181,11 @@ func TestC137_aReportStatesTheDefinitionAndExecutionProvenanceKeepsVerdictAndDia
 	}
 
 	complete := scenarioDefinition("c137b")
-	complete.Steps = []*remotev1.ScenarioStep{witnessAfter("ends", "t", 0)}
+	complete.Steps = []*remotev1.ScenarioStep{
+		witnessAfter("ends", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	complete.Assertions = append(complete.Assertions, stateInvariantAssertion("end of t-0", endOffsetInvariant("ends", "t", 0, stateEq, u64p(1))))
 	ended := f.runToEnd(t, "k2", complete)
 	_, completeDoc := f.mustExport(t, f.createRun(t, "k2", complete))

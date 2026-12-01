@@ -2009,11 +2009,18 @@ message RunEvent {
     StepStatus step_changed = 3;
     BarrierSignalled barrier_signalled = 4;
     RunTerminal terminal = 5;
+    WorkloadCheckpointChanged workload_checkpoint_changed = 6;
   }
 }
 
 message RunStateChanged {
   RunState state = 1;
+}
+
+// Arrival is a workload claim; resumed is permission from the scenario engine, not broker evidence.
+message WorkloadCheckpointChanged {
+  string name = 1;
+  bool resumed = 2;
 }
 
 message BarrierSignalled {
@@ -2213,9 +2220,9 @@ message FragmentDecl {
 
 // A closed set. An unset step is refused.
 message ScenarioStep {
+  reserved 1;
+  reserved "wait_for";
   oneof kind {
-    // Block until the selected request occurrence is observed (realised by an observe rule, as the Java Step.WaitFor).
-    WaitForStep wait_for = 1;
     // Arm a fault rule.
     ArmStep arm = 2;
     // Release what a hold rule holds.
@@ -2230,15 +2237,31 @@ message ScenarioStep {
     InvokeFragmentStep invoke = 9;
     // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
     WitnessStep witness = 10;
-    // Apply a cluster mutation directly (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+    // Apply a cluster mutation at a quiescent workload boundary (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
     // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
     MutateStep mutate = 11;
+    PrepareObservationStep prepare_observation = 12;
+    AwaitObservationStep await_observation = 13;
+    StartWorkloadStep start_workload = 14;
+    AwaitWorkloadStep await_workload = 15;
+    AwaitWorkloadCheckpointStep await_workload_checkpoint = 16;
+    ResumeWorkloadStep resume_workload = 17;
+    // Explicitly overlap the active workload lifecycle. No request-relative ordering or liveness is implied.
+    // Feature `scenario.mutate-during-workload.v1`; same mutation capabilities as mutate.
+    MutateStep mutate_during_workload = 18;
   }
 }
 
+// Explicit lifecycle of the caller-provided workload. No backend capabilities are needed.
+message StartWorkloadStep {}
+message AwaitWorkloadStep {}
+message AwaitWorkloadCheckpointStep { string name = 1; }
+message ResumeWorkloadStep { string name = 1; }
+
 enum JoinPolicy {
   JOIN_POLICY_UNSPECIFIED = 0;  // never valid
-  JOIN_POLICY_FAIL_FAST = 1;    // the first branch that ends badly cancels the rest
+  reserved 1;
+  reserved "JOIN_POLICY_FAIL_FAST";
   JOIN_POLICY_WAIT_ALL = 2;     // every branch runs to its own end
 }
 
@@ -2534,8 +2557,13 @@ message PartitionEndAtLeastCondition {
   optional uint64 offset = 3;
 }
 
-message WaitForStep {
-  FaultSelector selector = 1;
+message PrepareObservationStep {
+  string rule_id = 1;
+  FaultSelector selector = 2;
+}
+
+message AwaitObservationStep {
+  string rule_id = 1;
 }
 
 message ArmStep {
@@ -2810,6 +2838,9 @@ message SignalWorkloadRequest {
   // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
   // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
   optional WorkloadReport report = 5;
+  // Mutually exclusive with barrier and report. Claim quiescence at the next selected checkpoint.
+  // The caller must wait for its name in resumed_workload_checkpoints before driving further traffic.
+  optional string checkpoint = 6;
 }
 
 message CancelRunRequest {
@@ -2848,6 +2879,10 @@ message Run {
   RunVariantSelection selection = 10;
   // Where the run executed (#205). Always set on a run this host created.
   ExecutionProvenance execution = 11;
+  // Selected mandatory checkpoints, published with bootstrap servers, in execution order.
+  repeated string workload_checkpoints = 12;
+  repeated string arrived_workload_checkpoints = 13;
+  repeated string resumed_workload_checkpoints = 14;
 }
 
 enum StepState {

@@ -251,7 +251,12 @@ public final class GrpcSession implements ClusterSession {
 
     /** {@code CloseSession} for an id in any state, including one whose start was never confirmed. */
     public static void close(Rpc rpc, String sessionId) {
-        rpc.unary("closing session " + sessionId, stub ->
-                stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId(sessionId).build()));
+        if (rpc.confirmedOwnerDeath()) return;
+        try {
+            rpc.unary("closing session " + sessionId, stub ->
+                    stub.closeSession(ControlProto.CloseSessionRequest.newBuilder().setSessionId(sessionId).build()));
+        } catch (BackendError failure) {
+            if (!rpc.confirmedOwnerDeath()) throw failure;
+        }
     }
 }

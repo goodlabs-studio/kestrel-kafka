@@ -195,7 +195,7 @@ func TestC48_afterTheSessionEndedEveryFaultCommandAndReadIsRefusedAsEndedAndARec
 	}
 }
 
-func TestC49_cancellingAWaitReleasesTheWaiterLeavesTheRuleArmedAndALaterDisarmAllLeavesNothingBehind(t *testing.T) {
+func TestC49_cancellingTheRemoteCallLeavesTheRuleArmedAndALaterDisarmAllLeavesNothingBehind(t *testing.T) {
 	f := newFixture(t)
 	id := f.create(t, "k1").GetSessionId()
 	f.arm(t, id, "a1", returnsError("r1"))
@@ -206,11 +206,8 @@ func TestC49_cancellingAWaitReleasesTheWaiterLeavesTheRuleArmedAndALaterDisarmAl
 		_, err := f.faultsClient().WaitFault(ctx, &remotev1.WaitFaultRequest{SessionId: id, RuleId: "r1", Kind: waitFired, TimeoutMillis: 100000})
 		done <- err
 	}()
-	// No event says that the host has parked the wait: it is a thread of the host, which publishes nothing about a wait that has
-	// not fired. So this pause only decides WHICH path the cancel exercises (the wait under way, or the call still being made);
-	// both end Canceled, leave the rule armed and are asserted identically below, so it never decides a verdict, and a slow
-	// scheduler (a loaded machine, many tests in parallel) can only move the cancel earlier, never turn a pass into a failure.
-	time.Sleep(300 * time.Millisecond)
+	// Transport cancellation is schedule-independent: either the call is already in flight or it is cancelled before dispatch.
+	// The Java host contract c49 separately establishes entry into the wait and verifies the host waiter exits.
 
 	cancel()
 

@@ -1,0 +1,47 @@
+# System verification
+
+## Implementation and verification boundaries
+
+KESTREL controls scenario operations and supported fault/evidence boundaries; it does not control arbitrary client threads, network delivery or Kafka itself. The public Java and remote scenario models share one validator and engine. Controlled execution has explicit run-owned readiness and clock advancement, whereas production transport execution uses system time. See [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0017](../adr/0017-remote-control-api.md) and [Deterministic tests](test-determinism.md).
+
+The following describes the implementation, including refinements marked as proposed in the ADRs. Verification is not a substitute for decision review.
+
+| Boundary | Behaviour and limit |
+| --- | --- |
+| Scenario definition | Explicit start/await and prepared observations; cooperative checkpoints for late arming; quiescent mutations unless intentionally active; WAIT_ALL; bounded expanded definitions. External quiescence is a workload claim, not a measured guarantee. |
+| Controlled execution | Actor registration and committed park/clock boundary, notification-driven engine waits and restoration demonstrated in a controlled scenario. Native waits and foreign synchronization still have a fallback; no claim of globally deterministic scheduling. |
+| Evidence | Atomic recorder decisions, loss and failure cannot be interpreted as absence, terminal snapshots freeze. Closed internal replay is distinct from public subscription admission. |
+| Lifecycle | Restoration requires termination of owned work actors; late host creations cannot publish after shutdown seal, failed releases retain ownership; uncooperative calls cannot be forcibly stopped. |
+| Conformance | The [fidelity catalogue](../conformance/fidelity-catalogue.tsv) bounds real-Kafka claims by scenario, variant, versions and configuration; rerun conformance for the revision under review. |
+
+## Acceptance campaign
+
+Review the candidate diff, stage it (including any newly generated source), run `git diff --cached --check`, and create a **local** candidate commit. A pin describes a committed revision, not a dirty tree. Have Java 17, pinned Go, Docker, Python, Git and the documentation toolchain prerequisites available. Fetch `origin/main` for the documentation schema comparison. See [runbook](runbook.md) for platform-specific options.
+
+From the checkout in Bash, choose a new log directory outside the repository:
+
+```bash
+bash verification/determinism/accept.sh ../kestrel-acceptance-logs
+```
+
+On Windows Git Bash, supply the documented executable path (adjust for your installation):
+
+```bash
+bash verification/determinism/accept.sh ../kestrel-acceptance-logs \
+  '-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe'
+```
+
+The script stops on failure and writes `result.txt`, `environment.log`, `completed.txt` and a log per stage. It runs:
+
+1. One fresh ordinary build (including native Java and Go contracts and deliberate-flaw matrix).
+2. The strict documentation build, including executable snippets, Javadoc, Buf lint and compatibility, and site verification.
+3. Distribution and pinned-consumer acceptance of the committed revision.
+4. Java and remote Go real-Kafka conformance, independently of the ordinary suite.
+5. Build-lifecycle and retry-classification controls and existing sidecar negative controls.
+6. One execution of the four standalone probe groups not directly invoked by native JUnit. The five shared groups already run in the ordinary build.
+
+Each distinct verification gate runs once. Repetition is an investigation technique for a specific race, stress or environment concern, not a blanket acceptance requirement. For dependency-free verification, `bash verification/determinism/run-probes.sh .` still runs all nine probe groups; an optional output directory and positive repeat count support deliberate repeated execution. For a suspected native test race, use the relevant Gradle test selector with fresh verification rather than repeating the entire build. The old `KESTREL_CONTROLLED_RUNS` and `KESTREL_FULL_RUNS` campaign overrides are no longer supported.
+
+No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted. This campaign does not vary hardware or OS; additional environments require their own evidence.
+
+The script does not merge, tag or publish. Keep the checkout and its revision unchanged throughout the campaign; use a separate worktree for concurrent development. A passing campaign does not establish formal ADR acceptance, resolve known correctness findings, or prove untested behaviour. Record the exact revision, complete logs, disposition of known defects and review decisions in the associated issue or PR.

@@ -53,7 +53,7 @@ class RunWaitsTest {
                 failure.set(t);
             }
         }, "waits-on-a-latch");
-        thread.start();
+        waits.start(thread);
         thread.join(30_000);
         waits.close();
 
@@ -98,7 +98,7 @@ class RunWaitsTest {
             });
         }, "changes-its-wait");
         waiter.set(thread);
-        thread.start();
+        waits.start(thread);
         try {
             long watchdog = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             Optional<RunWaits.Look> look = Optional.empty();
@@ -118,7 +118,7 @@ class RunWaitsTest {
     }
 
     @Test
-    void aRunOwnsItsThreadsAndThoseCreatedBelowThemAndNoOtherRunsThreads() throws Exception {
+    void aRunOwnsOnlyExplicitlyRegisteredActorsInItsGroupOrDescendants() throws Exception {
         ThreadGroup a = new ThreadGroup("run-a");
         ThreadGroup below = new ThreadGroup(a, "below-run-a");
         ThreadGroup b = new ThreadGroup("run-b");
@@ -127,8 +127,14 @@ class RunWaitsTest {
             Thread inA = new Thread(a, () -> {});
             Thread inBelow = new Thread(below, () -> {});
             Thread inB = new Thread(b, () -> {});
+            assertThat(waitsA.owns(inA)).as("group membership alone is not registration").isFalse();
+            assertThat(waitsA.owns(inBelow)).isFalse();
+            waitsA.register(inA);
+            waitsA.register(inBelow);
             assertThat(waitsA.owns(inA)).isTrue();
             assertThat(waitsA.owns(inBelow)).isTrue();
+            assertThatThrownBy(() -> waitsA.register(inA)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> waitsA.register(inB)).isInstanceOf(IllegalStateException.class);
             assertThat(waitsA.owns(inB)).as("a thread of another group, run or not").isFalse();
             assertThat(waitsA.owns(Thread.currentThread())).as("the test's own thread is outside").isFalse();
             assertThatThrownBy(() -> RunWaits.open(a)).as("a run is opened once").isInstanceOf(IllegalStateException.class);

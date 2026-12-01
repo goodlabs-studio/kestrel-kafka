@@ -34,13 +34,14 @@ func sharedScenario(t *testing.T) *remotev1.ScenarioDefinition {
 	}
 	return d
 }
+
 // --8<-- [end:remote-load-scenario]
 
 // --8<-- [start:remote-run-test]
 func TestCrossClient_franzGoRunsTheSharedScenarioAndEveryAssertionOfItPasses(t *testing.T) {
 	f := newFixture(t)
 	d := sharedScenario(t)
-	if len(d.GetAssertions()) != 3 || len(d.GetSteps()) != 1 {
+	if len(d.GetAssertions()) != 3 || len(d.GetSteps()) != 3 {
 		t.Fatalf("the shared scenario states one step and three assertions: %v", d)
 	}
 
@@ -63,4 +64,5 @@ func TestCrossClient_franzGoRunsTheSharedScenarioAndEveryAssertionOfItPasses(t *
 		t.Logf("shared scenario digest %s", run.GetProvenance().GetDigest())
 	}
 }
+
 // --8<-- [end:remote-run-test]

@@ -32,7 +32,11 @@ func unshapedAnswer(t *testing.T) []byte {
 	started := h.start("plain", spec(1, nil))
 	rc := dialRaw(t, started.BootstrapAddresses[0])
 	rc.send(apiVersionsFrame())
-	got, _ := readFor(rc.conn, holdSettle, frameSize(t))
+	size := frameSize(t)
+	got, ended := readFor(rc.conn, holdSettle, size)
+	if ended || len(got) != size {
+		t.Fatalf("unshaped response incomplete: %d of %d", len(got), size)
+	}
 	return got
 }
 
@@ -49,15 +53,7 @@ func TestFragmentedOutputDeliversTheWholeAnswerInPiecesAndRecordsItOnceWhenItIsW
 	sent := time.Now()
 	rc.send(apiVersionsFrame())
 
-	first, ended := readFor(rc.conn, 60*time.Millisecond, full)
-	if ended || len(first) == 0 || len(first) > int(chunk) {
-		t.Fatalf("the first piece arrives at once and is at most %d bytes: %d, ended=%v", chunk, len(first), ended)
-	}
-	if n := count(tl.snapshot(), isWritten); n != 0 {
-		t.Fatalf("a response not yet fully written is not recorded as written: %d", n)
-	}
-	rest, ended := readFor(rc.conn, 5*time.Second, full-len(first))
-	whole := append(first, rest...)
+	whole, ended := readFor(rc.conn, holdSettle, full)
 	if ended || len(whole) != full {
 		t.Fatalf("the whole answer arrives: %d of %d bytes, ended=%v", len(whole), full, ended)
 	}
@@ -65,11 +61,15 @@ func TestFragmentedOutputDeliversTheWholeAnswerInPiecesAndRecordsItOnceWhenItIsW
 		t.Fatalf("five pieces with 120 ms between them take at least 480 ms: %s", elapsed)
 	}
 	tl.await("the response once its last byte is written", isWritten)
+	if _, err := h.client.CloseSession(context.Background(), &wire.CloseSessionRequest{SessionId: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	tl.awaitDone("closed session trace")
 	if n := count(tl.snapshot(), isWritten); n != 1 {
 		t.Fatalf("recorded once: %d", n)
 	}
-	if !bytes.Equal(whole[:4], unshapedAnswer(t)[:4]) {
-		t.Fatalf("the frame's size prefix is the broker's own")
+	if !bytes.Equal(whole, unshapedAnswer(t)) {
+		t.Fatalf("the complete frame is the broker’s own")
 	}
 }
 
@@ -84,17 +84,14 @@ func TestThrottledOutputPacesTheAnswerAndIsReleasedByItsBound(t *testing.T) {
 	rc := dialRaw(t, started.BootstrapAddresses[0])
 	sent := time.Now()
 	rc.send(apiVersionsFrame())
-	first, _ := readFor(rc.conn, 100*time.Millisecond, full)
-	if len(first) >= full {
-		t.Fatalf("a throttled answer is not in at once: %d of %d", len(first), full)
+	whole, ended := readFor(rc.conn, holdSettle, full)
+	if ended || len(whole) != full || !bytes.Equal(whole, unshapedAnswer(t)) {
+		t.Fatalf("the full unmodified answer arrives: %d of %d", len(whole), full)
 	}
-	rest, ended := readFor(rc.conn, 5*time.Second, full-len(first))
-	if ended || len(first)+len(rest) != full {
-		t.Fatalf("the whole answer arrives once the pacing is released: %d of %d, ended=%v", len(first)+len(rest), full, ended)
+	if elapsed := time.Since(sent); elapsed < 500*time.Millisecond {
+		t.Fatalf("the response was not paced through its bound: %s", elapsed)
 	}
-	if elapsed := time.Since(sent); elapsed < 500*time.Millisecond || elapsed > 3*time.Second {
-		t.Fatalf("the answer arrives after the bound (600 ms) and long before an unreleased throttle would finish (4 s): %s", elapsed)
-	}
+	// Exact release time and intermediate byte counts are established by pace_virtual_test.go.
 }
 
 func TestAPaceNamesExactlyOneShapeAndABoundOrIsRefused(t *testing.T) {

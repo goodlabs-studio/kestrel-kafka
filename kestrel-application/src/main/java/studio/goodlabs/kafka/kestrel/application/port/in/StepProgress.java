@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,10 @@ public final class StepProgress {
     private final Map<String, StepResult> steps = new LinkedHashMap<>();
     private final List<Consumer<StepResult>> listeners = new CopyOnWriteArrayList<>();
     private EvidenceSummary evidence;
+    private boolean finished;
+    private boolean publishing;
+    private final List<StepResult> journal = new ArrayList<>();
+    private final ArrayDeque<StepResult> pending = new ArrayDeque<>();
 
     private StepProgress() {}
 
@@ -40,9 +45,30 @@ public final class StepProgress {
         return new StepProgress();
     }
 
-    /** Every step recorded so far, in the order they were declared. A consistent copy. */
+    /** Every step recorded so far in structural declaration order, independent of concurrent repeat expansion. */
     public synchronized List<StepResult> snapshot() {
-        return List.copyOf(new ArrayList<>(steps.values()));
+        // Non-step path segments (branch, then/else, iteration) belong to the nearest enclosing step.
+        // At each level insertion order is the engine's structural order: branches are declared as a batch,
+        // and only a single actor declares iterations of any particular repeat instance.
+        Map<String, List<StepResult>> children = new LinkedHashMap<>();
+        for (StepResult step : steps.values()) {
+            String parent = step.path();
+            do {
+                int dot = parent.lastIndexOf('.');
+                parent = dot < 0 ? "" : parent.substring(0, dot);
+            } while (!parent.isEmpty() && !steps.containsKey(parent));
+            children.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(step);
+        }
+        List<StepResult> ordered = new ArrayList<>(steps.size());
+        append("", children, ordered);
+        return List.copyOf(ordered);
+    }
+
+    private static void append(String parent, Map<String, List<StepResult>> children, List<StepResult> ordered) {
+        for (StepResult step : children.getOrDefault(parent, List.of())) {
+            ordered.add(step);
+            append(step.path(), children, ordered);
+        }
     }
 
     /** A summary of the evidence the run judged (D7-18), once the backend completed its trace; empty before and for a run that never did. */
@@ -52,7 +78,8 @@ public final class StepProgress {
 
     /**
      * Calls {@code listener} with each step as it changes status (a step's first declaration is not a change). Called on the
-     * thread that made the change, after the progress has released its own lock, so a listener may take other locks.
+     * thread draining the notifications, outside the progress lock. Concurrent and reentrant changes are queued in
+     * commit order. A listener must not block indefinitely; a notification may lag the authoritative snapshot.
      */
     public void onChange(Consumer<StepResult> listener) {
         listeners.add(Objects.requireNonNull(listener, "listener"));
@@ -62,16 +89,18 @@ public final class StepProgress {
 
     /** Keeps the summary of the evidence of a run whose trace is complete. */
     public synchronized void recordEvidence(EvidenceSummary summary) {
-        this.evidence = Objects.requireNonNull(summary, "summary");
+        if (!finished) this.evidence = Objects.requireNonNull(summary, "summary");
     }
 
     /** Declares a step that has not started. Declaring a known path changes nothing. */
     public synchronized void declare(String path, String kind) {
+        if (finished) return;
         steps.putIfAbsent(Objects.requireNonNull(path, "path"), new StepResult(path, kind, StepStatus.PENDING, ""));
     }
 
     public void start(String path) {
-        fire(change(path, StepStatus.RUNNING, ""));
+        synchronized (this) { change(path, StepStatus.RUNNING, ""); }
+        publish();
     }
 
     /** Ends a step once; a step that has already ended keeps what it recorded. */
@@ -79,52 +108,78 @@ public final class StepProgress {
         if (!status.terminal()) {
             throw new IllegalArgumentException("a step ends in a terminal status, not " + status);
         }
-        fire(change(path, status, detail));
+        synchronized (this) { change(path, status, detail); }
+        publish();
     }
 
     /** Marks every step still pending below {@code prefix} as skipped: it is on a path that was not taken. */
     public void skipBelow(String prefix) {
-        List<StepResult> changed = new ArrayList<>();
         synchronized (this) {
             for (String path : new ArrayList<>(steps.keySet())) {
                 if (path.startsWith(prefix + ".") && steps.get(path).status() == StepStatus.PENDING) {
-                    changed.addAll(change(path, StepStatus.SKIPPED, "this path was not taken"));
+                    change(path, StepStatus.SKIPPED, "this path was not taken");
                 }
             }
         }
-        fire(changed);
+        publish();
     }
 
     /** The run has ended: a step that never started was not reached, and one that was still running was cancelled. */
     public void finish() {
-        List<StepResult> changed = new ArrayList<>();
         synchronized (this) {
             for (String path : new ArrayList<>(steps.keySet())) {
                 StepStatus now = steps.get(path).status();
                 if (now == StepStatus.PENDING) {
-                    changed.addAll(change(path, StepStatus.NOT_REACHED, "the run ended before it started"));
+                    change(path, StepStatus.NOT_REACHED, "the run ended before it started");
                 } else if (now == StepStatus.RUNNING) {
-                    changed.addAll(change(path, StepStatus.CANCELLED, "the run ended while it was running"));
+                    change(path, StepStatus.CANCELLED, "the run ended while it was running");
                 }
             }
+            finished = true;
         }
-        fire(changed);
+        publish();
     }
 
-    private synchronized List<StepResult> change(String path, StepStatus status, String detail) {
+    /** Authoritative committed transitions after a zero-based offset, for ordered host publication. */
+    public synchronized List<StepResult> changesSince(int offset) {
+        return List.copyOf(journal.subList(offset, journal.size()));
+    }
+
+    private void change(String path, StepStatus status, String detail) {
         StepResult known = steps.get(path);
-        if (known == null || known.status().terminal() || known.status() == status) {
-            return List.of();
+        if (finished || known == null || known.status().terminal() || known.status() == status) {
+            return;
         }
         StepResult next = new StepResult(path, known.kind(), status, detail);
         steps.put(path, next);
-        return List.of(next);
+        journal.add(next);
+        pending.addLast(next);
     }
 
-    private void fire(List<StepResult> changed) {
-        for (StepResult step : changed) {
+    private void publish() {
+        synchronized (this) {
+            if (publishing) return;
+            publishing = true;
+        }
+        while (true) {
+            StepResult step;
+            synchronized (this) {
+                step = pending.pollFirst();
+                if (step == null) {
+                    publishing = false;
+                    return;
+                }
+            }
             for (Consumer<StepResult> listener : listeners) {
-                listener.accept(step);
+                try {
+                    listener.accept(step);
+                } catch (RuntimeException failure) {
+                    System.getLogger(StepProgress.class.getName()).log(System.Logger.Level.WARNING,
+                            "Step progress listener failed", failure);
+                } catch (Error failure) {
+                    synchronized (this) { publishing = false; }
+                    throw failure;
+                }
             }
         }
     }

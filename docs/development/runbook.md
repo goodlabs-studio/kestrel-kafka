@@ -89,3 +89,7 @@ To retain a new result: run the differential, copy `build/conformance/<scenario>
 | `:kestrel-dist:acceptPinnedConsumption` `OutOfMemoryError: Java heap space` | the tests read the whole archive into memory (default test heap 512 MB); a pin that had collected the host jars of old builds was 355 MB | fixed at the cause (the archive is 63 MB; acceptance passes at the default heap, checked 2026-11-25). If the archive ever approaches a few hundred MB again, stream it in the tests rather than raising the heap |
 | `writePinManifest`: working tree has uncommitted changes | dirty tree | commit it |
 | A test sidecar outlives its build | the owner JVM or Gradle worker is still running | the sidecar is started with `--exit-on-stdin-eof`; check the parent process before stopping anything |
+
+## System verification
+
+For a clean local candidate revision, run the [acceptance campaign](system-verification.md). It records each stage and the exact revision, runs ordinary verification, documentation, pinned distribution, separate real-Kafka suites, regression controls and repeated verification without retries. Do not use `kestrel.pin.allowDirty`, omit Docker-dependent stages, or treat a reduced campaign as full acceptance.

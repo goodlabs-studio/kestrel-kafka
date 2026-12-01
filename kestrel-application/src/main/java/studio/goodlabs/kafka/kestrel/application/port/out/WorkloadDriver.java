@@ -18,7 +18,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
  * <p>The scenario runner starts the workload on its own thread, at the point
  * {@code StepScenarioRunner} documents, and interrupts that thread when the run ends for any
  * reason. Cancellation is cooperative: {@link #run} must stop promptly when interrupted, because
- * the runner does not wait for the thread and cannot stop code that ignores the interrupt.
+ * the runner bounds its join but cannot stop code that ignores the interrupt.
  */
 public interface WorkloadDriver {
 
@@ -41,4 +41,23 @@ public interface WorkloadDriver {
      * an injected fault is reporting an observation, not failing.
      */
     WorkloadObservations run(BootstrapEndpoints endpoints) throws Exception;
+
+    /** The selected run's mandatory checkpoints. Only the workload thread may arrive. */
+    interface Checkpoints {
+        java.util.List<String> names();
+
+        /** Declare all workload traffic quiescent and wait for explicit permission to resume. */
+        void checkpoint(String name) throws InterruptedException;
+    }
+
+    /** A workload that participates in the same execution lifecycle, with intermediate checkpoints. */
+    @FunctionalInterface
+    interface Cooperative extends WorkloadDriver {
+        WorkloadObservations run(BootstrapEndpoints endpoints, Checkpoints checkpoints) throws Exception;
+
+        @Override
+        default WorkloadObservations run(BootstrapEndpoints endpoints) throws Exception {
+            throw new IllegalStateException("a cooperative workload requires a run-owned checkpoint controller");
+        }
+    }
 }

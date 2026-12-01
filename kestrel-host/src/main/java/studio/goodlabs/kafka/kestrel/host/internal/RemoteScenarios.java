@@ -222,6 +222,9 @@ final class RemoteScenarios {
             if (composition.isPresent()) {
                 throw invalid("the steps are not valid: " + composition.get());
             }
+            if (definition.getVariantsCount() == 0) {
+                Steps.workloadProblem(steps, definition.getExternalWorkload()).ifPresent(detail -> { throw invalid(detail); });
+            }
             for (Assertion assertion : assertions) {
                 if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !definition.getExternalWorkload()) {
                     throw invalid("'" + assertion.name() + "' reads what the workload reports and the run has no external workload to report it");
@@ -234,6 +237,7 @@ final class RemoteScenarios {
                 if (problem.isPresent()) {
                     throw invalid(where + ": the steps are not valid: " + problem.get());
                 }
+                Steps.workloadProblem(variantSteps, definition.getExternalWorkload()).ifPresent(detail -> { throw invalid(where + ": " + detail); });
                 List<RuntimePremise> premises = new ArrayList<>();
                 for (RemoteProto.PremiseSpec premise : variant.getPremisesList()) {
                     premises.add(premise(where, premise));
@@ -442,14 +446,25 @@ final class RemoteScenarios {
 
         private List<Step> step(String label, RemoteProto.ScenarioStep wire, int depth, boolean allowInvoke) {
             switch (wire.getKindCase()) {
-                case WAIT_FOR:
+                case START_WORKLOAD:
+                    return List.of(new Step.StartWorkload());
+                case AWAIT_WORKLOAD:
+                    return List.of(new Step.AwaitWorkload());
+                case AWAIT_WORKLOAD_CHECKPOINT:
+                    return List.of(new Step.AwaitWorkloadCheckpoint(wire.getAwaitWorkloadCheckpoint().getName()));
+                case RESUME_WORKLOAD:
+                    return List.of(new Step.ResumeWorkload(wire.getResumeWorkload().getName()));
+                case PREPARE_OBSERVATION:
+                    if (!wire.getPrepareObservation().hasSelector()) {
+                        throw invalid(label + " must state its selector");
+                    }
+                    return List.of(new Step.PrepareObservation(new RuleId(wire.getPrepareObservation().getRuleId()),
+                            RemoteFaults.selectorToDomain(wire.getPrepareObservation().getSelector())));
+                case AWAIT_OBSERVATION:
                     if (!externalWorkload) {
                         throw invalid(label + " waits for traffic and the run has no external workload to produce it");
                     }
-                    if (!wire.getWaitFor().hasSelector()) {
-                        throw invalid(label + " must state its selector");
-                    }
-                    return List.of(new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector())));
+                    return List.of(new Step.AwaitObservation(new RuleId(wire.getAwaitObservation().getRuleId())));
                 case ARM:
                     if (!wire.getArm().hasRule()) {
                         throw invalid(label + " must state its rule");
@@ -464,14 +479,11 @@ final class RemoteScenarios {
                     RemoteProto.ParallelStep parallel = wire.getParallel();
                     Step.JoinPolicy policy;
                     switch (parallel.getJoin()) {
-                        case JOIN_POLICY_FAIL_FAST:
-                            policy = Step.JoinPolicy.FAIL_FAST;
-                            break;
                         case JOIN_POLICY_WAIT_ALL:
                             policy = Step.JoinPolicy.WAIT_ALL;
                             break;
                         default:
-                            throw invalid(label + " states no join policy");
+                            throw invalid(label + " must state WAIT_ALL as its join policy");
                     }
                     List<Step.Branch> branches = new ArrayList<>();
                     for (RemoteProto.BranchSpec branch : parallel.getBranchesList()) {
@@ -551,6 +563,8 @@ final class RemoteScenarios {
                 }
                 case MUTATE:
                     return List.of(new Step.Mutate(mutation(label, wire.getMutate())));
+                case MUTATE_DURING_WORKLOAD:
+                    return List.of(new Step.Mutate(mutation(label, wire.getMutateDuringWorkload()), Step.MutationTiming.DURING_WORKLOAD));
                 default:
                     throw invalid(label + " states no step kind");
             }

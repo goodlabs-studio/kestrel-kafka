@@ -62,6 +62,22 @@ class ManagedProcessTest {
     }
 
     @Test
+    void interruptedOwnerStillConfirmsDeathAndDrainsOutput() throws Exception {
+        ManagedProcess process = start("obedient");
+        try {
+            Thread.currentThread().interrupt();
+            process.close();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            assertThat(process.isAlive()).isFalse();
+            assertThat(process.terminatedForcibly()).isFalse();
+            assertThat(process.diagnostics()).contains("bye");
+        } finally {
+            Thread.interrupted();
+            process.close();
+        }
+    }
+
+    @Test
     void closingIsIdempotent() throws Exception {
         ManagedProcess process = start("obedient");
 

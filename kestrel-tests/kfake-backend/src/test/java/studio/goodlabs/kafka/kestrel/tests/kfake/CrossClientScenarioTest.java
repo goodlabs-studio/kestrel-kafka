@@ -74,7 +74,7 @@ class CrossClientScenarioTest {
     void anUnmodifiedJavaProducerRunsTheSharedScenarioAndEveryAssertionOfItPasses() throws Exception {
         RemoteProto.ScenarioDefinition definition = sharedScenario();
         assertThat(definition.getAssertionsCount()).as("one step and three assertions, as the Go suite requires").isEqualTo(3);
-        assertThat(definition.getStepsCount()).isEqualTo(1);
+        assertThat(definition.getStepsCount()).isEqualTo(3);
 
         try (BackendRegistry registry = BackendRegistry.discover();
                 KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifierText()).withScenarios(true))) {

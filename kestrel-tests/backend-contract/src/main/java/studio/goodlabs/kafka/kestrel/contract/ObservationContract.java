@@ -16,7 +16,6 @@ import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -241,17 +240,17 @@ public interface ObservationContract extends ObservationFixture {
             // has reached a gate; the test establishes a subscription and waits until the backend reports it
             // established; only then does the producer resume. So every subscription is established after
             // some recording and before more, however the threads are scheduled.
-            CountDownLatch[] reached = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
-            CountDownLatch[] resumed = new CountDownLatch[CONCURRENT_SUBSCRIPTIONS];
+            RunWaits.Gate[] reached = new RunWaits.Gate[CONCURRENT_SUBSCRIPTIONS];
+            RunWaits.Gate[] resumed = new RunWaits.Gate[CONCURRENT_SUBSCRIPTIONS];
             for (int i = 0; i < reached.length; i++) {
-                reached[i] = new CountDownLatch(1);
-                resumed[i] = new CountDownLatch(1);
+                reached[i] = new RunWaits.Gate(1);
+                resumed[i] = new RunWaits.Gate(1);
             }
             AtomicReference<Throwable> producerFailure = new AtomicReference<>();
             AtomicReference<ObservationProbe> current = new AtomicReference<>();
             AtomicLong lastRecorded = new AtomicLong();
             long[] recordedAtGate = new long[CONCURRENT_SUBSCRIPTIONS];
-            Thread producer = new Thread(() -> {
+            Thread producer = RunWaits.fork("observation-contract-producer", () -> {
                 try {
                     int gate = 0;
                     for (int step = 0; step < steps; step++) {
@@ -274,13 +273,11 @@ public interface ObservationContract extends ObservationFixture {
                 } catch (Throwable t) {
                     producerFailure.set(t);
                 }
-            }, "observation-contract-producer");
-            producer.setDaemon(true);
+            });
             List<ObservationProbe> live = new ArrayList<>();
-            producer.start();
             try {
                 for (int i = 0; i < CONCURRENT_SUBSCRIPTIONS; i++) {
-                    assertThat(reached[i].await(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS))
+                    assertThat(RunWaits.await(reached[i], timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS))
                             .as("the producer reached gate %d", i)
                             .isTrue();
                     ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.live());
@@ -291,13 +288,16 @@ public interface ObservationContract extends ObservationFixture {
                 }
             } finally {
                 // However the test ends, the producer is never left waiting.
-                for (CountDownLatch gate : resumed) {
+                for (RunWaits.Gate gate : resumed) {
                     gate.countDown();
                 }
-                producer.join(timeout.toMillis());
-                if (producer.isAlive()) {
-                    producer.interrupt();
-                    throw new AssertionError("the producer did not finish within " + timeout);
+                try {
+                    RunWaits.join(producer, timeout.toMillis());
+                    if (producer.isAlive()) {
+                        throw new IllegalStateException("the producer did not finish within " + timeout);
+                    }
+                } finally {
+                    if (producer.isAlive()) producer.interrupt();
                 }
             }
             assertThat(producerFailure.get()).isNull();

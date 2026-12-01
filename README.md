@@ -6,13 +6,15 @@
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
 
-KESTREL is a framework for deterministic Kafka protocol and resilience testing.
+KESTREL is a framework for repeatable, evidence-based Kafka protocol and resilience testing.
 
-It provides a controllable Kafka test environment and a scenario engine for orchestrating failures, collecting evidence and verifying recovery. Rather than relying on timing, infrastructure failures or API-level mocks, KESTREL lets tests target specific Kafka protocol interactions and verify their consequences.
+It provides a controllable Kafka test environment and a scenario engine for orchestrating failures, collecting evidence and verifying recovery. Rather than relying on uncontrolled failure timing or API-level mocks, KESTREL lets tests target specific Kafka protocol interactions and verify their consequences.
 
 The system under test runs unmodified against Kafka-compatible endpoints. Your test harness retains control of its lifecycle, workloads and application-specific assertions, while KESTREL manages the test cluster, faults and protocol-level evidence.
 
 > **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are implemented, with the remote API still partially implemented. No release has been published. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
+
+KESTREL controls the ordering of its own scenario operations and supported protocol faults; real Kafka clients, operating-system scheduling and network delivery are not virtualized. The [system verification guide](docs/development/system-verification.md) describes the guarantees, limits and verification procedures. An explicit workload start, completion and cooperative checkpoints establish traffic boundaries; an external harness must establish its own quiescence.
 
 ## Why KESTREL?
 
@@ -115,7 +117,7 @@ KESTREL uses Java 17, the Gradle wrapper and Go (see the version in [go.mod](kes
 
 Contributions of reproducible Kafka failure cases, recovery invariants, client compatibility tests and backend conformance tests are especially valuable. KESTREL follows behavior-driven development: define observable behavior and acceptance criteria before implementation.
 
-See [AGENTS.md](AGENTS.md) for development conventions and architectural constraints, the [release process](docs/RELEASING.md) for distribution and publishing, and the [changelog](CHANGELOG.md) for release history.
+See the [system verification procedure](docs/development/system-verification.md) for the consolidated verification campaign. See [AGENTS.md](AGENTS.md) for development conventions and architectural constraints, the [release process](docs/RELEASING.md) for distribution and publishing, and the [changelog](CHANGELOG.md) for release history.
 
 ## License
 

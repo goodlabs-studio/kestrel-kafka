@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -34,7 +35,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
+import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldCause;
+import studio.goodlabs.kafka.kestrel.domain.event.HoldOutcome;
 import studio.goodlabs.kafka.kestrel.domain.event.HoldState;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -50,8 +53,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  * The interposer's lifecycle, OPEN to CLOSING to DRAINED (ADR-0021), at each boundary a race would use. Every race is held with a
  * barrier at a named checkpoint and released by the test, so what is asserted never depends on how threads happened to be
  * scheduled: a socket accepted while closing, an upstream socket made while closing, a response worker that would start while
- * closing, two closes at once, a teardown that does not finish and is asked again, and a held response whose terminal event must
- * be recorded before the close returns. Nothing here needs Docker.
+ * closing, two closes at once, a teardown that does not finish and is asked again, a hold resolving during a connection close,
+ * and a held response whose terminal event must be recorded before the close returns. Nothing here needs Docker.
  */
 class InterposerShutdownTest {
 
@@ -90,13 +93,18 @@ class InterposerShutdownTest {
         final CountDownLatch go = new CountDownLatch(1);
 
         Barrier(String point) {
+            var previous = interposer.checkpoint;
             interposer.checkpoint = name -> {
+                previous.accept(name);
                 if (name.equals(point)) {
                     reached.countDown();
                     try {
-                        go.await(30, TimeUnit.SECONDS);
+                        if (!go.await(30, TimeUnit.SECONDS)) {
+                            throw new AssertionError("checkpoint not released: " + point);
+                        }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
+                        throw new AssertionError("checkpoint interrupted: " + point, e);
                     }
                 }
             };
@@ -283,6 +291,7 @@ class InterposerShutdownTest {
     /** What a subscriber that replays from the start of the session has received. */
     private static final class Collected implements Flow.Subscriber<ScenarioEvent> {
         private final List<ScenarioEvent> events = new ArrayList<>();
+        private final CompletableFuture<Void> completed = new CompletableFuture<>();
 
         @Override
         public void onSubscribe(Flow.Subscription subscription) {
@@ -296,10 +305,21 @@ class InterposerShutdownTest {
         }
 
         @Override
-        public void onError(Throwable throwable) {}
+        public void onError(Throwable throwable) {
+            completed.completeExceptionally(throwable);
+        }
 
         @Override
-        public void onComplete() {}
+        public void onComplete() {
+            completed.complete(null);
+        }
+
+        List<ScenarioEvent> completedTrace() throws Exception {
+            completed.get(30, TimeUnit.SECONDS);
+            synchronized (this) {
+                return List.copyOf(events);
+            }
+        }
 
         synchronized <E extends ScenarioEvent> Optional<E> awaitFirst(Class<E> type, Predicate<E> filter) throws InterruptedException {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -315,6 +335,77 @@ class InterposerShutdownTest {
                 wait(Math.max(1, remaining / 1_000_000));
             }
         }
+    }
+
+    @Test
+    void aHoldResolvingDuringSessionCloseUsesThePublishedShutdownCause() throws Exception {
+        holdResolvesDuringClose(ConnectionCloseReason.SHUTDOWN, HoldCause.SESSION_CLOSED);
+    }
+
+    @Test
+    void aHoldResolvingDuringPeerCloseUsesThePublishedPeerCause() throws Exception {
+        holdResolvesDuringClose(ConnectionCloseReason.PEER, HoldCause.CONNECTION_LOST);
+    }
+
+    /** Force the response worker to resolve after the close wins, but before it discards the hold itself. */
+    private void holdResolvesDuringClose(ConnectionCloseReason reason, HoldCause cause) throws Exception {
+        RuleId rule = new RuleId("hold");
+        rules.arm(new FaultRule(rule,
+                RequestSelector.of(KnownKafkaIds.PRODUCE, "t", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_SEND, new RuleAction.WithholdResponse()));
+        Collected events = new Collected();
+        log.events(ReplayPosition.startOfSession()).subscribe(events);
+        Barrier withheldGate = new Barrier("hold-withheld");
+        Barrier closeGate = new Barrier("connection-closing");
+        // The raw client has no request timer, retries or other connections that can race with the intended close.
+        Closer closer = null;
+        ScenarioEvent.ResponseWithheld withheld;
+        try (Socket client = new Socket(InetAddress.getLoopbackAddress(), interposer.port())) {
+            client.setSoTimeout(30_000);
+            client.getOutputStream().write(ProduceFrames.framed(77, 1, (short) 1));
+            client.getOutputStream().flush();
+            withheldGate.awaitReached();
+            withheld = events.awaitFirst(ScenarioEvent.ResponseWithheld.class, w -> w.ruleId().equals(rule)).orElseThrow();
+            if (reason == ConnectionCloseReason.SHUTDOWN) {
+                closer = new Closer("test-closer", null).started();
+            } else {
+                client.shutdownOutput(); // explicit EOF, not a producer timeout
+            }
+            closeGate.awaitReached();
+            withheldGate.go.countDown();
+            // The close is still paused before touching the hold. Only the response worker can resolve it.
+            events.awaitFirst(ScenarioEvent.ResponseReleased.class, r -> r.holdId().equals(withheld.holdId())).orElseThrow();
+            closeGate.go.countDown();
+            // No response frame may reach the client, even if an event were missing.
+            assertThat(KafkaInterposer.readFrame(client.getInputStream())).isNull();
+            events.awaitFirst(ScenarioEvent.ConnectionClosed.class, c -> true).orElseThrow();
+        } finally {
+            withheldGate.go.countDown();
+            closeGate.go.countDown();
+            if (closer != null) {
+                closer.awaitDone();
+                assertThat(closer.failure.get()).isNull();
+            }
+            interposer.close();
+        }
+
+        // Drain production workers and the subscriber before asserting absence or uniqueness of events.
+        log.close();
+        List<ScenarioEvent> trace = events.completedTrace();
+        assertThat(trace.stream().filter(ScenarioEvent.ConnectionClosed.class::isInstance)
+                .map(ScenarioEvent.ConnectionClosed.class::cast).toList()).singleElement()
+                .satisfies(c -> assertThat(c.reason()).isEqualTo(reason));
+        assertThat(trace.stream().filter(ScenarioEvent.ResponseReleased.class::isInstance)
+                .map(ScenarioEvent.ResponseReleased.class::cast).toList()).singleElement().satisfies(r -> {
+                    assertThat(r.holdId()).isEqualTo(withheld.holdId());
+                    assertThat(r.requestId()).isEqualTo(withheld.requestId());
+                    assertThat(r.causedBy()).contains(withheld.eventId());
+                    assertThat(r.state()).isEqualTo(HoldState.DISCARDED);
+                    assertThat(r.cause()).isEqualTo(cause);
+                });
+        assertThat(trace).noneMatch(ScenarioEvent.ResponseWritten.class::isInstance);
+        assertThat(interposer.release(rule)).containsExactly(
+                new HoldOutcome(withheld.holdId(), withheld.requestId(), HoldState.DISCARDED, cause));
     }
 
     @Test

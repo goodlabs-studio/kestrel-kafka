@@ -152,11 +152,11 @@ S5 (PR #190, merged) is accepted as part of the Experimental remote surface (ADR
 
 | ID | Slice | Status |
 |---|---|---|
-| D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `WaitFor`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
+| D8-01..04 definition, validation, ordered steps | S5 | Partial: a closed, schema-versioned definition with ordered steps `PrepareObservation`, `AwaitObservation`, `Arm`, `ReleaseHold`, validated without effect; typed parameters (D8-03) not built |
 | D8-05 parallel branches, join and cancel policy | S9a, S9b | Verified (on the wire; Java engine `CompositionRunnerTest`, remote C84, C85) |
 | D8-06 conditional by typed evidence | S9a, S9b | Verified (on the wire; conditions over witnesses: `WitnessAnswered`, `PartitionEndAtLeast`; C84, C85) |
 | D8-07 bounded repetition | S9a, S9b | Verified (on the wire; iterations and `until`, `RETRIES_EXHAUSTED` in the engine; C84 refuses the unbounded); a repetition bounded by wall time alone is the run's deadline |
-| D8-08 event-driven waits | exists (`WaitFor`) | Exists |
+| D8-08 event-driven waits | exists (`PrepareObservation`/`AwaitObservation`) | Exists |
 | D8-11 topology mutation steps | S10a | Verified (on the wire; `MutateStep` over the eight domain mutations, an unadvertised kind is UNSUPPORTED naming the ids, never applied: C99 to C101); what a backend advertises is the backend track's |
 | D8-12 oracle and assertion steps | S10a | Partial (on the wire; counts, observed order, never-observed, recovery, state invariants, no loss, no unjustified duplicates, fault effectiveness decode into the domain's own oracles, fail closed, rows C99 to C102; group recovery is not on the wire, no group-state witness query exists; a pass of the log oracles cannot be driven against kfake) |
 | D8-09 barriers | S9a, S9b | Verified (on the wire; branch barriers and external signals; C84, C85, C87) |

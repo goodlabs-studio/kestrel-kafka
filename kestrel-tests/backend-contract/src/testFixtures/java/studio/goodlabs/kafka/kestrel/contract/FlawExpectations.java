@@ -66,20 +66,6 @@ final class FlawExpectations {
         return names;
     }
 
-    /**
-     * The contract's methods whose outcome depends on an interleaving that the method itself creates between threads (a release
-     * racing a close). Which flaws they detect can vary from run to run, so they neither must detect a flaw they are not listed
-     * for nor may fail one they are listed for; every other method is exact.
-     */
-    static Set<String> racy(String contract) {
-        String value = load(contract).getProperty("racy");
-        Set<String> names = new TreeSet<>();
-        if (value != null) {
-            Arrays.stream(value.split(",")).map(String::trim).filter(x -> !x.isEmpty()).forEach(names::add);
-        }
-        return names;
-    }
-
     static void requireMatrix(String contract, int methods) {
         String value = load(contract).getProperty("methods");
         if (value == null || Integer.parseInt(value.trim()) != methods) {

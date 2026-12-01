@@ -171,7 +171,7 @@ Both are supported and neither replaces the other.
 | | Externally orchestrated ([ADR-0014](adr/0014-cluster-handle.md)) | Scenario runner ([ADR-0008](adr/0008-consumer-api-distribution-release.md) A, [ADR-0012](adr/0012-scenario-runner.md)) |
 | --- | --- | --- |
 | Entry point | `OpenCluster` returning a `ClusterHandle` | `ExecuteScenario` over a `Scenario` |
-| Owns the SUT's lifecycle and stimuli | The harness | The caller, through a supplied `WorkloadDriver` that the engine starts once the first `WaitFor` is armed |
+| Owns the SUT's lifecycle and stimuli | The harness | The caller, through a supplied `WorkloadDriver` that the engine starts after rule preparation, at the first observation await, signal await or hold release (or after the steps) |
 | Steps, assertions, outcome | None: the handle runs no steps and classifies no outcome | KESTREL runs the steps, evaluates the assertions on a completed trace and returns a `ScenarioResult` |
 | Customer assertions | Ordinary test code over the handle's evidence and the harness's own observations | `ApplicationAssertion`s over the `WorkloadObservations` the driver returns |
 | What the result means | KESTREL's evidence supports the larger test; the harness decides what passed | A KESTREL outcome proves only the assertions included in that execution |

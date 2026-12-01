@@ -172,14 +172,14 @@ class StateWitnessScenarioTest {
                 "never-applied",
                 SPEC,
                 java.util.Set.of(),
-                List.of(inject(RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short) 10))), highWatermarkAtTheEnd()),
+                List.of(inject(RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short) 10))), highWatermarkAtTheEnd(), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(new FaultEffectivenessOracle(List.of("fault")), theLogHolds(2, "the refused record is not in the log")),
                 Duration.ofSeconds(60));
         Scenario appliedNotAcknowledged = new Scenario(
                 "applied-not-acknowledged",
                 SPEC,
                 java.util.Set.of(),
-                List.of(inject(RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, new RuleAction.DisconnectConnection()), highWatermarkAtTheEnd()),
+                List.of(inject(RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, new RuleAction.DisconnectConnection()), highWatermarkAtTheEnd(), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(new FaultEffectivenessOracle(List.of("fault")), theLogHolds(3, "the unacknowledged record is in the log")),
                 Duration.ofSeconds(60));
 
@@ -196,7 +196,7 @@ class StateWitnessScenarioTest {
                 "wrong-claim",
                 SPEC,
                 java.util.Set.of(),
-                List.of(inject(RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short) 10))), highWatermarkAtTheEnd()),
+                List.of(inject(RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short) 10))), highWatermarkAtTheEnd(), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(theLogHolds(3, "all three records are in the log")),
                 Duration.ofSeconds(60));
 
@@ -213,7 +213,7 @@ class StateWitnessScenarioTest {
                 List.of(new Step.Witness(
                         "log",
                         StateRequest.unordered(new StateQuery.LogRead(TP, 100, ReadIsolation.READ_UNCOMMITTED)),
-                        Step.WitnessTiming.AFTER_WORKLOAD)),
+                        Step.WitnessTiming.AFTER_WORKLOAD), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(new NoLossOracle(List.of("log")), new NoUnjustifiedDuplicatesOracle(List.of("log"))),
                 Duration.ofSeconds(60));
 

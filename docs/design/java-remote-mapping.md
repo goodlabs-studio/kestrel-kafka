@@ -221,3 +221,43 @@ ADR-0017 ("Extensions since the first acceptance") decides them and carries the 
 | C211 | `RequestSelector.includingPending()` | `FaultSelector.include_pending` (9) | not set is false |
 | C212 | `HoldRequest.answeringWith(error)` | `HoldRequestAction.answer_on_release_error_code` (2) | 0 is a real code |
 | C216 | `ClusterMutation.AddBroker(id?, newEndpoint)`; `ScenarioEvent.ControllerMoved` | `AddBrokerMutation.new_endpoint` (2); `ObservedEvent.controller_moved` (22) | a deterministic selection, never an election |
+
+### Prepared scenario observations (proposed contract)
+
+| Java step | Remote `ScenarioStep` | Contract |
+|---|---|---|
+| `Step.PrepareObservation(RuleId, RequestSelector)` | `prepare_observation` (12) | Acknowledged observe-only rule, shared rule id namespace |
+| `Step.AwaitObservation(RuleId)` | `await_observation` (13) | Non-consuming read of that rule’s matched event, from its acknowledged cursor |
+
+Former field 1 / `wait_for` is reserved. Both operations participate in definition validation and fingerprinting. Required feature: `scenario.prepared-observation.v1`. See ADR-0012 and ADR-0017.
+
+### Explicit workload lifecycle (proposed contract)
+
+| Java step | Remote `ScenarioStep` | Contract |
+|---|---|---|
+| `Step.StartWorkload()` | `start_workload` (14) | Only activation point, publishes endpoints for an external workload |
+| `Step.AwaitWorkload()` | `await_workload` (15) | Waits for the workload report, within the scenario deadline |
+
+The explicit pair is required if and only if a workload is supplied. Both steps participate in semantic fingerprinting. Feature: `scenario.explicit-workload.v1`. See ADR-0012 and ADR-0017.
+
+
+### Cooperative workload checkpoint mapping (proposed contract)
+
+| Java | Remote | Semantics |
+|---|---|---|
+| `Step.AwaitWorkloadCheckpoint(name)` | `await_workload_checkpoint` (16) | Wait for the next mandatory quiescent arrival |
+| `Step.ResumeWorkload(name)` | `resume_workload` (17) | Grant permission after intervening steps complete |
+| `WorkloadDriver.Cooperative` and `Checkpoints.checkpoint(name)` | `SignalWorkload.checkpoint` plus `Run.resumed_workload_checkpoints` | A claim and a grant, not backend evidence |
+| `Checkpoints.names()` | `Run.workload_checkpoints` | Selected variant's ordered checkpoints |
+
+See [the shared contract](cooperative-workload-phases.md). Feature `scenario.workload-checkpoint.v1`; no backend SPI change. Both representations use the same domain validator and run-owned controller.
+
+### Mutation timing and composition (proposed contract)
+
+| Java | Remote | Semantics |
+|---|---|---|
+| `Step.Mutate(mutation)` / `MutationTiming.QUIESCENT` | `mutate` (11) | Before workload activation, at a cooperative checkpoint, or after awaiting completion |
+| `Step.Mutate(mutation, MutationTiming.DURING_WORKLOAD)` | `mutate_during_workload` (18) | Explicit active-lifecycle overlap; no request-relative ordering or physical liveness guarantee |
+| `Step.JoinPolicy.WAIT_ALL` | `JOIN_POLICY_WAIT_ALL` (2) | Collect the branches' actual outcomes; legacy name and wire value 1 reserved |
+
+Both mutation representations derive the same backend capabilities, participate in the same causal conflict checks, and have different fingerprints and progress kinds. Clients using active overlap request `scenario.mutate-during-workload.v1`. The mutation payload and direct mutation RPC are unchanged. Both APIs reject definitions exceeding 50,000 expanded step instances. See [deterministic execution design](deterministic-execution.md) and ADR-0012/0017; the contract changes require review before acceptance.

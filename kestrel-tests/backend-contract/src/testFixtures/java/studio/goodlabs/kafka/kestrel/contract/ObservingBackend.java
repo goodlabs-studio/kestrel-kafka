@@ -811,6 +811,12 @@ public final class ObservingBackend implements ClusterBackend {
         return this;
     }
 
+    private void changeDeliveryCount(int delta) {
+        RunWaits run = ownerRun;
+        if (run == null) deliveriesInFlight.addAndGet(delta);
+        else run.changeReadiness(() -> deliveriesInFlight.addAndGet(delta));
+    }
+
     /** Whether {@code thread} is one of the threads that deliver this double's recordings to subscribers. */
     public boolean isDeliveryThread(Thread thread) {
         return deliveryThreads.contains(thread);
@@ -2864,11 +2870,11 @@ public final class ObservingBackend implements ClusterBackend {
             try {
                 if (!delivery.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) {
                     delivery.shutdownNow();
-                    throw new AssertionError("the delivery executor of session " + id.value() + " did not terminate when it was closed");
+                    throw new ObservationProbe.WatchdogExpired("the delivery executor of session " + id.value() + " did not terminate when it was closed");
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while the delivery executor of session " + id.value() + " ended", e);
+                throw new IllegalStateException("interrupted while the delivery executor of session " + id.value() + " ended", e);
             }
         }
 
@@ -2886,11 +2892,13 @@ public final class ObservingBackend implements ClusterBackend {
             if (logicalObservation) {
                 RunWaits owner = ownerRun;
                 if (owner == null || !owner.owns(Thread.currentThread())) {
-                    throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
+                    IllegalStateException failure = new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
                             + (owner == null ? "', and this double on logical deadlines is not bound to a run"
                                     : "', which is not a thread of the run this double is driven for")
                             + ": the logical-deadline driver cannot know what such a thread is about to do, so a double on logical"
                             + " deadlines accepts stimuli only from the threads of its run");
+                    if (owner != null) owner.noteInfrastructureFailure(failure);
+                    throw failure;
                 }
             }
             synchronized (lock) {
@@ -2904,13 +2912,13 @@ public final class ObservingBackend implements ClusterBackend {
                     retained.remove(0);
                 }
                 if (delivery != null) {
-                    deliveriesInFlight.incrementAndGet();
+                    changeDeliveryCount(1);
                     try {
                         delivery.execute(this::deliverLater);
                     } catch (java.util.concurrent.RejectedExecutionException closed) {
                         // The session has closed and its delivery thread is gone: nothing is in flight, and a counter that stayed
                         // raised would tell the logical-deadline driver forever that the double is busy.
-                        deliveriesInFlight.decrementAndGet();
+                        changeDeliveryCount(-1);
                     }
                 } else {
                     for (Subscription subscription : List.copyOf(subscriptions)) {
@@ -2926,6 +2934,7 @@ public final class ObservingBackend implements ClusterBackend {
                     Thread thread = new Thread(runnable, "observing-double-delivery");
                     thread.setDaemon(true);
                     deliveryThreads.add(thread);
+                    if (ownerRun != null) ownerRun.register(thread);
                     return thread;
                 })
                 : null;
@@ -2943,7 +2952,7 @@ public final class ObservingBackend implements ClusterBackend {
                     }
                 }
             } finally {
-                deliveriesInFlight.decrementAndGet();
+                changeDeliveryCount(-1);
             }
         }
 
@@ -4293,7 +4302,7 @@ public final class ObservingBackend implements ClusterBackend {
         }
 
         private List<HoldOutcome> releaseHolds(RuleId rule) {
-            java.util.concurrent.CountDownLatch inFlight = heldMetadata.remove(rule);
+            RunWaits.Gate inFlight = heldMetadata.remove(rule);
             if (inFlight != null) {
                 inFlight.countDown();
                 return List.of();
@@ -4327,7 +4336,7 @@ public final class ObservingBackend implements ClusterBackend {
             if (held != null) {
                 String name = ((RuleAction.WithholdResponse) held.action()).replaceWithSnapshot().orElseThrow();
                 if (snapshotFlaw != SnapshotFlaw.HELD_REQUEST_ANSWERED_AT_ONCE) {
-                    java.util.concurrent.CountDownLatch released = new java.util.concurrent.CountDownLatch(1);
+                    RunWaits.Gate released = new RunWaits.Gate(1);
                     heldMetadata.put(held.id(), released);
                     // The withholding is established, and recorded as such, before the requester waits: that is what a client of
                     // the contract waits for, not a period of silence.
@@ -4436,7 +4445,7 @@ public final class ObservingBackend implements ClusterBackend {
         private final Map<String, ResponsePatchContract.MetadataAnswer> metadataSnapshots = new java.util.HashMap<>();
         private final Map<String, Integer> coordinatorSnapshots = new java.util.HashMap<>();
         private final java.util.Set<String> lazySnapshots = new java.util.HashSet<>(); // acquisitions the flaw defers to the use
-        private final Map<RuleId, java.util.concurrent.CountDownLatch> heldMetadata = new java.util.concurrent.ConcurrentHashMap<>();
+        private final Map<RuleId, RunWaits.Gate> heldMetadata = new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.Set<RuleId> spentWithholds = new java.util.HashSet<>();
 
         /** The Metadata answer as the cluster gives it now, with no rule applied: what an acquisition keeps. */

@@ -47,6 +47,10 @@ final class ManagedProcess implements AutoCloseable {
             Objects.requireNonNull(graceful, "graceful");
             Objects.requireNonNull(terminate, "terminate");
             Objects.requireNonNull(kill, "kill");
+            for (Duration bound : List.of(graceful, terminate, kill)) {
+                if (bound.isNegative() || bound.isZero()) throw new IllegalArgumentException("shutdown bounds must be positive");
+                bound.toNanos(); // validate before a child is launched
+            }
         }
 
         static Bounds defaults() {
@@ -80,11 +84,15 @@ final class ManagedProcess implements AutoCloseable {
      */
     static ManagedProcess start(List<String> command, String readyPrefix, Duration startupTimeout, Bounds bounds)
             throws IOException {
+        Objects.requireNonNull(bounds, "bounds");
+        Objects.requireNonNull(readyPrefix, "readyPrefix");
+        if (startupTimeout.isNegative() || startupTimeout.isZero()) throw new IllegalArgumentException("startup timeout must be positive");
+        long startupNanos = startupTimeout.toNanos();
         Process started = new ProcessBuilder(command).redirectErrorStream(true).start();
         ManagedProcess managed = new ManagedProcess(started, readyPrefix, bounds);
         managed.drain.start();
         try {
-            managed.ready.get(startupTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            managed.ready.get(startupNanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             throw managed.failedStart("did not report that it was ready within " + startupTimeout, e);
         } catch (ExecutionException e) {
@@ -188,22 +196,36 @@ final class ManagedProcess implements AutoCloseable {
      */
     @Override
     public synchronized void close() throws IOException {
-        closeInput();
-        if (!process.isAlive() || waitFor(bounds.graceful())) {
-            return;
-        }
-        terminatedForcibly = true;
-        LOG.log(System.Logger.Level.WARNING,
-                "the sidecar process {0} did not exit within {1} of its owner letting go, so it is being terminated; "
-                        + "its output:\n{2}", process.pid(), bounds.graceful(), diagnostics());
-        process.destroy();
-        if (waitFor(bounds.terminate())) {
-            return;
-        }
-        process.destroyForcibly();
-        if (!waitFor(bounds.kill())) {
-            throw new IOException("the process " + process.pid() + " is still running " + bounds.kill()
-                    + " after it was killed");
+        // Cleanup owns the process even if the caller was cancelled. Interruption is restored
+        // after the bounded attempt, not used as evidence of death.
+        boolean[] interrupted = {Thread.interrupted()};
+        try {
+            closeInput();
+            if (process.isAlive() && !waitFor(bounds.graceful(), interrupted)) {
+                terminatedForcibly = true;
+                LOG.log(System.Logger.Level.WARNING,
+                        "the sidecar process {0} did not exit within {1} of its owner letting go; its output:\n{2}",
+                        process.pid(), bounds.graceful(), diagnostics());
+                process.destroy();
+                if (!waitFor(bounds.terminate(), interrupted)) {
+                    process.destroyForcibly();
+                    if (!waitFor(bounds.kill(), interrupted)) {
+                        throw new IOException("the process " + process.pid() + " is still running after it was killed");
+                    }
+                }
+            }
+            long started = System.nanoTime();
+            while (drain.isAlive()) {
+                long left = bounds.kill().toNanos() - (System.nanoTime() - started);
+                if (left <= 0) throw new IOException("the output drain for process " + process.pid() + " did not terminate");
+                try {
+                    TimeUnit.NANOSECONDS.timedJoin(drain, left);
+                } catch (InterruptedException e) {
+                    interrupted[0] = true;
+                }
+            }
+        } finally {
+            if (interrupted[0]) Thread.currentThread().interrupt();
         }
     }
 
@@ -215,13 +237,17 @@ final class ManagedProcess implements AutoCloseable {
         }
     }
 
-    private boolean waitFor(Duration bound) throws IOException {
-        try {
-            return process.waitFor(bound.toNanos(), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            process.destroyForcibly();
-            throw new IOException("interrupted while waiting for process " + process.pid() + " to exit", e);
+    private boolean waitFor(Duration bound, boolean[] interrupted) {
+        long started = System.nanoTime();
+        while (process.isAlive()) {
+            long remaining = bound.toNanos() - (System.nanoTime() - started);
+            if (remaining <= 0) return false;
+            try {
+                if (process.waitFor(remaining, TimeUnit.NANOSECONDS)) return true;
+            } catch (InterruptedException e) {
+                interrupted[0] = true;
+            }
         }
+        return true;
     }
 }

@@ -58,7 +58,7 @@ class LogicalDeadlineDriverTest {
 
         void start(java.util.function.Consumer<ClusterSession> beforeWaiting) {
             invoker = new Thread(group, () -> {
-                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> busy.getAsBoolean(), waits, backend::isDeliveryThread);
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, waits, () -> busy.getAsBoolean() || backend.deliveryInFlight(), backend::isDeliveryThread);
                         ClusterSession session = backend.start(SPEC)) {
                     driver.set(d);
                     driverUp.countDown();
@@ -73,7 +73,7 @@ class LogicalDeadlineDriverTest {
                 }
             }, "run-invoker");
             invoker.setDaemon(true);
-            invoker.start();
+            waits.start(invoker);
         }
 
         Observed finish() throws InterruptedException {
@@ -149,7 +149,7 @@ class LogicalDeadlineDriverTest {
                     run.backend.traffic().sendRequest(session);
                 }, "actor");
                 actor.setDaemon(true);
-                actor.start();
+                RunWaits.startActor(actor);
             });
             run.driverUp.await();
             while (!spinning.get()) {
@@ -196,7 +196,7 @@ class LogicalDeadlineDriverTest {
                 }, "released-actor");
                 thread.setDaemon(true);
                 actor.set(thread);
-                thread.start();
+                RunWaits.startActor(thread);
             });
             run.driverUp.await();
             while (!parked.get()) {
@@ -245,7 +245,7 @@ class LogicalDeadlineDriverTest {
                 }, "blocked-actor");
                 thread.setDaemon(true);
                 actor.set(thread);
-                thread.start();
+                RunWaits.startActor(thread);
             });
             Observed observed = run.finish();
             assertThat(waiting.get()).isTrue();
@@ -276,7 +276,7 @@ class LogicalDeadlineDriverTest {
                 }, "unregistered-actor");
                 thread.setDaemon(true);
                 actor.set(thread);
-                thread.start();
+                RunWaits.startActor(thread);
             });
             run.driverUp.await();
             while (!parked.get()) {
@@ -310,7 +310,7 @@ class LogicalDeadlineDriverTest {
         AtomicBoolean go = new AtomicBoolean();
         AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
         Thread invoker = new Thread(group, () -> {
-            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> false, waits)) {
+            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, waits, () -> false)) {
                 driver.set(d);
                 synchronized (monitor) {
                     waiting.set(true);
@@ -323,7 +323,7 @@ class LogicalDeadlineDriverTest {
             }
         }, "unregistered-invoker");
         invoker.setDaemon(true);
-        invoker.start();
+        waits.start(invoker);
         try {
             while (!waiting.get() || driver.get() == null) {
                 Thread.onSpinWait();
@@ -426,8 +426,8 @@ class LogicalDeadlineDriverTest {
             }, "released-and-blocked-again");
             thread.setDaemon(true);
             actor.set(thread);
-            thread.start();
-            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, group, () -> false, waits, betweenLooks)) {
+            RunWaits.startActor(thread);
+            try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(time, waits, () -> false, betweenLooks)) {
                 driver.set(d);
                 RunWaits.waiting(invokerReleased::get, () -> {
                     while (!invokerReleased.get()) {
@@ -438,7 +438,7 @@ class LogicalDeadlineDriverTest {
             }
         }, "two-looks-invoker");
         invoker.setDaemon(true);
-        invoker.start();
+        waits.start(invoker);
         try {
             long watchdog = System.nanoTime() + WATCHDOG.toNanos();
             while (!deadlineRan.get()) {
@@ -512,7 +512,7 @@ class LogicalDeadlineDriverTest {
                     refused.set(t);
                 }
             }, "a-thread-of-another-run");
-            thread.start();
+            other.start(thread);
             thread.join(WATCHDOG.toMillis());
             other.close();
             assertThat(refused.get()).as("a thread of another run is not a thread of this one").isInstanceOf(IllegalStateException.class)
@@ -552,7 +552,7 @@ class LogicalDeadlineDriverTest {
                 }, "observing-double-delivery");
                 thread.setDaemon(true);
                 actor.set(thread);
-                thread.start();
+                RunWaits.startActor(thread);
             });
             run.driverUp.await();
             while (!parked.get()) {
@@ -570,6 +570,30 @@ class LogicalDeadlineDriverTest {
             Observed observed = run.finish();
             assertThat(observed.found()).isEmpty();
             assertThat(run.driver.get().advances()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void aThreadInTheSameGroupWithoutRegistrationCannotStimulateTheDouble() throws Exception {
+        try (Run run = new Run()) {
+            run.busy = () -> true;
+            AtomicReference<ClusterSession> session = new AtomicReference<>();
+            AtomicReference<Throwable> refused = new AtomicReference<>();
+            run.start(session::set);
+            run.driverUp.await();
+            run.time.awaitWaiters(1);
+            Thread raw = new Thread(run.group, () -> {
+                try { run.backend.traffic().sendRequest(session.get()); }
+                catch (Throwable t) { refused.set(t); }
+            }, "unowned-same-group-actor");
+            raw.setDaemon(true);
+            raw.start(); // deliberate bypass, not part of the supported execution model
+            raw.join(WATCHDOG.toMillis());
+            assertThat(raw.isAlive()).isFalse();
+            assertThat(refused.get()).isInstanceOf(IllegalStateException.class).hasMessageContaining("not a thread of the run");
+            assertThat(run.waits.infrastructureFailure()).isSameAs(refused.get());
+            run.busy = () -> false;
+            assertThat(run.finish().found()).isEmpty();
         }
     }
 

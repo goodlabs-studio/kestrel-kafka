@@ -236,7 +236,7 @@ class CompositionRunnerTest {
         assertThat(statusOf(result, "1.b.1")).as("the held branch did not pass its barrier").isNotEqualTo(StepStatus.COMPLETED);
     }
 
-    // --- D8.B12: the first failure cancels what is still running under fail-fast ---
+    // --- D8.B12: WAIT_ALL preserves competing branch outcomes ---
 
     private Step.Branch failingBranch() {
         // The witness is unavailable, so the condition cannot be decided: the backend could not say.
@@ -245,54 +245,24 @@ class CompositionRunnerTest {
     }
 
     @Test
-    void underFailFastTheFirstFailureCancelsTheSiblingAndTheDecisiveFailureIsReported() {
-        cluster.stateScript = request -> new StateSnapshot(request.query(), new StateAnswer.Unavailable("moving"), OptionalLong.empty(),
-                ConsistencyGuarantee.UNORDERED, "scripted cluster");
-
-        ScenarioResult result = run(scenario(
-                        parallel(Step.JoinPolicy.FAIL_FAST, failingBranch(), branch("b", new Step.WaitFor(produce(99))))),
-                StepScenarioRunner.withWorkload(produces(1)));
-
-        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
-                error -> assertThat(error.detail()).contains("witness w").contains("unavailable"));
-        assertThat(statusOf(result, "1.a.2")).isEqualTo(StepStatus.FAILED);
-        assertThat(statusOf(result, "1.b.1")).as("the sibling was cancelled, not left running or reported as the failure")
-                .isEqualTo(StepStatus.CANCELLED);
-        assertThat(statusOf(result, "1")).isEqualTo(StepStatus.FAILED);
-        assertThat(cluster.only().isClosed()).as("the run still completed its trace").isTrue();
-        assertThat(cluster.only().armedRules()).as("the wait's rule was restored").isEmpty();
-    }
-
-    @Test
     void underWaitAllTheSiblingRunsToItsEndAndTheFailureIsStillReported() {
         cluster.stateScript = request -> new StateSnapshot(request.query(), new StateAnswer.Unavailable("moving"), OptionalLong.empty(),
                 ConsistencyGuarantee.UNORDERED, "scripted cluster");
-
         ScenarioResult result = run(scenario(
-                        parallel(Step.JoinPolicy.WAIT_ALL, failingBranch(), branch("b", new Step.WaitFor(produce(1))))),
-                StepScenarioRunner.withWorkload(produces(2)));
-
+                        parallel(Step.JoinPolicy.WAIT_ALL, failingBranch(), branch("b", offsets("other", "u")))),
+                StepScenarioRunner.withoutWorkload());
         assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
-        assertThat(statusOf(result, "1.b.1")).as("the sibling finished its own work").isEqualTo(StepStatus.COMPLETED);
+        assertThat(statusOf(result, "1.b.1")).isEqualTo(StepStatus.COMPLETED);
     }
 
     @Test
-    void theMostDecisiveFailureIsReportedWhateverBranchEndedFirst() throws Exception {
-        // Branch a: the deadline passes (Failed). Branch b: an infrastructure error. Under WAIT_ALL the precedence is fixed.
+    void theFirstDeclaredOfEqualFailuresIsReportedRegardlessOfCompletionOrder() {
         cluster.stateScript = request -> new StateSnapshot(request.query(), new StateAnswer.Unavailable("moving"), OptionalLong.empty(),
                 ConsistencyGuarantee.UNORDERED, "scripted cluster");
-
-        long start = time.nanoTime();
-        java.util.concurrent.Future<ScenarioResult> running = VirtualWaits.start(() -> run(scenario(Duration.ofMillis(400),
-                        parallel(Step.JoinPolicy.WAIT_ALL, branch("a", new Step.WaitFor(produce(99))), failingBranch2("b"))),
-                StepScenarioRunner.withWorkload(produces(1))));
-        // b has failed at once; a waits for its deadline, and the verdict is chosen only when both have ended.
-        VirtualWaits.blockedUntil(time, start + Duration.ofMillis(400).toNanos(), running, "branch a, waiting for a request");
-        time.advance(Duration.ofMillis(400));
-        ScenarioResult result = VirtualWaits.get(running);
-
-        assertThat(result.outcome()).as("an infrastructure error outranks a failed scenario: the verdict cannot be trusted")
-                .isInstanceOf(ScenarioOutcome.InfrastructureError.class);
+        ScenarioResult result = run(scenario(parallel(Step.JoinPolicy.WAIT_ALL, failingBranch(), failingBranch2("b"))),
+                StepScenarioRunner.withoutWorkload());
+        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                error -> assertThat(error.detail()).contains("witness w "));
     }
 
     private static Step.Branch failingBranch2(String name) {
@@ -304,20 +274,28 @@ class CompositionRunnerTest {
     @Test
     void cancellingARunCancelsEveryBranchAndJoinsThemBeforeItEnds() throws Exception {
         AtomicReference<ScenarioResult> result = new AtomicReference<>();
-        Scenario scenario = scenario(parallel(Step.JoinPolicy.WAIT_ALL,
-                branch("a", new Step.WaitFor(produce(99))), branch("b", new Step.WaitFor(produce(98)))));
-        Thread runner = new Thread(() -> result.set(run(scenario, StepScenarioRunner.withWorkload(produces(1)))));
+        Scenario scenario = scenario(new Step.AwaitSignal("start"), parallel(Step.JoinPolicy.WAIT_ALL,
+                branch("a", new Step.AwaitSignal("a")), branch("b", new Step.AwaitSignal("b"))));
+        CountDownLatch entered = new CountDownLatch(2);
+        CountDownLatch never = new CountDownLatch(1);
+        ExternalSignals signals = (name, max) -> {
+            if (name.equals("start")) return true;
+            entered.countDown();
+            never.await();
+            return false;
+        };
+        Thread runner = new Thread(() -> result.set(run(scenario, StepScenarioRunner.withoutWorkload().withSignals(signals))));
         runner.start();
-        cluster.awaitOperation("arm:kestrel-wait-2");
+        assertThat(entered.await(15, TimeUnit.SECONDS)).as("both branches reached their waits").isTrue();
 
         runner.interrupt();
         runner.join(15_000);
 
         assertThat(runner.isAlive()).isFalse();
         assertThat(result.get().outcome()).isInstanceOf(ScenarioOutcome.Cancelled.class);
-        assertThat(statusOf(result.get(), "1.a.1")).isEqualTo(StepStatus.CANCELLED);
-        assertThat(statusOf(result.get(), "1.b.1")).isEqualTo(StepStatus.CANCELLED);
-        assertThat(cluster.only().armedRules()).as("both waits' rules were restored").isEmpty();
+        assertThat(statusOf(result.get(), "2.a.1")).isEqualTo(StepStatus.CANCELLED);
+        assertThat(statusOf(result.get(), "2.b.1")).isEqualTo(StepStatus.CANCELLED);
+        assertThat(cluster.only().armedRules()).as("no rules remain armed").isEmpty();
         assertThat(branchThreads()).as("no branch thread outlives the run").isZero();
     }
 
@@ -364,6 +342,32 @@ class CompositionRunnerTest {
         assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
                 invalid -> assertThat(invalid.detail()).contains("by-offset").contains("unsupported"));
         assertThat(statusOf(result, "2")).isEqualTo(StepStatus.FAILED);
+    }
+
+    @Test
+    void barrierMakesAWitnessAvailableEvenWhenItsProducerBranchIsDeclaredSecond() {
+        cluster.stateScript = request -> endsAt("t", 5);
+        Step.Barrier ready = new Step.Barrier("ready");
+        ScenarioResult result = run(scenario(parallel(Step.JoinPolicy.WAIT_ALL,
+                branch("reader", ready, new Step.Conditional("read", new Condition.PartitionEndAtLeast("w", T, 5),
+                        List.of(offsets("confirmed", "t")), List.of())),
+                branch("writer", offsets("w", "t"), ready))), StepScenarioRunner.withoutWorkload());
+        assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(statusOf(result, "1.reader.2.then.1")).isEqualTo(StepStatus.COMPLETED);
+    }
+
+    @Test
+    void nestedRepetitionsAndParallelScopesRetainEveryWitnessIdentity() {
+        cluster.stateScript = request -> endsAt("t", 5);
+        Step.Barrier ready = new Step.Barrier("ready");
+        Step.Parallel p = parallel(Step.JoinPolicy.WAIT_ALL,
+                branch("a", offsets("w", "t"), ready), branch("b", ready));
+        ScenarioResult result = run(scenario(new Step.Repeat("outer", 2, List.of(
+                new Step.Repeat("inner", 2, List.of(p), Optional.empty())), Optional.empty())),
+                StepScenarioRunner.withoutWorkload());
+        assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(result.evidence().orElseThrow().witnesses()).extracting(w -> w.name())
+                .containsExactlyInAnyOrder("w", "w#1#1", "w#1#2", "w#2#1", "w#2#2");
     }
 
     // --- D8.B06 / B07: bounded repetition ---

@@ -707,7 +707,7 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 	default:
 		return invalid(ctx, "an observation needs a position")
 	}
-	sub, err := sess.Recorder().Subscribe(pos)
+	sub, err := sess.Recorder().SubscribeOpen(pos)
 	if err != nil {
 		return observationError(ctx, err)
 	}
@@ -725,7 +725,11 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 		for {
 			msg, err := stream.Recv()
 			if err != nil {
-				credit.stop(err) // the client cancelled or went away
+				if errors.Is(err, io.EOF) {
+					// Client half-close is not proof that the recorder drained.
+					err = invalid(ctx, "observation credit stream ended before the recorder drained")
+				}
+				credit.stop(err)
 				return
 			}
 			c := msg.GetCredit()
@@ -737,18 +741,16 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 		}
 	}()
 
-	done := sess.Done()
 	for {
-		if err := credit.take(ctx, done); errors.Is(err, errSessionDone) {
-			// The session closed while the subscriber was not asking for more. If everything it
-			// recorded has been delivered the stream is complete and needs no credit to say so;
-			// otherwise what is left still goes only against credit.
-			if sub.Position() > sess.Recorder().Latest() {
-				return nil
-			}
-			done = nil
-			continue
+		if err := credit.take(ctx, sub); errors.Is(err, io.EOF) {
+			return nil
 		} else if err != nil {
+			if ctx.Err() != nil {
+				return status.FromContextError(ctx.Err()).Err()
+			}
+			if errors.Is(err, recorder.ErrRecorderFailed) || errors.Is(err, recorder.ErrObservationLost) {
+				return observationError(ctx, err)
+			}
 			return err
 		}
 		ev, err := sub.Next(ctx)
@@ -803,12 +805,14 @@ func (c *credit) signalLocked() {
 	c.wake = make(chan struct{})
 }
 
-var errSessionDone = errors.New("the session closed")
-
-// take waits until one event may be sent and spends it, or returns why the stream is over. A nil
-// done never fires; a closed one makes take return errSessionDone instead of waiting for credit.
-func (c *credit) take(ctx context.Context, done <-chan struct{}) error {
+// take spends event credit only after checking the recorder's terminal state. Terminal
+// signals do not require credit. Waiting on the recorder's notification cannot miss a failure.
+func (c *credit) take(ctx context.Context, sub *recorder.Subscription) error {
 	for {
+		terminal, changed := sub.TerminalOrChange()
+		if terminal != nil {
+			return terminal
+		}
 		c.mu.Lock()
 		if c.err != nil {
 			err := c.err
@@ -826,8 +830,7 @@ func (c *credit) take(ctx context.Context, done <-chan struct{}) error {
 		c.mu.Unlock()
 		select {
 		case <-wake:
-		case <-done:
-			return errSessionDone
+		case <-changed:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -836,6 +839,9 @@ func (c *credit) take(ctx context.Context, done <-chan struct{}) error {
 
 // observationError maps a recorder failure; a loss carries both sequences.
 func observationError(ctx context.Context, err error) error {
+	if errors.Is(err, recorder.ErrClosed) {
+		return refuse(ctx, codes.NotFound, wire.ControlError_KIND_NOT_FOUND, "the session observation log is closed")
+	}
 	var lost *recorder.LostError
 	if errors.As(err, &lost) {
 		return fail(ctx, codes.OutOfRange, &wire.ControlError{

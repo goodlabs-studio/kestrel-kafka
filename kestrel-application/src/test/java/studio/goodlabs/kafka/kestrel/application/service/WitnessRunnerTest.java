@@ -136,7 +136,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.AT_LEAST_FRONTIER)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.AT_LEAST_FRONTIER), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 7, ConsistencyGuarantee.AT_LEAST_FRONTIER))),
                 StepScenarioRunner.withWorkload(produces(2)));
 
@@ -153,7 +153,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("start", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("start", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("start", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(2)));
 
@@ -167,7 +167,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 7, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -181,7 +181,7 @@ class WitnessRunnerTest {
     void aWitnessTheBackendDoesNotAdvertiseIsUnsupportedBeforeAnythingIsProvisioned() {
         ScriptedCluster without = new ScriptedCluster(ScriptedCluster.EVERYTHING);
         Scenario scenario = scenario(
-                List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED)));
 
         ScenarioOutcome outcome =
@@ -199,7 +199,7 @@ class WitnessRunnerTest {
         ScriptedCluster partial = new ScriptedCluster(stateButNoOffsets);
 
         ScenarioOutcome outcome = new ScenarioExecutionService(partial, StepScenarioRunner.withWorkload(produces(1)))
-                .execute(scenario(List.of(), List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))));
+                .execute(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class, unsupported ->
                 assertThat(unsupported.missing()).contains(OFFSETS.capability()));
@@ -208,7 +208,7 @@ class WitnessRunnerTest {
     @Test
     void aGuaranteeTheBackendDoesNotAdvertiseIsUnsupportedNotSilentlyWeakened() {
         Scenario scenario = scenario(
-                List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.ATOMIC_AT_FRONTIER)),
+                List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.ATOMIC_AT_FRONTIER), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.ATOMIC_AT_FRONTIER)));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
@@ -225,7 +225,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -241,7 +241,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -255,7 +255,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -266,7 +266,7 @@ class WitnessRunnerTest {
     @Test
     void anAssertionOverAWitnessNoStepTookIsInvalid() {
         ScenarioOutcome outcome = run(
-                scenario(List.of(), List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
+                scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
@@ -279,7 +279,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 2, ConsistencyGuarantee.AT_LEAST_FRONTIER))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -293,7 +293,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.AT_LEAST_FRONTIER)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.AT_LEAST_FRONTIER), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 2, ConsistencyGuarantee.AT_LEAST_FRONTIER))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -312,7 +312,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -342,7 +342,7 @@ class WitnessRunnerTest {
 
         ScenarioOutcome outcome = run(
                 scenario(
-                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                        List.of(witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(undecidable)),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -360,7 +360,7 @@ class WitnessRunnerTest {
                 scenario(
                         List.of(
                                 witness("end", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED),
-                                witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED)),
+                                witness("end", Step.WitnessTiming.AFTER_WORKLOAD, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("end", 0, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 
@@ -411,7 +411,7 @@ class WitnessRunnerTest {
                 scenario(
                         List.of(
                                 witness("one", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED),
-                                witness("two", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED)),
+                                witness("two", Step.WitnessTiming.WHEN_REACHED, ConsistencyGuarantee.UNORDERED), new Step.StartWorkload(), new Step.AwaitWorkload()),
                         List.of(highWatermarkIs("one", 1, ConsistencyGuarantee.UNORDERED), highWatermarkIs("two", 2, ConsistencyGuarantee.UNORDERED))),
                 StepScenarioRunner.withWorkload(produces(1)));
 

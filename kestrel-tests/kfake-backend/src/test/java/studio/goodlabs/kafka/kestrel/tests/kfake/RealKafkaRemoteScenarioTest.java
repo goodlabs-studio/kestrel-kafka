@@ -70,6 +70,8 @@ class RealKafkaRemoteScenarioTest {
             assertions { request_observed { api_key: 0 at_least: 2 } }
             assertions { fault_applied { rule_id: "r1" exactly: 1 } }
             deadline_millis: 240000
+            steps { start_workload {} }
+            steps { await_workload {} }
             external_workload: true
             """;
 

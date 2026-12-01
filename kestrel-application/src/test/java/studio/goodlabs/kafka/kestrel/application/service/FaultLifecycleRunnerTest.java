@@ -132,7 +132,7 @@ class FaultLifecycleRunnerTest {
     void aRequiredFaultThatNeverMatchesByTheEndOfACompleteTraceIsInvalidNeverAPass() {
         // The rule waits for the 5th produce and the workload sends 2. Break it by dropping the check
         // that every injected rule matched: the assertion would pass on a run that never faulted anything.
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("never", 5))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("never", 5)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
@@ -152,7 +152,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void aFaultThatMatchedButWasNeverExecutedIsAnInfrastructureErrorNotAPassAndNotInvalid() {
         cluster.skipApply = true;
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("promised", 1))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("promised", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
@@ -163,7 +163,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void aFaultThatExecutedFollowedByFailedRecoveryAssertionsIsFailedAndCarriesTheResults() {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("fires", 1))), List.of(recovery("the client recovered", false)));
+                List.of(new Step.Inject(tooLargeOn("fires", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(recovery("the client recovered", false)));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
@@ -176,7 +176,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void aLostObservationOutranksAnUnexercisedFaultBecauseAnEventThatWasLostIsNotAnEventThatDidNotHappen() {
         cluster.loseAfter = 1;
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("never", 5))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("never", 5)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
@@ -197,7 +197,7 @@ class FaultLifecycleRunnerTest {
             return new Answers(List.of());
         };
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("never", 1))), List.of(anyTrace("anything")), Duration.ofMillis(300));
+                List.of(new Step.Inject(tooLargeOn("never", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")), Duration.ofMillis(300));
         long start = time.nanoTime();
 
         java.util.concurrent.Future<ScenarioOutcome> running = VirtualWaits.start(() -> run(scenario, StepScenarioRunner.withWorkload(slow)));
@@ -216,7 +216,7 @@ class FaultLifecycleRunnerTest {
         // arms two for one request cannot be run as described.
         cluster.applyOnlyFirstPerRequest = true;
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 1))),
+                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
@@ -228,35 +228,35 @@ class FaultLifecycleRunnerTest {
     // --- #13: a rule installed against a request the scenario already awaited ---
 
     @Test
-    void aRuleInstalledAfterAWaitForTheSameRequestIsInvalidBeforeAnythingIsTouched() {
-        // WaitFor(produce #1) then Inject(error on produce #2): the request may already have happened by the
+    void aRuleInstalledAfterAwaitingAnObservationIsInvalidBeforeAnythingIsTouched() {
+        // AwaitObservation(produce #1) then Inject(error on produce #2): the request may already have happened by the
         // time the rule is armed. The step engine refuses it; the rule must be armed ahead of the traffic,
-        // which means before the WaitFor.
+        // which means before activation.
         Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(1)), new Step.Inject(tooLargeOn("late", 2))), List.of(anyTrace("anything")));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.Inject(tooLargeOn("late", 2)), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
-                assertThat(invalid.detail()).contains("late").contains("already awaited").contains("before the WaitFor"));
+                assertThat(invalid.detail()).contains("late").contains("workload start"));
         assertThat(cluster.sessions).as("detected before any backend was asked, so no session was started").isEmpty();
     }
 
     @Test
-    void aRuleOnAnotherTopicAfterAWaitIsNotTheSameRequestAndIsNotRefusedForIt() {
+    void aRuleOnAnotherTopicAfterAWaitIsAlsoRefusedBeforeTrafficStarts() {
         FaultRule elsewhere = new FaultRule(
                 new RuleId("elsewhere"),
                 RequestSelector.of(KnownKafkaIds.PRODUCE, "u", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
                 RequestPhase.BEFORE_APPLY,
                 new RuleAction.Observe());
         Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(1)), new Step.Inject(elsewhere)), List.of(anyTrace("anything")));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.Inject(elsewhere), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
-        // It runs; the rule on a topic nobody produced to is then the unexercised-fault Invalid, for its own reason.
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
-                invalid -> assertThat(invalid.detail()).doesNotContain("already awaited").contains("never matched"));
+                invalid -> assertThat(invalid.detail()).contains("workload start"));
+        assertThat(cluster.sessions).isEmpty();
     }
 
     // --- restoration ---
@@ -266,7 +266,7 @@ class FaultLifecycleRunnerTest {
         cluster.failArmOf = "second";
         cluster.failDisarm = true;
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 2))),
+                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 2)), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(anyTrace("anything")));
 
         assertThatThrownBy(() -> StepScenarioRunner.withWorkload(produces(1)).run(scenario, cluster.start(SPEC)))
@@ -281,7 +281,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void anInjectionThatThrowsAfterTheBackendInstalledTheRuleIsDisarmedByItsOwnIdSoNothingIsLeftBehind() {
         cluster.installThenFailArmOf = "only";
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         assertThatThrownBy(() -> StepScenarioRunner.withWorkload(produces(1)).run(scenario, cluster.start(SPEC)))
                 .isInstanceOf(BackendError.TransportFailure.class);
@@ -294,7 +294,7 @@ class FaultLifecycleRunnerTest {
     void anEffectUnknownInjectionWhoseCleanupFailsKeepsTheOriginalFailureWithTheCleanupSuppressed() {
         cluster.installThenFailArmOf = "only";
         cluster.failDisarm = true;
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("only", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         assertThatThrownBy(() -> StepScenarioRunner.withWorkload(produces(1)).run(scenario, cluster.start(SPEC)))
                 .isInstanceOfSatisfying(BackendError.TransportFailure.class, original -> {
@@ -308,7 +308,7 @@ class FaultLifecycleRunnerTest {
     void aFailedPartialInjectionDisarmsWhatWasArmedSoNothingIsLeftBehind() {
         cluster.failArmOf = "second";
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 2))),
+                List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Inject(tooLargeOn("second", 2)), new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
@@ -320,7 +320,7 @@ class FaultLifecycleRunnerTest {
 
     @Test
     void aPassedRunDisarmsItsInjectedRulesBeforeItClosesTheSession() {
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("fires", 1))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("fires", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
@@ -332,7 +332,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void aRestoreThatFailsAfterAnOtherwiseGoodRunIsAnInfrastructureErrorNeverAPass() {
         cluster.failDisarm = true;
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("fires", 1))), List.of(anyTrace("anything")));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("fires", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
@@ -343,7 +343,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void cancellingARunRestoresItsRulesEvenThoughTheThreadIsInterrupted() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))), List.of(anyTrace("anything")));
+                List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
         AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
         Thread run = new Thread(() -> outcome.set(run(scenario, StepScenarioRunner.withWorkload(produces(1)))));
         run.start();
@@ -363,18 +363,21 @@ class FaultLifecycleRunnerTest {
             StepScenarioRunner runner = new StepScenarioRunner(
                     produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofMillis(300)).withTimeSource(time);
             Scenario scenario = scenario(
-                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))), List.of(anyTrace("anything")));
+                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(anyTrace("anything")));
             AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
             Thread run = new Thread(() -> outcome.set(run(scenario, runner)));
             run.start();
             cluster.awaitOperation("arm:kestrel-wait-1");
             cluster.disarmGate = gate;
+            CountDownLatch cleanupEntered = new CountDownLatch(1);
+            cluster.onDisarm = id -> cleanupEntered.countDown();
 
             long start = time.nanoTime();
             run.interrupt();
             // The cleanup has its own 300 ms and is blocked on the disarm the backend never answers: one nanosecond inside the
             // budget the run is still there, and when the budget is spent it ends.
             long cleanupEnds = start + Duration.ofMillis(300).toNanos();
+            assertThat(cleanupEntered.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             time.awaitWaiterWithDeadline(cleanupEnds);
             time.advance(Duration.ofMillis(300).minusNanos(1));
             time.awaitWaiterWithDeadline(cleanupEnds);
@@ -383,7 +386,9 @@ class FaultLifecycleRunnerTest {
             run.join(30_000); // a watchdog on the join: the budget is spent, so the run ends by itself
 
             assertThat(run.isAlive()).as("the run ended although the backend never answered the disarm").isFalse();
-            assertThat(outcome.get()).isInstanceOf(ScenarioOutcome.Cancelled.class);
+            assertThat(outcome.get()).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                    error -> assertThat(error.detail()).contains("restoration actors did not terminate")
+                            .contains("cancelled").contains("could not be restored"));
         } finally {
             gate.countDown();
         }

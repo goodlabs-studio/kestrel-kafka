@@ -123,8 +123,8 @@ a 1.2 s unchanged build, so the configuration cache was evaluated and not pursue
   bound (`StartupAdminConfigTest` pins it). The same seven cases pass in about two seconds.
 - **Observation waits end at a controlled logical deadline** (`backend-contract`). `ObservationProbe` measures its wait on a
   `TimeSource`; a bites double runs on a `ManualTimeSource`, and a `LogicalDeadlineDriver` advances it to its next deadline only
-  when every thread of the run is blocked and the double has nothing in flight. "Blocked" is asked of the wait, not read from a
-  thread state (below). The wait ends with the intended assertion at its logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
+  when every registered participant is blocked and the double has nothing in flight. Supported waits publish a committed park
+  at their mechanical blocking boundary, and the registered wait must still be unreleased (see test-determinism.md). The wait ends with the intended assertion at its logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
   `ObservationProbe.WatchdogExpired`, which is an infrastructure failure and never counts as detection. An idle double still
   keeps waiting for a later event (the existing controls are unchanged and four were added: the logical boundary, an early
   event, incomplete evidence, the watchdog).
@@ -151,11 +151,11 @@ following in it; each is fixed in this change, with a test that fails without th
   `WAITING` until the scheduler runs it, so "every thread is waiting for 3 ms" could take a thread about to act for a blocked one. Waits
   that can have a thread of a run in them register every way they can end (`RunWaits`: a probe's condition, watchdog and logical deadline;
   a latch reaching zero; a joined thread ending); a thread is blocked only if it waits and none of them holds, and anything that is not
-  registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree (waits
+  registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree with an unchanged readiness generation (waits
   are numbered, so a thread that was released, ran and entered another wait between them is seen), the clock decides once more while it owns
   advancement and reads the deadline and moves under that same ownership (`ManualTimeSource.advanceToNextDeadlineIf`), and a double on
   logical deadlines is bound to its run and refuses a recording from a thread that is not of that run (membership of another run is no
-  better), so the execution model that makes the two looks sufficient is enforced, not assumed. The double's delivery threads are known by
+  better), so recordings outside the supported execution model are explicitly rejected. Registered actor, wait, timer and delivery transitions notify the driver directly, with a timed fallback for uninstrumented releases; the snapshots are still not an atomic scheduler transaction. The double's delivery threads are known by
   identity and not by name, a timed latch wait is registered with its interruption and its real-time expiry (expiry is an infrastructure
   failure, never a detection), and a registered wait's release state and identity are read from one entry. The 3 ms reading is gone. What this is not: a general quiescence protocol for arbitrary concurrent code. Ownership of advancement is one atomically published value, so a
   refused or failed advance leaves no registration behind. Controls (each red against a driver without the property): a released-but-parked
@@ -360,8 +360,7 @@ more than one CI run per job. Forks above 4 gain a little (8 forks: 104 s) at th
 - **The logical-deadline driver fails closed within a stated execution model** (#306, fixed here). It is not a general quiescence protocol:
   everything that can make something happen in the double must be a thread of the run, which the double enforces where it enters. A wait
   that is not registered holds the clock back and the test times out loudly, so a new contract that starts a thread must block it with
-  `RunWaits.await` or a registered wait ([test-determinism](test-determinism.md)). Two methods listed `racy` are exempt from the exact detector sets, so a regression that
-  stops one of them detecting a flaw is not caught by the matrix.
+  `RunWaits.await` or a registered wait ([test-determinism](test-determinism.md)). Race exemptions are removed; exact detector cases and real-concurrency stress are separate. The updated detector matrix requires fresh verification.
 - **The flaw matrix identifies the detecting method, not the assertion inside it.** Where a method has several failure paths, the
   expectation does not say which of them detected the flaw; recording the assertion would strengthen it.
 - **The shared host's accounting releases and verifies what a test left open;** it does not fail a test merely for leaving a session

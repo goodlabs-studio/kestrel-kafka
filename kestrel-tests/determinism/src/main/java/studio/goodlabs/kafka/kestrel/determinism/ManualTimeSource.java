@@ -27,8 +27,9 @@ import studio.goodlabs.kafka.kestrel.application.service.TimeSource;
  * <ul>
  *   <li>{@link #advance(Duration)} runs scheduled work at the logical time it was scheduled for, in deadline order,
  *       including work that earlier work schedules inside the same window; the clock is never moved to the target
- *       first. Work with <em>equal</em> deadlines runs in registration order here, but that order is an accident of
- *       this class: a test must not depend on it where the production contract gives none.
+ *       first. At equal deadlines callbacks precede timeout wakes, then registration order within each class.
+ *       A callback scheduling another callback for now joins that same callback phase. This orders clock actions,
+ *       not foreign thread execution or asynchronous delivery.
  *   <li>Threads blocked in {@link #awaitUntil} or {@link #waitUntil} are woken when their deadline is reached, and
  *       {@code advance} does not go on until each has returned from its wait. That is a guarantee about the wait only:
  *       what the thread does next is ordered by whatever the test synchronizes on, not by this class.
@@ -58,6 +59,42 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     private final PriorityQueue<Timer> queue = new PriorityQueue<>();
     private final Instant epoch;
     private final int runawayLimit;
+    private record Listener(Runnable notifyChange, ExecutionReadiness readiness) {}
+    private final java.util.concurrent.atomic.AtomicReference<Listener> changeListener = new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** The one driver's notification subscription; closing it detaches the listener. */
+    @FunctionalInterface
+    public interface ChangeSubscription extends AutoCloseable {
+        @Override void close();
+    }
+
+    /**
+     * Observe timer-queue and manual advancement-ownership changes. The listener must only signal readiness:
+     * it must not perform blocking work, throw, evaluate predicates or call back into the clock. It may run under the clock guard.
+     */
+    public ChangeSubscription observeChanges(Runnable listener) {
+        return observeChanges(listener, ExecutionReadiness.NONE);
+    }
+
+    /** Bind clock notifications and engine readiness to the same detachable owner. */
+    public ChangeSubscription observeChanges(Runnable listener, ExecutionReadiness readiness) {
+        Listener registered = new Listener(java.util.Objects.requireNonNull(listener), java.util.Objects.requireNonNull(readiness));
+        if (!changeListener.compareAndSet(null, registered)) {
+            throw new IllegalStateException("a clock already has a change listener");
+        }
+        return () -> changeListener.compareAndSet(registered, null);
+    }
+
+    @Override public ExecutionReadiness executionReadiness() {
+        Listener listener = changeListener.get();
+        return listener == null ? ExecutionReadiness.NONE : listener.readiness();
+    }
+
+    private void signalChange() {
+        Listener listener = changeListener.get();
+        if (listener != null) listener.notifyChange().run();
+    }
+
     private long now = ORIGIN_NANOS;
     private long sequence;
     private int waiting;
@@ -110,6 +147,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         try {
             Timer timer = new Timer(Math.addExact(now, delay.toNanos()), sequence++, label, task);
             queue.add(timer);
+            signalChange();
             return timer;
         } finally {
             guard.unlock();
@@ -170,26 +208,34 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
      * one is finishing waits for it.
      */
     public boolean advanceToNextDeadlineIf(java.util.function.BooleanSupplier stillWarranted) {
+        return advanceToNextDeadlineIf(stillWarranted, commit -> { commit.run(); return true; });
+    }
+
+    /**
+     * Commit a driver move with a readiness owner. The gate receives only the clock move and must invoke it
+     * exactly once on success, never on rejection, while holding its readiness lock. It must not call the clock,
+     * evaluate foreign predicates or block. Lock order is clock guard then readiness; callbacks execute outside both.
+     */
+    public boolean advanceToNextDeadlineIf(java.util.function.BooleanSupplier stillWarranted,
+            java.util.function.Predicate<Runnable> commitGate) {
         Owner mine = acquire(true);
         try {
-            if (!stillWarranted.getAsBoolean()) {
-                return false;
-            }
-            long by;
+            if (!stillWarranted.getAsBoolean()) return false;
             guard.lock();
             try {
-                java.util.OptionalLong next = queue.stream().filter(t -> !t.cancelled && !t.done).mapToLong(t -> t.deadline).min();
-                if (next.isEmpty()) {
-                    return false;
-                }
-                by = Math.max(0, next.getAsLong() - now);
+                java.util.OptionalLong next = queue.stream().filter(t -> !t.cancelled && !t.done)
+                        .mapToLong(t -> t.deadline).min();
+                if (next.isEmpty()) return false;
+                // Selecting a deadline and making it current are one queue transaction.
+                if (!commitGate.test(() -> now = Math.max(now, next.getAsLong()))) return false;
             } finally {
                 guard.unlock();
             }
-            advanceOwned(Duration.ofNanos(by));
+            advanceOwned(Duration.ZERO);
             return true;
         } finally {
             advancer.compareAndSet(mine, null);
+            signalChange();
         }
     }
 
@@ -202,6 +248,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             advanceOwned(by);
         } finally {
             advancer.compareAndSet(mine, null);
+            signalChange();
         }
     }
 
@@ -254,20 +301,25 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
                     now = Math.max(now, target);
                     break;
                 }
+                if (ran == runawayLimit) {
+                    throw new IllegalStateException("runaway scheduling: more than " + runawayLimit
+                            + " tasks in one advance, the next was '" + next.label + "'");
+                }
                 queue.poll();
                 now = Math.max(now, next.deadline);
-                next.done = true;
+                next.started = true;
             } finally {
                 guard.unlock();
             }
-            if (++ran > runawayLimit) {
-                throw new IllegalStateException("runaway scheduling: more than " + runawayLimit
-                        + " tasks in one advance, the last was '" + next.label + "'");
-            }
+            ran++;
             try {
                 next.task.run();
             } catch (Throwable t) {
                 failures.add(t);
+            } finally {
+                guard.lock();
+                try { next.done = true; }
+                finally { guard.unlock(); }
             }
         }
         if (!failures.isEmpty()) {
@@ -380,7 +432,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     }
 
     @Override
-    public void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
+    public void awaitUntil(Lock lock, Condition condition, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
         Waiter waiter = new Waiter();
         Timer timer = register(deadlineNanos, () -> {
             lock.lock();
@@ -395,14 +447,19 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             return; // the deadline had already been reached when the wait was entered
         }
         try {
-            condition.await();
+            boundary.parked();
+            try {
+                condition.await();
+            } finally {
+                boundary.resumed();
+            }
         } finally {
             leave(timer, waiter);
         }
     }
 
     @Override
-    public void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
+    public void waitUntil(Object monitor, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
         Waiter waiter = new Waiter();
         Timer timer = register(deadlineNanos, () -> {
             synchronized (monitor) {
@@ -414,7 +471,12 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             return;
         }
         try {
-            monitor.wait();
+            boundary.parked();
+            try {
+                monitor.wait();
+            } finally {
+                boundary.resumed();
+            }
         } finally {
             leave(timer, waiter);
         }
@@ -436,6 +498,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             queue.add(timer);
             waiting++;
             waiterChanged.signalAll();
+            signalChange();
             return timer;
         } finally {
             guard.unlock();
@@ -446,8 +509,10 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         guard.lock();
         try {
             timer.cancelled = true;
+            queue.remove(timer);
             waiting--;
             waiterChanged.signalAll();
+            signalChange();
         } finally {
             guard.unlock();
         }
@@ -475,6 +540,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         final String label;
         final Runnable task;
         boolean cancelled;
+        boolean started;
         boolean done;
         boolean wait;
 
@@ -488,17 +554,21 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         @Override
         public int compareTo(Timer other) {
             int byDeadline = Long.compare(deadline, other.deadline);
-            return byDeadline != 0 ? byDeadline : Long.compare(order, other.order);
+            if (byDeadline != 0) return byDeadline;
+            int byPhase = Boolean.compare(wait, other.wait);
+            return byPhase != 0 ? byPhase : Long.compare(order, other.order);
         }
 
         @Override
         public boolean cancel() {
             guard.lock();
             try {
-                if (done || cancelled) {
+                if (started || cancelled) {
                     return false;
                 }
                 cancelled = true;
+                queue.remove(this);
+                signalChange();
                 return true;
             } finally {
                 guard.unlock();

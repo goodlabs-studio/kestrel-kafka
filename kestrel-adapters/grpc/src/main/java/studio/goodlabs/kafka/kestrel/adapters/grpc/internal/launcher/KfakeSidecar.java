@@ -135,7 +135,12 @@ public final class KfakeSidecar implements ControlLink {
 
     @Override
     public boolean usable() {
-        return !closed && process.isAlive();
+        return !closed && process.isAlive() && !channel.isShutdown();
+    }
+
+    @Override
+    public boolean confirmedOwnerDeath() {
+        return !process.isAlive();
     }
 
     long pid() {

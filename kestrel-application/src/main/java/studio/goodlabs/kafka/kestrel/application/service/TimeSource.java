@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.application.service;
 
+import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
@@ -32,10 +34,52 @@ public interface TimeSource {
      * time whether it has already been reached. A relative duration computed by the caller would let a controlled clock move
      * between the computation and the wait, and so extend a deadline that had already been established.
      */
-    void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException;
+    default void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
+        awaitUntil(lock, condition, deadlineNanos, WaitBoundary.NONE);
+    }
+
+    void awaitUntil(Lock lock, Condition condition, long deadlineNanos, WaitBoundary boundary) throws InterruptedException;
+
+    /** Optional, run-owned coordination of engine actors and published mechanical waits. Internal only. */
+    interface ExecutionReadiness {
+        ExecutionReadiness NONE = new ExecutionReadiness() {};
+        default void register(List<Thread> batch) {}
+        default void exited(Thread actor) {}
+        default void startFailed(Thread actor) {}
+        default void actorFailed(Throwable failure) {}
+        /** Only scheduler-visible, nonblocking state changes; never call the clock or foreign code here. */
+        default void transition(Runnable publish) { publish.run(); }
+        default WaitBoundary boundary(BooleanSupplier released) { return WaitBoundary.NONE; }
+    }
+
+    default ExecutionReadiness executionReadiness() { return ExecutionReadiness.NONE; }
+
+
+    /** Internal notification of the actual monitor park boundary, not of entry to an arbitrary blocking operation. */
+    interface WaitBoundary {
+        WaitBoundary NONE = new WaitBoundary() {
+            @Override public void parked() {}
+            @Override public void resumed() {}
+        };
+
+        /** Deadline established; no caller work may occur before the matching resumed notification. */
+        void parked();
+
+        /** The mechanical wait has returned, including interruption or spurious wakeup. */
+        void resumed();
+    }
 
     /** Waits on {@code monitor}, which the caller has locked with {@code synchronized}, until {@code deadlineNanos}. */
-    void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException;
+    default void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
+        waitUntil(monitor, deadlineNanos, WaitBoundary.NONE);
+    }
+
+    /**
+     * As above, but expose the actual park boundary to an execution coordinator. A logical implementation must install its
+     * deadline before publishing parked, and withdraw that publication before returning to caller code. An already reached
+     * deadline needs no park. Callbacks must not block or execute scenario work.
+     */
+    void waitUntil(Object monitor, long deadlineNanos, WaitBoundary boundary) throws InterruptedException;
 
     /** Waits for {@code thread} to end, at most until {@code deadlineNanos}; the caller re-tests {@link Thread#isAlive()}. */
     default void joinUntil(Thread thread, long deadlineNanos) throws InterruptedException {
@@ -66,15 +110,27 @@ public interface TimeSource {
         }
 
         @Override
-        public void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
-            condition.awaitNanos(Math.max(0, deadlineNanos - System.nanoTime()));
+        public void awaitUntil(Lock lock, Condition condition, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
+            if (deadlineNanos - System.nanoTime() <= 0) return;
+            boundary.parked();
+            try {
+                condition.awaitNanos(Math.max(0, deadlineNanos - System.nanoTime()));
+            } finally {
+                boundary.resumed();
+            }
         }
 
         @Override
-        public void waitUntil(Object monitor, long deadlineNanos) throws InterruptedException {
+        public void waitUntil(Object monitor, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
             long left = deadlineNanos - System.nanoTime();
             if (left > 0) {
-                TimeUnit.NANOSECONDS.timedWait(monitor, left);
+                boundary.parked();
+                try {
+                    long remaining = deadlineNanos - System.nanoTime();
+                    if (remaining > 0) TimeUnit.NANOSECONDS.timedWait(monitor, remaining);
+                } finally {
+                    boundary.resumed();
+                }
             }
         }
 

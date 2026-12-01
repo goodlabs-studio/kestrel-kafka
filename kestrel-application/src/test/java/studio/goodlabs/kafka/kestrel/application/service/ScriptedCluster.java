@@ -170,6 +170,8 @@ final class ScriptedCluster implements ClusterBackend {
     volatile boolean failDisarm;
     /** When set, a disarm blocks (uninterruptibly) until the gate opens: a backend call that does not return. */
     volatile java.util.concurrent.CountDownLatch disarmGate;
+    /** Optional explicit stimulus at entry to disarm, before it waits or changes state. */
+    volatile java.util.function.Consumer<RuleId> onDisarm;
     /** Closing the session fails with a transport failure and leaves it open. */
     volatile boolean failClose;
     /** Subscribing to the event stream fails with a runtime exception, before anything is delivered. */
@@ -661,6 +663,8 @@ final class ScriptedCluster implements ClusterBackend {
 
                 @Override
                 public void disarm(RuleId rule) {
+                    var hook = onDisarm;
+                    if (hook != null) hook.accept(rule);
                     java.util.concurrent.CountDownLatch gate = disarmGate;
                     if (gate != null) {
                         boolean interrupted = false;

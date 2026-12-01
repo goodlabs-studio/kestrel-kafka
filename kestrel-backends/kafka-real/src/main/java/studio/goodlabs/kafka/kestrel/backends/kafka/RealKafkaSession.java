@@ -78,7 +78,14 @@ final class RealKafkaSession implements ClusterSession {
                 .add("event delivery", delivery::shutdown)
                 .add("event log", log::close)
                 .add("witness state", state::close)
-                .add("interposer", interposer::close);
+                .add("interposer", () -> {
+                    try {
+                        interposer.close();
+                    } catch (RuntimeException | Error failure) {
+                        log.fail(failure);
+                        throw failure;
+                    }
+                });
     }
 
     /** The compatibility the running cluster really presents: its release as the provisioner states it and the API versions the broker reports. */
@@ -144,10 +151,10 @@ final class RealKafkaSession implements ClusterSession {
                 if (!missing.isEmpty()) {
                     throw new BackendError.CapabilityMissing(missing, "the kafka backend cannot honor this rule: it lacks " + missing);
                 }
-                long arming = rules.arm(rule);
-                ScenarioEvent.RuleArmed armed = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleArmed(
-                        eventId, sequence, timestamp, rule.id(), Optional.empty(), OptionalLong.of(arming)));
-                return new ArmedRule(rule.id(), OptionalLong.of(armed.sequence()));
+                var cursor = new java.util.concurrent.atomic.AtomicLong();
+                rules.arm(rule, arming -> cursor.set(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleArmed(
+                        eventId, sequence, timestamp, rule.id(), Optional.empty(), OptionalLong.of(arming))).sequence()));
+                return new ArmedRule(rule.id(), OptionalLong.of(cursor.get()));
             }
 
             @Override

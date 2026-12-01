@@ -614,6 +614,7 @@ final class RemoteReader {
                 case STATE_CHANGED:
                 case STEP_CHANGED:
                 case BARRIER_SIGNALLED:
+                case WORKLOAD_CHECKPOINT_CHANGED:
                     break;
                 case TERMINAL:
                     if (!event.getTerminal().hasOutcome() || run(RemoteProto.Run.newBuilder().setState(RemoteProto.RunState.RUN_STATE_TERMINAL)

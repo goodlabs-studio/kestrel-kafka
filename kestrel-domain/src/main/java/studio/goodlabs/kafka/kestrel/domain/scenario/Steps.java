@@ -40,6 +40,9 @@ public final class Steps {
     /** The most steps (composites and their parts counted) a scenario may have. */
     public static final int MAX_STEPS = 500;
 
+    /** A single maximal repeat of a maximal definition fits; multiplicative expansions must also fit. */
+    public static final int MAX_EXPANDED_STEPS = MAX_STEPS * Step.Repeat.MAX_ITERATIONS;
+
     private static final Pattern SEGMENT = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private Steps() {}
@@ -87,14 +90,24 @@ public final class Steps {
 
     /** The stable name of a step's kind, for reports. */
     public static String kind(Step step) {
-        if (step instanceof Step.WaitFor) {
-            return "wait-for";
+        if (step instanceof Step.StartWorkload) {
+            return "start-workload";
+        } else if (step instanceof Step.AwaitWorkload) {
+            return "await-workload";
+        } else if (step instanceof Step.AwaitWorkloadCheckpoint) {
+            return "await-workload-checkpoint";
+        } else if (step instanceof Step.ResumeWorkload) {
+            return "resume-workload";
+        } else if (step instanceof Step.PrepareObservation) {
+            return "prepare-observation";
+        } else if (step instanceof Step.AwaitObservation) {
+            return "await-observation";
         } else if (step instanceof Step.Inject) {
             return "inject";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
-        } else if (step instanceof Step.Mutate) {
-            return "mutate";
+        } else if (step instanceof Step.Mutate mutate) {
+            return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
         } else if (step instanceof Step.Witness) {
             return "witness";
         } else if (step instanceof Step.Parallel) {
@@ -127,9 +140,8 @@ public final class Steps {
     /**
      * Why the steps cannot be run as written, or empty. The rules: bounded depth and size; a rule is armed once and never
      * inside a repetition; a barrier is reached by two or more branches of one parallel step, once each, at the top level of
-     * the branch; a condition reads a witness an earlier step of its own path certainly took; a hold is released only by a
-     * step certainly after its arming; and a rule armed in one branch while a sibling awaits a request it can select is a
-     * race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, a sibling
+     * the branch, with acyclic ordering; a condition reads a witness a causal predecessor certainly took; a hold is released only by a
+     * step certainly after its arming; an observation is awaited only after definite preparation; and a rule armed after possible workload startup, or unordered with it, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, an unordered sibling
      * branch, and a witness deferred until the workload has finished never count.
      */
     public static Optional<String> problem(List<Step> steps) {
@@ -144,18 +156,56 @@ public final class Steps {
                 checker.holdIds.add(inject.rule().id().value());
             }
         }
-        checker.sequence(steps, new Path(Set.of(), Set.of()), 0, null);
-        return Optional.ofNullable(checker.problem);
+        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
+        if (checker.problem != null) return Optional.of(checker.problem);
+        if (expandedSize(steps) > MAX_EXPANDED_STEPS) {
+            return Optional.of("the scenario can expand to more than " + MAX_EXPANDED_STEPS + " step instances");
+        }
+        return ScenarioCausality.problem(steps);
     }
 
-    /** What an earlier step of the path has certainly done. */
-    private record Path(Set<String> witnesses, Set<String> holds) {
+    /** Counts both arms of a conditional (both may be declared), saturating at the first rejected size. */
+    private static long expandedSize(List<Step> steps) {
+        long size = 0;
+        for (Step step : steps) {
+            long descendants = expandedSize(children(step));
+            if (step instanceof Step.Repeat repeat) descendants *= repeat.maxIterations();
+            size += 1 + descendants;
+            if (size > MAX_EXPANDED_STEPS) return MAX_EXPANDED_STEPS + 1L;
+        }
+        return size;
+    }
+
+    /** Mandatory checkpoint names, in execution order, for a validated selected scenario. */
+    public static List<String> workloadCheckpoints(List<Step> steps) {
+        return steps.stream().filter(Step.AwaitWorkloadCheckpoint.class::isInstance)
+                .map(Step.AwaitWorkloadCheckpoint.class::cast).map(Step.AwaitWorkloadCheckpoint::name).toList();
+    }
+
+    /** Complete-scenario check: workload availability must agree with the explicitly declared lifecycle. */
+    public static Optional<String> workloadProblem(List<Step> steps, boolean supplied) {
+        boolean starts = flatten(steps).stream().anyMatch(Step.StartWorkload.class::isInstance);
+        if (starts != supplied) {
+            return Optional.of(supplied ? "a supplied workload requires explicit StartWorkload and AwaitWorkload steps"
+                    : "StartWorkload requires a supplied workload (no workload)");
+        }
+        return Optional.empty();
+    }
+
+    /** Facts established on every path that reaches this step. */
+    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
             Set<String> w = new HashSet<>(witnesses);
             w.addAll(moreWitnesses);
             Set<String> h = new HashSet<>(holds);
             h.addAll(moreHolds);
-            return new Path(w, h);
+            return new Path(w, h, observations);
+        }
+
+        Path prepared(String id) {
+            Set<String> next = new HashSet<>(observations);
+            next.add(id);
+            return new Path(witnesses, holds, next);
         }
     }
 
@@ -185,7 +235,24 @@ public final class Steps {
         }
 
         Path one(Step step, Path path, int depth, String repeat) {
-            if (step instanceof Step.Inject inject) {
+            if (step instanceof Step.StartWorkload || step instanceof Step.AwaitWorkload) {
+                if (repeat != null) fail("repetition " + repeat + " contains a workload lifecycle step: it must execute once");
+                return path;
+            } else if (step instanceof Step.PrepareObservation prepare) {
+                String id = prepare.id().value();
+                if (repeat != null) {
+                    fail("repetition " + repeat + " prepares observation " + id + ": a rule is armed once");
+                }
+                if (rules.merge(id, 1, Integer::sum) > 1) {
+                    fail("rule " + id + " is armed twice: fault and observation ids share one namespace");
+                }
+                return path.prepared(id);
+            } else if (step instanceof Step.AwaitObservation await) {
+                if (!path.observations().contains(await.id().value())) {
+                    fail("awaits observation " + await.id() + " but no causal predecessor certainly prepared it");
+                }
+                return path;
+            } else if (step instanceof Step.Inject inject) {
                 String id = inject.rule().id().value();
                 if (repeat != null) {
                     fail("repetition " + repeat + " arms rule " + id + ": a rule is armed once, so a repetition cannot contain an Inject");
@@ -200,13 +267,18 @@ public final class Steps {
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
                 }
-                // A release of a rule that is not a hold at all is the runner's to refuse; here, a hold released out of order.
-                if (holdIds.contains(release.rule().value()) && !path.holds().contains(release.rule().value())) {
+                if (!holdIds.contains(release.rule().value())) {
+                    fail("step releases rule " + release.rule() + ", which no earlier step armed as a hold "
+                            + "(HoldRequest or WithholdResponse), so there is nothing for it to release");
+                } else if (!path.holds().contains(release.rule().value())) {
                     fail("a step releases rule " + release.rule() + " but is not certainly after the step that arms it as a hold: "
-                            + "it is armed in a sibling branch or on a path that may not run, so there may be nothing to release");
+                            + "it is armed in an unordered sibling branch or on a path that may not run, so there may be nothing to release");
                 }
                 return path;
             } else if (step instanceof Step.Witness witness) {
+                if (witness.name().contains("#")) {
+                    fail("witness " + witness.name() + " uses the reserved '#' iteration separator");
+                }
                 if (!witnessNames.add(witness.name())) {
                     fail("witness " + witness.name() + " is taken twice: the later record would hide the earlier one, "
                             + "so an assertion could not say which state it read");
@@ -232,7 +304,9 @@ public final class Steps {
                 witnesses.retainAll(otherwise.witnesses());
                 Set<String> holds = new HashSet<>(then.holds());
                 holds.retainAll(otherwise.holds());
-                return new Path(witnesses, holds);
+                Set<String> observations = new HashSet<>(then.observations());
+                observations.retainAll(otherwise.observations());
+                return new Path(witnesses, holds, observations);
             } else if (step instanceof Step.Repeat repetition) {
                 if (depth + 1 > MAX_DEPTH) {
                     fail("repetition " + repetition.name() + " is nested deeper than " + MAX_DEPTH);
@@ -251,8 +325,8 @@ public final class Steps {
         void requireWitnesses(String who, Condition condition, Path path) {
             for (String witness : condition.witnesses()) {
                 if (!path.witnesses().contains(witness)) {
-                    fail(who + " reads witness " + witness + " and no earlier step of its path certainly took it (a witness taken "
-                            + "in a sibling branch, on a path that may not run, or deferred until the workload has finished is not one)");
+                    fail(who + " reads witness " + witness + " and no earlier step of its causal path certainly took it (a witness taken "
+                            + "in an unordered sibling branch, on a path that may not run, or deferred until the workload has finished is not one)");
                 }
             }
         }
@@ -262,76 +336,51 @@ public final class Steps {
                 fail("parallel " + parallel.name() + " is nested deeper than " + MAX_DEPTH);
                 return path;
             }
-            // Barriers: top level of a branch, once there, shared by two or more branches.
-            Map<String, Integer> parties = new HashMap<>();
-            for (Step.Branch branch : parallel.branches()) {
-                Set<String> seen = new HashSet<>();
-                for (Step step : branch.steps()) {
-                    if (step instanceof Step.Barrier barrier && !seen.add(barrier.name())) {
-                        fail("barrier " + barrier.name() + " appears in branch " + branch.name() + " of " + parallel.name()
-                                + " more than once: a branch reaches a barrier once");
-                    }
-                }
-                for (Step nested : flatten(branch.steps())) {
-                    if (nested instanceof Step.Barrier barrier && branch.steps().stream().noneMatch(top -> top == nested)) {
-                        fail("barrier " + barrier.name() + " in branch " + branch.name() + " of " + parallel.name()
-                                + " is not at the top level of the branch: a branch that does not reach it would leave the others waiting");
-                    }
-                }
-                seen.forEach(name -> parties.merge(name, 1, Integer::sum));
+            ParallelPlan plan;
+            try {
+                plan = ParallelPlan.compile(parallel);
+            } catch (IllegalArgumentException invalid) {
+                fail(invalid.getMessage());
+                return path;
             }
-            parties.forEach((name, count) -> {
-                if (count < 2) {
-                    fail("barrier " + name + " is reached by one branch of " + parallel.name()
-                            + ": a barrier needs at least two branches to wait for each other");
-                }
-            });
-            // A rule armed in one branch while a sibling awaits a request it can select is a race.
-            for (int a = 0; a < parallel.branches().size(); a++) {
-                for (int b = 0; b < parallel.branches().size(); b++) {
-                    if (a == b) {
-                        continue;
-                    }
-                    for (Step awaiting : flatten(parallel.branches().get(a).steps())) {
-                        if (!(awaiting instanceof Step.WaitFor waitFor)) {
-                            continue;
-                        }
-                        for (Step arming : flatten(parallel.branches().get(b).steps())) {
-                            if (arming instanceof Step.Inject inject
-                                    && canSelectSameRequest(waitFor.selector(), inject.rule().selector())) {
-                                fail("rule " + inject.rule().id() + " (branch " + parallel.branches().get(b).name() + ") and the WaitFor of branch "
-                                        + parallel.branches().get(a).name() + " can select the same request: whether the rule is armed "
-                                        + "before the request is a race");
-                            }
-                        }
-                    }
-                }
+            Map<ParallelPlan.Node, Path> after = new HashMap<>();
+            for (ParallelPlan.Node node : plan.ordered) {
+                // Each predecessor is mandatory at a join. Facts certain at any of them are certain here.
+                Path incoming = merge(path, node.predecessors.stream().map(after::get).toList());
+                after.put(node, node.barrier() ? incoming : one(node.step, incoming, depth + 1, repeat));
+                if (problem != null) return path;
             }
-            Set<String> witnesses = new HashSet<>();
-            Set<String> holds = new HashSet<>();
-            for (Step.Branch branch : parallel.branches()) {
-                // Each branch starts from what was certain before the step; a sibling's work is not certain to it.
-                Path end = sequence(branch.steps().stream().filter(step -> !(step instanceof Step.Barrier)).toList(), path, depth + 1, repeat);
-                witnesses.addAll(end.witnesses());
-                holds.addAll(end.holds());
-            }
-            return path.with(witnesses, holds);
+            return merge(path, plan.ends.stream().map(after::get).toList());
         }
+    }
+
+    private static Path merge(Path base, List<Path> predecessors) {
+        Set<String> witnesses = new HashSet<>(base.witnesses());
+        Set<String> holds = new HashSet<>(base.holds());
+        Set<String> observations = new HashSet<>(base.observations());
+        for (Path predecessor : predecessors) {
+            witnesses.addAll(predecessor.witnesses());
+            holds.addAll(predecessor.holds());
+            observations.addAll(predecessor.observations());
+        }
+        return new Path(witnesses, holds, observations);
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------
 
     /** The step with every name, rule id, topic and group passed through {@code text}; nothing else is touched. */
     public static Step map(Step step, UnaryOperator<String> text) {
-        if (step instanceof Step.WaitFor wait) {
-            return new Step.WaitFor(selector(wait.selector(), text));
+        if (step instanceof Step.PrepareObservation prepare) {
+            return new Step.PrepareObservation(new RuleId(text.apply(prepare.id().value())), selector(prepare.selector(), text));
+        } else if (step instanceof Step.AwaitObservation await) {
+            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())));
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
         } else if (step instanceof Step.ReleaseHold release) {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
         } else if (step instanceof Step.Mutate mutate) {
-            return new Step.Mutate(mutation(mutate.mutation(), text));
+            return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
         } else if (step instanceof Step.Witness witness) {
             return new Step.Witness(text.apply(witness.name()),
                     new StateRequest(query(witness.request().query(), text), witness.request().minimum()), witness.timing());
@@ -347,6 +396,10 @@ public final class Steps {
                     repeat.until().map(condition -> condition.map(text)));
         } else if (step instanceof Step.Barrier barrier) {
             return new Step.Barrier(text.apply(barrier.name()));
+        } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
+            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()));
+        } else if (step instanceof Step.ResumeWorkload resume) {
+            return new Step.ResumeWorkload(text.apply(resume.name()));
         } else if (step instanceof Step.AwaitSignal signal) {
             return new Step.AwaitSignal(text.apply(signal.name()));
         }

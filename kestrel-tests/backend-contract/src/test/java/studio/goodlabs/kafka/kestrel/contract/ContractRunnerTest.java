@@ -79,6 +79,33 @@ class ContractRunnerTest {
         }
     }
 
+    interface SwallowsChildWatchdog {
+        @Test
+        default void anAssertionAfterAChildWatchdogIsNotDetection() throws InterruptedException {
+            Thread actor = RunWaits.fork("watchdog-child", () -> {
+                try {
+                    RunWaits.await(new java.util.concurrent.CountDownLatch(1), 1, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (ObservationProbe.WatchdogExpired expected) {
+                    // Deliberately swallow it: the harness must still classify the run as infrastructure failure.
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            RunWaits.join(actor, 30_000);
+            throw new AssertionError("an unrelated detector assertion");
+        }
+    }
+
+    @Test
+    void aSwallowedChildWatchdogCannotBeReclassifiedAsDetection() {
+        ContractRunner.MethodOutcome outcome = ContractRunner.runMethod(SwallowsChildWatchdog.class,
+                "anAssertionAfterAChildWatchdogIsNotDetection", time -> new ContractRunner.Target<>(
+                        new SwallowsChildWatchdog() {},
+                        new ObservingBackend(ObservingBackend.ALL_OBSERVATION, 64, ObservingBackend.Flaw.NONE).withVirtualTime(time)));
+        assertThat(outcome.verdict()).isEqualTo(ContractRunner.Verdict.INFRASTRUCTURE_FAILURE);
+        assertThat(outcome.cause()).isInstanceOf(ObservationProbe.WatchdogExpired.class);
+    }
+
     record ClusterBackendHolder(ObservingBackend backend) {}
 
     /**

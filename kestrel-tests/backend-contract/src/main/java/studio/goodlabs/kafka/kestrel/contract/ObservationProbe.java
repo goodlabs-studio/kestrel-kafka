@@ -50,15 +50,10 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * reaches its deadline, and not after the same span of real time.
      */
     private final TimeSource time;
-    /** Set when the independent real-time watchdog of a wait on a controlled clock expired: the wait was never concluded. */
-    private volatile boolean watchdogExpired;
     private final Duration watchdogFloor;
     private volatile Flow.Subscription subscription;
     private volatile Throwable error;
     private volatile boolean completed;
-    /** What the backend says about having nothing more to deliver, if it can say it (a double does; a real backend cannot). */
-    /** Counts every change of what the probe can be asked about, so a wait cannot miss one that happens as it is about to wait. */
-    private long changes;
 
     private ObservationProbe(long initialDemand, TimeSource time) {
         this(initialDemand, time, WATCHDOG_FLOOR);
@@ -102,6 +97,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
         WatchdogExpired(String message) {
             super(message);
+            RunWaits.noteWatchdog(this);
         }
     }
 
@@ -140,7 +136,9 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
                         + " (the backend never called onSubscribe)");
             }
         } else {
-            probe.awaitEstablishedOrEnded(ESTABLISH_TIMEOUT);
+            if (!probe.awaitEstablishedOrEnded(ESTABLISH_TIMEOUT)) {
+                throw new AssertionError("a replay subscription was neither established nor refused within " + ESTABLISH_TIMEOUT);
+            }
         }
         return probe;
     }
@@ -148,9 +146,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     @Override
     public void onSubscribe(Flow.Subscription subscription) {
         synchronized (changed) {
-            this.subscription = subscription;
-            changes++;
-            changed.notifyAll();
+            publish(() -> this.subscription = subscription);
         }
         if (initialDemand > 0) {
             subscription.request(initialDemand);
@@ -160,27 +156,21 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
     @Override
     public void onNext(ScenarioEvent event) {
         synchronized (changed) {
-            events.add(event);
-            changes++;
-            changed.notifyAll();
+            publish(() -> events.add(event));
         }
     }
 
     @Override
     public void onError(Throwable throwable) {
         synchronized (changed) {
-            error = throwable;
-            changes++;
-            changed.notifyAll();
+            publish(() -> error = throwable);
         }
     }
 
     @Override
     public void onComplete() {
         synchronized (changed) {
-            completed = true;
-            changes++;
-            changed.notifyAll();
+            publish(() -> completed = true);
         }
     }
 
@@ -189,7 +179,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * is the observable point at which a live position has been fixed. False on timeout.
      */
     public boolean awaitSubscribed(Duration timeout) {
-        return await(() -> subscription != null, timeout);
+        return await(() -> subscription != null, timeout, true);
     }
 
     /** Waits until the subscription is established or has ended (a refusal included). False on timeout. */
@@ -215,7 +205,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** Waits until at least {@code count} events have arrived. False on timeout. */
     public boolean awaitEvents(int count, Duration timeout) {
-        return await(() -> events.size() >= count || error != null || completed, timeout) && events.size() >= count;
+        return await(() -> events.size() >= count, timeout, true);
     }
 
     /** The sequence of the last event received, or 0 if none. */
@@ -226,8 +216,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** Waits until an event with at least {@code sequence} has arrived, or the stream ended. False unless it arrived. */
     public boolean awaitSequence(long sequence, Duration timeout) {
-        return await(() -> lastSequence() >= sequence || error != null || completed, timeout)
-                && lastSequence() >= sequence;
+        return await(() -> lastSequence() >= sequence, timeout, true);
     }
 
     /**
@@ -237,7 +226,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * response with this, and never takes silence for its absence.
      */
     public boolean awaitMatching(java.util.function.Predicate<List<ScenarioEvent>> condition, Duration timeout) {
-        return await(() -> condition.test(events()) || error != null || completed, timeout) && condition.test(events());
+        return await(() -> condition.test(events()), timeout, true);
     }
 
     /** Waits until the subscription has ended, normally or with a failure. False on timeout. */
@@ -247,8 +236,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
     /** The first delivered event of {@code type}, waiting for it; empty on timeout or when the stream ended without one. */
     public <T extends ScenarioEvent> Optional<T> awaitFirst(Class<T> type, Duration timeout) {
-        await(() -> first(type).isPresent() || error != null || completed, timeout);
-        return first(type);
+        return await(() -> first(type).isPresent(), timeout, true) ? first(type) : Optional.empty();
     }
 
     /**
@@ -259,8 +247,12 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      */
     public <T extends ScenarioEvent> Optional<T> awaitFirst(
             Class<T> type, java.util.function.Predicate<T> matching, Duration timeout) {
-        await(() -> first(type, matching).isPresent() || error != null || completed, timeout);
-        return first(type, matching);
+        var found = new java.util.concurrent.atomic.AtomicReference<Optional<T>>(Optional.empty());
+        return await(() -> {
+            var match = first(type, matching);
+            if (match.isPresent()) found.set(match);
+            return match.isPresent();
+        }, timeout, true) ? found.get() : Optional.empty();
     }
 
     public <T extends ScenarioEvent> Optional<T> first(Class<T> type, java.util.function.Predicate<T> matching) {
@@ -277,16 +269,28 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
      * a contract that asserts absence waits for an event that concludes the stimulus (see {@link #awaitMatching}). The
      * condition runs with the probe's monitor held, so it must not block.
      */
+    /** Caller holds changed. Publication and readiness invalidation share one linearization point. */
+    private void publish(Runnable update) {
+        time.executionReadiness().transition(update);
+        changed.notifyAll();
+    }
+
+    private boolean ended() { return error != null || completed; }
+
     private boolean await(java.util.function.BooleanSupplier condition, Duration timeout) {
+        return await(condition, timeout, false);
+    }
+
+    private boolean await(java.util.function.BooleanSupplier condition, Duration timeout, boolean stopOnEnd) {
         // The deadline is absolute on the probe's clock. On a clock a test controls it is a logical deadline, concluded by that clock
         // reaching it; an independent real-time watchdog, which is never evidence of absence, stops a wait nothing concludes.
         long deadline = time.nanoTime() + timeout.toNanos();
-        // The wait is registered with every way it can end (see RunWaits): the condition it waits for, the real-time watchdog having
-        // fired, and its deadline having been reached. A harness that has to know every thread of the run is blocked asks that, instead
-        // of reading the thread's state, which says "waiting" until the scheduler has run a thread that has just been woken, whatever
-        // woke it: an event, the watchdog, or the clock reaching the deadline.
-        return RunWaits.waiting(
-                releaseCondition(condition, () -> watchdogExpired, time, deadline), () -> awaitRegistered(condition, timeout, deadline));
+        // Publish readiness only at the actual monitor wait, after the clock has registered the deadline. Predicate evaluation,
+        // watchdog setup and post-wakeup processing are active work, not part of a parked actor.
+        var watchdogExpired = new java.util.concurrent.atomic.AtomicBoolean();
+        TimeSource.WaitBoundary boundary = RunWaits.parkBoundary(
+                releaseCondition(() -> condition.getAsBoolean() || stopOnEnd && ended(), watchdogExpired::get, time, deadline));
+        return awaitRegistered(condition, timeout, deadline, boundary, watchdogExpired, stopOnEnd);
     }
 
     /**
@@ -298,47 +302,34 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
         return () -> watchdogExpired.getAsBoolean() || condition.getAsBoolean() || deadline - time.nanoTime() <= 0;
     }
 
-    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout, long deadline) {
+    private boolean awaitRegistered(java.util.function.BooleanSupplier condition, Duration timeout, long deadline,
+            TimeSource.WaitBoundary boundary, java.util.concurrent.atomic.AtomicBoolean watchdogExpired, boolean stopOnEnd) {
         boolean controlled = time != TimeSource.system();
         ScheduledFuture<?> watchdog = null;
         if (controlled) {
             Duration real = timeout.compareTo(watchdogFloor) > 0 ? timeout : watchdogFloor;
             watchdog = Watchdogs.EXECUTOR.schedule(() -> {
                 synchronized (changed) {
-                    watchdogExpired = true;
-                    changed.notifyAll();
+                    publish(() -> watchdogExpired.set(true));
                 }
             }, real.toNanos(), TimeUnit.NANOSECONDS);
         }
         try {
-            while (true) {
-                long seen;
-                synchronized (changed) {
-                    if (condition.getAsBoolean()) {
-                        return true;
-                    }
-                    seen = changes;
-                }
-                synchronized (changed) {
-                    if (condition.getAsBoolean()) {
-                        return true;
-                    }
-                    if (watchdogExpired) {
+            synchronized (changed) {
+                while (true) {
+                    if (watchdogExpired.get()) {
                         throw new WatchdogExpired("a wait of " + timeout + " on a controlled clock was not concluded within "
                                 + (timeout.compareTo(watchdogFloor) > 0 ? timeout : watchdogFloor) + " of real time: nothing delivered what it waits for and nothing advanced the"
                                 + " clock to its deadline. That is a failure of the test's synchronization, not evidence about"
                                 + " the backend");
                     }
-                    if (deadline - time.nanoTime() <= 0) {
+                    if (condition.getAsBoolean()) return true;
+                    if (stopOnEnd && ended() || deadline - time.nanoTime() <= 0) return false;
+                    try {
+                        time.waitUntil(changed, deadline, boundary);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
                         return false;
-                    }
-                    if (changes == seen) {
-                        try {
-                            time.waitUntil(changed, deadline);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            return condition.getAsBoolean();
-                        }
                     }
                 }
             }

@@ -37,7 +37,8 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     /** The lock and condition a run's waits share, so any change wakes the thread that is waiting. */
     static final class Signal {
         final Lock lock;
-        final Condition changed;
+        private final Condition changed;
+        private volatile long generation;
         /** The time of the execution that owns this signal: every wait on it measures against this. */
         final TimeSource time;
 
@@ -53,13 +54,33 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
 
         /** Waits on {@link #changed} until {@code deadlineNanos} on {@link #time}; the caller holds {@link #lock}. */
         void awaitUntil(long deadlineNanos) throws InterruptedException {
-            time.awaitUntil(lock, changed, deadlineNanos);
+            long observed = generation;
+            time.awaitUntil(lock, changed, deadlineNanos,
+                    time.executionReadiness().boundary(() -> generation != observed));
+        }
+
+        /** An untimed wait whose release is owned by the run, not by a second competing deadline. */
+        void awaitChange() throws InterruptedException {
+            long observed = generation;
+            TimeSource.WaitBoundary boundary = time.executionReadiness().boundary(() -> generation != observed);
+            boundary.parked();
+            try {
+                changed.await();
+            } finally {
+                boundary.resumed();
+            }
+        }
+
+        /** Caller holds lock; publish the release before notifying native waiters. */
+        void publish() {
+            time.executionReadiness().transition(() -> generation++);
+            changed.signalAll();
         }
 
         void signal() {
             lock.lock();
             try {
-                changed.signalAll();
+                publish();
             } finally {
                 lock.unlock();
             }
@@ -76,6 +97,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     private Throwable failure;
     private boolean gapped;
     private boolean completed;
+    private boolean cancelled;
 
     private ObservedTrace(Signal signal) {
         this.signal = signal;
@@ -93,9 +115,18 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
      */
     static ObservedTrace subscribe(ClusterSession session, Signal signal) {
         ObservedTrace trace = new ObservedTrace(signal);
-        session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
-        trace.awaitEstablished();
-        return trace;
+        try {
+            session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
+            trace.awaitEstablished();
+            return trace;
+        } catch (RuntimeException | Error failure) {
+            try {
+                trace.cancel();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     private void awaitEstablished() {
@@ -106,7 +137,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 long remaining = limit - signal.time.nanoTime();
                 if (remaining <= 0) {
                     failure = new IllegalStateException("the observation subscription was not established within 30 seconds");
-                    signal.changed.signalAll();
+                    signal.publish();
                     return;
                 }
                 try {
@@ -114,7 +145,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     failure = new IllegalStateException("interrupted while the observation subscription was being established");
-                    signal.changed.signalAll();
+                    signal.publish();
                     return;
                 }
             }
@@ -125,14 +156,20 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
 
     @Override
     public void onSubscribe(Flow.Subscription s) {
+        boolean reject;
         signal.lock.lock();
         try {
-            subscription = s;
-            signal.changed.signalAll();
+            reject = cancelled || failure != null || completed || subscription != null;
+            if (subscription != null && !cancelled && failure == null) {
+                failure = new IllegalStateException("the observation publisher supplied a second subscription");
+            }
+            if (!reject) subscription = s;
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
-        s.request(BATCH);
+        if (reject) s.cancel();
+        else s.request(BATCH);
     }
 
     @Override
@@ -141,10 +178,13 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         boolean more = false;
         signal.lock.lock();
         try {
-            if (failure != null || completed) {
+            if (failure != null || cancelled) {
                 return;
             }
-            if (event.sequence() != expected) {
+            if (completed || subscription == null) {
+                failure = new IllegalStateException("the observation publisher delivered an event outside its subscription lifecycle");
+                toCancel = subscription;
+            } else if (event.sequence() != expected) {
                 failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
                         + expected + " but received " + event.sequence());
                 gapped = true;
@@ -154,7 +194,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 expected++;
                 more = ++consumed % (BATCH / 2) == 0;
             }
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -169,10 +209,10 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     public void onError(Throwable error) {
         signal.lock.lock();
         try {
-            if (failure == null) {
+            if (!cancelled && failure == null) {
                 failure = error;
             }
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -182,8 +222,13 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     public void onComplete() {
         signal.lock.lock();
         try {
-            completed = true;
-            signal.changed.signalAll();
+            if (cancelled) return;
+            if (subscription == null || completed) {
+                if (failure == null) failure = new IllegalStateException("invalid observation completion");
+            } else {
+                completed = true;
+            }
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -193,7 +238,10 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         Flow.Subscription s;
         signal.lock.lock();
         try {
+            if (cancelled) return;
+            cancelled = true;
             s = subscription;
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }

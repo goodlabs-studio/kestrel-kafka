@@ -1,0 +1,7 @@
+Exception in thread "main" java.lang.AssertionError: expected SESSION_CLOSED but was CONNECTION_LOST
+	at studio.goodlabs.kafka.kestrel.backends.kafka.ShutdownProbe.require(ShutdownProbe.java:12)
+	at studio.goodlabs.kafka.kestrel.backends.kafka.ShutdownProbe.run(ShutdownProbe.java:67)
+	at studio.goodlabs.kafka.kestrel.backends.kafka.ShutdownProbe.main(ShutdownProbe.java:73)
+PASS peer x10
+PASS shutdown x100
+PASS peer x100

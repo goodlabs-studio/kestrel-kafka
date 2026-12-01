@@ -162,7 +162,7 @@ func TestC165_aPortableScenarioDefinitionThatCarriesACredentialOrCertificateChan
 		"certificate": certificateReplaceStep(chain, key),
 	} {
 		d := scenarioDefinition("c165")
-		d.Steps = append(d.Steps, &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Mutate{Mutate: step}})
+		d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Mutate{Mutate: step}}, startWorkloadStep(), awaitWorkloadStep()}
 		_, err := f.validate(d)
 		if kindOf(t, err) != remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT {
 			t.Fatalf("validating a definition that carries a %s change: %v", name, err)

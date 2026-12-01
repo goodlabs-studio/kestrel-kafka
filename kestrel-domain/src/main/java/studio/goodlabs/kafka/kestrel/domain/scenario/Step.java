@@ -24,19 +24,32 @@ public sealed interface Step {
     /** What a backend must provide to execute this step. */
     Set<CapabilityId> requiredCapabilities();
 
-    /**
-     * Block until the selected request occurrence has been observed. This awaits an
-     * observation; it does not hold the request.
-     *
-     * <p>It is realized by arming a backend-side observation-only rule ({@code RuleAction.Observe})
-     * and waiting for that rule's {@code RuleMatched} event, subscribed from the cursor
-     * {@code arm} returned so the match cannot be missed. The engine does not count occurrences
-     * itself (ADR-0006), so it needs arming, replayable observation, and the three event types involved: a
-     * {@code RuleMatched} is always caused by a {@code RequestObserved}, so a backend cannot
-     * honestly offer the one without the other.
-     */
-    record WaitFor(RequestSelector selector) implements Step {
-        public WaitFor {
+    /** Activate the one supplied workload. Rules for initial traffic must already be acknowledged. */
+    record StartWorkload() implements Step {
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Await the supplied workload's completion and retain its report. Never starts a workload. */
+    record AwaitWorkload() implements Step {
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Wait for the cooperative workload to reach a named quiescent checkpoint. */
+    record AwaitWorkloadCheckpoint(String name) implements Step {
+        public AwaitWorkloadCheckpoint { Steps.segment("a workload checkpoint", name); }
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Permit the workload to leave the matching checkpoint after all interventions completed. */
+    record ResumeWorkload(String name) implements Step {
+        public ResumeWorkload { Steps.segment("a workload checkpoint", name); }
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Install a named observation-only rule before traffic starts or at a quiescent checkpoint. Counts are backend-owned. */
+    record PrepareObservation(RuleId id, RequestSelector selector) implements Step {
+        public PrepareObservation {
+            Objects.requireNonNull(id, "id");
             Objects.requireNonNull(selector, "selector");
         }
 
@@ -49,6 +62,19 @@ public sealed interface Step {
                     ObservationCapabilities.RULE_ARMED,
                     ObservationCapabilities.REQUEST_OBSERVED,
                     ObservationCapabilities.RULE_MATCHED);
+        }
+    }
+
+    /** Await the recorded match of a definitely prepared observation. Does not arm or consume a rule or match. */
+    record AwaitObservation(RuleId id) implements Step {
+        public AwaitObservation {
+            Objects.requireNonNull(id, "id");
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.RULE_MATCHED,
+                    ObservationCapabilities.REQUEST_OBSERVED);
         }
     }
 
@@ -88,10 +114,16 @@ public sealed interface Step {
         }
     }
 
-    /** Apply a cluster mutation directly, not triggered by a request. */
-    record Mutate(ClusterMutation mutation) implements Step {
+    /** Whether a mutation requires workload quiescence or explicitly overlaps the workload lifecycle. */
+    enum MutationTiming { QUIESCENT, DURING_WORKLOAD }
+
+    /** Apply a cluster mutation directly, not triggered by a request. DURING_WORKLOAD makes no request-relative guarantee. */
+    record Mutate(ClusterMutation mutation, MutationTiming timing) implements Step {
+        public Mutate(ClusterMutation mutation) { this(mutation, MutationTiming.QUIESCENT); }
+
         public Mutate {
             Objects.requireNonNull(mutation, "mutation");
+            Objects.requireNonNull(timing, "timing");
         }
 
         @Override
@@ -137,8 +169,6 @@ public sealed interface Step {
 
     /** How a {@link Parallel} ends when a branch ends badly. */
     enum JoinPolicy {
-        /** The first branch that fails cancels the branches still running; the decisive failure is reported. */
-        FAIL_FAST,
         /** Every branch runs to its own end, and the run ends with the most decisive failure among them. */
         WAIT_ALL
     }
@@ -211,8 +241,8 @@ public sealed interface Step {
      * Runs {@code body} up to {@code maxIterations} times. With {@code until}, it stops after the first iteration at the end of
      * which the condition holds, and a repetition that used every iteration without it ending is a failed scenario
      * ({@code RETRIES_EXHAUSTED}); without it, it runs exactly {@code maxIterations} times. A body may not arm a rule, release a
-     * hold or defer a witness (those are done once), and a witness it takes is kept as {@code name#k} for iteration k and as
-     * {@code name} for the latest.
+     * hold or defer a witness (those are done once), and a witness it takes is kept as {@code name#k} for iteration k (nested repetitions append each enclosing iteration, e.g. {@code name#2#1}) and as
+     * {@code name} for the latest. The separator {@code #} is reserved in declared witness names.
      */
     record Repeat(String name, int maxIterations, List<Step> body, Optional<Condition> until) implements Step {
         public static final int MAX_ITERATIONS = 100;

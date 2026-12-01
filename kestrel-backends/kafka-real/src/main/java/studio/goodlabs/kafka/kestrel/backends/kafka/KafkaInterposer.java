@@ -23,9 +23,9 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason;
 import studio.goodlabs.kafka.kestrel.domain.event.ConnectionId;
@@ -107,7 +107,9 @@ final class KafkaInterposer implements AutoCloseable {
     /**
      * Called, with the name of the point, where a race would be: {@code accepted} (a socket was accepted, not yet admitted),
      * {@code upstream-created} (a connection published its upstream socket, not yet connected), {@code upstream-connected} (the
-     * upstream connect completed, the response worker not yet started) and {@code hold-discarded} (a held response was discarded,
+     * upstream connect completed, the response worker not yet started), {@code hold-withheld} (the hold was recorded, before
+     * checking for closure), {@code connection-closing} (the close won, before discarding the hold), and
+     * {@code hold-discarded} (a held response was discarded,
      * its terminal event not yet recorded). A test places a barrier here; nothing else does.
      */
     volatile java.util.function.Consumer<String> checkpoint = point -> {};
@@ -424,7 +426,8 @@ final class KafkaInterposer implements AutoCloseable {
         private final Socket client;
         private volatile Socket broker;
         private final Deque<Pending> pending = new ArrayDeque<>();
-        private final AtomicBoolean closing = new AtomicBoolean();
+        /** Null while open; the first closer atomically publishes the immutable reason. */
+        private final AtomicReference<ConnectionCloseReason> closeReason = new AtomicReference<>();
         private volatile Hold activeHold;
 
         Connection(ConnectionId id, Socket client) {
@@ -442,15 +445,15 @@ final class KafkaInterposer implements AutoCloseable {
                 Socket upstreamSocket = new Socket();
                 broker = upstreamSocket;
                 checkpoint.accept("upstream-created");
-                // close() sets the flag and then reads the socket; this sets the socket and then reads the flag: one of the two
+                // close() publishes the reason and then reads the socket; this sets the socket and then reads the reason: one of the two
                 // sees the other, so a connection that is closing neither connects nor keeps the socket it made.
-                if (closing.get()) {
+                if (closeReason.get() != null) {
                     closeQuietly(upstreamSocket);
                     return;
                 }
                 upstreamSocket.connect(upstream, 10_000);
                 checkpoint.accept("upstream-connected");
-                if (closing.get() || !startWorker("kestrel-interposer-" + id + "-responses", this::pumpResponses)) {
+                if (closeReason.get() != null || !startWorker("kestrel-interposer-" + id + "-responses", this::pumpResponses)) {
                     // Closing began while this connected (or the interposer is no longer open): no worker may start, and the socket
                     // just connected is not left to a reader that will never run.
                     closeQuietly(upstreamSocket);
@@ -469,7 +472,8 @@ final class KafkaInterposer implements AutoCloseable {
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                close(closing.get() ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
+                if (e instanceof RuntimeException) log.fail(e);
+                close(closeReason.get() != null ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
             }
         }
 
@@ -493,26 +497,30 @@ final class KafkaInterposer implements AutoCloseable {
             }
             RequestId requestId = new RequestId("req-" + requestSequence.incrementAndGet());
             final RequestDecoder.Decoded request = decoded;
-            ScenarioEvent.RequestObserved observed = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RequestObserved(
-                    eventId, sequence, timestamp, requestId, KafkaApiKey.of(request.apiKey()), request.version(), brokerId,
-                    request.produce().map(RequestDecoder.Produce::partitions).orElse(List.of()),
-                    request.produce().map(RequestDecoder.Produce::partitionsTruncated).orElse(false),
-                    request.produce().map(RequestDecoder.Produce::producer), Optional.empty(), Optional.empty(),
-                    OptionalInt.of(request.frameBytes()), false, Optional.of(id),
-                    request.produce().map(RequestDecoder.Produce::acksValue).orElse(OptionalInt.empty()),
-                    Optional.empty()));
+            List<RuleEngine.Match> matches;
+            List<ScenarioEvent.RuleMatched> matchedEvents = new ArrayList<>();
+            ScenarioEvent.RequestObserved observed;
+            synchronized (rules) {
+                observed = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RequestObserved(
+                        eventId, sequence, timestamp, requestId, KafkaApiKey.of(request.apiKey()), request.version(), brokerId,
+                        request.produce().map(RequestDecoder.Produce::partitions).orElse(List.of()),
+                        request.produce().map(RequestDecoder.Produce::partitionsTruncated).orElse(false),
+                        request.produce().map(RequestDecoder.Produce::producer), Optional.empty(), Optional.empty(),
+                        OptionalInt.of(request.frameBytes()), false, Optional.of(id),
+                        request.produce().map(RequestDecoder.Produce::acksValue).orElse(OptionalInt.empty()),
+                        Optional.empty()));
+                // Every rule the request matched records its own match first; only then do actions apply, and the first one that
+                // ends the request (a disconnect, a reset, a synthetic answer) is the only one that does.
+                matches = rules.match(decoded, brokerId);
+                for (RuleEngine.Match match : matches) {
+                    var matchedRule = match.armed().rule();
+                    matchedEvents.add(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
+                            eventId, sequence, timestamp, matchedRule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
+                            OptionalLong.of(match.armed().arming()))));
+                }
+            }
             List<RuleEngine.Match> sendMatches = new ArrayList<>();
             List<EventId> sendMatchEvents = new ArrayList<>();
-            // Every rule the request matched records its own match first; only then do actions apply, and the first one that
-            // ends the request (a disconnect, a reset, a synthetic answer) is the only one that does.
-            List<RuleEngine.Match> matches = rules.match(decoded, brokerId);
-            List<ScenarioEvent.RuleMatched> matchedEvents = new ArrayList<>();
-            for (RuleEngine.Match match : matches) {
-                var matchedRule = match.armed().rule();
-                matchedEvents.add(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
-                        eventId, sequence, timestamp, matchedRule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
-                        OptionalLong.of(match.armed().arming()))));
-            }
             for (int index = 0; index < matches.size(); index++) {
                 RuleEngine.Match match = matches.get(index);
                 ScenarioEvent.RuleMatched matched = matchedEvents.get(index);
@@ -627,7 +635,8 @@ final class KafkaInterposer implements AutoCloseable {
                     }
                 }
             } catch (IOException | RuntimeException e) {
-                close(closing.get() ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.BROKER_UNAVAILABLE,
+                if (e instanceof RuntimeException) log.fail(e);
+                close(closeReason.get() != null ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.BROKER_UNAVAILABLE,
                         Optional.empty(), Optional.empty());
             }
         }
@@ -679,10 +688,12 @@ final class KafkaInterposer implements AutoCloseable {
             ScenarioEvent.ResponseWithheld withheld = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ResponseWithheld(
                     eventId, sequence, timestamp, hold.id, rule.id(), requestId, Optional.of(applied.eventId()),
                     OptionalLong.of(match.armed().arming())));
+            checkpoint.accept("hold-withheld");
             try {
-                // A connection that ended while the hold was being set up has already missed its discard: resolve it now.
-                if (closing.get()) {
-                    hold.resolve(HoldState.DISCARDED, HoldCause.CONNECTION_LOST);
+                // The closer may have missed this hold or not yet discarded it. Use its winning reason in either case.
+                ConnectionCloseReason reason = closeReason.get();
+                if (reason != null) {
+                    discardForClose(hold, reason);
                 }
                 hold.await(withhold.releaseAfter().orElse(null));
             } catch (InterruptedException e) {
@@ -709,18 +720,24 @@ final class KafkaInterposer implements AutoCloseable {
             return true;
         }
 
+        /** Both closing and late hold publication use the same winning closure reason. */
+        private void discardForClose(Hold hold, ConnectionCloseReason reason) {
+            hold.resolve(HoldState.DISCARDED,
+                    reason == ConnectionCloseReason.SHUTDOWN ? HoldCause.SESSION_CLOSED : HoldCause.CONNECTION_LOST);
+        }
+
         /** Ends the connection once, records why, and discards any response held on it. */
         void close(ConnectionCloseReason reason, Optional<RequestId> request, Optional<EventId> causedBy) {
-            if (!closing.compareAndSet(false, true)) {
+            if (!closeReason.compareAndSet(null, reason)) {
                 return;
             }
+            checkpoint.accept("connection-closing");
             connections.remove(id);
             closeQuietly(client);
             closeQuietly(broker);
             Hold hold = activeHold;
             if (hold != null) {
-                hold.resolve(HoldState.DISCARDED,
-                        reason == ConnectionCloseReason.SHUTDOWN ? HoldCause.SESSION_CLOSED : HoldCause.CONNECTION_LOST);
+                discardForClose(hold, reason);
             }
             try {
                 log.record((eventId, sequence, timestamp) -> new ScenarioEvent.ConnectionClosed(

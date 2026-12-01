@@ -54,7 +54,7 @@ func New(eng *requestmatch.Engine, rec *recorder.Recorder) *Observer {
 // immediately.
 //
 // r.OnMatch is optional. A rule without one is an observation-only trigger: it is counted and
-// its RuleMatched is recorded, and nothing else happens. That is the barrier behind WaitFor,
+// its RuleMatched is recorded, and nothing else happens. That is the barrier behind a prepared observation,
 // so the engine never counts occurrences itself. Whatever OnMatch does is the rule's action;
 // recording FaultApplied for it is the fault layer's job.
 //

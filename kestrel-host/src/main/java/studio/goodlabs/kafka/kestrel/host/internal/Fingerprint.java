@@ -631,9 +631,28 @@ final class Fingerprint {
     private static String canonicalStep(RemoteProto.ScenarioStep step) {
         StringBuilder one = new StringBuilder();
         switch (step.getKindCase()) {
-            case WAIT_FOR:
-                one.append("wait-for\n");
-                selector(one, step.getWaitFor().getSelector());
+            case START_WORKLOAD:
+                one.append("start-workload\n");
+                break;
+            case AWAIT_WORKLOAD:
+                one.append("await-workload\n");
+                break;
+            case AWAIT_WORKLOAD_CHECKPOINT:
+                one.append("await-workload-checkpoint\n");
+                field(one, "name", step.getAwaitWorkloadCheckpoint().getName());
+                break;
+            case RESUME_WORKLOAD:
+                one.append("resume-workload\n");
+                field(one, "name", step.getResumeWorkload().getName());
+                break;
+            case PREPARE_OBSERVATION:
+                one.append("prepare-observation\n");
+                field(one, "rule", step.getPrepareObservation().getRuleId());
+                selector(one, step.getPrepareObservation().getSelector());
+                break;
+            case AWAIT_OBSERVATION:
+                one.append("await-observation\n");
+                field(one, "rule", step.getAwaitObservation().getRuleId());
                 break;
             case ARM:
                 RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
@@ -699,6 +718,10 @@ final class Fingerprint {
             case MUTATE:
                 one.append("mutate\n");
                 field(one, "mutation", step.getMutate().toString());
+                break;
+            case MUTATE_DURING_WORKLOAD:
+                one.append("mutate-during-workload\n");
+                field(one, "mutation", step.getMutateDuringWorkload().toString());
                 break;
             default:
                 one.append("unset\n");

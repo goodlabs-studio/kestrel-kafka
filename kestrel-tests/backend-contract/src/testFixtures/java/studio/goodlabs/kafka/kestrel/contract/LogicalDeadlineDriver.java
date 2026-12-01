@@ -9,7 +9,6 @@ package studio.goodlabs.kafka.kestrel.contract;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 
@@ -18,7 +17,7 @@ import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
  * can conclude them.
  *
  * <p>An observation wait for an event a deliberately flawed double never records would otherwise end only after the same span of
- * real time. When every thread of the run (the group of threads the run's own thread created) is blocked and the double has no
+ * real time. When every thread of the run (the explicitly registered participants of the run) is blocked and the double has no
  * recording on its way to a subscriber, nothing in the run can cause the event; the only thing left that can end the waits is the
  * clock. The driver then moves the clock to {@link ManualTimeSource#nextDeadline()}, exactly, never in arbitrary steps, so time
  * passes as it would if everything else were idle, in no coarser grain: the earliest wait or scheduled work comes due at its own
@@ -27,20 +26,22 @@ import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
  * <p>An idle double is not a completed one (docs/development/test-determinism.md, section 3): a double that is only quiet while another
  * thread is about to record has a runnable thread, or a recording in flight, and the driver does not advance.
  *
- * <p>Whether a thread is blocked is asked of the thread, never inferred from how long its state has stayed the same. A thread that
- * has just been woken still reports {@code WAITING} until the scheduler runs it, so a state says "waiting", never "not released". A
- * wait registered in {@link RunWaits} (a probe's wait, a latch of a contract or of the double) carries the condition that releases it,
- * and the thread counts as blocked only if it waits <em>and</em> that condition does not hold; the invoker joined to a live thread of
- * the run is blocked while that thread lives. Anything else is taken to be able to act and the clock does not move: the driver fails
- * closed. The decision is re-validated by the clock under its ownership of advancement, immediately before the move. The driver is a
+ * <p>Normal contract waits publish a committed mechanical park in {@link RunWaits}, after establishing the deadline and before
+ * blocking. An actor cannot perform caller work after commitment without withdrawing it. The release condition takes precedence
+ * over the park: even a thread that has not yet been scheduled after wakeup is runnable once its release condition holds.
+ * Actor/park transitions, timer changes and delivery activity notify the driver; a timed fallback covers uninstrumented JDK releases,
+ * thread termination and opaque waits.
+ * Opaque wait bodies (adversarial test seams) additionally require native WAITING/TIMED_WAITING, which never suffices by itself.
+ * Anything not established as blocked can act and the clock does not move: the driver fails closed. The decision is re-validated
+ * by the clock under its ownership of advancement, immediately before the move. The driver is a
  * test-infrastructure thread: it decides no verdict, and its own real-time bound is the watchdog of whoever runs it.
  */
 public final class LogicalDeadlineDriver implements AutoCloseable {
 
-    private static final long POLL_NANOS = 100_000;
+    // Some standard JDK primitives and opaque adversarial seams have no release notification hook.
+    private static final long FALLBACK_MILLIS = 5;
 
     private final ManualTimeSource time;
-    private final ThreadGroup run;
     private final BooleanSupplier doubleIsBusy;
     private final RunWaits waits;
     private final java.util.function.Predicate<Thread> deliveryThread;
@@ -50,65 +51,65 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private volatile boolean closed;
     private volatile int advances;
     private volatile int snapshotRejections;
+    private long validatedGeneration; // driver thread only
     private final Runnable betweenLooks;
+    private final long fallbackMillis;
+    private final ManualTimeSource.ChangeSubscription clockChanges;
 
-    /**
-     * @param time the controlled clock the double (and its probes) run on
-     * @param run the group of threads that make up the run: the driver advances only while all of them are blocked
-     * @param doubleIsBusy true while the double has work on its way that no thread state shows (a recording handed to a delivery thread)
-     */
-    public LogicalDeadlineDriver(ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy) {
-        this(time, run, doubleIsBusy, null);
+    public LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy) {
+        this(time, waits, doubleIsBusy, t -> false, () -> {});
     }
 
-    /**
-     * @param waits the registered waits of the run (see {@link RunWaits}), or null when the run registers none: no thread is then
-     *     blocked but an invoker joined to a live thread of the run, and the clock does not otherwise move
-     */
-    public LogicalDeadlineDriver(ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits) {
-        this(time, run, doubleIsBusy, waits, t -> false);
+    public LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy,
+            java.util.function.Predicate<Thread> deliveryThread) {
+        this(time, waits, doubleIsBusy, deliveryThread, () -> {});
     }
 
-    /**
-     * @param deliveryThread which threads are the double's own delivery threads, by identity (a thread's name is not ownership): their
-     *     activity is accounted for by {@code doubleIsBusy}, so they are not looked at
-     */
-    public LogicalDeadlineDriver(
-            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits, java.util.function.Predicate<Thread> deliveryThread) {
-        this(time, run, doubleIsBusy, waits, deliveryThread, () -> {});
+    LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy, Runnable betweenLooks) {
+        this(time, waits, doubleIsBusy, t -> false, betweenLooks);
     }
 
-    /**
-     * @param betweenLooks what runs between the first look at the run and the second, on the driver's thread: a seam for a test to make
-     *     what a loaded machine could make happen there (a thread released and entering another wait) happen on purpose
-     */
-    LogicalDeadlineDriver(
-            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits, Runnable betweenLooks) {
-        this(time, run, doubleIsBusy, waits, t -> false, betweenLooks);
-    }
-
-    LogicalDeadlineDriver(
-            ManualTimeSource time, ThreadGroup run, BooleanSupplier doubleIsBusy, RunWaits waits,
+    LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy,
             java.util.function.Predicate<Thread> deliveryThread, Runnable betweenLooks) {
+        this(time, waits, doubleIsBusy, deliveryThread, betweenLooks, FALLBACK_MILLIS);
+    }
+
+    LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy,
+            java.util.function.Predicate<Thread> deliveryThread, Runnable betweenLooks, long fallbackMillis) {
+        if (fallbackMillis <= 0) throw new IllegalArgumentException("positive fallback required");
+        this.fallbackMillis = fallbackMillis;
         this.time = time;
-        this.run = run;
+        this.waits = java.util.Objects.requireNonNull(waits);
         this.doubleIsBusy = doubleIsBusy;
-        this.waits = waits;
         this.deliveryThread = deliveryThread;
         this.betweenLooks = betweenLooks;
+        if (!waits.owns(invoker)) throw new IllegalStateException("the clock invoker must be registered before launch");
         this.thread = new Thread(this::drive, "logical-deadline-driver");
         this.thread.setDaemon(true);
-        this.thread.start();
+        clockChanges = time.observeChanges(waits::readinessChanged, waits.executionReadiness());
+        try {
+            waits.start(this.thread);
+        } catch (RuntimeException | Error e) {
+            clockChanges.close();
+            throw e;
+        }
     }
 
+    /** Identity of the scheduler, which is owned but does not participate in readiness checks or method cleanup. */
+    Thread actor() { return thread; }
+
     private volatile int evaluations;
+    // Diagnostic boundary for tests: the generation for which the driver has committed to waiting.
+    private volatile long waitingForGeneration = -1;
+    long waitingForGeneration() { return waitingForGeneration; }
+
 
     /** How many times the driver has looked at the run and decided whether to move the clock: a state of the driver, for tests. */
     public int evaluations() {
         return evaluations;
     }
 
-    /** How many times the two looks at the run differed, so that the run was not taken for quiescent: a state of the driver, for tests. */
+    /** How many times snapshots differed or a readiness notification invalidated a decision. */
     public int snapshotRejections() {
         return snapshotRejections;
     }
@@ -133,14 +134,14 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private void drive() {
         long started = System.nanoTime();
         while (!closed) {
+            long observed = waits.readinessGeneration();
             evaluations++;
             if (stallDiagnosis.isEmpty() && System.nanoTime() - started > 20_000_000_000L) {
                 StringBuilder report = new StringBuilder("nextDeadline=" + time.nextDeadline() + " busy=" + doubleIsBusy.getAsBoolean());
-                Thread[] threads = new Thread[run.activeCount() + 8];
-                int count = run.enumerate(threads, true);
-                for (int i = 0; i < count; i++) {
-                    report.append("\n  ").append(threads[i].getName()).append(' ').append(threads[i].getState());
-                    for (StackTraceElement frame : threads[i].getStackTrace()) {
+                for (Thread actor : waits.actors()) {
+                    if (actor == thread || actor.getState() == Thread.State.TERMINATED) continue;
+                    report.append("\n  ").append(actor.getName()).append(' ').append(actor.getState());
+                    for (StackTraceElement frame : actor.getStackTrace()) {
                         report.append("\n      at ").append(frame);
                         if (frame.getClassName().startsWith("studio.goodlabs")) {
                             break;
@@ -149,28 +150,42 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
                 }
                 stallDiagnosis = report.toString();
             }
-            if (time.nextDeadline().isPresent() && quiescent()) {
-                try {
+            try {
+                if (time.nextDeadline().isPresent() && quiescent()) {
                     // The decision is taken again while this call owns advancement and before anything moves (the condition is evaluated
                     // by the clock under its ownership), and the deadline is read and the clock moved under the same ownership: nothing
                     // that was decided a moment ago, or read a moment ago, is acted on.
-                    if (time.advanceToNextDeadlineIf(this::quiescent)) {
+                    if (time.advanceToNextDeadlineIf(this::quiescent, move -> {
+                        boolean committed = waits.commitIfGeneration(validatedGeneration, move);
+                        if (!committed) snapshotRejections++;
+                        return committed;
+                    })) {
                         advances++;
                         continue;
                     }
-                } catch (IllegalStateException e) {
-                    if (e.getMessage() == null || !e.getMessage().startsWith("the clock is already being advanced")) {
-                        failure.compareAndSet(null, e);
-                    }
-                    // another advance owns the clock right now: it is the run's own, not a stalled wait
                 }
+            } catch (IllegalStateException e) {
+                if (e.getMessage() == null || !e.getMessage().startsWith("the clock is already being advanced")) {
+                    failure.compareAndSet(null, e);
+                    return;
+                }
+                // Another advance owns the clock right now: it is the run's own, not a stalled wait.
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+                return;
             }
-            LockSupport.parkNanos(POLL_NANOS);
-            Thread.yield();
+            try {
+                waitingForGeneration = observed;
+                if (!closed) waits.awaitReadinessChange(observed, fallbackMillis);
+            } catch (InterruptedException e) {
+                if (!closed) failure.compareAndSet(null, e);
+                Thread.currentThread().interrupt();
+                return;
+            } finally {
+                waitingForGeneration = -1;
+            }
         }
     }
-
-    private static final java.lang.management.ThreadMXBean THREADS = java.lang.management.ManagementFactory.getThreadMXBean();
 
     /**
      * Whether nothing of the run can act without the clock: the double has no recording on its way, and every thread of the run is in
@@ -179,10 +194,11 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
      * the probe's real-time watchdog, which is an infrastructure failure and never a detection).
      *
      * <ul>
-     *   <li>A thread that is running, contending for a monitor, or not yet started can act.
-     *   <li>A thread in a registered wait ({@link RunWaits}) is blocked exactly when its release condition does not hold. It is asked,
-     *       not sampled: a thread that was just released reports {@code WAITING} until it is scheduled, and its condition already holds.
-     *   <li>The invoker in {@code Thread.join} of a thread of the run is blocked exactly while that thread is alive.
+     *   <li>A pending launch or an actor without a registered wait can act.
+     *   <li>A committed mechanical park is blocked exactly when its release condition does not hold, independently of the JVM's
+     *       native blocked-state report. A just-released actor can act even while it still reports WAITING.
+     *   <li>For an opaque test wait body, native blocked state is additionally required; it cannot claim a committed park.
+     *   <li>A join registered with {@link RunWaits#join} is blocked exactly while its target is alive and its watchdog has not expired.
      *   <li>A thread in any other wait (a queue, a lock, a latch or future the harness does not own) cannot be shown to be blocked, so it
      *       can act. There is no inference from how long its state has stayed the same.
      * </ul>
@@ -196,16 +212,18 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
      * outside the run, which no look can see, is refused where it enters the double (see {@code ObservingBackend}).
      */
     private boolean quiescent() {
+        long generation = waits.readinessGeneration();
         Map<Thread, Long> first = look();
         if (first == null) {
             return false;
         }
         betweenLooks.run();
         Map<Thread, Long> second = look();
-        if (!first.equals(second)) {
+        if (!first.equals(second) || generation != waits.readinessGeneration()) {
             snapshotRejections++;
             return false;
         }
+        validatedGeneration = generation;
         return true;
     }
 
@@ -221,66 +239,49 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         if (doubleIsBusy.getAsBoolean()) {
             return null;
         }
-        Thread[] threads = new Thread[run.activeCount() + 8];
-        int count = run.enumerate(threads, true);
         Map<Thread, Long> picture = new HashMap<>();
         boolean invokerBlocked = false;
-        for (int i = 0; i < count; i++) {
-            Thread t = threads[i];
-            if (t == Thread.currentThread() || deliveryThread.test(t)) {
-                continue;
-            }
-            java.lang.management.ThreadInfo info = THREADS.getThreadInfo(t.getId(), 0);
-            if (info == null || info.getThreadState() == Thread.State.TERMINATED) {
-                continue;
-            }
-            Thread.State state = info.getThreadState();
-            if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) {
+        for (Thread actor : waits.actors()) {
+            if (actor == thread || deliveryThread.test(actor) || waits.bodyExited(actor)) continue;
+            // Distinguish terminal actors from registered pending launches. Neither requires blocked-state sampling.
+            if (!actor.isAlive()) {
+                if (actor.getState() == Thread.State.TERMINATED) continue;
                 return null;
             }
-            java.util.Optional<RunWaits.Look> looked = waits == null ? java.util.Optional.empty() : waits.look(t);
-            if (looked.isPresent()) {
-                RunWaits.Look wait = looked.get();
-                if (wait.released() || !wait.consistent()) {
-                    // released (about to run, whenever it is scheduled), or no longer in the wait the condition was asked about
-                    return null;
-                }
-                picture.put(t, wait.registration());
-            } else if (t == invoker && isJoinOfALiveThreadOfTheRun(threads, count, info)) {
-                // blocked exactly while the thread joined is alive; which join it is is the number of waits it has entered
-                picture.put(t, -1 - info.getWaitedCount());
-            } else {
-                return null;
+            java.util.Optional<RunWaits.Look> looked = waits.look(actor);
+            if (looked.isEmpty()) return null;
+            RunWaits.Look wait = looked.get();
+            if (wait.released() || !wait.consistent()) return null;
+            // A committed mechanical park has an installed release condition and no further caller work before blocking.
+            // Only opaque blocking bodies require a JVM-state check as additional (not sufficient) evidence of blocking.
+            if (!wait.committedPark()) {
+                Thread.State state = actor.getState();
+                if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) return null;
             }
-            if (t == invoker) {
-                invokerBlocked = true;
-            }
+            picture.put(actor, wait.registration());
+            if (actor == invoker) invokerBlocked = true;
         }
+        // A new delivery may have been queued during the look.
+        if (doubleIsBusy.getAsBoolean()) return null;
         return invokerBlocked ? picture : null;
-    }
-
-    /** Whether the thread {@code info} describes waits in a join of a thread of the run that is still alive. */
-    private static boolean isJoinOfALiveThreadOfTheRun(Thread[] threads, int count, java.lang.management.ThreadInfo info) {
-        if (info.getLockInfo() == null || !info.getLockInfo().getClassName().equals("java.lang.Thread")) {
-            return false;
-        }
-        int identity = info.getLockInfo().getIdentityHashCode();
-        for (int i = 0; i < count; i++) {
-            if (System.identityHashCode(threads[i]) == identity) {
-                return threads[i].isAlive();
-            }
-        }
-        return false;
     }
 
     @Override
     public void close() {
         closed = true;
-        LockSupport.unpark(thread);
+        waits.readinessChanged();
         try {
             thread.join(10_000);
+            if (thread.isAlive()) {
+                failure.compareAndSet(null, new IllegalStateException("logical deadline driver did not terminate"));
+                thread.interrupt();
+            }
         } catch (InterruptedException e) {
+            failure.compareAndSet(null, e);
+            thread.interrupt();
             Thread.currentThread().interrupt();
+        } finally {
+            clockChanges.close();
         }
     }
 }

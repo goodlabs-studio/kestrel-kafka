@@ -247,3 +247,16 @@ func TestStartAndCloseRacingInAnyOrderNeverLeakASession(t *testing.T) {
 		}
 	}
 }
+
+// Given shutdown, a new id cannot admit a new cluster after the close snapshot.
+func TestRegistryShutdownSealsAdmission(t *testing.T) {
+	r := NewRegistry(0)
+	r.CloseAll()
+	_, err := r.Start(context.Background(), "new", "spec", "conn", func() (*Session, error) {
+		t.Fatal("shutdown admitted provisioning")
+		return nil, nil
+	})
+	if !errors.Is(err, ErrAborted) {
+		t.Fatalf("got %v, want aborted", err)
+	}
+}

@@ -12,7 +12,7 @@ While a scenario runs, the backend records an ordered stream of events. The ones
 | Request observed | The broker received a request of a given API (for example a Produce, a retry included). |
 | Rule matched | A request matched an armed rule's selector and trigger. |
 | Fault applied | The rule's action was actually carried out for that request. |
-| Response written | The broker answered; the response is tied to its request. |
+| Response written | A complete response frame was handed to the transport; this is not proof of client receipt. |
 | Connection closed | A connection ended, with the reason (for example because a fault closed it). |
 
 The full vocabulary, ordering and retention rules are in [ADR-0006](../../adr/0006-observation-contract.md). A test never counts occurrences itself: counting is the backend's job and the trace reports it ([ADR-0005](../../adr/0005-request-identity-and-occurrence-counting.md)).
@@ -31,7 +31,9 @@ Assertions are judged only on a trace known to be complete. When the steps and w
 
 ## Unknown attribution
 
-A backend may be unable to tie a response to a particular request. The kfake backend attributes each request by kfake's own request identity, so it distinguishes even byte-identical requests and does not currently set the marker, but the model keeps it for backends that cannot. When it applies, the trace says so, with a marker that a request's response attribution is unknown, rather than guessing. A response is never silently attributed to the wrong request, and an assertion that needs the attribution cannot treat an unknown as a known ([ADR-0006](../../adr/0006-observation-contract.md), [ADR-0013](../../adr/0013-kfake-transport-view.md)).
+A backend may be unable to tie a response to a particular request. The kfake backend attributes each request by kfake's own request identity, so it distinguishes even byte-identical requests and does not currently set the marker, but the model keeps it for backends that cannot. When it applies, the trace says so, with a marker that a request's response attribution is unknown, rather than guessing. The contract forbids guessed attribution; an assertion that needs the attribution cannot treat an unknown as a known ([ADR-0006](../../adr/0006-observation-contract.md), [ADR-0013](../../adr/0013-kfake-transport-view.md)).
+
+A subscription admitted before session closure drains retained events, subject to credit and retention. A fresh public subscription to a closed session is refused; backend-local replay of retained history is distinct from public admission. Failure or lost evidence is not a normal completion, even with no outstanding event credit.
 
 For the remote API, items in a trace that a client does not recognise are handled by a tiered rule: informational ones are counted and preserved, and anything that could affect a verdict (outcome kinds, terminal states, error kinds) makes the client fail closed rather than treat it as success ([ADR-0017](../../adr/0017-remote-control-api.md), experimental).
 

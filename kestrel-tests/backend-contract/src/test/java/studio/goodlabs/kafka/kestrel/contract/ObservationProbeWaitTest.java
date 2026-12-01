@@ -242,4 +242,27 @@ class ObservationProbeWaitTest {
         assertThat(time.nanoTime()).as("the logical deadline was never reached").isEqualTo(start);
         time.assertNoOutstandingWork();
     }
+
+    @Test
+    void oneWatchdogFailureCannotPoisonTheNextWait() throws Exception {
+        ManualTimeSource time = new ManualTimeSource();
+        ObservationProbe probe = ObservationProbe.unattached(Long.MAX_VALUE, time, Duration.ofMillis(100));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> probe.awaitEvents(1, Duration.ofMillis(10)))
+                .isInstanceOf(ObservationProbe.WatchdogExpired.class);
+        Duration bound = Duration.ofSeconds(5);
+        AtomicReference<Boolean> found = new AtomicReference<>();
+        Thread waiter = start("second-wait", () -> found.set(probe.awaitEvents(1, bound)));
+        try {
+            time.awaitWaiterWithDeadline(time.nanoTime() + bound.toNanos());
+            time.advance(bound);
+            waiter.join(WATCHDOG.toMillis());
+            assertThat(waiter.isAlive()).isFalse();
+            assertThat(found.get()).isFalse();
+        } finally {
+            waiter.interrupt();
+            waiter.join(WATCHDOG.toMillis());
+        }
+        time.assertNoOutstandingWork();
+    }
+
 }

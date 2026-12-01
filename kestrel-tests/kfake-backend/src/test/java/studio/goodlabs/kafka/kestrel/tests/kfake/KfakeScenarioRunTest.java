@@ -187,7 +187,7 @@ class KfakeScenarioRunTest {
                 "produce-too-large-then-recover",
                 SPEC,
                 Set.of(),
-                List.of(injectTooLargeOnTheFirstProduce(), new Step.WaitFor(produce(2))),
+                List.of(injectTooLargeOnTheFirstProduce(), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(theFaultWasAppliedOnceAndCausedByItsMatch(1), theClientWasToldOnlyOnTheFirstRecord()),
                 Duration.ofSeconds(60));
 
@@ -203,7 +203,7 @@ class KfakeScenarioRunTest {
                 "wrong-expectation",
                 SPEC,
                 Set.of(),
-                List.of(injectTooLargeOnTheFirstProduce(), new Step.WaitFor(produce(2))),
+                List.of(injectTooLargeOnTheFirstProduce(), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(theFaultWasAppliedOnceAndCausedByItsMatch(2)),
                 Duration.ofSeconds(60));
 
@@ -221,7 +221,7 @@ class KfakeScenarioRunTest {
                 "never-happens",
                 SPEC,
                 Set.of(),
-                List.of(new Step.WaitFor(produce(50))),
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(50)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(theFaultWasAppliedOnceAndCausedByItsMatch(0)),
                 Duration.ofSeconds(8));
 
