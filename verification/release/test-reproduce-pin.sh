@@ -36,7 +36,7 @@ fi
 revision=$(git rev-parse HEAD)
 if [[ ${FIXTURE_MODE:-} == wrong-revision && $(basename "$PWD") == second-worktree ]]; then revision=wrong; fi
 printf 'version=%s\nsource.revision=%s\nsource.dirty=false\njava.minimum=17\nplatforms.packaged=linux-amd64\nplatforms.exercised-by-ci=linux-amd64\n' "$version" "$revision" > build/payload/PIN-MANIFEST.properties
-(cd build/payload; sha256sum "$file" > PIN-FILES.sha256)
+(cd build/payload; sha256sum --text "$file" > PIN-FILES.sha256)
 archive="kestrel-pinned-$version.tar.gz"
 # GNU tar/gzip, also used in the Git Bash fixture environment.
 (cd build/payload; tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - PIN-MANIFEST.properties PIN-FILES.sha256 repo) | gzip -n > "build/pinned/$archive"
@@ -44,7 +44,7 @@ if [[ ${FIXTURE_MODE:-} == archive-only-mismatch && $(basename "$PWD") == second
     # A different valid gzip mtime changes archive bytes, not the payload.
     printf '\001' | dd of="build/pinned/$archive" bs=1 seek=4 conv=notrunc 2>/dev/null
 fi
-(cd build/pinned; sha256sum "$archive" > "$archive.sha256")
+(cd build/pinned; sha256sum --text "$archive" > "$archive.sha256")
 if [[ ${FIXTURE_MODE:-} == wrong-checksum && $(basename "$PWD") == second-worktree ]]; then
     printf 'wrong\n' > "build/pinned/$archive.sha256"
 fi
