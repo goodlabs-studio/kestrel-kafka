@@ -58,6 +58,32 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     private final PriorityQueue<Timer> queue = new PriorityQueue<>();
     private final Instant epoch;
     private final int runawayLimit;
+    private record Listener(Runnable notifyChange) {}
+    private final java.util.concurrent.atomic.AtomicReference<Listener> changeListener = new java.util.concurrent.atomic.AtomicReference<>();
+
+    /** The one driver's notification subscription; closing it detaches the listener. */
+    @FunctionalInterface
+    public interface ChangeSubscription extends AutoCloseable {
+        @Override void close();
+    }
+
+    /**
+     * Observe timer-queue and manual advancement-ownership changes. The listener must only signal readiness:
+     * it must not perform blocking work, throw, evaluate predicates or call back into the clock. It may run under the clock guard.
+     */
+    public ChangeSubscription observeChanges(Runnable listener) {
+        Listener registered = new Listener(java.util.Objects.requireNonNull(listener));
+        if (!changeListener.compareAndSet(null, registered)) {
+            throw new IllegalStateException("a clock already has a change listener");
+        }
+        return () -> changeListener.compareAndSet(registered, null);
+    }
+
+    private void signalChange() {
+        Listener listener = changeListener.get();
+        if (listener != null) listener.notifyChange().run();
+    }
+
     private long now = ORIGIN_NANOS;
     private long sequence;
     private int waiting;
@@ -110,6 +136,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
         try {
             Timer timer = new Timer(Math.addExact(now, delay.toNanos()), sequence++, label, task);
             queue.add(timer);
+            signalChange();
             return timer;
         } finally {
             guard.unlock();
@@ -202,6 +229,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             advanceOwned(by);
         } finally {
             advancer.compareAndSet(mine, null);
+            signalChange();
         }
     }
 
@@ -441,6 +469,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             queue.add(timer);
             waiting++;
             waiterChanged.signalAll();
+            signalChange();
             return timer;
         } finally {
             guard.unlock();
@@ -453,6 +482,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             timer.cancelled = true;
             waiting--;
             waiterChanged.signalAll();
+            signalChange();
         } finally {
             guard.unlock();
         }
@@ -504,6 +534,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
                     return false;
                 }
                 cancelled = true;
+                signalChange();
                 return true;
             } finally {
                 guard.unlock();

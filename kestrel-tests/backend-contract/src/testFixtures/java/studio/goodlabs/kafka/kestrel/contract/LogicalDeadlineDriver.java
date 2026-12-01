@@ -9,7 +9,6 @@ package studio.goodlabs.kafka.kestrel.contract;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 
@@ -30,6 +29,8 @@ import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
  * <p>Normal contract waits publish a committed mechanical park in {@link RunWaits}, after establishing the deadline and before
  * blocking. An actor cannot perform caller work after commitment without withdrawing it. The release condition takes precedence
  * over the park: even a thread that has not yet been scheduled after wakeup is runnable once its release condition holds.
+ * Actor/park transitions, timer changes and delivery activity notify the driver; a timed fallback covers uninstrumented JDK releases,
+ * thread termination and opaque waits.
  * Opaque wait bodies (adversarial test seams) additionally require native WAITING/TIMED_WAITING, which never suffices by itself.
  * Anything not established as blocked can act and the clock does not move: the driver fails closed. The decision is re-validated
  * by the clock under its ownership of advancement, immediately before the move. The driver is a
@@ -37,7 +38,8 @@ import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
  */
 public final class LogicalDeadlineDriver implements AutoCloseable {
 
-    private static final long POLL_NANOS = 100_000;
+    // Some standard JDK primitives and opaque adversarial seams have no release notification hook.
+    private static final long FALLBACK_MILLIS = 5;
 
     private final ManualTimeSource time;
     private final BooleanSupplier doubleIsBusy;
@@ -50,6 +52,8 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private volatile int advances;
     private volatile int snapshotRejections;
     private final Runnable betweenLooks;
+    private final long fallbackMillis;
+    private final ManualTimeSource.ChangeSubscription clockChanges;
 
     public LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy) {
         this(time, waits, doubleIsBusy, t -> false, () -> {});
@@ -66,6 +70,13 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
 
     LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy,
             java.util.function.Predicate<Thread> deliveryThread, Runnable betweenLooks) {
+        this(time, waits, doubleIsBusy, deliveryThread, betweenLooks, FALLBACK_MILLIS);
+    }
+
+    LogicalDeadlineDriver(ManualTimeSource time, RunWaits waits, BooleanSupplier doubleIsBusy,
+            java.util.function.Predicate<Thread> deliveryThread, Runnable betweenLooks, long fallbackMillis) {
+        if (fallbackMillis <= 0) throw new IllegalArgumentException("positive fallback required");
+        this.fallbackMillis = fallbackMillis;
         this.time = time;
         this.waits = java.util.Objects.requireNonNull(waits);
         this.doubleIsBusy = doubleIsBusy;
@@ -74,20 +85,30 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         if (!waits.owns(invoker)) throw new IllegalStateException("the clock invoker must be registered before launch");
         this.thread = new Thread(this::drive, "logical-deadline-driver");
         this.thread.setDaemon(true);
-        waits.start(this.thread);
+        clockChanges = time.observeChanges(waits::readinessChanged);
+        try {
+            waits.start(this.thread);
+        } catch (RuntimeException | Error e) {
+            clockChanges.close();
+            throw e;
+        }
     }
 
     /** Identity of the scheduler, which is owned but does not participate in readiness checks or method cleanup. */
     Thread actor() { return thread; }
 
     private volatile int evaluations;
+    // Diagnostic boundary for tests: the generation for which the driver has committed to waiting.
+    private volatile long waitingForGeneration = -1;
+    long waitingForGeneration() { return waitingForGeneration; }
+
 
     /** How many times the driver has looked at the run and decided whether to move the clock: a state of the driver, for tests. */
     public int evaluations() {
         return evaluations;
     }
 
-    /** How many times the two looks at the run differed, so that the run was not taken for quiescent: a state of the driver, for tests. */
+    /** How many times snapshots differed or a readiness notification invalidated a decision. */
     public int snapshotRejections() {
         return snapshotRejections;
     }
@@ -112,6 +133,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     private void drive() {
         long started = System.nanoTime();
         while (!closed) {
+            long observed = waits.readinessGeneration();
             evaluations++;
             if (stallDiagnosis.isEmpty() && System.nanoTime() - started > 20_000_000_000L) {
                 StringBuilder report = new StringBuilder("nextDeadline=" + time.nextDeadline() + " busy=" + doubleIsBusy.getAsBoolean());
@@ -147,8 +169,16 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
                 failure.compareAndSet(null, t);
                 return;
             }
-            LockSupport.parkNanos(POLL_NANOS);
-            Thread.yield();
+            try {
+                waitingForGeneration = observed;
+                if (!closed) waits.awaitReadinessChange(observed, fallbackMillis);
+            } catch (InterruptedException e) {
+                if (!closed) failure.compareAndSet(null, e);
+                Thread.currentThread().interrupt();
+                return;
+            } finally {
+                waitingForGeneration = -1;
+            }
         }
     }
 
@@ -177,13 +207,14 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
      * outside the run, which no look can see, is refused where it enters the double (see {@code ObservingBackend}).
      */
     private boolean quiescent() {
+        long generation = waits.readinessGeneration();
         Map<Thread, Long> first = look();
         if (first == null) {
             return false;
         }
         betweenLooks.run();
         Map<Thread, Long> second = look();
-        if (!first.equals(second)) {
+        if (!first.equals(second) || generation != waits.readinessGeneration()) {
             snapshotRejections++;
             return false;
         }
@@ -232,7 +263,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        LockSupport.unpark(thread);
+        waits.readinessChanged();
         try {
             thread.join(10_000);
             if (thread.isAlive()) {
@@ -243,6 +274,8 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
             failure.compareAndSet(null, e);
             thread.interrupt();
             Thread.currentThread().interrupt();
+        } finally {
+            clockChanges.close();
         }
     }
 }

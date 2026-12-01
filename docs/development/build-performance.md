@@ -151,11 +151,11 @@ following in it; each is fixed in this change, with a test that fails without th
   `WAITING` until the scheduler runs it, so "every thread is waiting for 3 ms" could take a thread about to act for a blocked one. Waits
   that can have a thread of a run in them register every way they can end (`RunWaits`: a probe's condition, watchdog and logical deadline;
   a latch reaching zero; a joined thread ending); a thread is blocked only if it waits and none of them holds, and anything that is not
-  registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree (waits
+  registered is taken to be able to act, so the clock does not move for it. The run is looked at twice and the two looks must agree with an unchanged readiness generation (waits
   are numbered, so a thread that was released, ran and entered another wait between them is seen), the clock decides once more while it owns
   advancement and reads the deadline and moves under that same ownership (`ManualTimeSource.advanceToNextDeadlineIf`), and a double on
   logical deadlines is bound to its run and refuses a recording from a thread that is not of that run (membership of another run is no
-  better), so the execution model that makes the two looks sufficient is enforced, not assumed. The double's delivery threads are known by
+  better), so recordings outside the supported execution model are explicitly rejected. Registered actor, wait, timer and delivery transitions notify the driver directly, with a timed fallback for uninstrumented releases; the snapshots are still not an atomic scheduler transaction. The double's delivery threads are known by
   identity and not by name, a timed latch wait is registered with its interruption and its real-time expiry (expiry is an infrastructure
   failure, never a detection), and a registered wait's release state and identity are read from one entry. The 3 ms reading is gone. What this is not: a general quiescence protocol for arbitrary concurrent code. Ownership of advancement is one atomically published value, so a
   refused or failed advance leaves no registration behind. Controls (each red against a driver without the property): a released-but-parked

@@ -46,6 +46,35 @@ public final class RunWaits implements AutoCloseable {
     /** One registered wait: what releases it, and which wait it is (numbered in the order they were entered, so two are never the same). */
     private record Entry(BooleanSupplier released, long id, boolean committedPark) {}
 
+    // Independent of the actor/clock locks: notification never evaluates predicates or calls the clock.
+    private final Object readiness = new Object();
+    private long readinessGeneration;
+
+    void readinessChanged() {
+        synchronized (readiness) {
+            readinessGeneration++;
+            readiness.notifyAll();
+        }
+    }
+
+    long readinessGeneration() {
+        synchronized (readiness) { return readinessGeneration; }
+    }
+
+    /** A transition between evaluation and parking must not be lost. Timeout is only a fallback for foreign primitives. */
+    boolean awaitReadinessChange(long observed, long fallbackMillis) throws InterruptedException {
+        long started = System.nanoTime();
+        long budget = TimeUnit.MILLISECONDS.toNanos(fallbackMillis);
+        synchronized (readiness) {
+            while (readinessGeneration == observed) {
+                long remaining = budget - (System.nanoTime() - started);
+                if (remaining <= 0) return false;
+                TimeUnit.NANOSECONDS.timedWait(readiness, remaining);
+            }
+            return true;
+        }
+    }
+
     private final ThreadGroup group;
     private final Set<Thread> actors = new LinkedHashSet<>();
     private boolean closed;
@@ -73,6 +102,7 @@ public final class RunWaits implements AutoCloseable {
         closed = true;
         if (closedAndStopped()) RUNS.remove(group, this);
         waiting.clear();
+        readinessChanged();
     }
 
     private synchronized boolean closedAndStopped() {
@@ -84,6 +114,7 @@ public final class RunWaits implements AutoCloseable {
         if (closed || !inGroup(actor) || actor.getState() != Thread.State.NEW || !actors.add(actor)) {
             throw new IllegalStateException("cannot register actor " + actor.getName() + " in " + group.getName());
         }
+        readinessChanged();
         Thread.UncaughtExceptionHandler previous = actor.getUncaughtExceptionHandler();
         actor.setUncaughtExceptionHandler((thread, failure) -> {
             noteInfrastructureFailure(failure);
@@ -99,6 +130,8 @@ public final class RunWaits implements AutoCloseable {
         } catch (RuntimeException | Error e) {
             actors.remove(actor);
             throw e;
+        } finally {
+            readinessChanged();
         }
     }
 
@@ -132,6 +165,7 @@ public final class RunWaits implements AutoCloseable {
         synchronized (this) {
             closed = true;
             owned = actors();
+            readinessChanged();
         }
         for (Thread actor : owned) {
             if (actor != Thread.currentThread() && actor.isAlive()) actor.interrupt();
@@ -147,7 +181,7 @@ public final class RunWaits implements AutoCloseable {
     }
 
     void noteInfrastructureFailure(Throwable failure) {
-        infrastructureFailure.compareAndSet(null, failure);
+        if (infrastructureFailure.compareAndSet(null, failure)) readinessChanged();
     }
 
     Throwable infrastructureFailure() { return infrastructureFailure.get(); }
@@ -265,6 +299,7 @@ public final class RunWaits implements AutoCloseable {
                 run.requireActor(self);
                 mine = new Entry(released, run.registrations.incrementAndGet(), committed);
                 outer = run.waiting.put(self, mine);
+                run.readinessChanged();
             }
 
             @Override public void resumed() {
@@ -277,6 +312,7 @@ public final class RunWaits implements AutoCloseable {
                 }
                 mine = null;
                 outer = null;
+                run.readinessChanged();
             }
         };
     }

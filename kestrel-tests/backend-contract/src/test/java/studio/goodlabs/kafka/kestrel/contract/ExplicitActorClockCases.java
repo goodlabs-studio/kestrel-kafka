@@ -505,6 +505,119 @@ public final class ExplicitActorClockCases {
         }
     }
 
+    /** A signal between a decision and its park must not be lost; no native thread-state inference is involved. */
+    public static void notificationBeforeParkIsRetained() throws Exception {
+        try (Run run = new Run()) {
+            long observed = run.waits.readinessGeneration();
+            run.waits.readinessChanged();
+            require(run.waits.awaitReadinessChange(observed, 1), "notification before park was lost");
+            require(!run.waits.awaitReadinessChange(run.waits.readinessGeneration(), 1), "invented readiness change");
+        }
+    }
+
+    /** Timer changes must notify even when no actor enters or leaves a wait; detach on scope exit. */
+    public static void clockNotificationLifecycle() throws Exception {
+        try (Run run = new Run()) {
+            AtomicInteger signals = new AtomicInteger();
+            Runnable listener = signals::incrementAndGet;
+            ManualTimeSource.ChangeSubscription first = run.time.observeChanges(listener);
+            try (ManualTimeSource.ChangeSubscription subscription = first) {
+                require(subscription != null, "missing subscription");
+                try {
+                    run.time.observeChanges(listener);
+                    throw new AssertionError("duplicate listener registration was accepted");
+                } catch (IllegalStateException expected) {
+                    require(expected.getMessage().contains("already has"), "wrong duplicate-listener error");
+                }
+                var timer = run.time.schedule(BOUND, "cancelled", () -> {});
+                require(signals.get() == 1, "timer registration did not notify");
+                require(timer.cancel(), "timer was not cancelled");
+                require(signals.get() == 2, "timer cancellation did not notify");
+                run.time.advance(Duration.ZERO);
+                require(signals.get() == 3, "manual advancement release did not notify");
+            }
+            var timer = run.time.schedule(BOUND, "after detach", () -> {});
+            timer.cancel();
+            require(signals.get() == 3, "detached listener still notified");
+            try (ManualTimeSource.ChangeSubscription second = run.time.observeChanges(listener)) {
+                require(second != null, "missing replacement subscription");
+                first.close(); // Closing an old subscription cannot detach a new one, even for the same callback.
+                var later = run.time.schedule(BOUND, "replacement listener", () -> {});
+                later.cancel();
+                require(signals.get() == 5, "old subscription detached its replacement");
+            }
+        }
+    }
+
+    /** The driver wakes from an idle park when the owner installs the first timer, without waiting for its fallback. */
+    public static void timerNotificationWakesDriver() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+            CountDownLatch gate = new CountDownLatch(1);
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false,
+                        t -> false, () -> {}, 60_000)) {
+                    driver.set(d);
+                    RunWaits.await(gate, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                    require(run.time.nanoTime() == run.origin + BOUND.toNanos(), "timer did not run at its logical deadline");
+                }
+            });
+            until(() -> driver.get() != null && run.waits.look(run.root).isPresent()
+                    && driver.get().waitingForGeneration() == run.waits.readinessGeneration(), "driver did not commit to an idle park");
+            run.time.schedule(BOUND, "new deadline while idle", gate::countDown);
+            run.finish();
+            require(driver.get().failure() == null && driver.get().advances() == 1, "timer notification did not drive one advance");
+        }
+    }
+
+    /** A registered park triggers a new decision even if the prior decision found a runnable invoker. */
+    public static void parkNotificationWakesDriver() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+            CountDownLatch allowPark = new CountDownLatch(1);
+            CountDownLatch gate = new CountDownLatch(1);
+            CountDownLatch ready = new CountDownLatch(1);
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false,
+                        t -> false, () -> {}, 60_000)) {
+                    driver.set(d);
+                    run.time.schedule(BOUND, "release root", gate::countDown);
+                    ready.countDown();
+                    // Deliberate test seam: the unregistered wait cannot authorize time advancement.
+                    require(allowPark.await(WATCHDOG_MILLIS, TimeUnit.MILLISECONDS), "test did not allow park");
+                    RunWaits.await(gate, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                }
+            });
+            require(ready.await(WATCHDOG_MILLIS, TimeUnit.MILLISECONDS), "deadline was not installed");
+            until(() -> driver.get().waitingForGeneration() == run.waits.readinessGeneration(), "driver did not commit to waiting");
+            require(run.time.nanoTime() == run.origin, "clock advanced before committed park");
+            allowPark.countDown();
+            run.finish();
+            require(driver.get().failure() == null && driver.get().advances() == 1, "park notification did not drive one advance");
+        }
+    }
+
+    /** Even equal wait snapshots cannot authorize advancement across an observed readiness generation change. */
+    public static void generationChangeInvalidatesSnapshot() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+            AtomicBoolean changed = new AtomicBoolean();
+            CountDownLatch gate = new CountDownLatch(1);
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false, t -> false, () -> {
+                    if (changed.compareAndSet(false, true)) run.waits.readinessChanged();
+                }, 60_000)) {
+                    driver.set(d);
+                    run.time.schedule(BOUND, "release root", gate::countDown);
+                    RunWaits.await(gate, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                }
+            });
+            run.finish();
+            require(changed.get() && driver.get().snapshotRejections() >= 1, "changed readiness generation authorized a snapshot");
+            require(driver.get().advances() == 1 && driver.get().failure() == null, "did not recover from rejected snapshot");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         pendingLaunchHoldsClock();
         joinsParticipateInReadiness();
@@ -524,6 +637,11 @@ public final class ExplicitActorClockCases {
         completableFuturePark();
         releasedCommittedParkHoldsClock();
         earlyWakeCreatesNewParkEpoch();
-        System.out.println("ExplicitActorClockCases: 18/18 passed");
+        notificationBeforeParkIsRetained();
+        clockNotificationLifecycle();
+        timerNotificationWakesDriver();
+        parkNotificationWakesDriver();
+        generationChangeInvalidatesSnapshot();
+        System.out.println("ExplicitActorClockCases: 23/23 passed");
     }
 }

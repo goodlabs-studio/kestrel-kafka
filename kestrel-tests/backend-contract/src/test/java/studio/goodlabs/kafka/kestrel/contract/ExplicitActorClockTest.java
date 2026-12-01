@@ -28,4 +28,9 @@ final class ExplicitActorClockTest {
     @Test void completableFuturePark() throws Exception { ExplicitActorClockCases.completableFuturePark(); }
     @Test void releasedCommittedParkHoldsClock() throws Exception { ExplicitActorClockCases.releasedCommittedParkHoldsClock(); }
     @Test void earlyWakeCreatesNewParkEpoch() throws Exception { ExplicitActorClockCases.earlyWakeCreatesNewParkEpoch(); }
+    @Test void notificationBeforeParkIsRetained() throws Exception { ExplicitActorClockCases.notificationBeforeParkIsRetained(); }
+    @Test void clockNotificationLifecycle() throws Exception { ExplicitActorClockCases.clockNotificationLifecycle(); }
+    @Test void timerNotificationWakesDriver() throws Exception { ExplicitActorClockCases.timerNotificationWakesDriver(); }
+    @Test void parkNotificationWakesDriver() throws Exception { ExplicitActorClockCases.parkNotificationWakesDriver(); }
+    @Test void generationChangeInvalidatesSnapshot() throws Exception { ExplicitActorClockCases.generationChangeInvalidatesSnapshot(); }
 }
