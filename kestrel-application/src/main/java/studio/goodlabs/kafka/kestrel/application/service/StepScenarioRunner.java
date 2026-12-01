@@ -483,6 +483,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private ScenarioOutcome judge(WorkloadObservations observations) {
             List<ScenarioEvent> complete = completeTrace();
             progress.recordEvidence(studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary.of(true, complete, taken()));
+            progress.recordJudgedEvidence(() -> new Evidence(complete, taken(), Optional.ofNullable(observations)));
             requireRunning("the trace to complete");
             Optional<ScenarioOutcome> unexecuted = unexecutedFault(complete);
             if (unexecuted.isPresent()) {

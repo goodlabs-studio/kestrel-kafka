@@ -1542,6 +1542,7 @@ const (
 	Scenarios_CancelRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CancelRun"
 	Scenarios_StreamRunEvents_FullMethodName  = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
 	Scenarios_ExportRunReport_FullMethodName  = "/kestrel.remote.v1.Scenarios/ExportRunReport"
+	Scenarios_ReadRunEvidence_FullMethodName  = "/kestrel.remote.v1.Scenarios/ReadRunEvidence"
 )
 
 // ScenariosClient is the client API for Scenarios service.
@@ -1580,11 +1581,12 @@ type ScenariosClient interface {
 	// evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
 	// what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
 	// evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-	// State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-	// and this host archives none after a run ends. The same run
+	// State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
 	// reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(ctx context.Context, in *ExportRunReportRequest, opts ...grpc.CallOption) (*RunReportExport, error)
+	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	ReadRunEvidence(ctx context.Context, in *ReadRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidencePage, error)
 }
 
 type scenariosClient struct {
@@ -1674,6 +1676,16 @@ func (c *scenariosClient) ExportRunReport(ctx context.Context, in *ExportRunRepo
 	return out, nil
 }
 
+func (c *scenariosClient) ReadRunEvidence(ctx context.Context, in *ReadRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidencePage, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunEvidencePage)
+	err := c.cc.Invoke(ctx, Scenarios_ReadRunEvidence_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ScenariosServer is the server API for Scenarios service.
 // All implementations must embed UnimplementedScenariosServer
 // for forward compatibility.
@@ -1710,11 +1722,12 @@ type ScenariosServer interface {
 	// evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
 	// what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
 	// evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-	// State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-	// and this host archives none after a run ends. The same run
+	// State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
 	// reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(context.Context, *ExportRunReportRequest) (*RunReportExport, error)
+	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	ReadRunEvidence(context.Context, *ReadRunEvidenceRequest) (*RunEvidencePage, error)
 	mustEmbedUnimplementedScenariosServer()
 }
 
@@ -1745,6 +1758,9 @@ func (UnimplementedScenariosServer) StreamRunEvents(*StreamRunEventsRequest, grp
 }
 func (UnimplementedScenariosServer) ExportRunReport(context.Context, *ExportRunReportRequest) (*RunReportExport, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExportRunReport not implemented")
+}
+func (UnimplementedScenariosServer) ReadRunEvidence(context.Context, *ReadRunEvidenceRequest) (*RunEvidencePage, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadRunEvidence not implemented")
 }
 func (UnimplementedScenariosServer) mustEmbedUnimplementedScenariosServer() {}
 func (UnimplementedScenariosServer) testEmbeddedByValue()                   {}
@@ -1886,6 +1902,24 @@ func _Scenarios_ExportRunReport_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Scenarios_ReadRunEvidence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadRunEvidenceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ReadRunEvidence(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ReadRunEvidence_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ReadRunEvidence(ctx, req.(*ReadRunEvidenceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Scenarios_ServiceDesc is the grpc.ServiceDesc for Scenarios service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1916,6 +1950,10 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExportRunReport",
 			Handler:    _Scenarios_ExportRunReport_Handler,
+		},
+		{
+			MethodName: "ReadRunEvidence",
+			Handler:    _Scenarios_ReadRunEvidence_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

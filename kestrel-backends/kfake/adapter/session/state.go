@@ -99,3 +99,13 @@ func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.
 	offsets, err := s.cl.Offsets(partitions)
 	return offsets, at, err
 }
+
+// ReadLog obtains actual record bytes without introducing SUT traffic.
+func (s *Session) ReadLog(ctx context.Context, p cluster.Partition, maxRecords int, committed bool) (cluster.LogRead, StateRead, error) {
+	at, err := s.begin()
+	if err != nil {
+		return cluster.LogRead{}, at, err
+	}
+	log, err := s.cl.ReadLog(ctx, p, maxRecords, committed)
+	return log, at, err
+}

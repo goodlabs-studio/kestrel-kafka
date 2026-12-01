@@ -177,7 +177,11 @@ public final class RemoteServices {
                             .setMaxConcurrentRuns(core.runLimits().maxConcurrentRuns())
                             .setMaxDefinitionBytes(core.runLimits().maxDefinitionBytes())
                             .setMaxRunEvents(core.runLimits().maxRunEvents())
-                            .setMaxStreamsPerRun(core.runLimits().maxStreamsPerRun());
+                            .setMaxStreamsPerRun(core.runLimits().maxStreamsPerRun())
+                            .setMaxRunEvidenceBytes(RunEvidenceArchive.MAX_BYTES)
+                            .setMaxRetainedRunEvidenceBytes(RunEvidenceArchive.HOST_BYTES)
+                            .setMaxRunEvidenceItems(RunEvidenceArchive.MAX_ITEMS)
+                            .setMaxRunEvidencePageBytes(RunEvidenceArchive.PAGE_BYTES);
                 }
                 return response.build();
             });
@@ -291,17 +295,14 @@ public final class RemoteServices {
                 StreamObserver<RemoteProto.ListScenariosResponse> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteProto.ListScenariosResponse.newBuilder().addScenarios(RemoteCatalogue.describe(core)).build();
+                return RemoteProto.ListScenariosResponse.newBuilder().addAllScenarios(RemoteCatalogue.list(core)).build();
             });
         }
         @Override public void describeScenario(RemoteProto.DescribeScenarioRequest request,
                 StreamObserver<RemoteProto.CatalogueScenario> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                if (!RemoteCatalogue.ID.equals(request.getId()) || !RemoteCatalogue.REVISION.equals(request.getRevision())) {
-                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
-                }
-                return RemoteCatalogue.describe(core);
+                return RemoteCatalogue.describe(core, request.getId(), request.getRevision());
             });
         }
     }
@@ -341,6 +342,14 @@ public final class RemoteServices {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
                 return core.getRun(request.getRunId());
+            });
+        }
+
+        @Override
+        public void readRunEvidence(RemoteProto.ReadRunEvidenceRequest request, StreamObserver<RemoteProto.RunEvidencePage> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return core.readRunEvidence(request);
             });
         }
 

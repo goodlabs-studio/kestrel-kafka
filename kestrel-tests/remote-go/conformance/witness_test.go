@@ -169,20 +169,24 @@ func TestC25_readingPartitionOffsetsReturnsLogStartAndHighWatermarkWithTheFronti
 	}
 }
 
-func TestC26_aWitnessKindTheSessionDoesNotAdvertiseIsRefusedUnsupportedWithTheMissingIdsAndNeverAnEmptyWitness(t *testing.T) {
+func TestC26_logWitnessIsAdvertisedButAtomicLogReadIsRefused(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
 
-	w, err := f.readState(opened.GetSessionId(), logQuery(ref("t", 0), 10, remotev1.ReadIsolation_READ_ISOLATION_READ_COMMITTED), unordered) // kfake exposes no record contents
+	w, err := f.readState(opened.GetSessionId(), logQuery(ref("t", 0), 10, remotev1.ReadIsolation_READ_ISOLATION_READ_COMMITTED), atomic) // atomic remains unsupported
 
 	if w != nil {
 		t.Fatalf("a kind the session cannot read is never answered, not even emptily: %v", w)
 	}
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
-	if !contains(errorDetail(err).GetMissingCapabilityIds(), "state.read.log") {
+	if !contains(errorDetail(err).GetMissingCapabilityIds(), "state.guarantee.atomic-at-frontier") {
 		t.Fatalf("the refusal names the missing capability: %v", errorDetail(err))
 	}
-	// The cluster is untouched: the same session still answers a kind it can.
+	// The cluster is untouched: an ordinary log read is present and complete.
+	log := f.mustRead(t, opened.GetSessionId(), logQuery(ref("t", 0), 10, remotev1.ReadIsolation_READ_ISOLATION_READ_COMMITTED), unordered)
+	if !log.GetPresent().GetLog().GetComplete() {
+		t.Fatalf("empty log must be complete: %v", log)
+	}
 	f.mustRead(t, opened.GetSessionId(), offsetsQuery(ref("t", 0)), unordered)
 }
 

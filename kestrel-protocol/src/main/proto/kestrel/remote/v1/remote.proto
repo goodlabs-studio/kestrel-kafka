@@ -99,6 +99,10 @@ message Limits {
   uint32 max_run_events = 13;
   // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
   uint32 max_streams_per_run = 14;
+  uint32 max_run_evidence_bytes = 15;
+  uint32 max_retained_run_evidence_bytes = 16;
+  uint32 max_run_evidence_items = 17;
+  uint32 max_run_evidence_page_bytes = 18;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -2000,11 +2004,12 @@ service Scenarios {
   // evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
   // what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
   // evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-  // State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-  // and this host archives none after a run ends. The same run
+  // State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
   // reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
   // (retryable) and reports nothing; an unknown run is NOT_FOUND.
   rpc ExportRunReport(ExportRunReportRequest) returns (RunReportExport);
+  // Read-only, terminal, principal-owned, opt-in evidence. No session access.
+  rpc ReadRunEvidence(ReadRunEvidenceRequest) returns (RunEvidencePage);
 }
 
 message ExportRunReportRequest {
@@ -2625,6 +2630,8 @@ message ScenarioAssertion {
     TransactionVisibilityAssertion transaction_visibility = 12;
     // Feature scenario.assert.retry-identity.v1. A single-partition, nontransactional retry window.
     RetryIdentityAssertion retry_identity = 13;
+    // Feature scenario.assert.exact-log.v1; a complete record witness, not an offset-delta check.
+    ExactLogAssertion exact_log = 14;
   }
 }
 
@@ -2637,6 +2644,20 @@ message RetryIdentityAssertion {
   TopicPartitionRef partition = 2;
   // A partition-offsets witness taken at the cooperative recovery checkpoint.
   string after_witness = 3;
+}
+
+// The expected ordered visible records and isolation-specific log boundaries.
+message ExpectedLogRecord {
+  int64 offset = 1;
+  optional bytes key = 2;
+  optional bytes value = 3;
+}
+message ExactLogAssertion {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  optional int64 expected_start = 3;
+  optional int64 expected_end = 4;
+  repeated ExpectedLogRecord records = 5;
 }
 
 message GroupRecoveryAssertion {
@@ -2830,6 +2851,7 @@ message CreateRunRequest {
   string host_instance_id = 4;
   // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
   ExecutionTarget target = 5;
+  RunEvidencePolicy evidence_policy = 6;
 }
 
 // Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
@@ -3030,4 +3052,52 @@ enum UnresolvedCause {
   UNRESOLVED_CAUSE_TRANSPORT = 2;
   UNRESOLVED_CAUSE_BACKEND_REPORTED = 3;
   UNRESOLVED_CAUSE_UNRECOGNISED_ERROR_KIND = 4;
+}
+
+// Unspecified preserves the old no-retention behavior. Retention is in host memory only.
+enum RunEvidencePolicy {
+  RUN_EVIDENCE_POLICY_UNSPECIFIED = 0;
+  RUN_EVIDENCE_POLICY_RETAIN_TERMINAL = 1;
+}
+enum RunEvidenceStatus {
+  RUN_EVIDENCE_STATUS_UNSPECIFIED = 0;
+  RUN_EVIDENCE_STATUS_COMPLETE = 1;
+  RUN_EVIDENCE_STATUS_NOT_REQUESTED = 2;
+  RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED = 3;
+  RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED = 4;
+  RUN_EVIDENCE_STATUS_NOT_EXECUTED = 5;
+  RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED = 6;
+}
+message ReadRunEvidenceRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+  // Empty only on initial request. Cursor is bound to this run and snapshot.
+  string snapshot_id = 4;
+  uint32 after_item = 5;
+}
+message NamedRunWitness {
+  string name = 1;
+  StateWitness witness = 2;
+}
+message RunEvidenceItem {
+  uint32 index = 1;
+  oneof item {
+    ObservedEvent observation = 2;
+    NamedRunWitness witness = 3;
+    WorkloadReport workload_report = 4;
+  }
+}
+message RunEvidencePage {
+  RunEvidenceStatus status = 1;
+  string snapshot_id = 2;
+  string run_id = 3;
+  DefinitionProvenance provenance = 4;
+  ExecutionProvenance execution = 5;
+  RunOutcome outcome = 6;
+  EvidenceReference reference = 7;
+  repeated RunEvidenceItem items = 8;
+  uint32 total_items = 9;
+  uint32 next_after_item = 10;
+  bool end = 11;
 }

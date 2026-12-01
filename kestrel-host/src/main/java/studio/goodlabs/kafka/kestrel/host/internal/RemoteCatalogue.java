@@ -13,7 +13,79 @@ final class RemoteCatalogue {
     static final String REVISION = "1";
     private static final TopicPartitionRef PARTITION = TopicPartitionRef.newBuilder().setTopic("t").setPartition(0).build();
     private static final String RULE = "lost";
+    static final String EXACT_REVISION = "2";
+    static final String TXN_ID = "transaction.commit-abort-record-visibility";
     private RemoteCatalogue() {}
+
+    static java.util.List<CatalogueScenario> list(HostCore core) {
+        return java.util.List.of(describe(core), describeExact(core), describeTransaction(core));
+    }
+
+    static CatalogueScenario describe(HostCore core, String id, String revision) {
+        if (ID.equals(id) && REVISION.equals(revision)) return describe(core);
+        if (ID.equals(id) && EXACT_REVISION.equals(revision)) return describeExact(core);
+        if (TXN_ID.equals(id) && "1".equals(revision)) return describeTransaction(core);
+        throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+    }
+
+    private static CatalogueScenario.Builder entry(HostCore core, ScenarioDefinition definition, String description) {
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
+        return CatalogueScenario.newBuilder().setId(definition.getName()).setRevision(definition.getRevision())
+                .setDescription(description).setDefinition(definition).setDefinitionDigest(validation.getDefinitionDigest())
+                .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList());
+    }
+
+    static CatalogueScenario describeExact(HostCore core) {
+        var d = definition().toBuilder().setRevision(EXACT_REVISION);
+        d.addSteps(logWitness("records", PARTITION, ReadIsolation.READ_ISOLATION_READ_COMMITTED));
+        d.addAssertions(exact("records", PARTITION, 3, new long[]{0,1,2}, new String[]{"before", "ambiguous", "after"}));
+        return entry(core, d.build(), "The revision 1 retry scenario with independent exact record-level durability and uniqueness evidence.")
+                .addAllWorkloadInstructions(describe(core).getWorkloadInstructionsList().subList(0, 4))
+                .addWorkloadInstructions("Send after using the same producer, confirm acknowledgements and read back all three records; KESTREL independently checks exact committed log contents.")
+                .build();
+    }
+
+    static CatalogueScenario describeTransaction(HostCore core) {
+        var other = TopicPartitionRef.newBuilder().setTopic("t").setPartition(1).build();
+        var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(TXN_ID).setRevision("1")
+                .setDeadlineMillis(180_000).setExternalWorkload(true)
+                .setCluster(ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(KafkaRelease.newBuilder().setMajor(3).setMinor(7))
+                        .addTopics(TopicSpec.newBuilder().setName("t").setPartitions(2)))
+                .addSteps(ScenarioStep.newBuilder().setStartWorkload(StartWorkloadStep.getDefaultInstance()));
+        // Two isolated transactions, one committed and one aborted, on both partitions.
+        checkpoint(d, "ready", "empty");
+        resume(d, "ready");
+        d.addSteps(ScenarioStep.newBuilder().setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance()));
+        for (var p : java.util.List.of(PARTITION, other)) {
+            String committed = "committed-" + p.getPartition();
+            String raw = "uncommitted-" + p.getPartition();
+            d.addSteps(logWitness(committed, p, ReadIsolation.READ_ISOLATION_READ_COMMITTED));
+            d.addSteps(logWitness(raw, p, ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED));
+            d.addAssertions(exact(committed, p, 4, new long[]{0}, new String[]{"committed"}));
+            d.addAssertions(exact(raw, p, 4, new long[]{0,2}, new String[]{"committed","aborted"}));
+        }
+        return entry(core, d.build(), "Committed records on both partitions are visible; aborted records are present physically but absent from read_committed.")
+                .addWorkloadInstructions("ready: establish SUT readiness; no producer writes yet.")
+                .addWorkloadInstructions("Use one transactional producer; commit one record keyed/valued committed on each of t/0 and t/1; abort one record keyed/valued aborted on each partition. Wait for transaction completion before signalling final completion.")
+                .build();
+    }
+
+    private static ScenarioStep.Builder logWitness(String name, TopicPartitionRef partition, ReadIsolation isolation) {
+        return ScenarioStep.newBuilder().setWitness(WitnessStep.newBuilder().setName(name)
+                .setTiming(WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)
+                .setQuery(StateQuery.newBuilder().setLog(LogReadQuery.newBuilder().setPartition(partition).setMaxRecords(32).setIsolation(isolation)))
+                .setMinimum(StateGuarantee.STATE_GUARANTEE_UNORDERED));
+    }
+
+    private static ScenarioAssertion.Builder exact(String name, TopicPartitionRef partition, long end, long[] offsets, String[] values) {
+        var b = ExactLogAssertion.newBuilder().setWitness(name).setPartition(partition).setExpectedStart(0).setExpectedEnd(end);
+        for (int i = 0; i < values.length; i++) {
+            var bytes = com.google.protobuf.ByteString.copyFromUtf8(values[i]);
+            b.addRecords(ExpectedLogRecord.newBuilder().setOffset(offsets[i]).setKey(bytes).setValue(bytes));
+        }
+        return ScenarioAssertion.newBuilder().setExactLog(b);
+    }
+
 
     static CatalogueScenario describe(HostCore core) {
         var definition = definition();

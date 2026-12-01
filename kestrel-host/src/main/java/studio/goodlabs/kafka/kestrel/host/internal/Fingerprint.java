@@ -461,6 +461,11 @@ final class Fingerprint {
         return sha256(canonical.toString());
     }
 
+    static String ofRunCreation(RemoteProto.ScenarioDefinition definition, RemoteProto.ExecutionTarget target, boolean retainEvidence) {
+        String base = ofRunCreation(definition, target);
+        return retainEvidence ? sha256("run-creation-retain-terminal/v1\n" + base) : base;
+    }
+
     private static String definitionBody(RemoteProto.ScenarioDefinition definition) {
         StringBuilder canonical = new StringBuilder();
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
@@ -503,6 +508,21 @@ final class Fingerprint {
                     break;
                 case RETRY_IDENTITY:
                     assertions.add("retry-identity:" + framed(assertion.getRetryIdentity().toString()));
+                    break;
+                case EXACT_LOG:
+                    var exact = assertion.getExactLog();
+                    StringBuilder log = new StringBuilder("exact-log:");
+                    field(log, "witness", exact.getWitness());
+                    field(log, "topic", exact.getPartition().getTopic());
+                    field(log, "partition", Integer.toString(exact.getPartition().getPartition()));
+                    field(log, "start", exact.hasExpectedStart() ? Long.toString(exact.getExpectedStart()) : "unset");
+                    field(log, "end", exact.hasExpectedEnd() ? Long.toString(exact.getExpectedEnd()) : "unset");
+                    for (var record : exact.getRecordsList()) {
+                        field(log, "offset", Long.toString(record.getOffset()));
+                        field(log, "key", record.hasKey() ? java.util.Base64.getEncoder().encodeToString(record.getKey().toByteArray()) : "null");
+                        field(log, "value", record.hasValue() ? java.util.Base64.getEncoder().encodeToString(record.getValue().toByteArray()) : "null");
+                    }
+                    assertions.add(log.toString());
                     break;
                 case NO_LOSS:
                     assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));

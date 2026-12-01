@@ -242,7 +242,7 @@ class KfakeBackendContractCoreTest extends KfakeContractPartition
     void theBackendAdvertisesTheGroupStateWitness() {
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
-                .contains("state.read.group-state");
+                .contains("state.read.group-state", "state.read.log");
     }
 
     @org.junit.jupiter.api.Test
@@ -257,7 +257,6 @@ class KfakeBackendContractCoreTest extends KfakeContractPartition
         var advertised = createBackend().capabilities();
         org.assertj.core.api.Assertions.assertThat(advertised.supported().stream().map(c -> c.value()))
                 .doesNotContain(
-                        "state.read.log",
                         "state.guarantee.atomic-at-frontier",
                         "fault.before-send.disconnect.api-0",
                         "fault.after-apply-before-response.error.api-0.code-3");

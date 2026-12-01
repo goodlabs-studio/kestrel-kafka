@@ -4514,7 +4514,12 @@ class HostContractTest {
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
                 .addRequiredFeatures("scenario.catalogue.v1").build());
-        assertThat(list.getScenariosList()).hasSize(1);
+        assertThat(list.getScenariosList()).hasSize(3);
+        for (var recipe : list.getScenariosList()) {
+            var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).build());
+            assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
+            assertThat(validatedRecipe.getRequiredCapabilityIdsList()).containsExactlyElementsOf(recipe.getRequiredCapabilityIdsList());
+        }
         var entry = list.getScenarios(0);
         var request = RemoteProto.DescribeScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
         assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
@@ -4532,6 +4537,34 @@ class HostContractTest {
         assertThat(refusedWith(() -> session.catalogue.describeScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
         assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void optedInRunEvidenceIsTerminalReadOnlyAndReplaysTheJudgedTrace() {
+        var definition = definition("retained-evidence").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        var creation = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("retain").setDefinition(definition)
+                .setTarget(target("scripted")).setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL);
+        String id = runIdOf(principal.scenarios.createRun(creation.build()));
+        var request = RemoteProto.ReadRunEvidenceRequest.newBuilder().setRunId(id).addRequiredFeatures("scenario.evidence.v1");
+        awaitPublished(id);
+        assertThat(refusedWith(() -> principal.scenarios.readRunEvidence(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_BUSY);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(creation.clone().clearEvidencePolicy().build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        backend.last().request();
+        signal(id);
+        var done = awaitTerminal(id);
+        var page = principal.scenarios.readRunEvidence(request.build());
+        assertThat(page.getStatus()).isEqualTo(RemoteProto.RunEvidenceStatus.RUN_EVIDENCE_STATUS_COMPLETE);
+        assertThat(page.getOutcome()).isEqualTo(done.getOutcome());
+        assertThat(page.getReference()).isEqualTo(done.getEvidence());
+        assertThat(page.getProvenance()).isEqualTo(done.getProvenance());
+        assertThat(page.getItemsCount()).isGreaterThan(0);
+        assertThat(page.getItemsList()).allMatch(RemoteProto.RunEvidenceItem::hasObservation);
+        assertThat(page.getEnd()).isTrue();
+        assertThat(principal.scenarios.readRunEvidence(request.build())).isEqualTo(page);
+        assertThat(refusedWith(() -> principal.scenarios.readRunEvidence(request.clone().setSnapshotId("wrong").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> session.scenarios.readRunEvidence(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
     }
 
     /** Not a catalogue row: the steps of a definition reach the engine, and the fault assertion judges the complete trace. */
