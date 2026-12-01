@@ -30,6 +30,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
  * The workload must quiesce the selected partition before the named witness is taken.
  */
 public final class RetryIdentityOracle implements EvidenceAssertion {
+    /** The action kind a backend records when an applied fault closes the connection (not a reset). */
+    private static final String DISCONNECT = "disconnect";
     private final RuleId rule;
     private final TopicPartition partition;
     private final String after;
@@ -74,7 +76,7 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         long start = armed.get(0).sequence();
         if (fault.sequence() <= start || fault.sequence() > end
                 || fault.phase() != RequestPhase.AFTER_APPLY_BEFORE_RESPONSE
-                || !fault.actionKind().equals("disconnect-connection")) {
+                || !fault.actionKind().equals(DISCONNECT)) {
             return AssertionResult.fail(name(), "expected after-apply disconnect in the retry window");
         }
         var target = new PartitionReference(new TopicReference.Resolved(partition.topic()), partition.partition());

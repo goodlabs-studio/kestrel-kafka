@@ -41,11 +41,16 @@ class RetryIdentityOracleTest {
                         new ResponseErrors.Entity.Partition(P), KnownKafkaIds.NONE)), truncated)), Optional.of(event(id.equals("one") ? 2 : 4)));
     }
     private static Evidence evidence(long pid, int base, int acks, boolean truncated, boolean lostResponseWritten, boolean retry, boolean errorsTruncated) {
+        // "disconnect" is the action kind a backend records for an applied disconnect (kfake session.go).
+        return evidence(pid, base, acks, truncated, lostResponseWritten, retry, errorsTruncated, "disconnect");
+    }
+    private static Evidence evidence(long pid, int base, int acks, boolean truncated, boolean lostResponseWritten, boolean retry,
+            boolean errorsTruncated, String actionKind) {
         var trace = new java.util.ArrayList<ScenarioEvent>();
         trace.add(new ScenarioEvent.RuleArmed(event(1), 1, NOW, RULE, Optional.empty()));
         trace.add(produce(2, "one", 42, 1, -1, false));
         trace.add(new ScenarioEvent.FaultApplied(event(3), 3, NOW, RULE, request("one"),
-                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "disconnect-connection", Optional.of(event(2))));
+                RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, actionKind, Optional.of(event(2))));
         if (retry) {
             trace.add(produce(4, "two", pid, base, acks, truncated));
             trace.add(response(5, "two", errorsTruncated));
@@ -66,6 +71,10 @@ class RetryIdentityOracleTest {
                 evidence(42, 1, -1, false, true, true, false), evidence(42, 1, -1, false, false, false, false))) {
             require(!ORACLE.evaluate(e).passed(), "deliberate flaw must fail its assertion");
         }
+    }
+    @Test void aResetIsNotAnOrderlyDisconnect() {
+        require(!ORACLE.evaluate(evidence(42, 1, -1, false, false, true, false, "reset")).passed(),
+                "a reset fault must not satisfy the disconnect oracle");
     }
     @Test void truncatedEvidenceCannotPass() {
         for (var e : List.of(evidence(42, 1, -1, true, false, true, false),

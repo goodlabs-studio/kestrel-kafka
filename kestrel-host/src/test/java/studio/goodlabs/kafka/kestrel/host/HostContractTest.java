@@ -1430,7 +1430,7 @@ class HostContractTest {
 
         arm(id, "a1", losesTheAcknowledgment("r1"));
         backend.last().matchedAndApplied(
-                "r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "disconnect-connection");
+                "r1", studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.AFTER_APPLY_BEFORE_RESPONSE, "disconnect");
         RemoteProto.WaitFaultResponse fired = waitFor(id, "r1", RemoteProto.FaultWaitKind.FAULT_WAIT_KIND_FIRED, 10_000);
         RemoteProto.StateWitness witness = session.state.readState(
                 read(id, offsets(ref("t", 0)), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
