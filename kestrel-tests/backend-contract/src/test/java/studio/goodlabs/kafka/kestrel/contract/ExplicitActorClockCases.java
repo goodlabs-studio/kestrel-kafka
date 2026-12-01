@@ -1,0 +1,298 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.contract;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+
+/** Executable acceptance cases shared by the standalone verifier and native JUnit suite. */
+public final class ExplicitActorClockCases {
+    private static final Duration BOUND = Duration.ofSeconds(10);
+    private static final long WATCHDOG_MILLIS = 30_000;
+
+    private ExplicitActorClockCases() {}
+
+    @FunctionalInterface
+    private interface Body { void run() throws Exception; }
+
+    private static void require(boolean condition, String detail) {
+        if (!condition) throw new AssertionError(detail);
+    }
+
+    private static void until(BooleanSupplier condition, String detail) {
+        long start = System.nanoTime();
+        while (!condition.getAsBoolean()) {
+            require(System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(WATCHDOG_MILLIS), detail);
+            Thread.yield();
+        }
+    }
+
+    private static final class Run implements AutoCloseable {
+        final ThreadGroup group = new ThreadGroup("explicit-clock-test");
+        final RunWaits waits = RunWaits.open(group);
+        final ManualTimeSource time = new ManualTimeSource();
+        final long origin = time.nanoTime();
+        final AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread root;
+
+        void start(Body body) {
+            root = new Thread(group, () -> {
+                try { body.run(); }
+                catch (Throwable t) { thrown.set(t); }
+            }, "explicit-clock-root");
+            root.setDaemon(true);
+            waits.start(root);
+        }
+
+        void finish() throws Exception {
+            root.join(WATCHDOG_MILLIS);
+            require(!root.isAlive(), "root failed its termination watchdog");
+            if (thrown.get() != null) throw new AssertionError("root failed", thrown.get());
+        }
+
+        @Override public void close() {
+            // Interrupt remaining actors only after the test's positive termination assertions.
+            waits.interruptActors();
+            try {
+                for (Thread actor : waits.actors()) {
+                    if (actor.isAlive()) actor.join(WATCHDOG_MILLIS);
+                    require(!actor.isAlive(), "surviving test actor: " + actor.getName());
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted while cleaning up test actors", e);
+            } finally {
+                waits.close();
+            }
+            time.assertNoOutstandingWork();
+        }
+    }
+
+    /** A registered but not yet started actor is runnable work, even though JVM enumeration cannot discover it. */
+    public static void pendingLaunchHoldsClock() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<Thread> pending = new AtomicReference<>();
+            AtomicReference<LogicalDeadlineDriver> driver = new AtomicReference<>();
+            CountDownLatch gate = new CountDownLatch(1);
+            run.start(() -> {
+                Thread child = new Thread(() -> {}, "pending-actor");
+                child.setDaemon(true);
+                run.waits.register(child);
+                pending.set(child);
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    driver.set(d);
+                    run.time.schedule(BOUND, "release root", gate::countDown);
+                    RunWaits.await(gate, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                    require(run.time.nanoTime() - run.origin == BOUND.toNanos(), "deadline not exact");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            until(() -> pending.get() != null && driver.get() != null && run.time.nextDeadline().isPresent() || !run.root.isAlive(),
+                    "root did not schedule the deadline");
+            until(() -> (run.root.getState() == Thread.State.TIMED_WAITING && run.waits.look(run.root).isPresent())
+                    || !run.root.isAlive(), "root did not register its blocked wait");
+            require(run.root.isAlive(), "clock advanced before launch");
+            int seen = driver.get().evaluations();
+            until(() -> driver.get().evaluations() >= seen + 20 || !run.root.isAlive(), "driver stopped evaluating");
+            require(run.time.nanoTime() == run.origin, "clock advanced before launch");
+            pending.get().start(); // explicitly registered before launch; this is the controlled launch seam
+            run.finish();
+            require(driver.get().advances() == 1, "expected one exact advance after launch");
+        }
+    }
+
+    /** Joining a known child is an explicit wait, not an inference from the VM's lock identity. */
+    public static void joinsParticipateInReadiness() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    CountDownLatch gate = new CountDownLatch(1);
+                    AtomicBoolean finished = new AtomicBoolean();
+                    run.time.schedule(BOUND, "release child", gate::countDown);
+                    Thread child = RunWaits.fork("child-awaiting-time", () -> {
+                        try { RunWaits.await(gate); finished.set(true); }
+                        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    });
+                    RunWaits.join(child, WATCHDOG_MILLIS);
+                    require(finished.get() && !child.isAlive(), "join did not establish child completion");
+                    require(run.time.nanoTime() - run.origin == BOUND.toNanos(), "join was not released at logical deadline");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** Future completion participates in readiness, including when the future's owner depends on logical time. */
+    public static void futuresParticipateInReadiness() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    CountDownLatch gate = new CountDownLatch(1);
+                    run.time.schedule(BOUND, "release future owner", gate::countDown);
+                    FutureTask<Integer> future = new FutureTask<>(() -> { RunWaits.await(gate); return 42; });
+                    Thread actor = RunWaits.fork("future-owner", future);
+                    require(RunWaits.get(future, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS) == 42, "wrong future result");
+                    RunWaits.join(actor, WATCHDOG_MILLIS);
+                    require(run.time.nanoTime() - run.origin == BOUND.toNanos(), "future did not complete at exact deadline");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** Group membership without registration does not confer authority, even if an exception is swallowed. */
+    public static void unregisteredActorRejected() throws Exception {
+        try (Run run = new Run()) {
+            AtomicReference<Throwable> rejected = new AtomicReference<>();
+            run.start(() -> {
+                Thread foreign = new Thread(() -> {
+                    try { RunWaits.await(new CountDownLatch(0)); }
+                    catch (Throwable t) { rejected.set(t); }
+                }, "same-group-but-not-owned");
+                foreign.setDaemon(true);
+                foreign.start(); // deliberately bypass registration in this negative case
+                foreign.join(WATCHDOG_MILLIS);
+                require(!foreign.isAlive(), "unauthorized actor did not finish");
+                require(!run.waits.owns(foreign), "group membership conferred ownership");
+                require(rejected.get() instanceof IllegalStateException, "unregistered wait was accepted");
+                require(run.waits.infrastructureFailure() == rejected.get(), "swallowed ownership violation was lost");
+            });
+            run.finish();
+        }
+    }
+
+    /** A caught watchdog cannot turn into a behavioural pass or a detector assertion. */
+    public static void caughtWatchdogRemainsInfrastructureFailure() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                FutureTask<Integer> never = new FutureTask<>(() -> 42);
+                try {
+                    RunWaits.get(never, 1, TimeUnit.MILLISECONDS);
+                    throw new AssertionError("uncompleted future returned");
+                } catch (ObservationProbe.WatchdogExpired expected) {
+                    require(run.waits.infrastructureFailure() == expected, "watchdog was not retained");
+                    require(run.time.nanoTime() == run.origin, "watchdog changed logical time");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** A nested wait that returns cannot restore the old readiness epoch (an ABA snapshot). */
+    public static void nestedWaitChangesReadinessEpoch() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> RunWaits.waiting(() -> false, () -> {
+                Thread self = Thread.currentThread();
+                long first = run.waits.look(self).orElseThrow().registration();
+                RunWaits.await(new CountDownLatch(0));
+                long restored = run.waits.look(self).orElseThrow().registration();
+                require(restored != first, "nested wait restored a stale readiness epoch");
+                return null;
+            }));
+            run.finish();
+        }
+    }
+
+    /** The scheduler owns its scheduled callbacks; they are not unauthorized stimuli. */
+    public static void scheduledCallbackHasOwnership() throws Exception {
+        try (Run run = new Run()) {
+            AtomicBoolean owned = new AtomicBoolean();
+            run.start(() -> {
+                try (LogicalDeadlineDriver d = new LogicalDeadlineDriver(run.time, run.waits, () -> false)) {
+                    CountDownLatch gate = new CountDownLatch(1);
+                    run.time.schedule(BOUND, "owned clock callback", () -> {
+                        owned.set(run.waits.owns(Thread.currentThread()));
+                        gate.countDown();
+                    });
+                    RunWaits.await(gate, WATCHDOG_MILLIS, TimeUnit.MILLISECONDS);
+                    require(owned.get(), "clock callback was not an owned actor");
+                    require(d.failure() == null, "clock driver failed");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** An owned actor's uncaught error is infrastructure failure even if its parent joins successfully. */
+    public static void uncaughtActorFailureRetained() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                IllegalStateException failure = new IllegalStateException("uncaught actor failure");
+                Thread child = new Thread(() -> { throw failure; }, "uncaught-actor");
+                child.setDaemon(true);
+                child.setUncaughtExceptionHandler((actor, thrown) -> {}); // suppress expected test output only
+                RunWaits.startActor(child);
+                RunWaits.join(child, WATCHDOG_MILLIS);
+                require(run.waits.infrastructureFailure() == failure, "uncaught actor error was lost");
+            });
+            run.finish();
+        }
+    }
+
+    /** Joining a registered but unlaunched actor cannot manufacture completion. */
+    public static void pendingJoinIsRejected() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                Thread child = new Thread(() -> {}, "unlaunched-join-target");
+                run.waits.register(child);
+                try {
+                    RunWaits.join(child, WATCHDOG_MILLIS);
+                    throw new AssertionError("joining an unlaunched actor falsely completed");
+                } catch (IllegalStateException expected) {
+                    require(run.waits.infrastructureFailure() == expected, "invalid join was not retained");
+                }
+            });
+            run.finish();
+        }
+    }
+
+    /** A survivor of a closed scope cannot escape into the unmanaged actor path. */
+    public static void sealedScopeRefusesSurvivorLaunch() throws Exception {
+        try (Run run = new Run()) {
+            CountDownLatch reached = new CountDownLatch(1);
+            CountDownLatch proceed = new CountDownLatch(1);
+            AtomicBoolean launched = new AtomicBoolean();
+            run.start(() -> {
+                reached.countDown();
+                // The controller establishes closure before allowing this deliberately surviving actor to act.
+                proceed.await();
+                try {
+                    RunWaits.fork("must-not-launch", () -> launched.set(true));
+                    throw new AssertionError("surviving actor escaped the sealed scope");
+                } catch (IllegalStateException expected) {
+                    require(run.waits.infrastructureFailure() == expected, "escaped launch refusal not retained");
+                }
+            });
+            require(reached.await(WATCHDOG_MILLIS, TimeUnit.MILLISECONDS), "root did not reach closure gate");
+            run.waits.close();
+            proceed.countDown();
+            run.finish();
+            require(!launched.get(), "sealed actor launched work");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        pendingLaunchHoldsClock();
+        joinsParticipateInReadiness();
+        futuresParticipateInReadiness();
+        unregisteredActorRejected();
+        caughtWatchdogRemainsInfrastructureFailure();
+        nestedWaitChangesReadinessEpoch();
+        scheduledCallbackHasOwnership();
+        uncaughtActorFailureRetained();
+        pendingJoinIsRejected();
+        sealedScopeRefusesSurvivorLaunch();
+        System.out.println("ExplicitActorClockCases: 10/10 passed");
+    }
+}

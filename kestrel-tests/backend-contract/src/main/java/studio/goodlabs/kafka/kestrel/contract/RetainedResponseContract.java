@@ -609,7 +609,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                 AtomicReference<List<HoldOutcome>> outcome = new AtomicReference<>();
                 AtomicReference<Throwable> failure = new AtomicReference<>();
                 CountDownLatch go = new CountDownLatch(1);
-                Thread release = new Thread(() -> {
+                Thread release = RunWaits.fork("retention-release", () -> {
                     try {
                         RunWaits.await(go);
                         outcome.set(session.faults().release(rule.id()));
@@ -617,7 +617,7 @@ public interface RetainedResponseContract extends ObservationFixture {
                         failure.set(t);
                     }
                 });
-                Thread close = new Thread(() -> {
+                Thread close = RunWaits.fork("retention-close", () -> {
                     try {
                         RunWaits.await(go);
                         held.peer.close();
@@ -625,8 +625,6 @@ public interface RetainedResponseContract extends ObservationFixture {
                         failure.set(t);
                     }
                 });
-                release.start();
-                close.start();
                 go.countDown();
                 join(release);
                 join(close);
@@ -659,11 +657,14 @@ public interface RetainedResponseContract extends ObservationFixture {
 
     private static void join(Thread thread) {
         try {
-            thread.join(Duration.ofSeconds(60).toMillis());
+            RunWaits.join(thread, Duration.ofSeconds(60).toMillis());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new AssertionError("interrupted", e);
+            throw new IllegalStateException("interrupted joining a retention racer", e);
         }
-        assertThat(thread.isAlive()).as("a racer finished").isFalse();
+        if (thread.isAlive()) {
+            thread.interrupt();
+            throw new IllegalStateException("a retention racer did not terminate: " + thread.getName());
+        }
     }
 }

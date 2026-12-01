@@ -326,13 +326,9 @@ public interface ResponseSnapshotContract extends ObservationFixture {
             session.faults().arm(held);
 
             java.util.concurrent.CompletableFuture<ResponsePatchContract.MetadataAnswer> inFlight =
-                    // A thread of its own (not the common pool) so it belongs to the test's threads: a harness that has to know
-                    // every thread of a run is blocked (LogicalDeadlineDriver) sees it.
-                    java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0), task -> {
-                        Thread requester = new Thread(task, "snapshot-contract-requester");
-                        requester.setDaemon(true);
-                        requester.start();
-                    });
+                    // A registered requester, not a task on the unowned common pool.
+                    java.util.concurrent.CompletableFuture.supplyAsync(() -> traffic.metadata(session, 0),
+                            task -> RunWaits.fork("snapshot-contract-requester", task));
             // The request has reached the withholding boundary when the backend records that the rule was applied to it; no time is
             // waited for that. The client's own side is then asked, not timed: its request has not been answered.
             ScenarioEvent.FaultApplied withheld = probe.awaitFirst(ScenarioEvent.FaultApplied.class,
@@ -353,7 +349,7 @@ public interface ResponseSnapshotContract extends ObservationFixture {
             assertThat(inFlight.isDone()).as("the withheld requester is still not answered").isFalse();
 
             session.faults().release(held.id());
-            ResponsePatchContract.MetadataAnswer answer = inFlight.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            ResponsePatchContract.MetadataAnswer answer = RunWaits.get(inFlight, 15, java.util.concurrent.TimeUnit.SECONDS);
             assertThat(answer.leader()).as("the released response is the snapshot: the leader before both moves").isEqualTo(old);
             assertThat(answer.leader()).as("and not the answer of the request's own handling").isNotEqualTo(second);
         }

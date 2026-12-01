@@ -123,8 +123,8 @@ a 1.2 s unchanged build, so the configuration cache was evaluated and not pursue
   bound (`StartupAdminConfigTest` pins it). The same seven cases pass in about two seconds.
 - **Observation waits end at a controlled logical deadline** (`backend-contract`). `ObservationProbe` measures its wait on a
   `TimeSource`; a bites double runs on a `ManualTimeSource`, and a `LogicalDeadlineDriver` advances it to its next deadline only
-  when every thread of the run is blocked and the double has nothing in flight. "Blocked" is asked of the wait, not read from a
-  thread state (below). The wait ends with the intended assertion at its logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
+  when every registered participant is blocked and the double has nothing in flight. A blocked JVM thread state alone
+  is insufficient; the registered wait must still be unreleased (see test-determinism.md). The wait ends with the intended assertion at its logical deadline instead of 10 real seconds. The independent real-time watchdog is kept (30 s floor); it throws
   `ObservationProbe.WatchdogExpired`, which is an infrastructure failure and never counts as detection. An idle double still
   keeps waiting for a later event (the existing controls are unchanged and four were added: the logical boundary, an early
   event, incomplete evidence, the watchdog).

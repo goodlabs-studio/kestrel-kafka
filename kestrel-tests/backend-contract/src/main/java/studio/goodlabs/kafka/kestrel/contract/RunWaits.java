@@ -5,10 +5,16 @@
 
 package studio.goodlabs.kafka.kestrel.contract;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -25,8 +31,8 @@ import java.util.function.BooleanSupplier;
  * whether or not it has been scheduled yet. No elapsed time is involved.
  *
  * <p>Outside a run that a harness has opened (a contract run against a real backend, by a consumer) every method here does what
- * the plain construct does and records nothing. A thread belongs to the run whose thread group it was created in, which every thread
- * a contract starts inherits.
+ * the plain construct does and records nothing. The thread group supplies the run context, but membership is explicit: register each actor before it starts.
+ * The driver never discovers participants by enumerating a JVM thread group.
  */
 public final class RunWaits implements AutoCloseable {
 
@@ -36,6 +42,9 @@ public final class RunWaits implements AutoCloseable {
     private record Entry(BooleanSupplier released, long id) {}
 
     private final ThreadGroup group;
+    private final Set<Thread> actors = new LinkedHashSet<>();
+    private boolean closed;
+    private final java.util.concurrent.atomic.AtomicReference<Throwable> infrastructureFailure = new java.util.concurrent.atomic.AtomicReference<>();
     private final Map<Thread, Entry> waiting = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong registrations = new java.util.concurrent.atomic.AtomicLong();
 
@@ -43,8 +52,10 @@ public final class RunWaits implements AutoCloseable {
         this.group = group;
     }
 
-    /** Opens the registry of the run made of the threads of {@code run}; closing it ends the run's tracking. */
+    /** Opens an explicit actor registry; the group locates its context but never confers ownership. */
     public static RunWaits open(ThreadGroup run) {
+        // A failed run retains its sealed context until surviving actors stop, so they cannot fall back to unmanaged launches.
+        RUNS.entrySet().removeIf(entry -> entry.getValue().closedAndStopped());
         RunWaits waits = new RunWaits(run);
         if (RUNS.putIfAbsent(run, waits) != null) {
             throw new IllegalStateException("the run of " + run.getName() + " is already open");
@@ -53,9 +64,138 @@ public final class RunWaits implements AutoCloseable {
     }
 
     @Override
-    public void close() {
-        RUNS.remove(group, this);
+    public synchronized void close() {
+        closed = true;
+        if (closedAndStopped()) RUNS.remove(group, this);
         waiting.clear();
+    }
+
+    private synchronized boolean closedAndStopped() {
+        return closed && actors.stream().noneMatch(Thread::isAlive);
+    }
+
+    /** Register a NEW actor before it can execute. Used also by the double's delivery thread factory. */
+    synchronized void register(Thread actor) {
+        if (closed || !inGroup(actor) || actor.getState() != Thread.State.NEW || !actors.add(actor)) {
+            throw new IllegalStateException("cannot register actor " + actor.getName() + " in " + group.getName());
+        }
+        Thread.UncaughtExceptionHandler previous = actor.getUncaughtExceptionHandler();
+        actor.setUncaughtExceptionHandler((thread, failure) -> {
+            noteInfrastructureFailure(failure);
+            if (previous != null) previous.uncaughtException(thread, failure);
+        });
+    }
+
+    /** Start a registered root or auxiliary actor, including when invoked from outside the run. */
+    public synchronized void start(Thread actor) {
+        register(actor);
+        try {
+            actor.start();
+        } catch (RuntimeException | Error e) {
+            actors.remove(actor);
+            throw e;
+        }
+    }
+
+    /** Launch a contract actor. It is registered before it can act. Outside a logical run, use a normal daemon thread. */
+    public static Thread fork(String name, Runnable body) {
+        Thread actor = new Thread(body, name);
+        actor.setDaemon(true);
+        startActor(actor);
+        return actor;
+    }
+
+    /** Start a child of the current run; outside a logical run, use the ordinary thread operation. */
+    static void startActor(Thread actor) {
+        RunWaits run = current();
+        if (run == null) {
+            actor.start();
+        } else {
+            run.requireActor(Thread.currentThread());
+            run.start(actor);
+        }
+    }
+
+    /** A complete snapshot of the explicitly registered actors, including not-yet-started and terminated actors. */
+    synchronized List<Thread> actors() {
+        return List.copyOf(actors);
+    }
+
+    /** Interrupt owned actors if the harness itself cannot finish. */
+    void interruptActors() {
+        List<Thread> owned;
+        synchronized (this) {
+            closed = true;
+            owned = actors();
+        }
+        for (Thread actor : owned) {
+            if (actor != Thread.currentThread() && actor.isAlive()) actor.interrupt();
+        }
+    }
+
+    private void requireActor(Thread actor) {
+        if (!owns(actor)) {
+            IllegalStateException failure = new IllegalStateException("unregistered actor " + actor.getName() + " in " + group.getName());
+            noteInfrastructureFailure(failure);
+            throw failure;
+        }
+    }
+
+    void noteInfrastructureFailure(Throwable failure) {
+        infrastructureFailure.compareAndSet(null, failure);
+    }
+
+    Throwable infrastructureFailure() { return infrastructureFailure.get(); }
+
+    /** Preserve infrastructure classification even when a contract or a child catches the exception. */
+    static void noteWatchdog(ObservationProbe.WatchdogExpired failure) {
+        RunWaits run = current();
+        if (run != null) run.noteInfrastructureFailure(failure);
+    }
+
+    /** Join a known actor, with a real watchdog rather than an unregistered wait or a stack inspection. */
+    public static void join(Thread actor, long millis) throws InterruptedException {
+        RunWaits run = current();
+        if (run == null) {
+            actor.join(millis);
+            return;
+        }
+        run.requireActor(actor);
+        if (actor == Thread.currentThread() || actor.getState() == Thread.State.NEW) {
+            IllegalStateException failure = new IllegalStateException("cannot join an unstarted or current actor: " + actor.getName());
+            run.noteInfrastructureFailure(failure);
+            throw failure;
+        }
+        if (millis <= 0) throw new IllegalArgumentException("a logical run requires a positive join watchdog");
+        Thread self = Thread.currentThread();
+        long expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        waiting(() -> !actor.isAlive() || self.isInterrupted() || System.nanoTime() - expires >= 0, () -> {
+            actor.join(millis);
+            return null;
+        });
+        if (actor.isAlive()) {
+            throw new ObservationProbe.WatchdogExpired("actor " + actor.getName() + " did not terminate within " + millis + " ms");
+        }
+    }
+
+    /** A future's completion is the release condition; expiry in a logical run is infrastructure failure. */
+    public static <T> T get(Future<T> future, long timeout, TimeUnit unit)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        RunWaits run = current();
+        if (run == null) return future.get(timeout, unit);
+        Thread self = Thread.currentThread();
+        long expires = System.nanoTime() + unit.toNanos(timeout);
+        try {
+            // Future.get declares two checked exceptions; preserve them at the public boundary.
+            return RunWaits.<T, Exception>waiting(() -> future.isDone() || self.isInterrupted() || System.nanoTime() - expires >= 0,
+                    () -> future.get(timeout, unit));
+        } catch (TimeoutException e) {
+            throw new ObservationProbe.WatchdogExpired("a future of the run did not complete within " + timeout + " " + unit);
+        } catch (InterruptedException | ExecutionException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("unexpected future failure", e);
+        }
     }
 
     /** What a registered wait runs: the blocking call itself. */
@@ -75,6 +215,7 @@ public final class RunWaits implements AutoCloseable {
             return body.run();
         }
         Thread self = Thread.currentThread();
+        run.requireActor(self);
         Entry mine = new Entry(released, run.registrations.incrementAndGet());
         Entry outer = run.waiting.put(self, mine);
         try {
@@ -83,7 +224,8 @@ public final class RunWaits implements AutoCloseable {
             if (outer == null) {
                 run.waiting.remove(self, mine);
             } else {
-                run.waiting.put(self, outer);
+                // Restoring an outer wait is a new readiness epoch, not the original wait.
+                run.waiting.put(self, new Entry(outer.released(), run.registrations.incrementAndGet()));
             }
         }
     }
@@ -136,7 +278,7 @@ public final class RunWaits implements AutoCloseable {
         }
         boolean released;
         try {
-            released = entry.released().getAsBoolean();
+            released = thread.isInterrupted() || entry.released().getAsBoolean();
         } catch (RuntimeException e) {
             released = true;
         }
@@ -152,8 +294,12 @@ public final class RunWaits implements AutoCloseable {
      */
     public record Look(boolean released, long registration, boolean consistent) {}
 
-    /** Whether {@code thread} is a thread of this run: created in its thread group, or in a group below it. */
-    public boolean owns(Thread thread) {
+    /** Membership is identity-based and requires registration, not just a matching thread group. */
+    public synchronized boolean owns(Thread thread) {
+        return !closed && actors.contains(thread);
+    }
+
+    private boolean inGroup(Thread thread) {
         for (ThreadGroup g = thread.getThreadGroup(); g != null; g = g.getParent()) {
             if (g == group) {
                 return true;

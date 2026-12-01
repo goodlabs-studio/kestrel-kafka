@@ -13,9 +13,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Assumptions;
@@ -223,30 +221,37 @@ public interface TopologyContract extends BackendContractFixture {
     // --- D1-13: concurrent mutations ---
 
     private static <T> List<Throwable> runConcurrently(int count, java.util.function.IntFunction<Runnable> task) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(count);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Thread> actors = new ArrayList<>();
+        List<FutureTask<Throwable>> futures = new ArrayList<>();
         try {
-            CountDownLatch start = new CountDownLatch(1);
-            List<Future<Throwable>> futures = new ArrayList<>();
             for (int i = 0; i < count; i++) {
                 Runnable work = task.apply(i);
-                futures.add(pool.submit(() -> {
-                    start.await();
+                FutureTask<Throwable> future = new FutureTask<>(() -> {
+                    RunWaits.await(start);
                     try {
                         work.run();
                         return null;
                     } catch (Throwable t) {
                         return t;
                     }
-                }));
+                });
+                Thread actor = RunWaits.fork("topology-contract-" + i, future);
+                actors.add(actor);
+                futures.add(future);
             }
             start.countDown();
             List<Throwable> outcomes = new ArrayList<>();
-            for (Future<Throwable> future : futures) {
-                outcomes.add(future.get(60, TimeUnit.SECONDS));
+            for (FutureTask<Throwable> future : futures) {
+                outcomes.add(RunWaits.get(future, 60, TimeUnit.SECONDS));
             }
             return outcomes;
         } finally {
-            pool.shutdownNow();
+            for (Thread actor : actors) if (actor.isAlive()) actor.interrupt();
+            for (Thread actor : actors) {
+                RunWaits.join(actor, 60_000);
+                if (actor.isAlive()) throw new IllegalStateException("topology actor did not terminate: " + actor.getName());
+            }
         }
     }
 

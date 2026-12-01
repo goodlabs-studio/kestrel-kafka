@@ -231,31 +231,24 @@ public final class ContractRunner {
         return invoke(method, factory);
     }
 
-    /** Waits for the threads the method started to end; the name of one that does not, or null. Real time, a hang guard only. */
-    private static String awaitThreadsOfTheRun(ThreadGroup group) {
+    /** Wait for all explicitly owned descendants, including actors launched while another actor was being joined. */
+    private static String awaitThreadsOfTheRun(RunWaits waits, Thread driver) {
         Thread self = Thread.currentThread();
-        Thread[] threads = new Thread[group.activeCount() + 8];
-        int count = group.enumerate(threads, true);
-        for (int i = 0; i < count; i++) {
-            Thread t = threads[i];
-            if (t == self || t.getName().equals("logical-deadline-driver")) {
-                continue;
-            }
+        while (true) {
+            Thread next = waits.actors().stream().filter(t -> t != self && t != driver
+                    && t.getState() != Thread.State.TERMINATED).findFirst().orElse(null);
+            if (next == null) return null;
+            if (next.getState() == Thread.State.NEW) return next.getName() + " (registered but not launched)";
             try {
-                t.join(5_000);
-                if (t.isAlive()) {
-                    t.interrupt();
-                    t.join(1_000);
-                }
+                RunWaits.join(next, 5_000);
+            } catch (ObservationProbe.WatchdogExpired e) {
+                next.interrupt();
+                return next.getName() + " (termination watchdog expired)";
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return t.getName();
-            }
-            if (t.isAlive()) {
-                return t.getName();
+                return next.getName();
             }
         }
-        return null;
     }
 
     private static <C> MethodOutcome invoke(Method method, Function<ManualTimeSource, Target<C>> factory) {
@@ -264,8 +257,7 @@ public final class ContractRunner {
         AtomicReference<Throwable> cause = new AtomicReference<>();
         int[] advances = new int[1];
         ThreadGroup group = new ThreadGroup("contract-run-" + method.getName());
-        // The waits of the run that carry their own release condition (RunWaits): the driver asks them and does not read a thread's
-        // state, which cannot say that a thread that has just been woken is no longer blocked.
+        // Registration is the authoritative participant set; a registered wait's release condition complements JVM blocked state.
         RunWaits waits = RunWaits.open(group);
         Thread runner = new Thread(group, () -> {
             ManualTimeSource time = new ManualTimeSource();
@@ -275,11 +267,12 @@ public final class ContractRunner {
             } catch (Throwable t) {
                 verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
                 cause.set(t);
+                waits.interruptActors();
                 return;
             }
             // The double is driven for this run, and no other: a stimulus from a thread outside it is refused where it enters.
             target.backend().bindToRun(waits);
-            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, group, target.backend()::deliveryInFlight, waits, target.backend()::isDeliveryThread);
+            LogicalDeadlineDriver driver = new LogicalDeadlineDriver(time, waits, target.backend()::deliveryInFlight, target.backend()::isDeliveryThread);
             Throwable thrown = null;
             Throwable setup = null;
             String lingering = null;
@@ -293,11 +286,12 @@ public final class ContractRunner {
                 }
                 // The threads the method started end with it: the driver still serves their waits, and a thread that does not end
                 // is no detection either.
-                lingering = awaitThreadsOfTheRun(group);
+                lingering = awaitThreadsOfTheRun(waits, driver.actor());
             } finally {
                 driver.close(); // ends the driver's thread, so its count of moves is final
                 advances[0] = driver.advances();
             }
+            if (lingering != null) waits.interruptActors();
             Throwable leak = null;
             try {
                 // The sessions are closed whether the contract passed or caught the flaw: nothing they scheduled may outlive them.
@@ -311,6 +305,9 @@ public final class ContractRunner {
             } else if (driver.failure() != null) {
                 verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
                 cause.set(driver.failure());
+            } else if (waits.infrastructureFailure() != null) {
+                verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
+                cause.set(waits.infrastructureFailure());
             } else if (lingering != null) {
                 verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
                 cause.set(new IllegalStateException("a thread the contract method started did not end: " + lingering, thrown));
@@ -336,14 +333,14 @@ public final class ContractRunner {
             }
         }, "contract-run-" + method.getName());
         runner.setDaemon(true);
-        runner.start();
+        waits.start(runner);
         try {
             runner.join(METHOD_WATCHDOG.toMillis());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
         if (runner.isAlive()) {
-            runner.interrupt();
+            waits.interruptActors();
             waits.close();
             // Decided here and returned from here: the interrupted runner can still unwind and write its own verdict (an assertion
             // error from the interruption, say) a moment later, and a hang must never be read back as a detection.
@@ -351,6 +348,13 @@ public final class ContractRunner {
                     new IllegalStateException(method.getName() + " did not end within " + METHOD_WATCHDOG + " of real time"),
                     Duration.ofNanos(System.nanoTime() - started), advances[0]);
         }
+        // A failure outside the reflected contract call (including an uncaught exception in the root or an owned child)
+        // must not leave the initially optimistic verdict in place.
+        if (waits.infrastructureFailure() != null && verdict.get() != Verdict.INFRASTRUCTURE_FAILURE) {
+            verdict.set(Verdict.INFRASTRUCTURE_FAILURE);
+            cause.set(waits.infrastructureFailure());
+        }
+        if (verdict.get() == Verdict.INFRASTRUCTURE_FAILURE) waits.interruptActors();
         waits.close();
         return new MethodOutcome(method.getName(), verdict.get(), cause.get(), Duration.ofNanos(System.nanoTime() - started), advances[0]);
     }

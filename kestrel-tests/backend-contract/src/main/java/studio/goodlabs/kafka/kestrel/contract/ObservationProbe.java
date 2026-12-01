@@ -102,6 +102,7 @@ public final class ObservationProbe implements Flow.Subscriber<ScenarioEvent> {
 
         WatchdogExpired(String message) {
             super(message);
+            RunWaits.noteWatchdog(this);
         }
     }
 

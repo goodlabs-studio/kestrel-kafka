@@ -2864,11 +2864,11 @@ public final class ObservingBackend implements ClusterBackend {
             try {
                 if (!delivery.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS)) {
                     delivery.shutdownNow();
-                    throw new AssertionError("the delivery executor of session " + id.value() + " did not terminate when it was closed");
+                    throw new ObservationProbe.WatchdogExpired("the delivery executor of session " + id.value() + " did not terminate when it was closed");
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted while the delivery executor of session " + id.value() + " ended", e);
+                throw new IllegalStateException("interrupted while the delivery executor of session " + id.value() + " ended", e);
             }
         }
 
@@ -2886,11 +2886,13 @@ public final class ObservingBackend implements ClusterBackend {
             if (logicalObservation) {
                 RunWaits owner = ownerRun;
                 if (owner == null || !owner.owns(Thread.currentThread())) {
-                    throw new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
+                    IllegalStateException failure = new IllegalStateException("an event was recorded on thread '" + Thread.currentThread().getName()
                             + (owner == null ? "', and this double on logical deadlines is not bound to a run"
                                     : "', which is not a thread of the run this double is driven for")
                             + ": the logical-deadline driver cannot know what such a thread is about to do, so a double on logical"
                             + " deadlines accepts stimuli only from the threads of its run");
+                    if (owner != null) owner.noteInfrastructureFailure(failure);
+                    throw failure;
                 }
             }
             synchronized (lock) {
@@ -2926,6 +2928,7 @@ public final class ObservingBackend implements ClusterBackend {
                     Thread thread = new Thread(runnable, "observing-double-delivery");
                     thread.setDaemon(true);
                     deliveryThreads.add(thread);
+                    if (ownerRun != null) ownerRun.register(thread);
                     return thread;
                 })
                 : null;
