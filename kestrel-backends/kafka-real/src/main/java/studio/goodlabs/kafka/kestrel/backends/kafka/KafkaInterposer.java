@@ -472,6 +472,7 @@ final class KafkaInterposer implements AutoCloseable {
                     }
                 }
             } catch (IOException | RuntimeException e) {
+                if (e instanceof RuntimeException) log.fail(e);
                 close(closeReason.get() != null ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.PEER, Optional.empty(), Optional.empty());
             }
         }
@@ -496,26 +497,30 @@ final class KafkaInterposer implements AutoCloseable {
             }
             RequestId requestId = new RequestId("req-" + requestSequence.incrementAndGet());
             final RequestDecoder.Decoded request = decoded;
-            ScenarioEvent.RequestObserved observed = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RequestObserved(
-                    eventId, sequence, timestamp, requestId, KafkaApiKey.of(request.apiKey()), request.version(), brokerId,
-                    request.produce().map(RequestDecoder.Produce::partitions).orElse(List.of()),
-                    request.produce().map(RequestDecoder.Produce::partitionsTruncated).orElse(false),
-                    request.produce().map(RequestDecoder.Produce::producer), Optional.empty(), Optional.empty(),
-                    OptionalInt.of(request.frameBytes()), false, Optional.of(id),
-                    request.produce().map(RequestDecoder.Produce::acksValue).orElse(OptionalInt.empty()),
-                    Optional.empty()));
+            List<RuleEngine.Match> matches;
+            List<ScenarioEvent.RuleMatched> matchedEvents = new ArrayList<>();
+            ScenarioEvent.RequestObserved observed;
+            synchronized (rules) {
+                observed = log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RequestObserved(
+                        eventId, sequence, timestamp, requestId, KafkaApiKey.of(request.apiKey()), request.version(), brokerId,
+                        request.produce().map(RequestDecoder.Produce::partitions).orElse(List.of()),
+                        request.produce().map(RequestDecoder.Produce::partitionsTruncated).orElse(false),
+                        request.produce().map(RequestDecoder.Produce::producer), Optional.empty(), Optional.empty(),
+                        OptionalInt.of(request.frameBytes()), false, Optional.of(id),
+                        request.produce().map(RequestDecoder.Produce::acksValue).orElse(OptionalInt.empty()),
+                        Optional.empty()));
+                // Every rule the request matched records its own match first; only then do actions apply, and the first one that
+                // ends the request (a disconnect, a reset, a synthetic answer) is the only one that does.
+                matches = rules.match(decoded, brokerId);
+                for (RuleEngine.Match match : matches) {
+                    var matchedRule = match.armed().rule();
+                    matchedEvents.add(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
+                            eventId, sequence, timestamp, matchedRule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
+                            OptionalLong.of(match.armed().arming()))));
+                }
+            }
             List<RuleEngine.Match> sendMatches = new ArrayList<>();
             List<EventId> sendMatchEvents = new ArrayList<>();
-            // Every rule the request matched records its own match first; only then do actions apply, and the first one that
-            // ends the request (a disconnect, a reset, a synthetic answer) is the only one that does.
-            List<RuleEngine.Match> matches = rules.match(decoded, brokerId);
-            List<ScenarioEvent.RuleMatched> matchedEvents = new ArrayList<>();
-            for (RuleEngine.Match match : matches) {
-                var matchedRule = match.armed().rule();
-                matchedEvents.add(log.record((eventId, sequence, timestamp) -> new ScenarioEvent.RuleMatched(
-                        eventId, sequence, timestamp, matchedRule.id(), requestId, match.scopeKey(), Optional.of(observed.eventId()),
-                        OptionalLong.of(match.armed().arming()))));
-            }
             for (int index = 0; index < matches.size(); index++) {
                 RuleEngine.Match match = matches.get(index);
                 ScenarioEvent.RuleMatched matched = matchedEvents.get(index);
@@ -630,6 +635,7 @@ final class KafkaInterposer implements AutoCloseable {
                     }
                 }
             } catch (IOException | RuntimeException e) {
+                if (e instanceof RuntimeException) log.fail(e);
                 close(closeReason.get() != null ? ConnectionCloseReason.SHUTDOWN : ConnectionCloseReason.BROKER_UNAVAILABLE,
                         Optional.empty(), Optional.empty());
             }

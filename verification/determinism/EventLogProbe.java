@@ -30,7 +30,8 @@ public class EventLogProbe {
         int failures = 0;
         for (var method : List.<Runnable>of(test::livePositionIsFixedSeparatelyAtEachSubscription,
                 test::closeDuringSubscriptionCannotOvertakeTheSubscriptionCallback,
-                test::invalidDemandCannotOvertakeAnActiveEventCallback, test::rejectedFactoryDoesNotConsumeSequence)) {
+                test::invalidDemandCannotOvertakeAnActiveEventCallback, test::rejectedFactoryDoesNotConsumeSequence,
+                test::lateRegistrationIsRefused, test::brokenTerminalSubscriberDoesNotPreventDrain)) {
             try { method.run(); System.out.println("PASS"); }
             catch (AssertionError e) { failures++; System.out.println("FAIL: " + e.getMessage()); }
         }
@@ -110,6 +111,29 @@ public class EventLogProbe {
             record(log);
             log.close();
             assertEquals(List.of("event:1", "complete"), subscriber.trace);
+        }
+    }
+
+    void lateRegistrationIsRefused() {
+        try (EventLog log = log()) {
+            var publisher = log.events(ReplayPosition.live());
+            log.close();
+            var subscriber = new Subscriber();
+            publisher.subscribe(subscriber);
+            assertEquals(List.of("error:Closed"), subscriber.trace);
+        }
+    }
+
+    void brokenTerminalSubscriberDoesNotPreventDrain() {
+        try (EventLog log = log()) {
+            log.events(ReplayPosition.live()).subscribe(new Subscriber() {
+                @Override public void onComplete() { throw new IllegalStateException("broken subscriber"); }
+            });
+            var good = new Subscriber();
+            log.events(ReplayPosition.live()).subscribe(good);
+            record(log);
+            log.close();
+            assertEquals(List.of("event:1", "complete"), good.trace);
         }
     }
 

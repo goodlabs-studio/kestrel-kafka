@@ -1105,3 +1105,25 @@ func TestRehashingCoordinatorsIsAcceptedAndRefusedWhenNotAdvertised(t *testing.T
 		t.Fatalf("the global rehash is advertised and must be accepted: %v", err)
 	}
 }
+
+// A registered observer without credit must still receive a recorder failure, not clean EOF.
+func TestObservationFailureDoesNotRequireCredit(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("zero-credit", spec(1, nil))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream := h.observe(ctx, "zero-credit", "live", 0)
+	first, err := stream.Recv()
+	if err != nil || first.GetSubscribed() == nil {
+		t.Fatalf("subscription: %v, %v", first, err)
+	}
+	sess, ok := h.srv.Registry().Lookup("zero-credit")
+	if !ok {
+		t.Fatal("session missing")
+	}
+	sess.Recorder().Fail(errors.New("deliberately failed trace"))
+	_, err = stream.Recv()
+	if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "deliberately failed trace") {
+		t.Fatalf("failure hidden: %v", err)
+	}
+}

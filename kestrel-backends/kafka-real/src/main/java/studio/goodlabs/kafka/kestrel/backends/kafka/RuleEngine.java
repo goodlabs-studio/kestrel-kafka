@@ -52,10 +52,17 @@ final class RuleEngine {
 
     /** Arms the rule and returns the generation of this arming (1 for the first of the id, then increasing). */
     synchronized long arm(FaultRule rule) {
+        return arm(rule, generation -> {});
+    }
+
+    /** Publish arming evidence before the rule can match, without consuming a generation on failure. */
+    synchronized long arm(FaultRule rule, java.util.function.LongConsumer recordArmed) {
         if (armed.containsKey(rule.id())) {
             throw new BackendError.AlreadyExists("rule " + rule.id().value() + " is already armed");
         }
-        long generation = generations.merge(rule.id(), 1L, Long::sum);
+        long generation = Math.incrementExact(generations.getOrDefault(rule.id(), 0L));
+        recordArmed.accept(generation);
+        generations.put(rule.id(), generation);
         armed.put(rule.id(), new Armed(rule, generation));
         return generation;
     }

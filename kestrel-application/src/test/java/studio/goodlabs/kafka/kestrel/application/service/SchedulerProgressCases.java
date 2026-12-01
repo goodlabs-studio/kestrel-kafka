@@ -355,6 +355,14 @@ public final class SchedulerProgressCases {
         check(paths.equals(List.of("1", "1.a.1", "1.a.1.1.1", "1.a.1.2.1", "1.b.1", "1.b.1.1.1", "1.b.1.2.1", "2")), "unstable repeat order: " + paths);
     }
 
+    public static void cleanupFailureCannotBecomeCancellation() {
+        var failure = new BackendError.Cancelled("original cancellation");
+        failure.addSuppressed(new IllegalStateException("cleanup failed"));
+        var outcome = ClusterGate.failed(failure, ClusterGate.Stage.RUN);
+        check(outcome instanceof ScenarioOutcome.InfrastructureError, "cleanup failure hidden: " + outcome);
+        check(outcome.toString().contains("original cancellation") && outcome.toString().contains("cleanup failed"), "diagnostics lost: " + outcome);
+    }
+
     public static void main(String[] args) throws Exception {
         orderedPublication();
         terminalFreeze();
@@ -367,6 +375,7 @@ public final class SchedulerProgressCases {
         typedFaultRestoration();
         reverseWitnessOrder();
         repeatSnapshotOrder();
-        System.out.println("SchedulerProgressCases: 11/11 passed");
+        cleanupFailureCannotBecomeCancellation();
+        System.out.println("SchedulerProgressCases: 12/12 passed");
     }
 }

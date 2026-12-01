@@ -50,6 +50,7 @@ type Registry struct {
 	mu       sync.Mutex
 	entries  map[string]*entry
 	closedID map[string]struct{}
+	shutdown bool
 }
 
 type entry struct {
@@ -81,6 +82,10 @@ func NewRegistry(maxRemembered int) *Registry {
 // the connection the session belongs to. provision is not called for a repeated start.
 func (r *Registry) Start(ctx context.Context, id, spec string, owner any, provision func() (*Session, error)) (*Session, error) {
 	r.mu.Lock()
+	if r.shutdown {
+		r.mu.Unlock()
+		return nil, ErrAborted
+	}
 	if _, closed := r.closedID[id]; closed {
 		r.mu.Unlock()
 		return nil, ErrAborted
@@ -244,6 +249,7 @@ func (r *Registry) Open() int {
 // CloseAll releases every session, for shutdown.
 func (r *Registry) CloseAll() {
 	r.mu.Lock()
+	r.shutdown = true
 	var ids []string
 	for id := range r.entries {
 		ids = append(ids, id)

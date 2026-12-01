@@ -307,6 +307,9 @@ func (r *Recorder) Subscribe(pos Position) (*Subscription, error) {
 	if r.failed != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRecorderFailed, r.failed)
 	}
+	if r.closed {
+		return nil, ErrClosed
+	}
 	if r.subscriptions.Load() >= int64(r.maxSubscriptions) {
 		return nil, fmt.Errorf("%w: %d", ErrTooManySubscriptions, r.maxSubscriptions)
 	}
@@ -365,26 +368,52 @@ func (s *Subscription) Next(ctx context.Context) (Event, error) {
 	}
 }
 
+// TerminalOrChange checks terminal state without consuming a retained event. Flow control must
+// never hide loss, recorder failure or a fully drained close. The returned notification is
+// captured atomically with the check; nil means a closed recorder still has retained backlog.
+func (s *Subscription) TerminalOrChange() (error, <-chan struct{}) {
+	s.r.mu.Lock()
+	defer s.r.mu.Unlock()
+	if err := s.terminalLocked(); err != nil {
+		return err, nil
+	}
+	if s.r.closed {
+		return nil, nil
+	}
+	return nil, s.r.waitChanLocked()
+}
+
+// terminalLocked is the single terminal decision for both credit and reads.
+func (s *Subscription) terminalLocked() error {
+	r := s.r
+	if s.err != nil {
+		return s.err
+	}
+	var err error
+	if r.failed != nil {
+		err = fmt.Errorf("%w: %v", ErrRecorderFailed, r.failed)
+	} else if oldest := r.oldestLocked(); s.cursor < oldest {
+		err = &LostError{Requested: s.cursor, Oldest: oldest}
+	} else if r.closed && s.cursor >= r.next {
+		err = io.EOF
+	}
+	if err != nil {
+		s.finishLocked(err)
+	}
+	return err
+}
+
 // stepLocked tries to deliver one event. done is false only when the subscription is caught up
 // and should wait.
 func (s *Subscription) stepLocked() (ev Event, done bool, err error) {
 	r := s.r
-	if s.err != nil {
-		return Event{}, true, s.err
-	}
-	if r.failed != nil {
-		return s.finishLocked(fmt.Errorf("%w: %v", ErrRecorderFailed, r.failed))
-	}
-	if oldest := r.oldestLocked(); s.cursor < oldest {
-		return s.finishLocked(&LostError{Requested: s.cursor, Oldest: oldest})
+	if err := s.terminalLocked(); err != nil {
+		return Event{}, true, err
 	}
 	if s.cursor < r.next {
 		ev = r.ring[(s.cursor-1)%uint64(r.capacity)].clone()
 		s.cursor++
 		return ev, true, nil
-	}
-	if r.closed {
-		return s.finishLocked(io.EOF)
 	}
 	return Event{}, false, nil
 }

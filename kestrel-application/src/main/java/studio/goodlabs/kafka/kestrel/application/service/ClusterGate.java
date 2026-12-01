@@ -112,6 +112,15 @@ final class ClusterGate {
      * a backend cannot always tell, so it is an infrastructure error until a caller can show otherwise.
      */
     static ScenarioOutcome failed(BackendError error, Stage stage) {
+        if (error.getSuppressed().length != 0) {
+            // A typed refusal/cancellation is not the whole outcome when releasing resources also failed.
+            // Preserve the original failure and all cleanup diagnostics rather than permitting a skip.
+            StringBuilder detail = new StringBuilder(error.getClass().getSimpleName()).append(": ").append(error.getMessage());
+            for (Throwable cleanup : error.getSuppressed()) {
+                detail.append("; suppressed: ").append(cleanup.getClass().getSimpleName()).append(": ").append(cleanup.getMessage());
+            }
+            return new ScenarioOutcome.InfrastructureError(detail.toString());
+        }
         if (error instanceof BackendError.CapabilityMissing missing) {
             return switch (stage) {
                 case PREFLIGHT ->

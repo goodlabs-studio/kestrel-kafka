@@ -411,7 +411,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         List<String> survivors = stopWork();
                         if (survivors.isEmpty()) {
                             Restoration restoration = restore(takeArmed());
-                            restoration.failures.forEach(failure::addSuppressed);
+                            restoration.failures.stream().filter(cleanupFailure -> cleanupFailure != failure).forEach(failure::addSuppressed);
                             if (restoration.timedOut || !restoration.unrestored.isEmpty()) {
                                 failure.addSuppressed(new IllegalStateException(restoration.describe()));
                             }
@@ -440,6 +440,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         private ScenarioOutcome body() {
             trace = ObservedTrace.subscribe(session, signal);
+            if (Thread.currentThread().isInterrupted()) {
+                throw new Abort(new ScenarioOutcome.Cancelled("cancelled while establishing observation"));
+            }
+            failIfUnreliable();
             declare("", scenario.steps());
             sequence("", scenario.steps(), Scope.TOP);
             if (workload != null && completedWorkload == null) {

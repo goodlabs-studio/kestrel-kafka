@@ -199,6 +199,8 @@ public final class KfakeBackendProvider implements BackendProvider {
                 }
                 ControlLink fresh;
                 try {
+                    // Release the old link before replacement. An unsuccessful release remains owned.
+                    if (existing != null) existing.close();
                     fresh = config.address().isPresent()
                             ? AddressLink.to(config.address().get())
                             : KfakeSidecar.launch(config.spec());
@@ -216,7 +218,7 @@ public final class KfakeBackendProvider implements BackendProvider {
         private synchronized GrpcClusterBackend backend() {
             ControlLink current = link();
             if (backend == null || backendLink != current) {
-                backend = GrpcClusterBackend.connect(current.channel(), config.options());
+                backend = GrpcClusterBackend.connect(current.channel(), config.options(), current::confirmedOwnerDeath);
                 backendLink = current;
             }
             return backend;

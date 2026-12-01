@@ -19,15 +19,24 @@ public final class Rpc {
 
     private final Channel channel;
     private final GrpcBackendOptions options;
+    private final java.util.function.BooleanSupplier ownerDead;
 
     public GrpcBackendOptions options() {
         return options;
     }
 
     public Rpc(Channel channel, GrpcBackendOptions options) {
+        this(channel, options, () -> false);
+    }
+
+    public Rpc(Channel channel, GrpcBackendOptions options, java.util.function.BooleanSupplier ownerDead) {
+        this.ownerDead = Objects.requireNonNull(ownerDead, "ownerDead");
         this.channel = Objects.requireNonNull(channel, "channel");
         this.options = Objects.requireNonNull(options, "options");
     }
+
+    /** Process death is resource-release evidence only, not RPC or observation success. */
+    public boolean confirmedOwnerDeath() { return ownerDead.getAsBoolean(); }
 
     /** One unary call with a fresh deadline. */
     public <T> T unary(String operation, Duration timeout, Function<KestrelControlGrpc.KestrelControlBlockingStub, T> call) {

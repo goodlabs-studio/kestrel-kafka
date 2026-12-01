@@ -67,7 +67,12 @@ public final class GrpcClusterBackend implements ClusterBackend {
      *     not speak a negotiable control protocol at all, or cannot be reached
      */
     public static GrpcClusterBackend connect(Channel channel, GrpcBackendOptions options) {
-        Rpc rpc = new Rpc(channel, options);
+        return connect(channel, options, () -> false);
+    }
+
+    // Only the provider of an owned child may supply process-death evidence.
+    static GrpcClusterBackend connect(Channel channel, GrpcBackendOptions options, java.util.function.BooleanSupplier ownerDead) {
+        Rpc rpc = new Rpc(channel, options, ownerDead);
         ControlProto.NegotiateResponse negotiated = rpc.unary("negotiating the control protocol", stub ->
                 stub.negotiate(ControlProto.NegotiateRequest.newBuilder()
                         .setMinProtocolVersion(ControlProtocol.MIN_VERSION)

@@ -655,8 +655,8 @@ func TestSubscriptionsAreBoundedAndSlotsAreReleased(t *testing.T) {
 	if _, err := c.Next(ctx(t)); !errors.Is(err, io.EOF) {
 		t.Fatalf("c = %v", err)
 	}
-	if _, err := r.Subscribe(recorder.StartOfSession()); err != nil {
-		t.Fatalf("slots of subscriptions that ended were not released: %v", err)
+	if _, err := r.Subscribe(recorder.StartOfSession()); !errors.Is(err, recorder.ErrClosed) {
+		t.Fatalf("closed recorder admitted a subscription: %v", err)
 	}
 }
 
@@ -786,5 +786,40 @@ func TestTheRecordedByteCountIsIsolatedFromCallersAndSubscribers(t *testing.T) {
 	second := next(t, subscribe(t, r, recorder.StartOfSession()))
 	if second.Bytes == nil || *second.Bytes != 100 {
 		t.Fatalf("a subscriber's change reached another subscription: %v", second.Bytes)
+	}
+}
+
+// Terminal signals are observable without consuming an event or obtaining credit.
+func TestTerminalDecisionDoesNotConsumeBacklogOrHideFailure(t *testing.T) {
+	r := recorder.New(recorder.WithCapacity(2))
+	s := subscribe(t, r, recorder.StartOfSession())
+	record(t, r, 1)
+	if err, _ := s.TerminalOrChange(); err != nil || s.Position() != 1 {
+		t.Fatalf("backlog was consumed or failed: %v", err)
+	}
+	r.Fail(errors.New("trace defect"))
+	r.Close()
+	if err, _ := s.TerminalOrChange(); !errors.Is(err, recorder.ErrRecorderFailed) {
+		t.Fatalf("failure concealed: %v", err)
+	}
+	if _, err := s.Next(ctx(t)); !errors.Is(err, recorder.ErrRecorderFailed) {
+		t.Fatalf("terminal changed: %v", err)
+	}
+}
+
+func TestNoCreditStillDetectsEvictionAndDrainedClose(t *testing.T) {
+	r := recorder.New(recorder.WithCapacity(1))
+	s := subscribe(t, r, recorder.StartOfSession())
+	record(t, r, 2)
+	if err, _ := s.TerminalOrChange(); !errors.Is(err, recorder.ErrObservationLost) {
+		t.Fatalf("loss concealed: %v", err)
+	}
+	live := subscribe(t, r, recorder.Live())
+	r.Close()
+	if err, _ := live.TerminalOrChange(); !errors.Is(err, io.EOF) {
+		t.Fatalf("drained close not detected: %v", err)
+	}
+	if _, err := r.Subscribe(recorder.Live()); !errors.Is(err, recorder.ErrClosed) {
+		t.Fatalf("late subscription: %v", err)
 	}
 }

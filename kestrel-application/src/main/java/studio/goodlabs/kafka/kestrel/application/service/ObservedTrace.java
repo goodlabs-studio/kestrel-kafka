@@ -97,6 +97,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     private Throwable failure;
     private boolean gapped;
     private boolean completed;
+    private boolean cancelled;
 
     private ObservedTrace(Signal signal) {
         this.signal = signal;
@@ -114,9 +115,18 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
      */
     static ObservedTrace subscribe(ClusterSession session, Signal signal) {
         ObservedTrace trace = new ObservedTrace(signal);
-        session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
-        trace.awaitEstablished();
-        return trace;
+        try {
+            session.observations().events(ReplayPosition.startOfSession()).subscribe(trace);
+            trace.awaitEstablished();
+            return trace;
+        } catch (RuntimeException | Error failure) {
+            try {
+                trace.cancel();
+            } catch (RuntimeException | Error cleanup) {
+                if (cleanup != failure) failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
     }
 
     private void awaitEstablished() {
@@ -146,14 +156,20 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
 
     @Override
     public void onSubscribe(Flow.Subscription s) {
+        boolean reject;
         signal.lock.lock();
         try {
-            subscription = s;
+            reject = cancelled || failure != null || completed || subscription != null;
+            if (subscription != null && !cancelled && failure == null) {
+                failure = new IllegalStateException("the observation publisher supplied a second subscription");
+            }
+            if (!reject) subscription = s;
             signal.publish();
         } finally {
             signal.lock.unlock();
         }
-        s.request(BATCH);
+        if (reject) s.cancel();
+        else s.request(BATCH);
     }
 
     @Override
@@ -162,10 +178,13 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         boolean more = false;
         signal.lock.lock();
         try {
-            if (failure != null || completed) {
+            if (failure != null || cancelled) {
                 return;
             }
-            if (event.sequence() != expected) {
+            if (completed || subscription == null) {
+                failure = new IllegalStateException("the observation publisher delivered an event outside its subscription lifecycle");
+                toCancel = subscription;
+            } else if (event.sequence() != expected) {
                 failure = new IllegalStateException("the observation stream is not gap-free: expected sequence "
                         + expected + " but received " + event.sequence());
                 gapped = true;
@@ -190,7 +209,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     public void onError(Throwable error) {
         signal.lock.lock();
         try {
-            if (failure == null) {
+            if (!cancelled && failure == null) {
                 failure = error;
             }
             signal.publish();
@@ -203,7 +222,12 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     public void onComplete() {
         signal.lock.lock();
         try {
-            completed = true;
+            if (cancelled) return;
+            if (subscription == null || completed) {
+                if (failure == null) failure = new IllegalStateException("invalid observation completion");
+            } else {
+                completed = true;
+            }
             signal.publish();
         } finally {
             signal.lock.unlock();
@@ -214,7 +238,10 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         Flow.Subscription s;
         signal.lock.lock();
         try {
+            if (cancelled) return;
+            cancelled = true;
             s = subscription;
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }

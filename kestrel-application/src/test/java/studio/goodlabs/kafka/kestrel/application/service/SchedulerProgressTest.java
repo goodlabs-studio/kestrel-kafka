@@ -16,6 +16,7 @@ final class SchedulerProgressTest {
     @Test void concurrentPublicationAndFreeze() throws Exception { SchedulerProgressCases.concurrentPublicationAndFreeze(); }
     @Test void rejectedCommitAndCancellation() { SchedulerProgressCases.rejectedCommitAndCancellation(); }
     @Test void exactScenarioDeadline() throws Exception { SchedulerProgressCases.exactScenarioDeadline(); }
+    @Test void cleanupFailureCannotBecomeCancellation() { SchedulerProgressCases.cleanupFailureCannotBecomeCancellation(); }
     @Test void typedFaultRestoration() { SchedulerProgressCases.typedFaultRestoration(); }
     @Test void typedParallelOutcome() { SchedulerProgressCases.typedParallelOutcome(); }
     @Test void reverseWitnessOrder() { SchedulerProgressCases.reverseWitnessOrder(); }

@@ -21,6 +21,9 @@ public interface ControlLink extends AutoCloseable {
     /** False once it was closed or, for a launched process, once the process has exited. */
     boolean usable();
 
+    /** True only for a process this link owns whose death has been confirmed by the OS. */
+    default boolean confirmedOwnerDeath() { return false; }
+
     @Override
     void close() throws IOException;
 }

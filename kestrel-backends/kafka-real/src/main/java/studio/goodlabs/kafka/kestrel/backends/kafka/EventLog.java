@@ -39,6 +39,7 @@ final class EventLog implements AutoCloseable {
     private long next = 1;
     private long oldest = 1;
     private boolean closed;
+    private Throwable failed;
 
     EventLog(Clock clock, Executor delivery, int retention) {
         if (retention < 1) {
@@ -54,6 +55,9 @@ final class EventLog implements AutoCloseable {
         E event;
         List<Subscription> toSignal;
         synchronized (this) {
+            if (failed != null) {
+                throw new BackendError.TransportFailure("the event log failed", failed);
+            }
             if (closed) {
                 throw new BackendError.Closed("the session is closed: nothing more is recorded");
             }
@@ -95,7 +99,9 @@ final class EventLog implements AutoCloseable {
                 // ADR-0006: the live cursor and registration have one linearization point, not publisher creation.
                 long start = position instanceof ReplayPosition.From from ? from.sequence() : next;
                 subscription = new Subscription(subscriber, start);
-                subscriptions.add(subscription);
+                if (failed != null) subscription.pendingError = failed;
+                else if (closed) subscription.pendingError = new BackendError.Closed("the session no longer accepts event subscriptions");
+                else subscriptions.add(subscription);
             }
             try {
                 subscriber.onSubscribe(subscription);
@@ -120,23 +126,25 @@ final class EventLog implements AutoCloseable {
         toComplete.forEach(Subscription::signal);
     }
 
-    private synchronized ScenarioEvent at(long sequence) {
-        if (sequence < oldest) {
-            return null;
+    /** A failed recording boundary is sticky, even if a subsequent close succeeds. */
+    void fail(Throwable cause) {
+        List<Subscription> toFail;
+        synchronized (this) {
+            if (closed || failed != null) return;
+            failed = new BackendError.TransportFailure("the event log cannot establish a complete trace", cause);
+            toFail = List.copyOf(subscriptions);
         }
-        return sequence >= next ? null : retained.get((int) (sequence - oldest));
+        toFail.forEach(Subscription::signal);
     }
 
-    private synchronized boolean drained(long cursor) {
-        return closed && cursor >= next;
-    }
+    /** The cursor decision is atomic with eviction, recording, failure and close. */
+    private record Read(ScenarioEvent event, Throwable error, boolean complete) {}
 
-    private synchronized boolean lost(long cursor) {
-        return cursor < oldest;
-    }
-
-    private synchronized long oldestRetained() {
-        return oldest;
+    private synchronized Read read(long cursor, boolean demanded) {
+        if (failed != null) return new Read(null, failed, false);
+        if (cursor < oldest) return new Read(null, new BackendError.ObservationLost(cursor, oldest), false);
+        if (closed && cursor >= next) return new Read(null, null, true);
+        return new Read(demanded && cursor < next ? retained.get((int) (cursor - oldest)) : null, null, false);
     }
 
     private final class Subscription implements Flow.Subscription {
@@ -218,25 +226,20 @@ final class EventLog implements AutoCloseable {
                         finished = true;
                         terminal = pendingError;
                         event = null;
-                    } else if (lost(cursor)) {
-                        draining = false;
-                        finished = true;
-                        terminal = new BackendError.ObservationLost(cursor, oldestRetained());
-                        event = null;
-                    } else if (drained(cursor)) {
-                        draining = false;
-                        finished = true;
-                        terminal = null;
-                        event = null;
                     } else {
-                        event = demand > 0 ? at(cursor) : null;
-                        if (event == null) {
+                        Read read = read(cursor, demand > 0);
+                        event = read.event();
+                        terminal = read.error();
+                        if (terminal != null || read.complete()) {
+                            draining = false;
+                            finished = true;
+                        } else if (event == null) {
                             draining = false;
                             return;
+                        } else {
+                            demand--;
+                            cursor++;
                         }
-                        demand--;
-                        cursor++;
-                        terminal = null;
                     }
                 }
                 if (event != null) {
@@ -252,10 +255,12 @@ final class EventLog implements AutoCloseable {
                 synchronized (EventLog.this) {
                     subscriptions.remove(this);
                 }
-                if (terminal != null) {
-                    subscriber.onError(terminal);
-                } else {
-                    subscriber.onComplete();
+                try {
+                    if (terminal != null) subscriber.onError(terminal);
+                    else subscriber.onComplete();
+                } catch (RuntimeException | Error brokenSubscriber) {
+                    // A terminal callback cannot prevent another subscription from draining.
+                    cancel();
                 }
                 return;
             }
