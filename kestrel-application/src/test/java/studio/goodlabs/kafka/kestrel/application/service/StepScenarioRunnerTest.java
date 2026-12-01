@@ -849,12 +849,15 @@ class StepScenarioRunnerTest {
                     Duration.ofMillis(100));
             long start = time.nanoTime();
             cluster.disarmGate = gate;
+            CountDownLatch cleanupEntered = new CountDownLatch(1);
+            cluster.onDisarm = id -> cleanupEntered.countDown();
             CompletableFuture<ScenarioOutcome> run = runOnVirtualTime(scenario, runner);
             time.awaitWaiterWithDeadline(start + Duration.ofMillis(100).toNanos());
 
             time.advance(Duration.ofMillis(100)); // the scenario's deadline: the run stops and restores what it armed
             // Now blocked on the cleanup, whose 2 s budget starts here and is not the scenario's.
             long cleanupEnds = start + Duration.ofMillis(100).plusSeconds(2).toNanos();
+            assertThat(cleanupEntered.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             time.awaitWaiterWithDeadline(cleanupEnds);
             time.advance(Duration.ofSeconds(2).minusNanos(1));
             time.awaitWaiterWithDeadline(cleanupEnds);
@@ -862,9 +865,10 @@ class StepScenarioRunnerTest {
 
             time.advance(Duration.ofNanos(1));
 
-            assertThat(await(run)).as("the budget is spent: the run ends, and it is the deadline that failed it")
-                    .isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
-                            failed -> assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED));
+            assertThat(await(run)).as("the budget is spent; unresolved cleanup is infrastructure failure, not a behavioural verdict")
+                    .isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                            error -> assertThat(error.detail()).contains("restoration actors did not terminate")
+                                    .contains("deadline").contains("could not be restored"));
         } finally {
             gate.countDown();
         }

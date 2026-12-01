@@ -369,12 +369,15 @@ class FaultLifecycleRunnerTest {
             run.start();
             cluster.awaitOperation("arm:kestrel-wait-1");
             cluster.disarmGate = gate;
+            CountDownLatch cleanupEntered = new CountDownLatch(1);
+            cluster.onDisarm = id -> cleanupEntered.countDown();
 
             long start = time.nanoTime();
             run.interrupt();
             // The cleanup has its own 300 ms and is blocked on the disarm the backend never answers: one nanosecond inside the
             // budget the run is still there, and when the budget is spent it ends.
             long cleanupEnds = start + Duration.ofMillis(300).toNanos();
+            assertThat(cleanupEntered.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
             time.awaitWaiterWithDeadline(cleanupEnds);
             time.advance(Duration.ofMillis(300).minusNanos(1));
             time.awaitWaiterWithDeadline(cleanupEnds);
@@ -383,7 +386,9 @@ class FaultLifecycleRunnerTest {
             run.join(30_000); // a watchdog on the join: the budget is spent, so the run ends by itself
 
             assertThat(run.isAlive()).as("the run ended although the backend never answered the disarm").isFalse();
-            assertThat(outcome.get()).isInstanceOf(ScenarioOutcome.Cancelled.class);
+            assertThat(outcome.get()).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
+                    error -> assertThat(error.detail()).contains("restoration actors did not terminate")
+                            .contains("cancelled").contains("could not be restored"));
         } finally {
             gate.countDown();
         }

@@ -59,7 +59,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * reads the named observation's match from the complete-from-start trace, using its arming cursor.
  * Awaiting never installs a rule, changes occurrence counting, or consumes the evidence.
  * Only StartWorkload activates traffic; AwaitWorkload retains its completion report.
- * Every observation must be prepared before activation.
+ * Observations are prepared before activation or during an established cooperative checkpoint.
  *
  * <p><b>Completeness.</b> The trace is complete only when the backend says so, and the only way the
  * observation port says so is by completing a subscription after the session closed. So when the
@@ -348,6 +348,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private final ObservedTrace.Signal signal = new ObservedTrace.Signal(new ReentrantLock(), time);
         private final long deadline;
         private ObservedTrace trace;
+        private final Thread owner = Thread.currentThread();
+        private final RunActors actors = new RunActors();
+        private List<String> survivingWork;
         private volatile Thread workloadThread;
         private volatile CompletableFuture<WorkloadObservations> workloadResult;
         private volatile WorkloadObservations completedWorkload;
@@ -380,28 +383,49 @@ public final class StepScenarioRunner implements ScenarioRunner {
             try {
                 ScenarioOutcome outcome;
                 try {
-                    outcome = body();
-                } catch (Abort abort) {
-                    outcome = abort.outcome;
+                    try {
+                        outcome = body();
+                    } catch (Abort abort) {
+                        outcome = abort.outcome;
+                    }
+                    List<String> survivors = stopWork();
+                    if (survivors.isEmpty()) {
+                        Restoration leftover = restore(takeArmed());
+                        if (!leftover.clean()) outcome = leftover.annotate(outcome);
+                    } else {
+                        outcome = new ScenarioOutcome.InfrastructureError("run actors did not stop within " + cleanupTimeout
+                                + ": " + survivors + "; rule restoration withheld while actors may still use the session; original outcome: "
+                                + describe(outcome));
+                    }
                 } catch (RuntimeException | Error failure) {
-                    // Restore what was armed, and never let that mask the failure that ended the run.
-                    if (!stopWorkload()) failure.addSuppressed(new IllegalStateException("workload did not stop within " + cleanupTimeout));
-                    Restoration restoration = restore(takeArmed());
-                    restoration.failures.forEach(failure::addSuppressed);
+                    try {
+                        List<String> survivors = stopWork();
+                        if (survivors.isEmpty()) {
+                            Restoration restoration = restore(takeArmed());
+                            restoration.failures.forEach(failure::addSuppressed);
+                            if (restoration.timedOut || !restoration.unrestored.isEmpty()) {
+                                failure.addSuppressed(new IllegalStateException(restoration.describe()));
+                            }
+                        } else {
+                            failure.addSuppressed(new IllegalStateException("run actors still alive: " + survivors + "; restoration withheld"));
+                        }
+                    } catch (RuntimeException | Error cleanupFailure) {
+                        if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+                    } finally {
+                        List<String> cleanup = actors.stop(RunActors.Role.RESTORATION, cleanupTimeout);
+                        if (!cleanup.isEmpty()) failure.addSuppressed(new IllegalStateException("restoration actors still alive: " + cleanup));
+                    }
                     throw failure;
                 }
-                boolean workloadStopped = stopWorkload();
-                Restoration leftover = restore(takeArmed());
-                if (!workloadStopped) {
-                    outcome = new ScenarioOutcome.InfrastructureError("workload did not stop within " + cleanupTimeout
-                            + "; original outcome: " + describe(outcome));
+                List<String> cleanup = actors.stop(RunActors.Role.RESTORATION, cleanupTimeout);
+                if (!cleanup.isEmpty()) {
+                    String note = "restoration actors did not terminate within the real watchdog: " + cleanup;
+                    outcome = new ScenarioOutcome.InfrastructureError(note + "; original outcome: " + describe(outcome),
+                            diagnosticAssertions(outcome));
                 }
-                return leftover.clean() ? outcome : leftover.annotate(outcome);
+                return outcome;
             } finally {
-                if (workloadThread != null && workloadThread.isAlive()) workloadThread.interrupt();
-                if (trace != null) {
-                    trace.cancel();
-                }
+                if (trace != null) trace.cancel();
             }
         }
 
@@ -418,6 +442,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
             for (Step.Witness deferred : List.copyOf(afterWorkload)) {
                 takeWitness(deferred, "");
                 requireRunning("witness " + deferred.name());
+            }
+            List<String> survivors = stopWork();
+            if (!survivors.isEmpty()) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("run actors still alive: " + survivors));
             }
             // The faults are over: restore the cluster while it is still open, so a rule that cannot be
             // taken away is reported instead of vanishing with the session.
@@ -477,6 +505,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return verdict;
         }
 
+        /** Preserve diagnostic facts when failure of ownership supersedes a behavioural outcome. */
+        private List<AssertionResult> diagnosticAssertions(ScenarioOutcome outcome) {
+            if (outcome instanceof ScenarioOutcome.InfrastructureError error) return error.assertions();
+            if (outcome instanceof ScenarioOutcome.Cancelled cancelled) return cancelled.assertions();
+            return decided(outcome);
+        }
+
         /** What an assertion verdict decided, kept as a diagnostic when something else ends the run. */
         private List<AssertionResult> decided(ScenarioOutcome verdict) {
             return verdict instanceof ScenarioOutcome.Passed passed
@@ -484,7 +519,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     : verdict instanceof ScenarioOutcome.Failed failed ? failed.assertions() : List.of();
         }
 
-        private boolean stopWorkload() {
+        /** Seal the actor scope once; a stuck actor cannot spawn a new branch during teardown. */
+        private List<String> stopWork() {
+            if (survivingWork != null) return survivingWork;
             signal.lock.lock();
             try {
                 checkpointsStopped = true;
@@ -492,32 +529,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
             } finally {
                 signal.lock.unlock();
             }
-            Thread thread = workloadThread;
-            if (thread == null || !thread.isAlive()) return true;
-            thread.interrupt();
-            // The workload is foreign code. This is a real watchdog, not an input to scenario semantics.
-            long limit = deadlineFrom(System.nanoTime(), cleanupTimeout);
-            boolean interrupted = Thread.interrupted();
-            try {
-                while (thread.isAlive()) {
-                    long left = limit - System.nanoTime();
-                    if (left <= 0) return false;
-                    try {
-                        java.util.concurrent.TimeUnit.NANOSECONDS.timedJoin(thread, left);
-                    } catch (InterruptedException e) {
-                        interrupted = true;
-                    }
-                }
-                return true;
-            } finally {
-                if (interrupted) Thread.currentThread().interrupt();
-            }
+            survivingWork = actors.stop(RunActors.Role.WORK, cleanupTimeout);
+            return survivingWork;
         }
 
         private List<RuleId> takeArmed() {
-            List<RuleId> taken = new ArrayList<>(armed);
-            armed.clear();
-            return taken;
+            synchronized (armed) {
+                List<RuleId> taken = new ArrayList<>(armed);
+                armed.clear();
+                return taken;
+            }
         }
 
         /**
@@ -647,14 +668,15 @@ public final class StepScenarioRunner implements ScenarioRunner {
             List<RuleId> remaining = new java.util.concurrent.CopyOnWriteArrayList<>(rules);
             Object cleanerMonitor = new Object();
             boolean[] done = new boolean[1];
-            Thread cleaner = new Thread(
+            RunActors.Actor cleaner = actors.create(RunActors.Role.RESTORATION, "kestrel-restore",
                     () -> {
                         try {
                             for (int i = rules.size() - 1; i >= 0; i--) {
+                                if (actors.sealed(RunActors.Role.RESTORATION) || Thread.currentThread().isInterrupted()) break;
                                 try {
                                     Disarming.toAbsence(session.faults(), rules.get(i));
                                     remaining.remove(rules.get(i));
-                                } catch (RuntimeException e) {
+                                } catch (RuntimeException | Error e) {
                                     failures.add(e);
                                 }
                             }
@@ -664,11 +686,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                                 cleanerMonitor.notifyAll();
                             }
                         }
-                    },
-                    "kestrel-restore");
-            cleaner.setDaemon(true);
-            cleaner.start();
+                    });
             long limit = deadlineFrom(time.nanoTime(), cleanupTimeout);
+            actors.start(List.of(cleaner));
             boolean interrupted = false;
             boolean finished;
             synchronized (cleanerMonitor) {
@@ -688,6 +708,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
+            if (!finished) actors.requestStop(RunActors.Role.RESTORATION);
             return new Restoration(List.copyOf(failures), List.copyOf(remaining), !finished);
         }
 
@@ -721,6 +742,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
             /** The outcome the run reached, with the failed restoration noted; never one that reads as a pass. */
             ScenarioOutcome annotate(ScenarioOutcome outcome) {
                 String note = "; the rules the run armed could not be restored: " + describe();
+                if (timedOut) {
+                    // An unresolved cleanup call is infrastructure failure even when a behavioural deadline
+                    // or cancellation had already ended the scenario. Keep that original cause as a diagnostic.
+                    return new ScenarioOutcome.InfrastructureError("original outcome: " + Run.this.describe(outcome) + note,
+                            diagnosticAssertions(outcome));
+                }
                 if (outcome instanceof ScenarioOutcome.Invalid invalid) {
                     return new ScenarioOutcome.Invalid(invalid.detail() + note);
                 }
@@ -771,9 +798,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void execute(String path, Step step, Scope scope) {
+            requireWorkOpen(path);
             progress.start(path);
             try {
                 dispatch(path, step, scope);
+                requireWorkOpen(path);
                 progress.end(path, StepStatus.COMPLETED, "");
             } catch (Abort abort) {
                 progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
@@ -782,6 +811,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
             } catch (RuntimeException | Error failure) {
                 progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
                 throw failure;
+            }
+        }
+
+        /** Cancellation survives a foreign operation that consumes its thread's interrupt. */
+        private void requireWorkOpen(String path) {
+            if (actors.sealed(RunActors.Role.WORK)) {
+                throw new Abort(new ScenarioOutcome.Cancelled("run actor scope stopped at step " + path));
             }
         }
 
@@ -938,12 +974,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
             int n = parallel.branches().size();
             BranchEnd[] ends = new BranchEnd[n];
             Thread[] threads = new Thread[n];
+            List<RunActors.Actor> branches = new ArrayList<>();
             for (int i = 0; i < n; i++) {
                 int index = i;
                 Step.Branch branch = parallel.branches().get(i);
                 BranchEnd end = new BranchEnd();
                 ends[i] = end;
-                threads[i] = new Thread(() -> {
+                RunActors.Actor actor = actors.create(RunActors.Role.WORK, "kestrel-branch-" + path + "." + branch.name(), () -> {
                     try {
                         sequence(path + "." + branch.name(), branch.steps(), new Scope(group, index, scope.iterations()));
                     } catch (Abort abort) {
@@ -953,34 +990,35 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     } finally {
                         group.ended(index, branch);
                     }
-                }, "kestrel-branch-" + path + "." + branch.name());
-                threads[i].setDaemon(true);
+                });
+                branches.add(actor);
+                threads[i] = actor.thread;
             }
-            for (Thread thread : threads) {
-                thread.start();
-            }
+            actors.start(branches);
             boolean cancelled = false;
             long stopBy = deadlineFrom(deadline, cleanupTimeout);
             for (Thread thread : threads) {
                 while (thread.isAlive()) {
                     try {
                         if (cancelled) {
-                            long left = stopBy - time.nanoTime();
-                            if (left <= 0) {
-                                break;
-                            }
-                            time.joinUntil(thread, stopBy);
+                            if (stopBy - System.nanoTime() <= 0) break;
+                            TimeSource.system().joinUntil(thread, stopBy);
                         } else {
                             if (stopBy - time.nanoTime() <= 0) break;
                             time.joinUntil(thread, stopBy);
                         }
                     } catch (InterruptedException e) {
                         if (!cancelled) {
-                            cancelled = true;
-                            stopBy = deadlineFrom(time.nanoTime(), cleanupTimeout);
-                            for (Thread each : threads) {
-                                each.interrupt();
+                            if (Thread.currentThread() == owner) {
+                                // The outer run owns every descendant; do not spend a logical-time budget
+                                // joining only the immediate children of a cancelled root.
+                                actors.requestStop(RunActors.Role.WORK);
+                                Thread.currentThread().interrupt();
+                                throw new Abort(new ScenarioOutcome.Cancelled("cancelled while the branches of " + parallel.name() + " ran"));
                             }
+                            cancelled = true;
+                            stopBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
+                            for (Thread each : threads) each.interrupt();
                         }
                     }
                 }
@@ -994,7 +1032,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         : new ScenarioOutcome.Cancelled("cancelled while the branches of " + parallel.name() + " ran"));
             }
             if (stuck) {
-                for (Thread each : threads) each.interrupt();
+                if (Thread.currentThread() == owner) actors.requestStop(RunActors.Role.WORK);
+                else for (Thread each : threads) each.interrupt();
                 throw new Abort(new ScenarioOutcome.InfrastructureError("a branch of " + parallel.name()
                         + " did not terminate by the scenario deadline plus " + cleanupTimeout));
             }
@@ -1186,7 +1225,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             workloadResult = new CompletableFuture<>();
             workloadResult.whenComplete((result, error) -> signal.signal());
-            workloadThread = new Thread(
+            RunActors.Actor actor = actors.create(RunActors.Role.WORK, "kestrel-workload",
                     () -> {
                         try {
                             WorkloadObservations report = workload instanceof WorkloadDriver.Cooperative cooperative
@@ -1205,10 +1244,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         } catch (Throwable t) {
                             workloadResult.completeExceptionally(t);
                         }
-                    },
-                    "kestrel-workload");
-            workloadThread.setDaemon(true);
-            workloadThread.start();
+                    });
+            workloadThread = actor.thread;
+            actors.start(List.of(actor));
         }
 
         /** Run-owned rendezvous: arrival is published before waiting, permission only after interventions. */
@@ -1267,6 +1305,20 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             await("the workload to finish", () -> workloadResult.isDone() ? Boolean.TRUE : null);
             WorkloadObservations observations = workloadResult.join();
+            // A published report is not a thread-termination boundary. Do not restore rules while its actor is alive.
+            try {
+                long joinBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
+                while (workloadThread.isAlive() && joinBy - System.nanoTime() > 0) {
+                    TimeSource.system().joinUntil(workloadThread, joinBy);
+                }
+                if (workloadThread.isAlive()) {
+                    throw new Abort(new ScenarioOutcome.InfrastructureError("workload reported completion but its actor did not terminate"));
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Abort(new ScenarioOutcome.Cancelled("cancelled while joining the workload actor"));
+            }
+            requireRunning("joining the workload actor");
             if (observations == null) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("the workload returned no observations: a "
                         + "workload that reports nothing has supplied no evidence, and an assertion must not be left "
