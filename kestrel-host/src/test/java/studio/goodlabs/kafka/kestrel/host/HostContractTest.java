@@ -3996,13 +3996,16 @@ class HostContractTest {
     }
 
     /**
-     * Reads the run until it satisfies {@code until}. A run advances on its own thread and the surface has no run stream (D9-09
-     * is not built), so the only way to learn that it advanced is to read it again; the bound is a failure, not a pause.
+     * Reads the run until it satisfies {@code until}. Polling observes state transitions, not elapsed time.
+     * A terminal run cannot advance to an unmet milestone; fail with its actual outcome instead of exhausting the watchdog.
      */
     private RemoteProto.Run awaitRun(String runId, java.util.function.Predicate<RemoteProto.Run> until) {
         long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         RemoteProto.Run run = getRun(runId);
         while (!until.test(run)) {
+            if (run.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                throw new AssertionError("the run became terminal before reaching the awaited state: " + run);
+            }
             if (System.nanoTime() > limit) {
                 throw new AssertionError("the run did not reach the awaited state within 60s: " + run);
             }
@@ -4135,6 +4138,8 @@ class HostContractTest {
 
     @Test
     void cooperativeCheckpointArrivalIsNotPermissionToResumeAndLatePreparationTargetsLaterTraffic() {
+        // The scripted backend defaults to request observation only. Prepared observations arm a rule.
+        backend.faultsAdvertised = true;
         RemoteProto.ScenarioStep prepare = RemoteProto.ScenarioStep.newBuilder().setPrepareObservation(
                 RemoteProto.PrepareObservationStep.newBuilder().setRuleId("late").setSelector(produceOfT0())).build();
         RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder().setAwaitObservation(
@@ -4584,6 +4589,10 @@ class HostContractTest {
         RemoteProto.Run lacking = awaitTerminal(runIdOf(createRun("k1", d, target("scripted").build())));
         assertThat(lacking.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(lacking.getOutcome().getMissingCapabilityIdsList()).contains("fault.arming");
+        // Given a terminal unsupported run, awaiting publication must diagnose that outcome, not time out.
+        assertThatThrownBy(() -> awaitPublished(lacking.getRunId())).isInstanceOf(AssertionError.class)
+                .hasMessageContaining("became terminal before reaching the awaited state")
+                .hasMessageContaining("RUN_OUTCOME_KIND_UNSUPPORTED");
         assertThat(backend.sessions).as("refused at preflight, never provisioned").isEmpty();
 
         String capableRun = runIdOf(createRun("k2", d, target("scripted-capable").build()));
