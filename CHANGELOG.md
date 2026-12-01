@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-alpha.3](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.2...v0.1.0-alpha.3) (2026-12-01)
+
+
+### Features
+
+* add portable scenario catalogue, authoritative evidence and language-neutral workload execution ([#317](https://github.com/goodlabs-studio/kestrel-kafka/issues/317)) ([131ed8f](https://github.com/goodlabs-studio/kestrel-kafka/commit/131ed8f8cbdf283feffba25f906847cfc3503ebb))
+* stabilize deterministic execution, evidence integrity and resource lifecycle ([#314](https://github.com/goodlabs-studio/kestrel-kafka/issues/314)) ([449b44d](https://github.com/goodlabs-studio/kestrel-kafka/commit/449b44d6c99f0ac60e5628590ea4385530a2be79))
+
 ## [0.1.0-alpha.2](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.1...v0.1.0-alpha.2) (2026-11-30)
 
 
