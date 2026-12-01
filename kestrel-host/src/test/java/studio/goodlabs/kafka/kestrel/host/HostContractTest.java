@@ -4052,6 +4052,17 @@ class HostContractTest {
         invalid.put("an arm step with an unset rule", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
                 .setArm(RemoteProto.ArmStep.getDefaultInstance())).build());
 
+        // A ReleaseHold is legal only after an actual hold has been armed (ADR-0012).
+        RemoteProto.ScenarioStep releaseR1 = RemoteProto.ScenarioStep.newBuilder()
+                .setReleaseHold(RemoteProto.ReleaseHoldStep.newBuilder().setRuleId("r1")).build();
+        RemoteProto.ScenarioStep armError = RemoteProto.ScenarioStep.newBuilder()
+                .setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build();
+        RemoteProto.ScenarioStep armHold = RemoteProto.ScenarioStep.newBuilder()
+                .setArm(RemoteProto.ArmStep.newBuilder().setRule(holdsRequest("r1"))).build();
+        invalid.put("release of an unarmed rule", definition("n").addSteps(releaseR1).build());
+        invalid.put("release of a non-hold rule", definition("n").addSteps(armError).addSteps(releaseR1).build());
+        invalid.put("release before arming a hold", definition("n").addSteps(releaseR1).addSteps(armHold).build());
+
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
                     .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -4066,9 +4077,8 @@ class HostContractTest {
 
         // A valid definition answers what it needs, derived from its steps and assertions.
         RemoteProto.ScenarioDefinition withSteps = definition("c74-steps")
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addSteps(armError)
                 .addSteps(RemoteProto.ScenarioStep.newBuilder().setWaitFor(RemoteProto.WaitForStep.newBuilder().setSelector(produceOfT0())))
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setReleaseHold(RemoteProto.ReleaseHoldStep.newBuilder().setRuleId("r1")))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(1)))
                 .build();
@@ -4076,6 +4086,12 @@ class HostContractTest {
                 .contains("observation.events", "observation.event.request-observed");
         assertThat(principal.scenarios.validateScenario(validating(withSteps)).getRequiredCapabilityIdsList())
                 .contains("fault.arming", "fault.before-apply.error.api-0.code-10", "fault.observe.api-0", "observation.event.fault-applied");
+
+        // Verify capability derivation for release separately, with an actual hold.
+        RemoteProto.ScenarioDefinition withHold = definition("c74-hold").addSteps(armHold).addSteps(releaseR1).build();
+        assertThat(principal.scenarios.validateScenario(validating(withHold)).getRequiredCapabilityIdsList())
+                .contains("fault.arming", "fault.before-apply.hold.api-0.signal", "observation.events",
+                        "observation.event.request-observed", "observation.event.fault-applied");
 
         // Nothing started and nothing was recorded: the one run the cap allows is still available.
         assertThat(backend.sessions).as("no cluster was provisioned").isEmpty();

@@ -72,6 +72,20 @@ public class CompositionProbe {
         check("arm after signal", problem(new Step.AwaitSignal("go"), late), "workload start");
         check("ordered parallel arming", problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", late, x), branch("b", x, wait))), null);
         check("unordered parallel arming", problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", late), branch("b", new Step.AwaitSignal("go")))), "conflicting effects");
+        var error = new Step.Inject(errorOn("r1", "t"));
+        var hold = new Step.Inject(new FaultRule(new RuleId("r1"), produce("t", 1), RequestPhase.BEFORE_APPLY,
+                new RuleAction.HoldRequest()));
+        var release = new Step.ReleaseHold(new RuleId("r1"));
+        check("C74 error and observation", problem(error, wait), null);
+        check("C74 actual hold and release", problem(hold, release), null);
+        check("C74 unarmed release", problem(release), "no earlier step armed as a hold");
+        check("C74 non-hold release", problem(error, release), "no earlier step armed as a hold");
+        check("C74 release before arm", problem(release, hold), "not certainly after");
+        var ids = Steps.requiredBy(List.of(hold, release));
+        Set<CapabilityId> expected = Set.of(new CapabilityId("fault.arming"),
+                new CapabilityId("fault.before-apply.hold.api-0.signal"), new CapabilityId("observation.events"),
+                new CapabilityId("observation.event.request-observed"), new CapabilityId("observation.event.fault-applied"));
+        check("C74 hold capability derivation", ids.containsAll(expected) ? Optional.empty() : Optional.of("missing: " + expected), null);
         if (failures != 0) System.exit(1);
     }
     private static int failures;

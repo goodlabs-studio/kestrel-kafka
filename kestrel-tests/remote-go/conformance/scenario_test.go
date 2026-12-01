@@ -7,6 +7,7 @@ package conformance
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,7 @@ func (f *fixture) signalWorkload(t *testing.T, id string) *remotev1.Run {
 	}
 	return run
 }
+
 // --8<-- [end:remote-run-helpers]
 
 func (f *fixture) cancelRun(t *testing.T, id string) *remotev1.Run {
@@ -147,6 +149,10 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		mutate(d)
 		return d
 	}
+	// ADR-0012 requires a release to follow arming of a real hold, not a ReturnError rule.
+	releaseR1 := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_ReleaseHold{ReleaseHold: &remotev1.ReleaseHoldStep{RuleId: "r1"}}}
+	armError := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}
+	armHold := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: holdsRequest("r1")}}}
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"no name":            with(func(d *remotev1.ScenarioDefinition) { d.Name = " " }),
 		"no schema version":  with(func(d *remotev1.ScenarioDefinition) { d.SchemaVersion = 0 }),
@@ -173,8 +179,24 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		"an arm step with an unset rule": with(func(d *remotev1.ScenarioDefinition) {
 			d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{}}}}
 		}),
+		"release of an unarmed rule": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = []*remotev1.ScenarioStep{releaseR1}
+		}),
+		"release of a non-hold rule": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = []*remotev1.ScenarioStep{armError, releaseR1}
+		}),
+		"release before arming a hold": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = []*remotev1.ScenarioStep{releaseR1, armHold}
+		}),
 	}
-	for name, d := range invalid {
+	// Stable order makes the exercised inputs and first diagnostic reproducible.
+	names := make([]string, 0, len(invalid))
+	for name := range invalid {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		d := invalid[name]
 		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d})
 		if err == nil {
 			t.Fatalf("validating %q was not refused", name)
@@ -199,9 +221,8 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	// A valid definition answers what it needs, derived from its steps and assertions.
 	withSteps := with(func(d *remotev1.ScenarioDefinition) {
 		d.Steps = []*remotev1.ScenarioStep{
-			{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}},
+			armError,
 			{Kind: &remotev1.ScenarioStep_WaitFor{WaitFor: &remotev1.WaitForStep{Selector: produceOfT0()}}},
-			{Kind: &remotev1.ScenarioStep_ReleaseHold{ReleaseHold: &remotev1.ReleaseHoldStep{RuleId: "r1"}}},
 		}
 		d.Assertions = append(d.Assertions, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultApplied{
 			FaultApplied: &remotev1.FaultAppliedAssertion{RuleId: "r1", Exactly: u32(1)}}})
@@ -222,6 +243,20 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	for _, id := range []string{"fault.arming", "fault.before-apply.error.api-0.code-10", "fault.observe.api-0", "observation.event.fault-applied"} {
 		if !contains(got.GetRequiredCapabilityIds(), id) {
 			t.Fatalf("the steps and assertions need %s: %v", id, got.GetRequiredCapabilityIds())
+		}
+	}
+
+	// Check release capability derivation using an actual hold, independently of the error rule.
+	withHold := with(func(d *remotev1.ScenarioDefinition) {
+		d.Steps = []*remotev1.ScenarioStep{armHold, releaseR1}
+	})
+	got, err = f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: withHold})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"fault.arming", "fault.before-apply.hold.api-0.signal", "observation.events", "observation.event.request-observed", "observation.event.fault-applied"} {
+		if !contains(got.GetRequiredCapabilityIds(), id) {
+			t.Fatalf("the hold and release need %s: %v", id, got.GetRequiredCapabilityIds())
 		}
 	}
 
