@@ -198,6 +198,38 @@ class StateOraclesTest {
         assertThat(oracle.requires()).extracting(r -> r.id().value()).contains("state.read.group-state", "state.guarantee.at-least-frontier");
     }
 
+    @Test
+    void recoveryCannotCompareUnrelatedGroupsOrDifferentKnownProtocols() {
+        GroupRecoveryOracle oracle = new GroupRecoveryOracle("after", Optional.of("before"), Set.of(T0), 1);
+        StateSnapshot after = groupState("g", true, 4, Optional.of("classic"), List.of(member("a", T0)), 9);
+        assertThat(run(oracle, Map.of("before", groupState("g", true, 3, Optional.of("classic"), List.of(member("a", T0)), 2),
+                "after", after)).passed()).isTrue();
+        for (StateSnapshot before : List.of(
+                groupState("other", true, 3, Optional.of("classic"), List.of(member("a", T0)), 2),
+                groupState("g", false, 0, Optional.empty(), List.of(), 2))) {
+            assertThatThrownBy(() -> run(oracle, Map.of("before", before, "after", after)))
+                    .isInstanceOf(AssertionEvidenceException.class).hasMessageContaining("same group");
+        }
+        assertThatThrownBy(() -> run(oracle, Map.of("before",
+                groupState("g", true, 3, Optional.of("consumer"), List.of(member("a", T0)), 2), "after", after)))
+                .isInstanceOf(AssertionEvidenceException.class).hasMessageContaining("protocols");
+    }
+
+    @Test
+    void duplicateMemberIdentityCannotSatisfyMinimumMembership() {
+        GroupRecoveryOracle oracle = new GroupRecoveryOracle("after", Optional.empty(), Set.of(T0, T1), 2);
+        StateSnapshot duplicate = group(true, "Stable", 3, List.of(member("a", T0), member("a", T1)), OptionalLong.empty());
+        assertThatThrownBy(() -> run(oracle, "after", duplicate))
+                .isInstanceOf(AssertionEvidenceException.class).hasMessageContaining("duplicate member identity");
+    }
+
+    private static StateSnapshot groupState(String id, boolean exists, long epoch, Optional<String> protocol,
+            List<StateValue.GroupMemberState> members, long frontier) {
+        return new StateSnapshot(new StateQuery.GroupState(id),
+                new StateAnswer.Present(new StateValue.GroupStateValue(id, exists, exists ? "Stable" : "", epoch, members, protocol)),
+                OptionalLong.of(frontier), ConsistencyGuarantee.AT_LEAST_FRONTIER, "test");
+    }
+
     private static AssertionResult run(GroupRecoveryOracle oracle, String name, StateSnapshot snapshot) {
         return run(oracle, Map.of(name, snapshot));
     }

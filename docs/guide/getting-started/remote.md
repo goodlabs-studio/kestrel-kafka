@@ -9,9 +9,8 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
     The remote consumer API `kestrel.remote.v1` is **Accepted as an experimental, pre-1.0 API** in
     [ADR-0017](../../adr/0017-remote-control-api.md): the contract is accepted, but the wire may still change by a
     reviewed, owner-approved change, and it is not a stable release. The **implementation is complete only for the accepted surface**: the
-    [ADR index](../../adr/README.md) and ADR-0017 ("What is not built") list what is not (run expiry, shared hosting,
-    host-listener TLS, durable recovery, topology rule actions, the run observation stream, attachments, a Python suite,
-    real-Kafka conformance and publication of the host). **The host is not a published artifact**: it travels only in a
+    [ADR index](../../adr/README.md) and ADR-0017 describe the accepted and proposed boundaries, including run expiry, shared hosting,
+    host-listener TLS, durable recovery and attachments. **The host is not a published artifact**: it travels only in a
     pin, see [pinned consumption](../../development/pinned-consumption.md). Nothing on this page is available from
     Maven Central.
 
@@ -43,7 +42,7 @@ verdict.
 | --- | --- | --- |
 | Java 17 or newer | runs the host | `KESTREL_JAVA` points at the launcher |
 | A KESTREL pin | supplies the host jar, the core, the kfake backend and the packaged sidecar | [pinned consumption](../../development/pinned-consumption.md): needs `bash`, `tar`, `sha256sum` or `shasum` |
-| Go (the version in [`go.mod`](../../../kestrel-tests/remote-go/go.mod), currently 1.26.0) | this example's test language | only for the Go example |
+| Go (the version in [`go.mod`](../../../kestrel-tests/remote-go/go.mod)) | this example's test language | only for the Go example |
 | A C compiler (for example gcc) | the repository's Go suite runs `go test -race`, which needs cgo | not needed if you run your own tests without `-race` |
 
 You do not need Docker, a real Kafka cluster, or the KESTREL source tree, if you consume a pin. If you work in this
@@ -88,7 +87,7 @@ schema generates (it is part of `check`).
 
 **In another language**, generate bindings from the same `remote.proto` with that language's protobuf and gRPC
 plugins. The schema is also served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`).
-This repository verifies the Go bindings only; other languages are not covered by a conformance suite.
+The Go consumer contracts and Java gRPC clients are exercised by this repository; other language bindings are not individually qualified.
 
 ## Run the complete scenario
 

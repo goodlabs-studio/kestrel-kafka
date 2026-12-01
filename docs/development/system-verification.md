@@ -45,3 +45,17 @@ Each distinct verification gate runs once. Repetition is an investigation techni
 No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted. This campaign does not vary hardware or OS; additional environments require their own evidence.
 
 The script does not merge, tag or publish. Keep the checkout and its revision unchanged throughout the campaign; use a separate worktree for concurrent development. A passing campaign does not establish formal ADR acceptance, resolve known correctness findings, or prove untested behaviour. Record the exact revision, complete logs, disposition of known defects and review decisions in the associated issue or PR.
+
+## Product acceptance
+
+Treat the README's advertised behaviour as a release review checklist, not a claim that every backend or client is interchangeable. The existing campaign is the consolidated KESTREL gate. Review these outcomes within its logs rather than duplicating the tests.
+
+| Claim | Executable acceptance |
+| --- | --- |
+| Causal, repeatable fault placement and lifecycle | Causality, controlled execution, cancellation and deliberate-flaw controls in the ordinary build and the determinism probes. |
+| Evidence-backed verdict | Domain oracle controls, typed evidence and loss/attribution host contracts; externally authored recipe's wrong-record control. |
+| Extensible scenario library | Built-in catalogue contracts plus the consumer-owned [portable recipe](../guide/recipes/portable-scenarios.md), including typed fragment expansion, Java gRPC and the independently packaged Go consumer. |
+| Explicit capabilities and backend portability | Unsupported-capability contracts and the same external recipe run with both kfake and the managed real-Kafka target in the campaign. |
+| Flexible API | Packaged Java/JUnit, remote imperative and declarative conformance, and the independently packaged Go consumer. |
+
+For a distribution intended for ORKA adoption, also qualify the ordinary ORKA test identity using the exact matching bindings and pinned distribution, check the retained evidence, proxy cleanup and suite result artifact, then run the applicable normal regression and reproducibility gates on the final committed candidate. An isolated direct/proxy example is not a substitute for ordinary-suite adoption. Do not mark an unresolved defect as resolved by an unrelated green test.

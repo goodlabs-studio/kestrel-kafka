@@ -45,8 +45,8 @@ class CrossClientScenarioTest {
 
     private static final String PRINCIPAL = "cross-client-principal";
 
-    private static RemoteProto.ScenarioDefinition sharedScenario() throws Exception {
-        String text = Files.readString(Path.of("..", "remote-go", "contracts", "cross-client.textproto"), StandardCharsets.UTF_8);
+    private static RemoteProto.ScenarioDefinition sharedScenario(String file) throws Exception {
+        String text = Files.readString(Path.of("..", "remote-go", "contracts", file), StandardCharsets.UTF_8);
         RemoteProto.ScenarioDefinition.Builder definition = RemoteProto.ScenarioDefinition.newBuilder();
         TextFormat.merge(text, definition);
         return definition.build();
@@ -72,10 +72,20 @@ class CrossClientScenarioTest {
 
     @Test
     void anUnmodifiedJavaProducerRunsTheSharedScenarioAndEveryAssertionOfItPasses() throws Exception {
-        RemoteProto.ScenarioDefinition definition = sharedScenario();
+        RemoteProto.ScenarioDefinition definition = sharedScenario("cross-client.textproto");
         assertThat(definition.getAssertionsCount()).as("one step and three assertions, as the Go suite requires").isEqualTo(3);
         assertThat(definition.getStepsCount()).isEqualTo(3);
+        runSharedDefinition(definition, false);
+    }
 
+    @Test
+    void aConsumerOwnedRecordRecoveryRecipeRunsWithoutCatalogueRegistration() throws Exception {
+        RemoteProto.ScenarioDefinition definition = sharedScenario("portable-record-recovery.textproto");
+        assertThat(definition.getAssertionsCount()).isEqualTo(3);
+        runSharedDefinition(definition, true);
+    }
+
+    private static void runSharedDefinition(RemoteProto.ScenarioDefinition definition, boolean checkpoint) throws Exception {
         try (BackendRegistry registry = BackendRegistry.discover();
                 KestrelHost host = KestrelHost.start(HostOptions.of(registry, verifierText()).withScenarios(true))) {
             ManagedChannel channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
@@ -85,6 +95,9 @@ class CrossClientScenarioTest {
                 ScenariosGrpc.ScenariosBlockingStub scenarios =
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
 
+                RemoteProto.ValidateScenarioResponse validation = scenarios.validateScenario(
+                        RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
+                assertThat(validation.getDefinitionDigest()).isNotBlank();
                 RemoteProto.Operation created = scenarios.createRun(
                         RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1").setDefinition(definition)
                                 .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kfake")
@@ -98,11 +111,23 @@ class CrossClientScenarioTest {
                 Properties config = new Properties();
                 config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, published.getBootstrapServers(0));
                 config.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, 50);
+                config.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "none");
                 config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5_000);
                 config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 30_000);
                 config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
                 config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
                 try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+                    if (checkpoint) {
+                        // A native metadata round trip establishes readiness before the selected fault is armed.
+                        assertThat(producer.partitionsFor("t")).hasSize(1);
+                        scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder()
+                                .setRunId(runId).setCheckpoint("ready").build());
+                        RemoteProto.Run resumed = await(scenarios, runId,
+                                r -> r.getResumedWorkloadCheckpointsList().contains("ready")
+                                        || r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                        assertThat(resumed.getResumedWorkloadCheckpointsList()).contains("ready");
+                        assertThat(resumed.getState()).isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    }
                     producer.send(new ProducerRecord<>("t", 0, null, "hello".getBytes(StandardCharsets.UTF_8)))
                             .get(Duration.ofSeconds(40).toMillis(), TimeUnit.MILLISECONDS);
                 }
@@ -112,6 +137,12 @@ class CrossClientScenarioTest {
                 assertThat(terminal.getOutcome().getKind()).as(terminal.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
                 assertThat(terminal.getOutcome().getAssertionsList()).as("the same three assertions were judged").hasSize(3)
                         .allSatisfy(a -> assertThat(a.getPassed()).as(a.toString()).isTrue());
+                if (checkpoint) {
+                    assertThat(terminal.getOutcome().getAssertionsList()).extracting(a -> a.getName())
+                            .containsExactlyInAnyOrder("fault-applied:consumer-disconnect=1", "request-observed:api-0>=2", "exact-log:records");
+                }
+                assertThat(terminal.getProvenance().getDigest()).isEqualTo(validation.getDefinitionDigest());
+                assertThat(terminal.getEvidence().getTrace().getComplete()).isTrue();
                 System.out.println("shared scenario digest " + terminal.getProvenance().getDigest());
             } finally {
                 channel.shutdownNow();

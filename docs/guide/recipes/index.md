@@ -11,6 +11,7 @@ written in the page. Start with the [Java quickstart](../getting-started/java.md
 | [Verify that the fault was applied](verify-fault-applied.md) | how do I assert on evidence, not just on the application's view? | assertions over the recorded trace |
 | [Handle unsupported capabilities](unsupported-capabilities.md) | what happens when the backend cannot run my scenario? | `Unsupported` |
 | [A complete remote-control scenario](remote-scenario.md) | how do I run a scenario from outside the JVM? | `Passed` over the remote API |
+| [Author and share a portable scenario](portable-scenarios.md) | how do I extend the scenario library without rebuilding KESTREL? | `Passed` and a deliberate `Failed` |
 
 These are deliberately few. Further recipes (consumer groups, offsets, transactions, connection failures) are added
 only when an existing executable contract demonstrates the behaviour reliably; see

@@ -1,0 +1,55 @@
+# A consumer-owned portable definition. No catalogue registration, backend options,
+# host credentials or SUT implementation belong here. Given a ready native producer,
+# when its first Produce is disconnected before application, then exactly one
+# acknowledged record must remain. Both backends must support these exact semantics.
+# --8<-- [start:portable-record-recovery]
+schema_version: 1
+name: "portable-record-recovery"
+cluster {
+  brokers: 1
+  topics { name: "t" partitions: 1 }
+  kafka_release { major: 3 minor: 9 }
+}
+deadline_millis: 180000
+external_workload: true
+steps { start_workload {} }
+steps { await_workload_checkpoint { name: "ready" } }
+parameters { name: "rule" type: PARAMETER_TYPE_STRING pattern: "[a-z-]+" default_value: "disconnect-once" }
+arguments { key: "rule" value: "consumer-disconnect" }
+fragments {
+  name: "interrupt-produce"
+  parameters { name: "id" type: PARAMETER_TYPE_STRING pattern: "[a-z-]+" }
+  steps {
+    arm {
+      rule {
+        rule_id: "${id}"
+        selector { api_key: 0 topic: "t" partition: 0 occurrence: 1 scope: OCCURRENCE_SCOPE_TOPIC_PARTITION }
+        phase: REQUEST_PHASE_BEFORE_APPLY
+        action { disconnect_connection {} }
+      }
+    }
+  }
+}
+steps { invoke { fragment: "interrupt-produce" arguments { key: "id" value: "${rule}" } } }
+steps { resume_workload { name: "ready" } }
+steps { await_workload {} }
+steps {
+  witness {
+    name: "records"
+    timing: WITNESS_TIMING_AFTER_WORKLOAD
+    minimum: STATE_GUARANTEE_UNORDERED
+    query { log { partition { topic: "t" partition: 0 } max_records: 16 isolation: READ_ISOLATION_READ_UNCOMMITTED } }
+  }
+}
+assertions { fault_applied { rule_id: "${rule}" exactly: 1 } }
+assertions { request_observed { api_key: 0 at_least: 2 } }
+assertions {
+  exact_log {
+    witness: "records"
+    partition { topic: "t" partition: 0 }
+    expected_start: 0
+    expected_end: 1
+    records { offset: 0 value: "hello" }
+  }
+}
+# --8<-- [end:portable-record-recovery]

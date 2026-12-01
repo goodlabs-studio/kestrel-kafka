@@ -12,7 +12,7 @@ It provides a controllable Kafka test environment and a scenario engine for orch
 
 The system under test runs unmodified against Kafka-compatible endpoints. Your test harness retains control of its lifecycle, workloads and application-specific assertions, while KESTREL manages the test cluster, faults and protocol-level evidence.
 
-> **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are implemented, with the remote API still partially implemented. No release has been published. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
+> **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are available within the documented capability and lifecycle boundaries. No release has been published. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
 
 KESTREL controls the ordering of its own scenario operations and supported protocol faults; real Kafka clients, operating-system scheduling and network delivery are not virtualized. The [system verification guide](docs/development/system-verification.md) describes the guarantees, limits and verification procedures. An explicit workload start, completion and cooperative checkpoints establish traffic boundaries; an external harness must establish its own quiescence.
 
@@ -27,7 +27,8 @@ KESTREL makes these tests easier to express, reproduce and verify:
 - **Precise fault injection:** Match protocol requests and apply supported faults at defined execution phases, rather than relying on wall-clock timing.
 - **Native Kafka protocol behavior:** Exercise unmodified Kafka clients and other systems over the native Kafka protocol, including their networking, retries and recovery logic.
 - **Evidence-based verification:** Assert that faults were applied, that expected protocol interactions occurred and that recovery preserved the required invariants.
-- **Composable scenarios:** Combine workloads, faults, cluster changes, observations and assertions into reusable failure-recovery tests.
+- **Extensible scenario library:** Discover and configure built-in scenarios, or compose and share your own portable definitions from workloads, faults, cluster changes, witnesses and assertions.
+- **Flexible API:** Choose a declarative scenario, an imperative session or a scenario with external workload and application-specific checks. Use Java/JUnit or generated gRPC bindings.
 - **Explicit capabilities:** Backends declare supported behavior. Unsupported scenarios never silently pass. Only `Passed` is success.
 - **Replaceable backends:** Separate scenario semantics from backend-specific fault execution.
 
@@ -72,6 +73,16 @@ Both interfaces use the same Java-owned execution semantics. The system under te
 Until KESTREL is published, developers obtain its artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. The real-Kafka backend needs an existing Kafka cluster, or Docker for its optional managed provisioner. See the quickstarts for platform and runtime requirements.
 
 The quickstarts and recipes contain examples extracted from tests compiled and executed by CI. Build the documentation site locally to view them in full.
+
+### Scenario library and extension
+
+Choose the level of control your test needs:
+
+- **Use the catalogue:** discover and instantiate versioned built-in definitions through Java or gRPC. The library includes producer response loss, final transaction visibility, ambiguous OffsetCommit recovery and quiescent leader/coordinator movement. Each recipe declares its required workload operations and exact readback expectations where applicable.
+- **Compose your own scenario:** build a definition through the Java API or author a portable protobuf definition in your own repository. Typed parameters and reusable step fragments are expanded and validated before execution. No engine rebuild or catalogue registration is required. See [authoring portable scenarios](docs/guide/recipes/portable-scenarios.md).
+- **Control a session:** use the imperative APIs when you need custom fault timing, state inspection or product-specific orchestration. Keep application-specific assertions in your test harness.
+
+The engine owns fault ordering, capability checks and generic verdicts. A completed run can retain bounded, typed evidence for inspection over gRPC. The caller owns its workload and must meet its declared synchronization contract; only a passing engine verdict **and** successful caller obligations establish the complete test. Scenario portability is conditional on the execution target advertising the required capabilities, not automatic substitution of a weaker fault. See [remote catalogue](docs/design/remote-catalogue.md).
 
 ## Architecture
 
@@ -124,7 +135,3 @@ See the [system verification procedure](docs/development/system-verification.md)
 Copyright 2026 GoodLabs Studio.
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
-
-### Remote scenario catalogue
-
-The versioned remote API includes initial catalogue discovery and an isolated idempotent Produce retry recipe (native qualification pending). Consumers use generated gRPC bindings and the ordinary run/checkpoint API, not a mandatory SDK. See [remote catalogue](docs/design/remote-catalogue.md) for the precise workload and evidence boundary.

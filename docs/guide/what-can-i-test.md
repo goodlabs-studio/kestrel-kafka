@@ -15,6 +15,10 @@ This page is organised by what a Kafka developer wants to verify. It is a **none
 
 Only `Passed` is a pass. Unsupported, invalid or inconclusive results are never equivalent to success ([outcomes](concepts/outcomes.md)).
 
+## Reusable scenario library
+
+The built-in [catalogue](../design/remote-catalogue.md) exposes versioned producer response-loss, final transaction visibility, ambiguous OffsetCommit and quiescent topology recovery recipes. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
+
 ## Producer errors and retries
 
 What you can verify: that a producer recovers from a retriable broker error, and that a producer configured not to retry is reported as not recovering, with the record that was lost.
