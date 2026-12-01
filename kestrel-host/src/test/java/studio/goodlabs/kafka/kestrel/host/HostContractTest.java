@@ -4514,7 +4514,7 @@ class HostContractTest {
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
                 .addRequiredFeatures("scenario.catalogue.v1").build());
-        assertThat(list.getScenariosList()).hasSize(6);
+        assertThat(list.getScenariosList()).hasSize(8);
         var historical = List.of(studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describe(),
                 studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeExact(),
                 studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeTransaction());
@@ -4565,6 +4565,32 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> session.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
+        for (var spec : List.of(Map.entry("produce.leader-move-retry", "1"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
+            var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(spec.getKey()).setRevision(spec.getValue())
+                    .addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
+            var entry = principal.catalogue.instantiateScenario(request.build());
+            var definition = entry.getDefinition();
+            assertThat(definition.getCluster().getBrokers()).isEqualTo(2);
+            var assertion = definition.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasTopologyRecovery)
+                    .findFirst().orElseThrow();
+            var recovery = assertion.getTopologyRecovery();
+            assertThat(recovery.getPartition().getTopic()).isEqualTo("moving-topic");
+            assertThat(recovery.hasGroup()).isEqualTo(spec.getValue().equals("2"));
+            var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                    .setDefinition(definition).build());
+            assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+            assertThat(validation.getRequiredCapabilityIdsList()).contains("state.read.topology", "state.guarantee.at-least-frontier");
+            var broken = assertion.toBuilder().setTopologyRecovery(recovery.toBuilder().setAfterWitness(recovery.getBeforeWitness()));
+            var invalid = definition.toBuilder().setAssertions(definition.getAssertionsList().indexOf(assertion), broken);
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                    .setDefinition(invalid).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
         assertThat(backend.sessions).isEmpty();
     }
 

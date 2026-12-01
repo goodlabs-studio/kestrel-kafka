@@ -13,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import com.google.protobuf.ByteString;
 
@@ -72,6 +73,18 @@ final class RemoteCatalogue {
         else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
         else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()));
         else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.Mutate m) {
+            if(m.timing()!=Step.MutationTiming.QUIESCENT) throw new IllegalStateException("unsupported catalogue mutation timing "+m.timing());
+            var mutation=MutateStep.newBuilder();
+            if(m.mutation() instanceof ClusterMutation.MoveLeader leader)
+                mutation.setMoveLeader(MoveLeaderMutation.newBuilder().setPartition(partition(leader.partition())).setNewLeader(leader.newLeader().value()));
+            else if(m.mutation() instanceof ClusterMutation.MoveGroupCoordinator group) {
+                var move=MoveGroupCoordinatorMutation.newBuilder().setGroup(group.group());
+                group.destination().ifPresent(broker->move.setBrokerId(broker.value()));
+                mutation.setMoveGroupCoordinator(move);
+            } else throw new IllegalStateException("unsupported catalogue mutation "+m.mutation());
+            b.setMutate(mutation);
+        }
         else if(step instanceof Step.Inject inject) {
             var r=inject.rule(); var s=r.selector(); var sel=FaultSelector.newBuilder().setApiKey(s.api().value()).setOccurrence(s.occurrence().nth())
                     .setScope(OccurrenceScope.valueOf("OCCURRENCE_SCOPE_"+s.occurrence().scope().name()));
@@ -88,6 +101,8 @@ final class RemoteCatalogue {
                 var x=PartitionOffsetsQuery.newBuilder(); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setPartitionOffsets(x);
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.CommittedOffsets offsets) {
                 var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setCommittedOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology topology) {
+                q.setTopology(TopologyQuery.newBuilder().addAllTopics(topology.topics().stream().sorted().toList()).addAllGroups(topology.groups().stream().sorted().toList()));
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead log) {
                 q.setLog(LogReadQuery.newBuilder().setPartition(partition(log.partition())).setMaxRecords(log.maxRecords())
                         .setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+log.isolation().name())));
@@ -100,6 +115,11 @@ final class RemoteCatalogue {
     private static ScenarioAssertion assertion(Assertion a) {
         var b=ScenarioAssertion.newBuilder();
         if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
+        else if(a instanceof TopologyRecoveryOracle recovery) {
+            var r=TopologyRecoveryAssertion.newBuilder().setPartition(partition(recovery.partition()))
+                    .setBeforeWitness(recovery.before()).setAfterWitness(recovery.after()).setTerminalWitness(recovery.terminal());
+            recovery.group().ifPresent(r::setGroup); b.setTopologyRecovery(r);
+        }
         else if(a instanceof OffsetCommitRetryOracle retry) b.setOffsetCommitRetry(OffsetCommitRetryAssertion.newBuilder().setRuleId(retry.rule().value()).setGroup(retry.group()).setPartition(partition(retry.partition())).setIntermediateWitness(retry.intermediate()).setAfterWitness(retry.after()));
         else if(a instanceof RetryIdentityOracle retry) b.setRetryIdentity(RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after()));
         else if(a instanceof StateInvariantOracle state) {

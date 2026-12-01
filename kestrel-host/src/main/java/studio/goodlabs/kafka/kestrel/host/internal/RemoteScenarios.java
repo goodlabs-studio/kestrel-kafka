@@ -668,6 +668,14 @@ final class RemoteScenarios {
                     }
                     return new StateInvariantOracle(binding.apply(state.getName()), invariants);
                 }
+                case TOPOLOGY_RECOVERY: {
+                    var recovery = wire.getTopologyRecovery();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.TopologyRecoveryOracle(
+                            partitionOf(recovery.hasPartition(), recovery.getPartition(), binding),
+                            recovery.hasGroup() ? Optional.of(binding.apply(recovery.getGroup())) : Optional.empty(),
+                            binding.apply(recovery.getBeforeWitness()), binding.apply(recovery.getAfterWitness()),
+                            binding.apply(recovery.getTerminalWitness()));
+                }
                 case OFFSET_COMMIT_RETRY: {
                     var retry = wire.getOffsetCommitRetry();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.OffsetCommitRetryOracle(new RuleId(binding.apply(retry.getRuleId())),

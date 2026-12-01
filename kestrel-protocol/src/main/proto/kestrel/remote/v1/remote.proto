@@ -2674,6 +2674,8 @@ message ScenarioAssertion {
     // Feature scenario.assert.exact-log.v1; a complete record witness, not an offset-delta check.
     ExactLogAssertion exact_log = 14;
     OffsetCommitRetryAssertion offset_commit_retry = 15;
+    // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
+    TopologyRecoveryAssertion topology_recovery = 16;
   }
 }
 
@@ -2688,6 +2690,15 @@ message OffsetCommitRetryAssertion {
   TopicPartitionRef partition = 3;
   string intermediate_witness = 4;
   string after_witness = 5;
+}
+// The group is absent for partition leader/Produce recovery, present for group coordinator/OffsetCommit recovery.
+// The before and after witnesses bracket an explicitly quiescent move; terminal follows workload completion.
+message TopologyRecoveryAssertion {
+  TopicPartitionRef partition = 1;
+  optional string group = 2;
+  string before_witness = 3;
+  string after_witness = 4;
+  string terminal_witness = 5;
 }
 message RetryIdentityAssertion {
   string rule_id = 1;

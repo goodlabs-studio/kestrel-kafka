@@ -20,6 +20,8 @@ public final class Catalogue {
     public static final String PRODUCE = "produce.after-apply-response-loss-retry";
     public static final String TRANSACTION = "transaction.commit-abort-record-visibility";
     public static final String OFFSET = "consumer.offset-commit-after-apply-timeout";
+    public static final String LEADER = "produce.leader-move-retry";
+    private static final RuleId MOVED_LEADER = new RuleId("leader-retry");
     private static final RuleId LOST = new RuleId("lost");
     private static final RuleId COMMIT = new RuleId("commit-timeout");
     private static final List<Fragment.Parameter> RECORD_PARAMETERS = List.of(
@@ -52,30 +54,38 @@ public final class Catalogue {
     public static List<Entry> list() {
         return List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
                 instantiate(TRANSACTION,"1",Map.of()), instantiate(PRODUCE,"3",Map.of()),
-                instantiate(TRANSACTION,"2",Map.of()), instantiate(OFFSET,"1",Map.of()));
+                instantiate(TRANSACTION,"2",Map.of()), instantiate(OFFSET,"1",Map.of()),
+                instantiate(LEADER,"1",Map.of()), instantiate(OFFSET,"2",Map.of()));
     }
     public static boolean contains(String id, String revision) {
         return (PRODUCE.equals(id) && List.of("1","2","3").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
-                || (OFFSET.equals(id) && "1".equals(revision));
+                || (OFFSET.equals(id) && List.of("1","2").contains(revision))
+                || (LEADER.equals(id) && "1".equals(revision));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         var params = OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && "3".equals(revision)
-                || TRANSACTION.equals(id) && "2".equals(revision)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
+                || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
         var binding = Fragment.binding(params, arguments);
         Map<String,String> bound = new TreeMap<>();
         params.forEach(p -> bound.put(p.name(),binding.apply("${"+p.name()+"}")));
         String topic = bound.getOrDefault("topic","t"), prefix = bound.getOrDefault("prefix","");
         if (PRODUCE.equals(id)) return produce(revision, params, bound, topic, prefix);
         if (TRANSACTION.equals(id)) return transaction(revision, params, bound, topic, prefix);
-        return offset(params,bound,topic);
+        if (LEADER.equals(id)) return leader(params,bound,topic,prefix);
+        return offset(revision,params,bound,topic);
     }
     private static Entry entry(String id,String revision,String description,List<Fragment.Parameter> params,
             Map<String,String> args,String topic,String group,int partitions,List<Step> steps,List<Assertion> assertions,
             List<Phase> phases,List<String> instructions) {
-        var scenario = new Scenario(id,new ClusterSpecification(1,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
+        return entry(id,revision,description,params,args,topic,group,1,partitions,steps,assertions,phases,instructions);
+    }
+    private static Entry entry(String id,String revision,String description,List<Fragment.Parameter> params,
+            Map<String,String> args,String topic,String group,int brokers,int partitions,List<Step> steps,List<Assertion> assertions,
+            List<Phase> phases,List<String> instructions) {
+        var scenario = new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
                 Set.of(),steps,assertions,Duration.ofMinutes(3));
         return new Entry(id,revision,description,scenario,params,args,topic,group,phases,instructions);
     }
@@ -147,7 +157,45 @@ public final class Catalogue {
                         "Use one transactional producer; commit one record keyed/valued committed on each of t/0 and t/1; abort one record keyed/valued aborted on each partition. Wait for transaction completion before signalling final completion.") :
                         List.of("Use a single transactional producer with uncompressed batches. Commit then abort; read committed through the SUT. Empty checkpoint on an intermediate phase means continue, not complete."));
     }
-    private static Entry offset(List<Fragment.Parameter> params,Map<String,String> args,String topic) {
+    /** Two live brokers; the mutation and retriable error happen at an explicit quiescent boundary.
+     * No claim of an in-flight leader roll or a naturally occurring stale-leader error. */
+    private static Entry leader(List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
+        var p=new TopicPartition(topic,0);
+        var topology=StateQuery.Topology.ofTopics(topic);
+        List<Step> steps=new ArrayList<>();
+        // Fix the initial route before the SUT sees any endpoint. A leader assignment to its current broker is allowed.
+        steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
+        steps.add(new Step.StartWorkload()); checkpoint(steps,"ready");
+        offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
+        checkpoint(steps,"baseline"); offsets(steps,"before",p,Step.WitnessTiming.WHEN_REACHED);
+        steps.add(witness("leader-before",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+        steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1))));
+        steps.add(witness("leader-after",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+        steps.add(new Step.Inject(new FaultRule(MOVED_LEADER,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(6)))));
+        resume(steps,"baseline"); checkpoint(steps,"recovered");
+        offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"recovered");
+        steps.add(new Step.AwaitWorkload()); offsets(steps,"final",p,Step.WitnessTiming.AFTER_WORKLOAD);
+        steps.add(witness("leader-final",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
+        steps.add(log("records",p,ReadIsolation.READ_COMMITTED));
+        String before=prefix+"before", moved=prefix+"moved", after=prefix+"after";
+        List<Assertion> assertions=List.of(new FaultAppliedAssertion(MOVED_LEADER,1),
+                new TopologyRecoveryOracle(p,Optional.empty(),"leader-before","leader-after","leader-final"),
+                new StateInvariantOracle("leader move preserves isolated partition end offsets",List.of(
+                        new StateInvariant.EndOffset("empty",p,Comparison.EXACTLY,0),
+                        new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,1),
+                        new StateInvariant.EndOffset("retry",p,Comparison.EXACTLY,2),
+                        new StateInvariant.EndOffset("final",p,Comparison.EXACTLY,3))),
+                exact("records",p,3,new long[]{0,1,2},before,moved,after));
+        return entry(LEADER,"1","Quiescent leader movement followed by a one-shot NOT_LEADER_OR_FOLLOWER Produce error; same producer recovers and preserves exact log contents.",
+                params,args,topic,"",2,1,steps,assertions,
+                List.of(phase(Operation.READY,"ready",false),phase(Operation.PRODUCE,"baseline",false,record(0,before)),
+                        phase(Operation.PRODUCE,"recovered",true,record(0,moved)),phase(Operation.PRODUCE,"",true,record(0,after))),
+                List.of("Use one idempotent producer, acks=all, uncompressed, explicit partition, no other writer. Reuse the producer across both broker assignments.",
+                        "Leader 0 is established before startup. After baseline KESTREL changes it to 1 and arms one synthetic retriable error. Do not issue extra Produce while at a checkpoint.",
+                        "The engine checks fault application, changed leader, clean selected Produce on both witnessed leaders and exact records. No in-flight or automatic metadata-refresh timing guarantee."));
+    }
+    private static Entry offset(String revision,List<Fragment.Parameter> params,Map<String,String> args,String topic) {
         String group=args.get("group"); int offset=Integer.parseInt(args.get("offset")); var p=new TopicPartition(topic,0);
         List<Step> steps=new ArrayList<>(); steps.add(new Step.StartWorkload()); checkpoint(steps,"ready"); resume(steps,"ready");
         checkpoint(steps,"baseline");
@@ -156,23 +204,41 @@ public final class Catalogue {
         steps.add(new Step.Inject(new FaultRule(COMMIT,RequestSelector.ofGroup(KafkaApiKey.of(8),group,new Occurrence(1,OccurrenceScope.CLUSTER)),
                 RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(7)))));
         resume(steps,"baseline"); checkpoint(steps,"ambiguous");
-        steps.add(witness("ambiguous-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED)); resume(steps,"ambiguous");
+        steps.add(witness("ambiguous-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+        boolean move=revision.equals("2");
+        var topology=new StateQuery.Topology(Set.of(),Set.of(group));
+        if(move) {
+            steps.add(witness("coordinator-before",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+            steps.add(new Step.Mutate(ClusterMutation.MoveGroupCoordinator.of(group)));
+            steps.add(witness("coordinator-after",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+            steps.add(witness("moved-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.WHEN_REACHED));
+        }
+        resume(steps,"ambiguous");
         steps.add(new Step.AwaitWorkload()); steps.add(witness("final-commit",query,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
+        List<StateInvariant> commits=new ArrayList<>(List.of(
+                new StateInvariant.CommittedOffset("baseline-commit",p,Comparison.EXACTLY,0),
+                new StateInvariant.CommittedOffset("ambiguous-commit",p,Comparison.EXACTLY,offset),
+                new StateInvariant.CommittedOffset("final-commit",p,Comparison.EXACTLY,offset)));
+        if(move) {
+            commits.add(new StateInvariant.CommittedOffset("moved-commit",p,Comparison.EXACTLY,offset));
+            steps.add(witness("coordinator-final",topology,ConsistencyGuarantee.AT_LEAST_FRONTIER,Step.WitnessTiming.AFTER_WORKLOAD));
+        }
         List<Assertion> assertions=new ArrayList<>(List.of(new FaultAppliedAssertion(COMMIT,1),new OffsetCommitRetryOracle(COMMIT,group,p,"ambiguous-commit","final-commit"),
-                new StateInvariantOracle("ambiguous commit is applied and retry preserves it",List.of(
-                        new StateInvariant.CommittedOffset("baseline-commit",p,Comparison.EXACTLY,0),
-                        new StateInvariant.CommittedOffset("ambiguous-commit",p,Comparison.EXACTLY,offset),
-                        new StateInvariant.CommittedOffset("final-commit",p,Comparison.EXACTLY,offset)))));
+                new StateInvariantOracle("ambiguous commit is applied and retry preserves it",commits)));
         // Seed real records; committed next offset is not beyond the end. One record at each offset.
         List<RecordInput> records=new ArrayList<>(); List<StateValue.LogRecord> expected=new ArrayList<>();
         for(int i=0;i<offset;i++){ String v="record-"+i; records.add(record(0,v)); byte[] b=v.getBytes(StandardCharsets.UTF_8); expected.add(new StateValue.LogRecord(i,b,b)); }
         steps.add(log("records",p,ReadIsolation.READ_COMMITTED));
         assertions.add(new ExactLogOracle("records",p,0,offset,expected));
-        return entry(OFFSET,"1","After-apply OffsetCommit timeout; same group retries the same next offset",params,args,topic,group,1,steps,assertions,
+        if(move) assertions.add(new TopologyRecoveryOracle(p,Optional.of(group),"coordinator-before","coordinator-after","coordinator-final"));
+        return entry(OFFSET,revision,move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry" : "After-apply OffsetCommit timeout; same group retries the same next offset",params,args,topic,group,move?2:1,1,steps,assertions,
                 List.of(phase(Operation.READY,"ready",false),new Phase(Operation.PRODUCE,records,"",false,0),
                         new Phase(Operation.COMMIT_OFFSET,List.of(),"baseline",false,0),
                         new Phase(Operation.COMMIT_OFFSET_EXPECT_TIMEOUT,List.of(),"ambiguous",false,offset),
                         new Phase(Operation.COMMIT_OFFSET_RETRY,List.of(),"",true,offset)),
-                List.of("Use a simple group commit outside group membership; no other commits. Require the first faulted response to report REQUEST_TIMED_OUT before signalling ambiguous. Retry identical next offset and require success."));
+                move ? List.of("Use a simple group commit outside group membership; no other commits. Require REQUEST_TIMED_OUT before signalling ambiguous.",
+                        "KESTREL moves the coordinator while paused and checks the committed offset before allowing retry. Explicitly rediscover the coordinator after resume; retry identical next offset and require success and offset readback.",
+                        "This is explicit rediscovery, not automatic recovery of an active consumer group. The engine checks the changed coordinator and clean commits on both witnessed routes.") :
+                        List.of("Use a simple group commit outside group membership; no other commits. Require the first faulted response to report REQUEST_TIMED_OUT before signalling ambiguous. Retry identical next offset and require success."));
     }
 }
