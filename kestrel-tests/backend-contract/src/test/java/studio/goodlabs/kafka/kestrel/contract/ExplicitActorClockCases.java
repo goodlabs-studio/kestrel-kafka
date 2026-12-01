@@ -692,6 +692,9 @@ public final class ExplicitActorClockCases {
             run.start(() -> {
                 var arrival = new RunWaits.Gate(1);
                 var read = new RunWaits.Gate(1);
+                var restore = new RunWaits.Gate(1);
+                var restored = new AtomicBoolean();
+                var rule = new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("prepared");
                 var resumed = new AtomicBoolean();
                 var query = new StateQuery.PartitionOffsets(Set.of(new TopicPartition("t", 0)));
                 var subscriber = new AtomicReference<Flow.Subscriber<? super ScenarioEvent>>();
@@ -699,9 +702,27 @@ public final class ExplicitActorClockCases {
                     @Override public ClusterSessionId id() { return new ClusterSessionId("controlled-scenario"); }
                     @Override public BootstrapEndpoints bootstrapEndpoints() { return new BootstrapEndpoints(List.of("unused:1")); }
                     @Override public BackendCapabilities runtimeCapabilities() {
-                        return BackendCapabilities.of(CoreCapabilities.OBSERVATION, CoreCapabilities.STATE_INSPECTION, query.capability());
+                        return BackendCapabilities.of(CoreCapabilities.OBSERVATION, CoreCapabilities.STATE_INSPECTION, query.capability(),
+                                CoreCapabilities.FAULT_ARMING);
                     }
-                    @Override public FaultInjectionPort faults() { throw new AssertionError("unexpected fault operation"); }
+                    @Override public FaultInjectionPort faults() {
+                        return new FaultInjectionPort() {
+                            @Override public studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule arm(
+                                    studio.goodlabs.kafka.kestrel.domain.fault.FaultRule armed) {
+                                require(armed.id().equals(rule), "wrong preparation");
+                                subscriber.get().onNext(new ScenarioEvent.RuleArmed(
+                                        new studio.goodlabs.kafka.kestrel.domain.event.EventId("armed"), 1, java.time.Instant.EPOCH,
+                                        rule, java.util.Optional.empty()));
+                                return new studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule(rule, OptionalLong.of(1));
+                            }
+                            @Override public void disarm(studio.goodlabs.kafka.kestrel.domain.fault.RuleId id) {
+                                require(id.equals(rule), "wrong restoration");
+                                try { RunWaits.await(restore); }
+                                catch (InterruptedException e) { throw new AssertionError(e); }
+                                restored.set(true);
+                            }
+                        };
+                    }
                     @Override public ClusterMutationPort mutations() { throw new AssertionError("unexpected mutation"); }
                     @Override public ClusterObservationPort observations() {
                         return position -> sink -> {
@@ -720,7 +741,10 @@ public final class ExplicitActorClockCases {
                                     new TopicPartition("t", 0), new StateValue.PartitionOffset(0, 5, OptionalLong.empty()))), "controlled probe");
                         };
                     }
-                    @Override public void close() { subscriber.get().onComplete(); }
+                    @Override public void close() {
+                        require(restored.get(), "session closed before restoration");
+                        subscriber.get().onComplete();
+                    }
                 };
                 WorkloadDriver.Cooperative workload = (endpoints, checkpoints) -> {
                     RunWaits.await(arrival);
@@ -735,7 +759,11 @@ public final class ExplicitActorClockCases {
                 var barrier = new Step.Barrier("b");
                 var witness = new Step.Witness("w", StateRequest.unordered(query), Step.WitnessTiming.WHEN_REACHED);
                 var scenario = new Scenario("controlled-scenario", new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)),
-                        Set.of(), List.of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("q"),
+                        Set.of(), List.of(new Step.PrepareObservation(rule, studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector.of(
+                                studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE, "t", 0,
+                                new studio.goodlabs.kafka.kestrel.domain.fault.Occurrence(1,
+                                        studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.TOPIC_PARTITION))),
+                                new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("q"),
                                 new Step.Parallel("p", List.of(new Step.Branch("a", List.of(barrier)),
                                         new Step.Branch("b", List.of(witness, barrier))), Step.JoinPolicy.WAIT_ALL),
                                 new Step.ResumeWorkload("q"), new Step.AwaitWorkload()), List.of(assertion), BOUND);
@@ -743,12 +771,14 @@ public final class ExplicitActorClockCases {
                         t -> false, () -> {}, 60_000)) {
                     run.time.schedule(Duration.ofSeconds(2), "allow checkpoint arrival", arrival::countDown);
                     run.time.schedule(Duration.ofSeconds(3), "allow witness read", read::countDown);
+                    run.time.schedule(Duration.ofSeconds(4), "allow restoration", restore::countDown);
                     var progress = StepProgress.create();
                     var outcome = StepScenarioRunner.withWorkload(workload).withTimeSource(run.time).run(scenario, session, progress);
                     require(outcome instanceof ScenarioOutcome.Passed, "controlled scenario failed: " + outcome + "\n" + driver.stallDiagnosis());
                     require(resumed.get(), "checkpoint resumed without workload completion");
-                    require(run.time.nanoTime() - run.origin == Duration.ofSeconds(3).toNanos(), "clock overshot controlled work");
-                    require(driver.advances() == 3 && driver.failure() == null, "unexpected advancement: " + driver.advances());
+                    require(restored.get(), "restoration never completed");
+                    require(run.time.nanoTime() - run.origin == Duration.ofSeconds(4).toNanos(), "clock overshot controlled restoration");
+                    require(driver.advances() == 4 && driver.failure() == null, "unexpected advancement: " + driver.advances());
                     require(run.waits.infrastructureFailure() == null, "actor ownership failed: " + run.waits.infrastructureFailure());
                     require(run.waits.actors().stream().filter(actor -> actor.getName().startsWith("kestrel-")).allMatch(actor -> !actor.isAlive()),
                             "engine actor survived the run");

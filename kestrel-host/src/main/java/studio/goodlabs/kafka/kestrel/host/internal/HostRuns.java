@@ -327,14 +327,24 @@ final class HostRuns {
             result = new ScenarioResult(new ScenarioOutcome.InfrastructureError(
                     "the run failed unexpectedly (" + failure.getClass().getSimpleName() + ": " + failure.getMessage() + ")"), Optional.empty());
         }
-        run.finish(result);
-        Thread.interrupted();
+        try {
+            run.finish(result);
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     /** What an external workload reports: nothing but that the caller said it finished. It is a claim, not evidence. */
     private record ExternalWorkloadDone() implements WorkloadObservations {}
 
-    /** Cancels every run that is not terminal and waits, bounded, for them to end. Called once as the host stops. */
+    /** Stops admission without affecting reconciliation of already recorded creation keys. */
+    void seal() {
+        synchronized (lock) {
+            shutdown = true;
+        }
+    }
+
+    /** Cancel all runs, then wait for actual executor termination under one shutdown budget. */
     void shutdown() {
         List<Run> all;
         synchronized (lock) {
@@ -344,10 +354,29 @@ final class HostRuns {
         for (Run run : all) {
             run.requestCancel();
         }
-        for (Run run : all) {
-            run.awaitTerminal(CANCEL_WAIT_MILLIS);
+        // requestCancel has already interrupted active runners. shutdownNow would interrupt them a second
+        // time, possibly while restoring. Queued runs are terminal and beginRunning will refuse them.
+        executor.shutdown();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CANCEL_WAIT_MILLIS);
+        boolean interrupted = Thread.interrupted();
+        try {
+            while (!executor.isTerminated()) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    throw new IllegalStateException("scenario executor survived host shutdown");
+                }
+                try {
+                    executor.awaitTermination(remaining, TimeUnit.NANOSECONDS);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            synchronized (lock) {
+                if (active != 0) throw new IllegalStateException(active + " run(s) never published a terminal result");
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        executor.shutdownNow();
     }
 
     // ---- one run -----------------------------------------------------------------------------------------------------------
@@ -554,6 +583,9 @@ final class HostRuns {
 
         /** Gives the external barrier {@code name}; given once, it stays given. */
         synchronized void signalBarrier(String name) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && cancellationRequested && !barriers.contains(name)) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "run cancellation was already requested");
+            }
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && barriers.add(name)) {
                 append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(name)));
                 notifyAll();
@@ -578,6 +610,9 @@ final class HostRuns {
          * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
          */
         synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && cancellationRequested && !signalled) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "run cancellation was already requested");
+            }
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && endpoints.isEmpty()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "the workload has not been activated; await publication of its bootstrap servers before signalling completion");
@@ -629,7 +664,7 @@ final class HostRuns {
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 return false;
             }
-            state = RemoteProto.RunState.RUN_STATE_TERMINAL;
+            result = HostRunOutcome.atCommit(result, cancellationRequested);
             RemoteProto.RunOutcome wire = RemoteScenarios.toWire(result.outcome());
             outcome = wire;
             finalSelection = result.selection().map(chosen -> RemoteScenarios.selectionToWire(chosen, plan)).orElse(null);
@@ -646,8 +681,6 @@ final class HostRuns {
                                     launch.provenance().hasImplementationVersion()
                                             ? Optional.of(launch.provenance().getImplementationVersion()) : Optional.empty()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            endpoints = List.of();
-            thread = null;
             RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(wire);
             if (finalEvidence != null) {
                 terminal.setEvidence(finalEvidence);
@@ -656,6 +689,9 @@ final class HostRuns {
                 terminal.setSelection(finalSelection);
             }
             append(RemoteProto.RunEvent.newBuilder().setTerminal(terminal));
+            endpoints = List.of();
+            thread = null;
+            state = RemoteProto.RunState.RUN_STATE_TERMINAL;
             notifyAll();
             return true;
         }
@@ -668,8 +704,10 @@ final class HostRuns {
                 synchronized (this) {
                     if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                         // Interrupted under the monitor, so it can never reach a thread that went back to the pool.
-                        cancellationRequested = true;
-                        thread.interrupt();
+                        if (!cancellationRequested) {
+                            cancellationRequested = true;
+                            thread.interrupt();
+                        }
                     } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {
                         // Decided under the same monitor that starts a run, so a run is either cancelled or started, never both.
                         if (finishLocked(new ScenarioResult(new ScenarioOutcome.Cancelled("cancelled before the run started"), Optional.empty()))) {

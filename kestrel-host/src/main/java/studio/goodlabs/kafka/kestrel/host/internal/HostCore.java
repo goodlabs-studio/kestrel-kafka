@@ -156,6 +156,9 @@ public final class HostCore {
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
+    private boolean closing;
+    private int opening;
+    private final List<RuntimeException> lateReleaseFailures = new ArrayList<>();
 
     public HostCore(
             BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds,
@@ -410,6 +413,10 @@ public final class HostCore {
                 }
                 return existing.operation();
             }
+            if (closing) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
+                        "the host is shutting down; no session was created");
+            }
             if (creations.size() >= limits.maxSessionsCreatedPerPrincipal()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
                         .setKind(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED)
@@ -419,8 +426,16 @@ public final class HostCore {
             }
             record = new OperationRecord(ask.key(), ask.fingerprint());
             creations.put(ask.key(), record);
+            opening++;
         }
-        return record.settle(execute(ask));
+        try {
+            return record.settle(execute(ask));
+        } finally {
+            synchronized (lock) {
+                opening--;
+                lock.notifyAll();
+            }
+        }
     }
 
     private RemoteProto.Operation.Builder execute(CreateAsk ask) {
@@ -449,18 +464,37 @@ public final class HostCore {
             ClusterHandle handle = opened.handle();
             String id = "s-" + UUID.randomUUID();
             HostSession session = new HostSession(id, handle, ask.session(), ask.recovery());
-            synchronized (lock) {
-                sessions.put(id, session);
+            try {
+                RemoteProto.Opened.Builder wire = RemoteProto.Opened.newBuilder().setSessionId(id);
+                RemoteProto.OpenedSecurity publicSecurity = RemoteSecurity.opened(ask.request().cluster().security());
+                if (publicSecurity != null) {
+                    wire.setSecurity(publicSecurity);
+                }
+                handle.bootstrapEndpoints().addresses().forEach(wire::addBootstrapServers);
+                handle.witnessEndpoints().ifPresent(witness -> witness.addresses().forEach(wire::addWitnessBootstrapServers));
+                handle.capabilities().supported().stream().map(CapabilityId::value).sorted().forEach(wire::addCapabilityIds);
+                synchronized (lock) {
+                    if (!closing) {
+                        sessions.put(id, session);
+                        result.setOpened(wire);
+                        return operation.setState(RemoteProto.OperationState.SUCCEEDED).setCreateSession(result);
+                    }
+                }
+            } catch (RuntimeException metadataFailure) {
+                RuntimeException releaseFailure = releaseUnpublished(session);
+                if (releaseFailure != null) metadataFailure.addSuppressed(releaseFailure);
+                return operation.setState(RemoteProto.OperationState.SUCCEEDED).setCreateSession(result.setInfrastructureError(
+                        RemoteProto.InfrastructureError.newBuilder().setDetail("session metadata failed before publication: " + metadataFailure
+                                + (releaseFailure == null ? "" : "; release failed: " + releaseFailure))));
             }
-            RemoteProto.Opened.Builder wire = RemoteProto.Opened.newBuilder().setSessionId(id);
-            RemoteProto.OpenedSecurity publicSecurity = RemoteSecurity.opened(ask.request().cluster().security());
-            if (publicSecurity != null) {
-                wire.setSecurity(publicSecurity);
+            // An opening admitted before shutdown but not yet published still belongs to this call.
+            RuntimeException releaseFailure = releaseUnpublished(session);
+            if (releaseFailure == null) {
+                result.setCancelled(RemoteProto.Cancelled.newBuilder().setDetail("the host closed during session creation"));
+            } else {
+                result.setInfrastructureError(RemoteProto.InfrastructureError.newBuilder()
+                        .setDetail("the host closed during session creation; release failed: " + releaseFailure));
             }
-            handle.bootstrapEndpoints().addresses().forEach(wire::addBootstrapServers);
-            handle.witnessEndpoints().ifPresent(witness -> witness.addresses().forEach(wire::addWitnessBootstrapServers));
-            handle.capabilities().supported().stream().map(CapabilityId::value).sorted().forEach(wire::addCapabilityIds);
-            result.setOpened(wire);
         } else if (opening instanceof ClusterOpening.Unsupported unsupported) {
             RemoteProto.Unsupported.Builder wire = RemoteProto.Unsupported.newBuilder()
                     .setStage(unsupported.stage() == UnsupportedStage.PREFLIGHT
@@ -481,6 +515,20 @@ public final class HostCore {
                     "opening a cluster ended in " + opening.getClass().getSimpleName() + ", which this host does not map");
         }
         return operation.setState(RemoteProto.OperationState.SUCCEEDED).setCreateSession(result);
+    }
+
+    /** The registry and host retain ownership if an unpublished handle cannot be released. */
+    private RuntimeException releaseUnpublished(HostSession session) {
+        try {
+            session.handle().close();
+            return null;
+        } catch (RuntimeException failure) {
+            synchronized (lock) {
+                sessions.put(session.id(), session);
+                if (closing) lateReleaseFailures.add(failure);
+            }
+            return failure;
+        }
     }
 
     // ---- lifecycle: close and finish ------------------------------------------------------------------------------
@@ -1493,20 +1541,55 @@ public final class HostCore {
     }
 
     public void releaseAll() {
-        if (runs != null) {
-            // Runs first: each releases its own cluster as it ends, and none outlives the host as a pass.
-            runs.shutdown();
-        }
         List<HostSession> open;
         synchronized (lock) {
+            closing = true;
+            if (runs != null) runs.seal();
             open = new ArrayList<>(sessions.values());
+        }
+        List<RuntimeException> failures = new ArrayList<>();
+        if (runs != null) {
+            try {
+                runs.shutdown();
+            } catch (RuntimeException failure) {
+                failures.add(failure);
+            }
         }
         for (HostSession session : open) {
             try {
                 session.handle().close();
-            } catch (RuntimeException ignored) {
-                // the registry closes whatever remains
+            } catch (RuntimeException failure) {
+                failures.add(failure);
             }
+        }
+        // A late opening must release its own handle before leaving the in-flight count.
+        // Use a single real-time watchdog, not one timeout per operation.
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        boolean interrupted = Thread.interrupted();
+        try {
+            synchronized (lock) {
+                while (opening != 0) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) {
+                        failures.add(new IllegalStateException(opening + " session opening(s) survived host shutdown"));
+                        break;
+                    }
+                    try {
+                        java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(lock, remaining);
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                failures.addAll(lateReleaseFailures);
+                lateReleaseFailures.clear();
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+        if (!failures.isEmpty()) {
+            IllegalStateException failure = new IllegalStateException("host shutdown did not release all resources");
+            failures.forEach(failure::addSuppressed);
+            throw failure;
         }
     }
 

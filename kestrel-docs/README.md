@@ -27,6 +27,10 @@ Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **P
 
 A deliberate, owner-approved break of an Experimental, pre-1.0 message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
 
+## Stabilization documentation
+
+The [stabilization and acceptance page](../docs/development/stabilization.md) is part of the site navigation. It links to the authoritative repository ledger and distinguishes ordinary verification, distribution, real-Kafka conformance and repeated-run acceptance. The consolidated campaign includes `docs`, not just the ordinary build, and must retain strict snippet, link, Javadoc and schema checks. Review any deliberate pre-1.0 compatibility break against the actual baseline; do not waive unrelated schema checks or commit generated site output.
+
 ## Code samples in the guide
 
 No code is written in a guide page. A sample is a named region of a canonical source file that CI compiles and runs,

@@ -229,3 +229,5 @@ The first implementing slice fixed these spellings and limits where the accepted
 ### Stabilization candidate — owned process death and cached ports (proposed clarification)
 
 The candidate treats OS-confirmed death of the specific owned sidecar as sufficient evidence of resource release, not of observation completeness. External address unreachability is not proof of death. Cached session ports check admission on invocation, including during close; a failed close leaves ownership and retry available as above. Interruption is restored after bounded child cleanup and output-drain termination. See `verification/determinism/README.md` (combined A3/B) for verification and residual races. This is a proposal for review, not a change in ADR acceptance status.
+
+The host finalization candidate retains failed unpublished-handle releases in host ownership as well as registry ownership and exposes shutdown failure; the registry remains the final owner. It does not claim that arbitrary calls already admitted can be safely killed, or that direct port invocation and close are globally serialized. See ADR-0017's proposed shutdown clarification.

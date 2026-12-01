@@ -22,6 +22,11 @@ if [ -n "$(git status --porcelain --untracked-files=no -- adapter third_party)" 
 fi
 
 bad=0
+scratch=$(mktemp -d)
+mutated_file=
+trap 'if [ -n "$mutated_file" ]; then git checkout -q -- "$mutated_file"; fi; rm -rf "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ENGINE=adapter/requestmatch/engine.go
 HOLDS=adapter/session/holds.go
 CLUSTER=adapter/cluster/cluster.go
@@ -30,19 +35,33 @@ CLUSTER=adapter/cluster/cluster.go
 control() {
   local name=$1 file=$2 old=$3 new=$4
   shift 4
-  OLD="$old" NEW="$new" perl -0pi -e 'BEGIN{$o=$ENV{OLD};$n=$ENV{NEW}} $c = s/\Q$o\E/$n/; END{exit($c ? 0 : 3)}' "$file" || { echo "NOT APPLIED: $name (the text to depart from is gone: update this script)"; git checkout -q -- "$file"; bad=1; return; }
-  if go test "$@" -count=1 >/tmp/negative-control.log 2>&1; then
+  local selector= arg
+  for arg in "$@"; do
+    if [ "$selector" = __next__ ]; then selector=$arg; break; fi
+    if [ "$arg" = -run ]; then selector=__next__; fi
+  done
+  if [ -z "$selector" ] || [ "$selector" = __next__ ]; then
+    echo "NOT CAUGHT: $name (missing test selector)"; bad=1; return
+  fi
+  mutated_file=$file
+  OLD="$old" NEW="$new" perl -0pi -e 'BEGIN{$o=$ENV{OLD};$n=$ENV{NEW}} $c = s/\Q$o\E/$n/; END{exit($c ? 0 : 3)}' "$file" || { echo "NOT APPLIED: $name (the text to depart from is gone: update this script)"; git checkout -q -- "$file" || exit 2; mutated_file=; bad=1; return; }
+  if go test "$@" -count=1 >"$scratch/control.log" 2>&1; then
     echo "NOT CAUGHT: $name"
     bad=1
-  elif grep -q '\[build failed\]\|\[setup failed\]' /tmp/negative-control.log; then
+  elif grep -q '\[build failed\]\|\[setup failed\]' "$scratch/control.log"; then
     echo "NOT CAUGHT (the departure does not compile or the package did not build, which is no catch): $name"
     bad=1
+  elif ! grep -Eq "^--- FAIL: ($selector)" "$scratch/control.log" || grep -Eq '^panic:|^fatal error:|^--- FAIL:.*\[build failed\]' "$scratch/control.log"; then
+    echo "NOT CAUGHT: $name (no intended test failure, or test process failed)"
+    cat "$scratch/control.log"
+    bad=1
   else
-    echo "caught:     $name ($(grep -c '^--- FAIL' /tmp/negative-control.log) failing tests)"
+    echo "caught:     $name ($(grep -c '^--- FAIL' "$scratch/control.log") failing tests)"
     # What failed, so that a catch for the wrong reason is visible: the first failing test and its message.
-    grep -m1 -A2 '^--- FAIL' /tmp/negative-control.log | sed 's/^/              /'
+    grep -m1 -A2 '^--- FAIL' "$scratch/control.log" | sed 's/^/              /'
   fi
-  git checkout -q -- "$file"
+  git checkout -q -- "$file" || exit 2
+  mutated_file=
 }
 
 # Broker predicate: the rule matches requests of every broker.

@@ -204,6 +204,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch closeEntered;
     /** Starting a session throws, as a backend that broke would. */
     volatile boolean failStart;
+    volatile java.util.concurrent.CountDownLatch startEntered;
+    volatile java.util.concurrent.CountDownLatch startGate;
     /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
     volatile boolean mutationsAdvertised;
     /** When set, a mutation throws this instead of being applied: a call that cannot say whether it took effect. */
@@ -324,6 +326,16 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
 
     @Override
     public synchronized ClusterSession start(ClusterSpecification spec) {
+        var gate = startGate;
+        if (gate != null) {
+            startEntered.countDown();
+            try {
+                if (!gate.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("start gate watchdog");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("interrupted at start gate", e);
+            }
+        }
         if (failStart) {
             throw new IllegalStateException("the backend broke while starting");
         }

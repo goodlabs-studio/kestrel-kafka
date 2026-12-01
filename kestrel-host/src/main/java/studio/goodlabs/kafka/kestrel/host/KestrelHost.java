@@ -23,7 +23,8 @@ import studio.goodlabs.kafka.kestrel.host.internal.Verifier;
  * on loopback and maps it, command by command, onto the same engine the Java API uses. A host crash loses the sessions it
  * owns by design; a restarted host has a new instance id and refuses requests that name the old one.
  *
- * <p>Closing the host releases every cluster it still holds open and stops the listener. The registry it was given is
+ * <p>Closing the host seals admission, attempts to release every cluster it still owns and stops the listener. Failed release or
+ * termination is reported to the caller. The registry it was given is
  * closed by whoever supplied it (the registry owns the sessions' lifetime, ADR-0014).
  */
 public final class KestrelHost implements AutoCloseable {
@@ -71,18 +72,36 @@ public final class KestrelHost implements AutoCloseable {
     }
 
     @Override
-    public void close() {
-        // Sessions first, so the streams that read them end; then the listener.
-        core.releaseAll();
-        server.shutdown();
+    public synchronized void close() {
+        // Sessions first, so streams can drain. Stop the listener even when release fails.
+        RuntimeException failure = null;
         try {
-            if (!server.awaitTermination(5, TimeUnit.SECONDS)) {
+            core.releaseAll();
+        } catch (RuntimeException releaseFailure) {
+            failure = releaseFailure;
+        } finally {
+            server.shutdown();
+            boolean interrupted = Thread.interrupted();
+            try {
+                if (!server.awaitTermination(5, TimeUnit.SECONDS)) {
+                    server.shutdownNow();
+                    if (!server.awaitTermination(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("host listener survived shutdown");
+                    }
+                }
+            } catch (InterruptedException e) {
                 server.shutdownNow();
-                server.awaitTermination(5, TimeUnit.SECONDS);
+                interrupted = true;
+                IllegalStateException listenerFailure = new IllegalStateException("host listener termination was interrupted", e);
+                if (failure == null) failure = listenerFailure;
+                else failure.addSuppressed(listenerFailure);
+            } catch (RuntimeException listenerFailure) {
+                if (failure == null) failure = listenerFailure;
+                else failure.addSuppressed(listenerFailure);
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
             }
-        } catch (InterruptedException e) {
-            server.shutdownNow();
-            Thread.currentThread().interrupt();
         }
+        if (failure != null) throw failure;
     }
 }

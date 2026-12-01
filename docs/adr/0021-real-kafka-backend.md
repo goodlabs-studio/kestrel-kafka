@@ -59,3 +59,7 @@ A comparison runs one workload, written once, against both backends; the fault i
 ## What is not built
 
 Multi-broker clusters, broker stop and restore, leader movement, ISR and replication faults, coordinator-targeted faults, Fetch and offset faults, genuine broker-originated error injection, response errors (`observation.field.response-written.errors`, so a remote `recovery` assertion is unsupported), the log witness, Kafka 4.x, a second client, the witness address on a scenario run (a session returns it; a `Run` does not yet), and a release gate of its own for the two artifacts.
+
+## Stabilization implementation note
+
+AB1 hardened interposer arming publication, atomic event-log decisions and terminal subscriber isolation. An incomplete interposer shutdown makes its trace unreliable before log closure. These changes passed ordinary native verification through AB1.1; this is not a new real-Kafka conformance result. The retained fidelity catalogue and the separate conformance gate remain authoritative. See [stabilization status](../development/stabilization.md).

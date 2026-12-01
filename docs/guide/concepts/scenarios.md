@@ -11,12 +11,12 @@ KESTREL runs your application's ordinary Kafka client against that cluster. The 
 
 ## Steps
 
-Steps run in order. Core step kinds include:
+Sequential steps run in order; parallel branches may execute concurrently with explicit causal barriers. Core step kinds include:
 
 | Step | What it does for your test |
 | --- | --- |
 | Inject | Installs a [fault rule](faults.md), for example "answer the first Produce to `orders-0` with a retriable error". The run continues only once the backend has confirmed the rule is armed. |
-| Mutate | Changes the cluster, for example moving a partition leader, so a client has to rediscover it. Available only where the backend advertises the mutation ([capabilities](capabilities.md)). |
+| Mutate | Changes the cluster, for example moving a partition leader, so a client has to rediscover it. Ordinary mutations require a quiescent lifecycle phase; intentional overlap must use the explicit active-workload mode. Available only where the backend advertises the mutation ([capabilities](capabilities.md)). |
 | StartWorkload | Explicitly activates the supplied workload. |
 | AwaitWorkload | Waits for the workload report before advancing to subsequent steps. |
 | AwaitWorkloadCheckpoint | Waits for a cooperative workload to report that all its traffic is quiescent at a named point. |
@@ -34,6 +34,8 @@ Two ordering rules follow from how Kafka clients behave, and the runner enforces
 
 - A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a fault or observation during active traffic without an established cooperative checkpoint is refused as `Invalid` before anything runs.
 - A scenario with a supplied workload must explicitly declare one `StartWorkload` followed by one `AwaitWorkload`. Prepare the initial rules before activation; later rules require a cooperative checkpoint. Waiting for a signal, observation or hold does not start traffic.
+
+Composition is validated before provisioning: the same Java validator rejects unordered conflicting effects, cyclic barriers, ambiguous witness dependencies and definitions that could exceed 50,000 expanded step instances. The only parallel join policy is `WAIT_ALL`; the old fail-fast wire value is reserved and refused. At the absolute scenario deadline, a result is already too late to pass.
 
 ## Where your application fits
 

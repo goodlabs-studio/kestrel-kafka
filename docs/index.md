@@ -14,7 +14,7 @@ producer retried, that no record was lost, and that the cluster saw the requests
     The remote API (`kestrel.remote.v1`) is an accepted experimental contract: its wire may still change by a
     reviewed decision, and its host is not published. The backend implements a broad set of faults, holds, witnesses
     and cluster changes, but only a few have runnable guide examples. [What can I test?](guide/what-can-i-test.md)
-    says exactly which.
+    says exactly which. See [stabilization status](development/stabilization.md) for verification evidence and open limits.
 
 ## Start here
 
@@ -30,7 +30,8 @@ producer retried, that no record was lost, and that the cluster saw the requests
 ## Why use it, and how it differs from a real cluster
 
 * **Deterministic faults.** A real cluster fails when it likes. KESTREL fails the exact request you name (for example,
-  the first Produce for `orders-0`), so a test is repeatable instead of waiting for a flaky network.
+  the first Produce for `orders-0`), instead of waiting for a flaky network. This controls the selected fault, not
+  the operating system, client retries or the timing of external network traffic.
 * **Evidence, not hope.** Every run records what the cluster received and did. A test asserts that the fault was
   actually applied and that the client sent the requests it should have, not only that "nothing crashed".
 * **No false passes.** Only `Passed` is success. A scenario the backend cannot run is `Unsupported`, never a quiet

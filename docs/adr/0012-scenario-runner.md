@@ -214,3 +214,7 @@ A deferred `AFTER_WORKLOAD` witness is registered at its step but remains `RUNNI
 ### Stabilization candidate — cleanup diagnostics at the execution boundary (proposed clarification)
 
 The direct runner retains the original typed exception with restoration failures suppressed. When the execution service classifies a typed backend exception carrying suppressed cleanup failures, the candidate reports InfrastructureError with original and suppressed diagnostic details, rather than a skippable cancellation/refusal. This does not replace the other outcome/restoration rules. See the combined A3/B stabilization ledger for evidence and remaining coverage. Proposal pending review.
+
+### Finalization candidate — controlled restoration witness
+
+The existing `ExplicitActorClockCases.controlledScenarioLifecycle` now includes an observation rule and delayed disarm at logical second four, following workload completion and before session close. The real watchdog is shorter than the polling fallback; this establishes notification-driven restoration in that controlled scenario only. It does not replace physical termination checks, guarantee arbitrary external callbacks, or settle all evidence/deadline races. See [stabilization status](../development/stabilization.md).
