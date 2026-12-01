@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NoLossOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RecoveryOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
@@ -663,6 +664,11 @@ final class RemoteScenarios {
                         invariants.add(invariant(spec, binding));
                     }
                     return new StateInvariantOracle(binding.apply(state.getName()), invariants);
+                }
+                case RETRY_IDENTITY: {
+                    var retry = wire.getRetryIdentity();
+                    return new RetryIdentityOracle(new RuleId(binding.apply(retry.getRuleId())),
+                            partitionOf(retry.hasPartition(), retry.getPartition(), binding), binding.apply(retry.getAfterWitness()));
                 }
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));

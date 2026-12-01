@@ -501,6 +501,9 @@ final class Fingerprint {
                 case STATE_INVARIANT:
                     assertions.add("state-invariant:" + framed(assertion.getStateInvariant().toString()));
                     break;
+                case RETRY_IDENTITY:
+                    assertions.add("retry-identity:" + framed(assertion.getRetryIdentity().toString()));
+                    break;
                 case NO_LOSS:
                     assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));
                     break;

@@ -30,6 +30,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.OperationsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.host.wire.ScenariosGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.CatalogueGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.StateGrpc;
 
@@ -69,6 +70,7 @@ public final class RemoteServices {
         }
         if (core.scenarios()) {
             services.add(new ScenariosService(core));
+            services.add(new CatalogueService(core));
         }
         return services;
     }
@@ -276,6 +278,34 @@ public final class RemoteServices {
      * session behind it), after the same credential, instance and feature checks as the other services. A refusal of
      * ValidateScenario and CreateRun happens before anything exists.
      */
+    private static final class CatalogueService extends CatalogueGrpc.CatalogueImplBase {
+        private final HostCore core;
+        CatalogueService(HostCore core) { this.core = core; }
+        private void admit(String instance, List<String> features) {
+            requireCredential();
+            core.authenticatePrincipal(secret());
+            core.checkInstance(instance);
+            core.checkFeatures(features);
+        }
+        @Override public void listScenarios(RemoteProto.ListScenariosRequest request,
+                StreamObserver<RemoteProto.ListScenariosResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return RemoteProto.ListScenariosResponse.newBuilder().addScenarios(RemoteCatalogue.describe(core)).build();
+            });
+        }
+        @Override public void describeScenario(RemoteProto.DescribeScenarioRequest request,
+                StreamObserver<RemoteProto.CatalogueScenario> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                if (!RemoteCatalogue.ID.equals(request.getId()) || !RemoteCatalogue.REVISION.equals(request.getRevision())) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+                }
+                return RemoteCatalogue.describe(core);
+            });
+        }
+    }
+
     private static final class ScenariosService extends ScenariosGrpc.ScenariosImplBase {
         private final HostCore core;
 

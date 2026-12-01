@@ -1940,6 +1940,34 @@ message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
+// Read-only, host-owned portable recipes. No resource is allocated by these calls.
+// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+service Catalogue {
+  rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
+  rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
+}
+message ListScenariosRequest {
+  repeated string required_features = 1;
+  string host_instance_id = 2;
+}
+message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
+message DescribeScenarioRequest {
+  string id = 1;
+  string revision = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+message CatalogueScenario {
+  string id = 1;
+  string revision = 2;
+  string description = 3;
+  ScenarioDefinition definition = 4;
+  repeated string required_capability_ids = 5;
+  string definition_digest = 6;
+  // Human-readable instructions for the external workload, not broker evidence.
+  repeated string workload_instructions = 7;
+}
+
 // The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
@@ -2595,6 +2623,8 @@ message ScenarioAssertion {
     // `scenario.assert.group-recovery.v1` and `scenario.assert.transaction-visibility.v1`.
     GroupRecoveryAssertion group_recovery = 11;
     TransactionVisibilityAssertion transaction_visibility = 12;
+    // Feature scenario.assert.retry-identity.v1. A single-partition, nontransactional retry window.
+    RetryIdentityAssertion retry_identity = 13;
   }
 }
 
@@ -2602,6 +2632,13 @@ message ScenarioAssertion {
 // `assigned` assigned to exactly one of them; with `before` set it also shows the epoch advanced beyond that witness (the group
 // rebalanced), and then both witnesses need a frontier that orders them, else the run is INVALID. A group-state witness the backend
 // cannot give is UNSUPPORTED before anything runs.
+message RetryIdentityAssertion {
+  string rule_id = 1;
+  TopicPartitionRef partition = 2;
+  // A partition-offsets witness taken at the cooperative recovery checkpoint.
+  string after_witness = 3;
+}
+
 message GroupRecoveryAssertion {
   string after = 1;
   optional string before = 2;

@@ -20,6 +20,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import studio.goodlabs.kafka.kestrel.host.wire.ClusterGrpc;
+import studio.goodlabs.kafka.kestrel.host.wire.CatalogueGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.EventsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.FaultsGrpc;
 import studio.goodlabs.kafka.kestrel.host.wire.HostGrpc;
@@ -44,6 +45,7 @@ final class RemoteClient {
     final FaultsGrpc.FaultsBlockingStub faults;
     final ClusterGrpc.ClusterBlockingStub cluster;
     final ScenariosGrpc.ScenariosBlockingStub scenarios;
+    final CatalogueGrpc.CatalogueBlockingStub catalogue;
 
     RemoteClient(ManagedChannel channel, String secret) {
         Metadata headers = new Metadata();
@@ -60,6 +62,7 @@ final class RemoteClient {
         faults = FaultsGrpc.newBlockingStub(channel).withInterceptors(attach);
         cluster = ClusterGrpc.newBlockingStub(channel).withInterceptors(attach);
         scenarios = ScenariosGrpc.newBlockingStub(channel).withInterceptors(attach);
+        catalogue = CatalogueGrpc.newBlockingStub(channel).withInterceptors(attach);
     }
 
     static RemoteProto.CredentialVerifier verifierOf(String secret) {

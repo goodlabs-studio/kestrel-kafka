@@ -4510,6 +4510,30 @@ class HostContractTest {
                 .setSessionId(id).setIdempotencyKey("f").build()))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
     }
 
+    @Test
+    void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
+                .addRequiredFeatures("scenario.catalogue.v1").build());
+        assertThat(list.getScenariosList()).hasSize(1);
+        var entry = list.getScenarios(0);
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
+        assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                .setDefinition(entry.getDefinition()).build());
+        assertThat(entry.getDefinitionDigest()).isEqualTo(validated.getDefinitionDigest());
+        assertThat(entry.getRequiredCapabilityIdsList()).containsExactlyElementsOf(validated.getRequiredCapabilityIdsList());
+        assertThat(entry.getDefinition().getRevision()).isEqualTo(entry.getRevision());
+        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().setRevision("unknown").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().setHostInstanceId("old-instance").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().addRequiredFeatures("scenario.catalogue.v99").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> session.catalogue.describeScenario(request.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
     /** Not a catalogue row: the steps of a definition reach the engine, and the fault assertion judges the complete trace. */
     @Test
     void aRunThatArmsAFaultJudgesTheFaultAppliedAssertionOnTheCompleteTraceAndNeverPassesAWrongCount() {

@@ -124,3 +124,7 @@ See the [system verification procedure](docs/development/system-verification.md)
 Copyright 2026 GoodLabs Studio.
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+
+### Remote scenario catalogue
+
+The versioned remote API includes initial catalogue discovery and an isolated idempotent Produce retry recipe (native qualification pending). Consumers use generated gRPC bindings and the ordinary run/checkpoint API, not a mandatory SDK. See [remote catalogue](docs/design/remote-catalogue.md) for the precise workload and evidence boundary.

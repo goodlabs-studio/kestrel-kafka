@@ -221,6 +221,8 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
+            all.add("scenario.catalogue.v1");
+            all.add("scenario.assert.retry-identity.v1");
         }
         return List.copyOf(all);
     }
