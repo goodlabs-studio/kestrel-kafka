@@ -655,8 +655,13 @@ func TestSubscriptionsAreBoundedAndSlotsAreReleased(t *testing.T) {
 	if _, err := c.Next(ctx(t)); !errors.Is(err, io.EOF) {
 		t.Fatalf("c = %v", err)
 	}
-	if _, err := r.Subscribe(recorder.StartOfSession()); !errors.Is(err, recorder.ErrClosed) {
-		t.Fatalf("closed recorder admitted a subscription: %v", err)
+	replay, err := r.Subscribe(recorder.StartOfSession())
+	if err != nil {
+		t.Fatalf("slots of subscriptions that ended were not released: %v", err)
+	}
+	defer replay.Close()
+	if _, err := replay.Next(ctx(t)); !errors.Is(err, io.EOF) {
+		t.Fatalf("closed replay: %v", err)
 	}
 }
 
@@ -819,7 +824,7 @@ func TestNoCreditStillDetectsEvictionAndDrainedClose(t *testing.T) {
 	if err, _ := live.TerminalOrChange(); !errors.Is(err, io.EOF) {
 		t.Fatalf("drained close not detected: %v", err)
 	}
-	if _, err := r.Subscribe(recorder.Live()); !errors.Is(err, recorder.ErrClosed) {
+	if _, err := r.SubscribeOpen(recorder.Live()); !errors.Is(err, recorder.ErrClosed) {
 		t.Fatalf("late subscription: %v", err)
 	}
 }

@@ -1127,3 +1127,27 @@ func TestObservationFailureDoesNotRequireCredit(t *testing.T) {
 		t.Fatalf("failure hidden: %v", err)
 	}
 }
+
+// A session lookup that preceded recorder closure must not admit a new external stream
+// after closure. Keep the registry entry present to exercise the recorder admission check.
+func TestClosedRecorderRefusesNewObservationDespiteRegistryLookup(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("closed-recorder", spec(1, nil))
+	sess, ok := h.srv.Registry().Lookup("closed-recorder")
+	if !ok {
+		t.Fatal("session missing")
+	}
+	sess.Recorder().Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, position := range []any{"live", int64(1)} {
+		stream := h.observe(ctx, "closed-recorder", position, 0)
+		msg, err := stream.Recv()
+		if msg != nil || status.Code(err) != codes.NotFound {
+			t.Fatalf("observation after close: %v, %v", msg, err)
+		}
+		if detail := typed(t, err, stream.Trailer()); detail.GetKind() != wire.ControlError_KIND_NOT_FOUND {
+			t.Fatalf("wrong typed refusal: %v", detail)
+		}
+	}
+}

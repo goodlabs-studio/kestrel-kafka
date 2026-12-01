@@ -707,7 +707,7 @@ func (s *Server) Observe(stream grpc.BidiStreamingServer[wire.ObserveClientMessa
 	default:
 		return invalid(ctx, "an observation needs a position")
 	}
-	sub, err := sess.Recorder().Subscribe(pos)
+	sub, err := sess.Recorder().SubscribeOpen(pos)
 	if err != nil {
 		return observationError(ctx, err)
 	}
