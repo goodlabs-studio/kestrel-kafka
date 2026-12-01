@@ -479,14 +479,11 @@ final class RemoteScenarios {
                     RemoteProto.ParallelStep parallel = wire.getParallel();
                     Step.JoinPolicy policy;
                     switch (parallel.getJoin()) {
-                        case JOIN_POLICY_FAIL_FAST:
-                            policy = Step.JoinPolicy.FAIL_FAST;
-                            break;
                         case JOIN_POLICY_WAIT_ALL:
                             policy = Step.JoinPolicy.WAIT_ALL;
                             break;
                         default:
-                            throw invalid(label + " states no join policy");
+                            throw invalid(label + " must state WAIT_ALL as its join policy");
                     }
                     List<Step.Branch> branches = new ArrayList<>();
                     for (RemoteProto.BranchSpec branch : parallel.getBranchesList()) {
@@ -566,6 +563,8 @@ final class RemoteScenarios {
                 }
                 case MUTATE:
                     return List.of(new Step.Mutate(mutation(label, wire.getMutate())));
+                case MUTATE_DURING_WORKLOAD:
+                    return List.of(new Step.Mutate(mutation(label, wire.getMutateDuringWorkload()), Step.MutationTiming.DURING_WORKLOAD));
                 default:
                     throw invalid(label + " states no step kind");
             }

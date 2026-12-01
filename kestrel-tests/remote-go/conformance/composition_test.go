@@ -123,9 +123,36 @@ func TestC84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClus
 		d.ExternalWorkload = false
 		return d
 	}
+	quiet := createTopicStep("new-topic", 1)
+	active := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_MutateDuringWorkload{MutateDuringWorkload: quiet.GetMutate()}}
+	activeDefinition := scenarioDefinition("active-mutation")
+	activeDefinition.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), active, awaitWorkloadStep()}
+	gotActive, err := f.validate(activeDefinition)
+	if err != nil {
+		t.Fatalf("explicit active mutation refused: %v", err)
+	}
+	gotQuiet, err := f.validate(withSteps(quiet))
+	if err != nil {
+		t.Fatalf("quiet mutation refused: %v", err)
+	}
+	if len(gotActive.GetRequiredCapabilityIds()) != len(gotQuiet.GetRequiredCapabilityIds()) {
+		t.Fatal("mutation timing changes backend requirements")
+	}
+	for _, id := range gotQuiet.GetRequiredCapabilityIds() {
+		if !contains(gotActive.GetRequiredCapabilityIds(), id) {
+			t.Fatalf("active mutation missing capability %s", id)
+		}
+	}
 	invalid := map[string]*remotev1.ScenarioDefinition{
-		"a parallel step with one branch": withSteps(parallelStep("p", join, branch("a", w))),
-		"a legacy fail-fast parallel step": withSteps(parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_FAIL_FAST,
+		"implicit active mutation": func() *remotev1.ScenarioDefinition {
+			d := scenarioDefinition("n")
+			d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), quiet, awaitWorkloadStep()}
+			return d
+		}(),
+		"active mutation before workload":    withSteps(active),
+		"expanded repetition exceeds budget": withSteps(repeatStep("outer", 100, repeatStep("middle", 100, repeatStep("inner", 100, w)))),
+		"a parallel step with one branch":    withSteps(parallelStep("p", join, branch("a", w))),
+		"a removed fail-fast wire value": withSteps(parallelStep("p", remotev1.JoinPolicy(1),
 			branch("a", w), branch("b", witnessStep("x", "t", 0)))),
 		"a rule armed after starting the workload": func() *remotev1.ScenarioDefinition {
 			d := scenarioDefinition("n")

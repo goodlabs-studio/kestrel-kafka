@@ -719,6 +719,10 @@ final class Fingerprint {
                 one.append("mutate\n");
                 field(one, "mutation", step.getMutate().toString());
                 break;
+            case MUTATE_DURING_WORKLOAD:
+                one.append("mutate-during-workload\n");
+                field(one, "mutation", step.getMutateDuringWorkload().toString());
+                break;
             default:
                 one.append("unset\n");
                 break;

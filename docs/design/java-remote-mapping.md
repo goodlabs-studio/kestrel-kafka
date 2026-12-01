@@ -251,3 +251,13 @@ The explicit pair is required if and only if a workload is supplied. Both steps 
 | `Checkpoints.names()` | `Run.workload_checkpoints` | Selected variant's ordered checkpoints |
 
 See [the shared contract](cooperative-workload-phases.md). Feature `scenario.workload-checkpoint.v1`; no backend SPI change. Both representations use the same domain validator and run-owned controller.
+
+### Mutation timing and composition (A2 implementation candidate)
+
+| Java | Remote | Semantics |
+|---|---|---|
+| `Step.Mutate(mutation)` / `MutationTiming.QUIESCENT` | `mutate` (11) | Before workload activation, at a cooperative checkpoint, or after awaiting completion |
+| `Step.Mutate(mutation, MutationTiming.DURING_WORKLOAD)` | `mutate_during_workload` (18) | Explicit active-lifecycle overlap; no request-relative ordering or physical liveness guarantee |
+| `Step.JoinPolicy.WAIT_ALL` | `JOIN_POLICY_WAIT_ALL` (2) | Collect the branches' actual outcomes; legacy name and wire value 1 reserved |
+
+Both mutation representations derive the same backend capabilities, participate in the same causal conflict checks, and have different fingerprints and progress kinds. Clients using active overlap request `scenario.mutate-during-workload.v1`. The mutation payload and direct mutation RPC are unchanged. Both APIs reject definitions exceeding 50,000 expanded step instances. See [A2 design](deterministic-execution-a2.md) and ADR-0012/0017; the changes are candidates for owner review.

@@ -45,9 +45,30 @@ public final class StepProgress {
         return new StepProgress();
     }
 
-    /** Every step recorded so far, in the order they were declared. A consistent copy. */
+    /** Every step recorded so far in structural declaration order, independent of concurrent repeat expansion. */
     public synchronized List<StepResult> snapshot() {
-        return List.copyOf(new ArrayList<>(steps.values()));
+        // Non-step path segments (branch, then/else, iteration) belong to the nearest enclosing step.
+        // At each level insertion order is the engine's structural order: branches are declared as a batch,
+        // and only a single actor declares iterations of any particular repeat instance.
+        Map<String, List<StepResult>> children = new LinkedHashMap<>();
+        for (StepResult step : steps.values()) {
+            String parent = step.path();
+            do {
+                int dot = parent.lastIndexOf('.');
+                parent = dot < 0 ? "" : parent.substring(0, dot);
+            } while (!parent.isEmpty() && !steps.containsKey(parent));
+            children.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(step);
+        }
+        List<StepResult> ordered = new ArrayList<>(steps.size());
+        append("", children, ordered);
+        return List.copyOf(ordered);
+    }
+
+    private static void append(String parent, Map<String, List<StepResult>> children, List<StepResult> ordered) {
+        for (StepResult step : children.getOrDefault(parent, List.of())) {
+            ordered.add(step);
+            append(step.path(), children, ordered);
+        }
     }
 
     /** A summary of the evidence the run judged (D7-18), once the backend completed its trace; empty before and for a run that never did. */

@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
 import studio.goodlabs.kafka.kestrel.application.port.out.ArmedRule;
 import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
@@ -292,7 +293,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
      * a branch that names it ended without arriving, which releases the others with an induced cancellation.
      */
     private static final class BarrierGroup {
-        private final Object lock = new Object();
+        private final ObservedTrace.Signal signal;
         private final Map<String, Integer> parties = new HashMap<>();
         private final Map<String, java.util.Set<Integer>> arrived = new HashMap<>();
         private final java.util.Set<String> broken = new java.util.HashSet<>();
@@ -301,6 +302,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         BarrierGroup(Step.Parallel parallel, TimeSource time) {
             this.time = time;
+            this.signal = new ObservedTrace.Signal(new ReentrantLock(), time);
             for (Step.Branch branch : parallel.branches()) {
                 for (Step step : branch.steps()) {
                     if (step instanceof Step.Barrier barrier) {
@@ -312,9 +314,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         /** Waits until all the branches that name {@code name} have arrived. False if the barrier was broken. */
         void arrive(String name, int branch, long deadlineNanos) throws InterruptedException, TimeoutException {
-            synchronized (lock) {
+            signal.lock.lock();
+            try {
                 arrived.computeIfAbsent(name, key -> new java.util.HashSet<>()).add(branch);
-                lock.notifyAll();
+                signal.publish();
                 while (arrived.get(name).size() < parties.get(name)) {
                     if (broken.contains(name)) {
                         throw new IllegalStateException(name);
@@ -323,21 +326,26 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     if (left <= 0) {
                         throw new TimeoutException(name);
                     }
-                    time.waitUntil(lock, deadlineNanos);
+                    signal.awaitUntil(deadlineNanos);
                 }
+            } finally {
+                signal.lock.unlock();
             }
         }
 
         /** A branch ended: every barrier it names and never reached can no longer be released. */
         void ended(int branch, Step.Branch own) {
-            synchronized (lock) {
+            signal.lock.lock();
+            try {
                 for (Step step : own.steps()) {
                     if (step instanceof Step.Barrier barrier
                             && !arrived.getOrDefault(barrier.name(), java.util.Set.of()).contains(branch)) {
                         broken.add(barrier.name());
                     }
                 }
-                lock.notifyAll();
+                signal.publish();
+            } finally {
+                signal.lock.unlock();
             }
         }
     }
@@ -349,7 +357,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private final long deadline;
         private ObservedTrace trace;
         private final Thread owner = Thread.currentThread();
-        private final RunActors actors = new RunActors();
+        private final RunActors actors = new RunActors(time);
         private List<String> survivingWork;
         private volatile Thread workloadThread;
         private volatile CompletableFuture<WorkloadObservations> workloadResult;
@@ -365,7 +373,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         // Branches of a parallel step run these from their own threads.
         private final List<RuleId> armed = java.util.Collections.synchronizedList(new ArrayList<>());
         private final List<FaultRule> injected = java.util.Collections.synchronizedList(new ArrayList<>());
-        /** The state witnesses taken so far, by step name, in the order taken. */
+        /** The state witnesses taken so far, by step identity. Reporting order is independent of actor scheduling. */
         private final java.util.Map<String, StateSnapshot> witnesses =
                 java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         /** Witness steps that wait for the workload to finish. */
@@ -527,7 +535,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             signal.lock.lock();
             try {
                 checkpointsStopped = true;
-                signal.changed.signalAll();
+                signal.publish();
             } finally {
                 signal.lock.unlock();
             }
@@ -668,45 +676,29 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
             List<Throwable> failures = new java.util.concurrent.CopyOnWriteArrayList<>();
             List<RuleId> remaining = new java.util.concurrent.CopyOnWriteArrayList<>(rules);
-            Object cleanerMonitor = new Object();
-            boolean[] done = new boolean[1];
             RunActors.Actor cleaner = actors.create(RunActors.Role.RESTORATION, "kestrel-restore",
                     () -> {
-                        try {
-                            for (int i = rules.size() - 1; i >= 0; i--) {
-                                if (actors.sealed(RunActors.Role.RESTORATION) || Thread.currentThread().isInterrupted()) break;
-                                try {
-                                    Disarming.toAbsence(session.faults(), rules.get(i));
-                                    remaining.remove(rules.get(i));
-                                } catch (RuntimeException | Error e) {
-                                    failures.add(e);
-                                }
-                            }
-                        } finally {
-                            synchronized (cleanerMonitor) {
-                                done[0] = true;
-                                cleanerMonitor.notifyAll();
+                        for (int i = rules.size() - 1; i >= 0; i--) {
+                            if (actors.sealed(RunActors.Role.RESTORATION) || Thread.currentThread().isInterrupted()) break;
+                            try {
+                                Disarming.toAbsence(session.faults(), rules.get(i));
+                                remaining.remove(rules.get(i));
+                            } catch (RuntimeException | Error e) {
+                                failures.add(e);
                             }
                         }
                     });
             long limit = deadlineFrom(time.nanoTime(), cleanupTimeout);
             actors.start(List.of(cleaner));
             boolean interrupted = false;
-            boolean finished;
-            synchronized (cleanerMonitor) {
-                while (!done[0]) {
-                    long left = limit - time.nanoTime();
-                    if (left <= 0) {
-                        break;
-                    }
-                    try {
-                        time.waitUntil(cleanerMonitor, limit);
-                    } catch (InterruptedException e) {
-                        interrupted = true;
-                    }
+            while (!cleaner.finished() && limit - time.nanoTime() > 0) {
+                try {
+                    cleaner.awaitCompletion(limit);
+                } catch (InterruptedException e) {
+                    interrupted = true;
                 }
-                finished = done[0];
             }
+            boolean finished = cleaner.finished();
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -817,6 +809,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
                         describe(abort.outcome));
                 throw abort;
+            } catch (BackendError error) {
+                ScenarioOutcome outcome = ClusterGate.failed(error, ClusterGate.Stage.RUN);
+                progress.end(path, outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
+                        describe(outcome));
+                throw error;
             } catch (RuntimeException | Error failure) {
                 progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
                 throw failure;
@@ -891,7 +888,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         private Map<String, StateSnapshot> taken() {
             synchronized (witnesses) {
-                return new java.util.LinkedHashMap<>(witnesses);
+                return new java.util.TreeMap<>(witnesses);
             }
         }
 
@@ -1006,15 +1003,22 @@ public final class StepScenarioRunner implements ScenarioRunner {
             actors.start(branches);
             boolean cancelled = false;
             long stopBy = deadlineFrom(deadline, cleanupTimeout);
-            for (Thread thread : threads) {
+            for (RunActors.Actor branch : branches) {
+                Thread thread = branch.thread;
                 while (thread.isAlive()) {
                     try {
                         if (cancelled) {
                             if (stopBy - System.nanoTime() <= 0) break;
                             TimeSource.system().joinUntil(thread, stopBy);
                         } else {
-                            if (stopBy - time.nanoTime() <= 0) break;
-                            time.joinUntil(thread, stopBy);
+                            if (!branch.finished()) branch.awaitCompletion(stopBy);
+                            if (!branch.finished()) break;
+                            // Logical completion does not establish physical thread death.
+                            long joinBy = deadlineFrom(System.nanoTime(), cleanupTimeout);
+                            while (thread.isAlive() && joinBy - System.nanoTime() > 0) {
+                                TimeSource.system().joinUntil(thread, joinBy);
+                            }
+                            if (thread.isAlive()) break;
                         }
                     } catch (InterruptedException e) {
                         if (!cancelled) {
@@ -1057,8 +1061,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
             Abort inducedOnly = null;
             for (BranchEnd end : ends) {
                 if (end.unexpected != null) {
-                    if (rank(null) < bestRank) {
-                        bestRank = rank(null);
+                    // Classify for comparison only. The winning original throwable must survive
+                    // through nested composition and restoration, including suppressed diagnostics.
+                    int rank = rank(end.unexpected instanceof BackendError error
+                            ? ClusterGate.failed(error, ClusterGate.Stage.RUN) : null);
+                    if (rank < bestRank) {
+                        bestRank = rank;
                         best = null;
                         unexpected = end.unexpected;
                     }
@@ -1085,10 +1093,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw (Error) unexpected;
             }
             if (best != null) {
-                throw new Abort(best.outcome);
+                throw best;
             }
             if (inducedOnly != null) {
-                throw new Abort(inducedOnly.outcome);
+                throw inducedOnly;
             }
         }
 
@@ -1122,6 +1130,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 progress.end(path, abort.outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
                         describe(abort.outcome));
                 throw abort;
+            } catch (BackendError error) {
+                ScenarioOutcome outcome = ClusterGate.failed(error, ClusterGate.Stage.RUN);
+                progress.end(path, outcome instanceof ScenarioOutcome.Cancelled ? StepStatus.CANCELLED : StepStatus.FAILED,
+                        describe(outcome));
+                throw error;
             } catch (RuntimeException | Error failure) {
                 progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
                 throw failure;
@@ -1286,15 +1299,17 @@ public final class StepScenarioRunner implements ScenarioRunner {
                             || resumedCheckpoints >= checkpointNames.size()
                             || !checkpointNames.get(resumedCheckpoints).equals(name) || arrivedCheckpoint != null) {
                         checkpointViolation = "unexpected workload checkpoint " + name + " (wrong actor, order or duplicate)";
-                        signal.changed.signalAll();
+                        signal.publish();
                         throw new IllegalStateException(checkpointViolation);
                     }
                     int index = resumedCheckpoints;
                     arrivedCheckpoint = name;
-                    signal.changed.signalAll();
+                    signal.publish();
                     // The runner owns the scenario deadline. On timeout or failure it interrupts this actor;
                     // a checkpoint must never release itself because a timer or a spurious wakeup fired.
-                    while (resumedCheckpoints == index && !checkpointsStopped && checkpointViolation == null) signal.changed.await();
+                    while (resumedCheckpoints == index && !checkpointsStopped && checkpointViolation == null) {
+                        signal.awaitChange();
+                    }
                     if (checkpointViolation != null) throw new IllegalStateException(checkpointViolation);
                     if (checkpointsStopped || Thread.currentThread().isInterrupted()) throw new InterruptedException("workload cancelled");
                 } finally {
@@ -1317,7 +1332,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 }
                 arrivedCheckpoint = null;
                 resumedCheckpoints++;
-                signal.changed.signalAll();
+                signal.publish();
             } finally {
                 signal.lock.unlock();
             }

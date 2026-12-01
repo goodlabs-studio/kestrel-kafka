@@ -114,10 +114,16 @@ public sealed interface Step {
         }
     }
 
-    /** Apply a cluster mutation directly, not triggered by a request. */
-    record Mutate(ClusterMutation mutation) implements Step {
+    /** Whether a mutation requires workload quiescence or explicitly overlaps the workload lifecycle. */
+    enum MutationTiming { QUIESCENT, DURING_WORKLOAD }
+
+    /** Apply a cluster mutation directly, not triggered by a request. DURING_WORKLOAD makes no request-relative guarantee. */
+    record Mutate(ClusterMutation mutation, MutationTiming timing) implements Step {
+        public Mutate(ClusterMutation mutation) { this(mutation, MutationTiming.QUIESCENT); }
+
         public Mutate {
             Objects.requireNonNull(mutation, "mutation");
+            Objects.requireNonNull(timing, "timing");
         }
 
         @Override
@@ -163,8 +169,6 @@ public sealed interface Step {
 
     /** How a {@link Parallel} ends when a branch ends badly. */
     enum JoinPolicy {
-        /** Legacy value retained for decoding; deterministic definitions reject it. Use WAIT_ALL. */
-        FAIL_FAST,
         /** Every branch runs to its own end, and the run ends with the most decisive failure among them. */
         WAIT_ALL
     }

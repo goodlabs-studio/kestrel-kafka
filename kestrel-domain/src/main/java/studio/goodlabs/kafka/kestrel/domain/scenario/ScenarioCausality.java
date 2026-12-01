@@ -77,6 +77,13 @@ final class ScenarioCausality {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
             } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED) {
                 throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
+            } else if (step instanceof Step.Mutate mutate) {
+                if (phase == Phase.RUNNING && mutate.timing() == Step.MutationTiming.QUIESCENT) {
+                    throw new Invalid("mutation during active workload has no quiescent boundary: use a cooperative checkpoint, AwaitWorkload or explicit DURING_WORKLOAD timing");
+                }
+                if (phase != Phase.RUNNING && mutate.timing() == Step.MutationTiming.DURING_WORKLOAD) {
+                    throw new Invalid("DURING_WORKLOAD mutation requires the active workload lifecycle outside a checkpoint");
+                }
             } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
                 throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
             } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
@@ -110,9 +117,6 @@ final class ScenarioCausality {
 
     /** A barrier or parallel join establishes all mandatory predecessor effects, not a choice between them. */
     private static Phase parallel(Step.Parallel parallel, Phase initial, boolean optional) {
-        if (parallel.policy() == Step.JoinPolicy.FAIL_FAST) {
-            throw new Invalid("parallel " + parallel.name() + ": FAIL_FAST is not deterministic; use WAIT_ALL");
-        }
         ParallelPlan plan = ParallelPlan.compile(parallel);
         Map<ParallelPlan.Node, Phase> after = new HashMap<>();
         Map<ParallelPlan.Node, Set<Effect>> effects = new java.util.LinkedHashMap<>();

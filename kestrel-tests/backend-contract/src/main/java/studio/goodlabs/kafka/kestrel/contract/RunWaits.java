@@ -91,6 +91,35 @@ public final class RunWaits implements AutoCloseable {
     private final ThreadGroup group;
     private final Set<Thread> actors = new LinkedHashSet<>();
     private boolean closed;
+    // Engine actors explicitly publish body exit; actual JVM death is still checked by teardown.
+    private final Set<Thread> exited = new LinkedHashSet<>();
+
+    synchronized boolean bodyExited(Thread actor) { return exited.contains(actor); }
+
+    TimeSource.ExecutionReadiness executionReadiness() {
+        return new TimeSource.ExecutionReadiness() {
+            @Override public void register(List<Thread> batch) {
+                requireActor(Thread.currentThread());
+                synchronized (RunWaits.this) {
+                    if (new java.util.HashSet<>(batch).size() != batch.size()) throw new IllegalStateException("duplicate actor in batch");
+                    for (Thread actor : batch) validateRegistration(actor);
+                    for (Thread actor : batch) RunWaits.this.register(actor);
+                }
+            }
+            @Override public void exited(Thread actor) {
+                synchronized (RunWaits.this) { changeReadiness(() -> exited.add(actor)); }
+            }
+            @Override public void startFailed(Thread actor) {
+                synchronized (RunWaits.this) { changeReadiness(() -> actors.remove(actor)); }
+            }
+            @Override public void actorFailed(Throwable failure) { noteInfrastructureFailure(failure); }
+            @Override public void transition(Runnable publish) { changeReadiness(publish); }
+            @Override public TimeSource.WaitBoundary boundary(BooleanSupplier released) {
+                requireActor(Thread.currentThread());
+                return RunWaits.boundary(released, true);
+            }
+        };
+    }
     private final java.util.concurrent.atomic.AtomicReference<Throwable> infrastructureFailure = new java.util.concurrent.atomic.AtomicReference<>();
     private final Map<Thread, Entry> waiting = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong registrations = new java.util.concurrent.atomic.AtomicLong();
@@ -124,10 +153,14 @@ public final class RunWaits implements AutoCloseable {
     }
 
     /** Register a NEW actor before it can execute. Used also by the double's delivery thread factory. */
-    synchronized void register(Thread actor) {
+    private void validateRegistration(Thread actor) {
         if (closed || !inGroup(actor) || actor.getState() != Thread.State.NEW || actors.contains(actor)) {
             throw new IllegalStateException("cannot register actor " + actor.getName() + " in " + group.getName());
         }
+    }
+
+    synchronized void register(Thread actor) {
+        validateRegistration(actor);
         changeReadiness(() -> actors.add(actor));
         Thread.UncaughtExceptionHandler previous = actor.getUncaughtExceptionHandler();
         actor.setUncaughtExceptionHandler((thread, failure) -> {
@@ -154,7 +187,14 @@ public final class RunWaits implements AutoCloseable {
         RunWaits run = current();
         Thread actor = new Thread(() -> {
             try { body.run(); }
-            finally { if (run != null) run.readinessChanged(); }
+            catch (RuntimeException | Error failure) {
+                if (run != null) run.noteInfrastructureFailure(failure);
+                throw failure;
+            } finally {
+                if (run != null) {
+                    synchronized (run) { run.changeReadiness(() -> run.exited.add(Thread.currentThread())); }
+                }
+            }
         }, name);
         actor.setDaemon(true);
         startActor(actor);
@@ -225,7 +265,7 @@ public final class RunWaits implements AutoCloseable {
         if (millis <= 0) throw new IllegalArgumentException("a logical run requires a positive join watchdog");
         Thread self = Thread.currentThread();
         long expires = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
-        committedWait(() -> !actor.isAlive() || self.isInterrupted() || System.nanoTime() - expires >= 0, () -> {
+        committedWait(() -> run.bodyExited(actor) || !actor.isAlive() || self.isInterrupted() || System.nanoTime() - expires >= 0, () -> {
             actor.join(millis);
             return null;
         });

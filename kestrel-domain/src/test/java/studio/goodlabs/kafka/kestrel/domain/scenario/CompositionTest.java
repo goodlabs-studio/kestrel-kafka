@@ -88,9 +88,9 @@ class CompositionTest {
 
     @Test
     void aCompositeNeedsANameItsPartsAndBoundedSize() {
-        assertThatThrownBy(() -> new Step.Parallel(" ", List.of(branch("a"), branch("b")), Step.JoinPolicy.FAIL_FAST))
+        assertThatThrownBy(() -> new Step.Parallel(" ", List.of(branch("a"), branch("b")), Step.JoinPolicy.WAIT_ALL))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Step.Parallel("p", List.of(branch("a")), Step.JoinPolicy.FAIL_FAST))
+        assertThatThrownBy(() -> new Step.Parallel("p", List.of(branch("a")), Step.JoinPolicy.WAIT_ALL))
                 .as("one branch is not parallel").isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Step.Branch("not a path segment", List.of(new Step.Barrier("b"))))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -145,7 +145,7 @@ class CompositionTest {
         Step.Barrier z = new Step.Barrier("z");
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", x, y), branch("b", y, x))))
                 .hasValueSatisfying(t -> assertThat(t).contains("cycle in barrier ordering"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST,
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
                 branch("a", x, y), branch("b", y, z), branch("c", z, x))))
                 .hasValueSatisfying(t -> assertThat(t).contains("cycle in barrier ordering"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
@@ -195,12 +195,37 @@ class CompositionTest {
                 .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
         assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", start, await)), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST, branch("a", offsets("a", "t")), branch("b", offsets("b", "t")))))
-                .hasValueSatisfying(t -> assertThat(t).contains("FAIL_FAST"));
+        assertThatThrownBy(() -> Step.JoinPolicy.valueOf("FAIL_FAST")).isInstanceOf(IllegalArgumentException.class);
         Step mutation = new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.DeleteTopic("t"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation), branch("b", offsets("b", "t")))))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation, barrier), branch("b", barrier, offsets("b", "t"))))).isEmpty();
+    }
+
+    @Test
+    void mutationTimingMustAgreeWithTheCausalWorkloadPhase() {
+        var mutation = new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.DeleteTopic("t");
+        var quiet = new Step.Mutate(mutation);
+        var active = new Step.Mutate(mutation, Step.MutationTiming.DURING_WORKLOAD);
+        var start = new Step.StartWorkload();
+        var finish = new Step.AwaitWorkload();
+        var pause = new Step.AwaitWorkloadCheckpoint("q");
+        var resume = new Step.ResumeWorkload("q");
+        assertThat(problem(quiet, start, finish, quiet)).isEmpty();
+        assertThat(problem(start, new Step.AwaitSignal("go"), quiet, finish)).hasValueSatisfying(t -> assertThat(t).contains("no quiescent boundary"));
+        assertThat(problem(start, active, finish)).isEmpty();
+        assertThat(problem(active)).hasValueSatisfying(t -> assertThat(t).contains("requires the active workload lifecycle"));
+        assertThat(problem(start, pause, quiet, resume, finish)).isEmpty();
+        assertThat(problem(start, pause, active, resume, finish)).hasValueSatisfying(t -> assertThat(t).contains("requires the active workload lifecycle"));
+    }
+
+    @Test
+    void nestedRepetitionMustFitTheExpandedInstanceBudget() {
+        var inner = new Step.Repeat("inner", 100, List.of(new Step.AwaitSignal("go")), Optional.empty());
+        var middle = new Step.Repeat("middle", 100, List.of(inner), Optional.empty());
+        assertThat(problem(middle)).isEmpty();
+        assertThat(problem(new Step.Repeat("outer", 100, List.of(middle), Optional.empty())))
+                .hasValueSatisfying(t -> assertThat(t).contains("step instances"));
     }
 
     @Test

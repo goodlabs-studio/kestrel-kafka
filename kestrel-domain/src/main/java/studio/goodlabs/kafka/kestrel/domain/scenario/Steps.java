@@ -40,6 +40,9 @@ public final class Steps {
     /** The most steps (composites and their parts counted) a scenario may have. */
     public static final int MAX_STEPS = 500;
 
+    /** A single maximal repeat of a maximal definition fits; multiplicative expansions must also fit. */
+    public static final int MAX_EXPANDED_STEPS = MAX_STEPS * Step.Repeat.MAX_ITERATIONS;
+
     private static final Pattern SEGMENT = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private Steps() {}
@@ -103,8 +106,8 @@ public final class Steps {
             return "inject";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
-        } else if (step instanceof Step.Mutate) {
-            return "mutate";
+        } else if (step instanceof Step.Mutate mutate) {
+            return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
         } else if (step instanceof Step.Witness) {
             return "witness";
         } else if (step instanceof Step.Parallel) {
@@ -154,7 +157,23 @@ public final class Steps {
             }
         }
         checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
-        return checker.problem == null ? ScenarioCausality.problem(steps) : Optional.of(checker.problem);
+        if (checker.problem != null) return Optional.of(checker.problem);
+        if (expandedSize(steps) > MAX_EXPANDED_STEPS) {
+            return Optional.of("the scenario can expand to more than " + MAX_EXPANDED_STEPS + " step instances");
+        }
+        return ScenarioCausality.problem(steps);
+    }
+
+    /** Counts both arms of a conditional (both may be declared), saturating at the first rejected size. */
+    private static long expandedSize(List<Step> steps) {
+        long size = 0;
+        for (Step step : steps) {
+            long descendants = expandedSize(children(step));
+            if (step instanceof Step.Repeat repeat) descendants *= repeat.maxIterations();
+            size += 1 + descendants;
+            if (size > MAX_EXPANDED_STEPS) return MAX_EXPANDED_STEPS + 1L;
+        }
+        return size;
     }
 
     /** Mandatory checkpoint names, in execution order, for a validated selected scenario. */
@@ -361,7 +380,7 @@ public final class Steps {
         } else if (step instanceof Step.ReleaseHold release) {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
         } else if (step instanceof Step.Mutate mutate) {
-            return new Step.Mutate(mutation(mutate.mutation(), text));
+            return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
         } else if (step instanceof Step.Witness witness) {
             return new Step.Witness(text.apply(witness.name()),
                     new StateRequest(query(witness.request().query(), text), witness.request().minimum()), witness.timing());

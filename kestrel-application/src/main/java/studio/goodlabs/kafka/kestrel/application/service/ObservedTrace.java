@@ -37,7 +37,8 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
     /** The lock and condition a run's waits share, so any change wakes the thread that is waiting. */
     static final class Signal {
         final Lock lock;
-        final Condition changed;
+        private final Condition changed;
+        private volatile long generation;
         /** The time of the execution that owns this signal: every wait on it measures against this. */
         final TimeSource time;
 
@@ -53,13 +54,33 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
 
         /** Waits on {@link #changed} until {@code deadlineNanos} on {@link #time}; the caller holds {@link #lock}. */
         void awaitUntil(long deadlineNanos) throws InterruptedException {
-            time.awaitUntil(lock, changed, deadlineNanos);
+            long observed = generation;
+            time.awaitUntil(lock, changed, deadlineNanos,
+                    time.executionReadiness().boundary(() -> generation != observed));
+        }
+
+        /** An untimed wait whose release is owned by the run, not by a second competing deadline. */
+        void awaitChange() throws InterruptedException {
+            long observed = generation;
+            TimeSource.WaitBoundary boundary = time.executionReadiness().boundary(() -> generation != observed);
+            boundary.parked();
+            try {
+                changed.await();
+            } finally {
+                boundary.resumed();
+            }
+        }
+
+        /** Caller holds lock; publish the release before notifying native waiters. */
+        void publish() {
+            time.executionReadiness().transition(() -> generation++);
+            changed.signalAll();
         }
 
         void signal() {
             lock.lock();
             try {
-                changed.signalAll();
+                publish();
             } finally {
                 lock.unlock();
             }
@@ -106,7 +127,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 long remaining = limit - signal.time.nanoTime();
                 if (remaining <= 0) {
                     failure = new IllegalStateException("the observation subscription was not established within 30 seconds");
-                    signal.changed.signalAll();
+                    signal.publish();
                     return;
                 }
                 try {
@@ -114,7 +135,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     failure = new IllegalStateException("interrupted while the observation subscription was being established");
-                    signal.changed.signalAll();
+                    signal.publish();
                     return;
                 }
             }
@@ -128,7 +149,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         signal.lock.lock();
         try {
             subscription = s;
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -154,7 +175,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
                 expected++;
                 more = ++consumed % (BATCH / 2) == 0;
             }
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -172,7 +193,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
             if (failure == null) {
                 failure = error;
             }
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }
@@ -183,7 +204,7 @@ final class ObservedTrace implements Flow.Subscriber<ScenarioEvent> {
         signal.lock.lock();
         try {
             completed = true;
-            signal.changed.signalAll();
+            signal.publish();
         } finally {
             signal.lock.unlock();
         }

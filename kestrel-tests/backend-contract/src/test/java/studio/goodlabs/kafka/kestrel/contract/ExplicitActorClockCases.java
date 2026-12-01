@@ -6,6 +6,38 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.OptionalLong;
+import java.util.concurrent.Flow;
+import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
+import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterMutationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.ClusterObservationPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
+import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
+import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
+import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -654,7 +686,81 @@ public final class ExplicitActorClockCases {
         }
     }
 
+    /** Run the actual engine with registered workload/parallel actors, explicit parks, and no timely polling fallback. */
+    public static void controlledScenarioLifecycle() throws Exception {
+        try (Run run = new Run()) {
+            run.start(() -> {
+                var arrival = new RunWaits.Gate(1);
+                var read = new RunWaits.Gate(1);
+                var resumed = new AtomicBoolean();
+                var query = new StateQuery.PartitionOffsets(Set.of(new TopicPartition("t", 0)));
+                var subscriber = new AtomicReference<Flow.Subscriber<? super ScenarioEvent>>();
+                var session = new ClusterSession() {
+                    @Override public ClusterSessionId id() { return new ClusterSessionId("controlled-scenario"); }
+                    @Override public BootstrapEndpoints bootstrapEndpoints() { return new BootstrapEndpoints(List.of("unused:1")); }
+                    @Override public BackendCapabilities runtimeCapabilities() {
+                        return BackendCapabilities.of(CoreCapabilities.OBSERVATION, CoreCapabilities.STATE_INSPECTION, query.capability());
+                    }
+                    @Override public FaultInjectionPort faults() { throw new AssertionError("unexpected fault operation"); }
+                    @Override public ClusterMutationPort mutations() { throw new AssertionError("unexpected mutation"); }
+                    @Override public ClusterObservationPort observations() {
+                        return position -> sink -> {
+                            subscriber.set(sink);
+                            run.time.schedule(Duration.ofSeconds(1), "establish subscription", () -> sink.onSubscribe(new Flow.Subscription() {
+                                @Override public void request(long count) {}
+                                @Override public void cancel() {}
+                            }));
+                        };
+                    }
+                    @Override public StateInspectionPort state() {
+                        return request -> {
+                            try { RunWaits.await(read); }
+                            catch (InterruptedException e) { throw new AssertionError(e); }
+                            return StateSnapshot.unordered(query, new StateValue.PartitionOffsetsValue(Map.of(
+                                    new TopicPartition("t", 0), new StateValue.PartitionOffset(0, 5, OptionalLong.empty()))), "controlled probe");
+                        };
+                    }
+                    @Override public void close() { subscriber.get().onComplete(); }
+                };
+                WorkloadDriver.Cooperative workload = (endpoints, checkpoints) -> {
+                    RunWaits.await(arrival);
+                    checkpoints.checkpoint("q");
+                    resumed.set(true);
+                    return new WorkloadObservations() {};
+                };
+                var assertion = new ProtocolAssertion() {
+                    @Override public String name() { return "trace"; }
+                    @Override public AssertionResult evaluate(List<ScenarioEvent> events) { return AssertionResult.pass(name()); }
+                };
+                var barrier = new Step.Barrier("b");
+                var witness = new Step.Witness("w", StateRequest.unordered(query), Step.WitnessTiming.WHEN_REACHED);
+                var scenario = new Scenario("controlled-scenario", new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)),
+                        Set.of(), List.of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("q"),
+                                new Step.Parallel("p", List.of(new Step.Branch("a", List.of(barrier)),
+                                        new Step.Branch("b", List.of(witness, barrier))), Step.JoinPolicy.WAIT_ALL),
+                                new Step.ResumeWorkload("q"), new Step.AwaitWorkload()), List.of(assertion), BOUND);
+                try (LogicalDeadlineDriver driver = new LogicalDeadlineDriver(run.time, run.waits, () -> false,
+                        t -> false, () -> {}, 60_000)) {
+                    run.time.schedule(Duration.ofSeconds(2), "allow checkpoint arrival", arrival::countDown);
+                    run.time.schedule(Duration.ofSeconds(3), "allow witness read", read::countDown);
+                    var progress = StepProgress.create();
+                    var outcome = StepScenarioRunner.withWorkload(workload).withTimeSource(run.time).run(scenario, session, progress);
+                    require(outcome instanceof ScenarioOutcome.Passed, "controlled scenario failed: " + outcome + "\n" + driver.stallDiagnosis());
+                    require(resumed.get(), "checkpoint resumed without workload completion");
+                    require(run.time.nanoTime() - run.origin == Duration.ofSeconds(3).toNanos(), "clock overshot controlled work");
+                    require(driver.advances() == 3 && driver.failure() == null, "unexpected advancement: " + driver.advances());
+                    require(run.waits.infrastructureFailure() == null, "actor ownership failed: " + run.waits.infrastructureFailure());
+                    require(run.waits.actors().stream().filter(actor -> actor.getName().startsWith("kestrel-")).allMatch(actor -> !actor.isAlive()),
+                            "engine actor survived the run");
+                    require(progress.evidence().orElseThrow().witnesses().size() == 1, "missing witness evidence");
+                }
+            });
+            run.finish();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("engine")) { controlledScenarioLifecycle(); System.out.println("PASS controlled engine lifecycle"); return; }
         pendingLaunchHoldsClock();
         joinsParticipateInReadiness();
         futuresParticipateInReadiness();
@@ -680,6 +786,7 @@ public final class ExplicitActorClockCases {
         generationChangeInvalidatesSnapshot();
         staleCommitRejected();
         controlledGateAndTask();
-        System.out.println("ExplicitActorClockCases: 25/25 passed");
+        controlledScenarioLifecycle();
+        System.out.println("ExplicitActorClockCases: 26/26 passed");
     }
 }

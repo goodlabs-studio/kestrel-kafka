@@ -59,7 +59,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     private final PriorityQueue<Timer> queue = new PriorityQueue<>();
     private final Instant epoch;
     private final int runawayLimit;
-    private record Listener(Runnable notifyChange) {}
+    private record Listener(Runnable notifyChange, ExecutionReadiness readiness) {}
     private final java.util.concurrent.atomic.AtomicReference<Listener> changeListener = new java.util.concurrent.atomic.AtomicReference<>();
 
     /** The one driver's notification subscription; closing it detaches the listener. */
@@ -73,11 +73,21 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
      * it must not perform blocking work, throw, evaluate predicates or call back into the clock. It may run under the clock guard.
      */
     public ChangeSubscription observeChanges(Runnable listener) {
-        Listener registered = new Listener(java.util.Objects.requireNonNull(listener));
+        return observeChanges(listener, ExecutionReadiness.NONE);
+    }
+
+    /** Bind clock notifications and engine readiness to the same detachable owner. */
+    public ChangeSubscription observeChanges(Runnable listener, ExecutionReadiness readiness) {
+        Listener registered = new Listener(java.util.Objects.requireNonNull(listener), java.util.Objects.requireNonNull(readiness));
         if (!changeListener.compareAndSet(null, registered)) {
             throw new IllegalStateException("a clock already has a change listener");
         }
         return () -> changeListener.compareAndSet(registered, null);
+    }
+
+    @Override public ExecutionReadiness executionReadiness() {
+        Listener listener = changeListener.get();
+        return listener == null ? ExecutionReadiness.NONE : listener.readiness();
     }
 
     private void signalChange() {
@@ -422,7 +432,7 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
     }
 
     @Override
-    public void awaitUntil(Lock lock, Condition condition, long deadlineNanos) throws InterruptedException {
+    public void awaitUntil(Lock lock, Condition condition, long deadlineNanos, WaitBoundary boundary) throws InterruptedException {
         Waiter waiter = new Waiter();
         Timer timer = register(deadlineNanos, () -> {
             lock.lock();
@@ -437,7 +447,12 @@ public final class ManualTimeSource implements TimeSource, AutoCloseable {
             return; // the deadline had already been reached when the wait was entered
         }
         try {
-            condition.await();
+            boundary.parked();
+            try {
+                condition.await();
+            } finally {
+                boundary.resumed();
+            }
         } finally {
             leave(timer, waiter);
         }

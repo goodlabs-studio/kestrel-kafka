@@ -236,21 +236,12 @@ class CompositionRunnerTest {
         assertThat(statusOf(result, "1.b.1")).as("the held branch did not pass its barrier").isNotEqualTo(StepStatus.COMPLETED);
     }
 
-    // --- D8.B12: the first failure cancels what is still running under fail-fast ---
+    // --- D8.B12: WAIT_ALL preserves competing branch outcomes ---
 
     private Step.Branch failingBranch() {
         // The witness is unavailable, so the condition cannot be decided: the backend could not say.
         return branch("a", offsets("w", "t"),
                 new Step.Conditional("decide", new Condition.WitnessAnswered("w"), List.of(), List.of()));
-    }
-
-    @Test
-    void failFastIsRefusedBeforeProvisioning() {
-        ScenarioResult result = run(scenario(
-                        parallel(Step.JoinPolicy.FAIL_FAST, failingBranch(), branch("b", offsets("other", "u")))),
-                StepScenarioRunner.withoutWorkload());
-        assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
-                invalid -> assertThat(invalid.detail()).contains("FAIL_FAST"));
     }
 
     @Test

@@ -212,6 +212,7 @@ public final class HostCore {
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_PROVENANCE);
             all.add(FEATURE_MUTATE);
+            all.add("scenario.mutate-during-workload.v1");
             all.add(FEATURE_WITNESS_V2);
             all.add(FEATURE_ASSERT_V2);
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);

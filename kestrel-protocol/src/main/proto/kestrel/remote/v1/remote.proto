@@ -2237,7 +2237,7 @@ message ScenarioStep {
     InvokeFragmentStep invoke = 9;
     // Takes a partition-offsets witness and keeps it as `name` for a condition to read (the only witness kind on the wire so far).
     WitnessStep witness = 10;
-    // Apply a cluster mutation directly (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
+    // Apply a cluster mutation at a quiescent workload boundary (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
     // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
     MutateStep mutate = 11;
     PrepareObservationStep prepare_observation = 12;
@@ -2246,6 +2246,9 @@ message ScenarioStep {
     AwaitWorkloadStep await_workload = 15;
     AwaitWorkloadCheckpointStep await_workload_checkpoint = 16;
     ResumeWorkloadStep resume_workload = 17;
+    // Explicitly overlap the active workload lifecycle. No request-relative ordering or liveness is implied.
+    // Feature `scenario.mutate-during-workload.v1`; same mutation capabilities as mutate.
+    MutateStep mutate_during_workload = 18;
   }
 }
 
@@ -2257,7 +2260,8 @@ message ResumeWorkloadStep { string name = 1; }
 
 enum JoinPolicy {
   JOIN_POLICY_UNSPECIFIED = 0;  // never valid
-  JOIN_POLICY_FAIL_FAST = 1;    // legacy; rejected by scenario validation, use WAIT_ALL
+  reserved 1;
+  reserved "JOIN_POLICY_FAIL_FAST";
   JOIN_POLICY_WAIT_ALL = 2;     // every branch runs to its own end
 }
 

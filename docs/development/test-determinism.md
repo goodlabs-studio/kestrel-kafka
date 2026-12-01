@@ -32,6 +32,10 @@ A virtual-network or virtual-time test says nothing about real TCP, real clocks 
 
 It is owned by the **execution owner**, never global: a `StepScenarioRunner` (`withTimeSource`), a `ClusterOpeningService`, a `SessionFaultLifecycle` and the `ObservedTrace.Signal` a run shares. Two runners with two time sources do not interact. Wall-clock timestamps on events use `java.time.Clock` where a test double stamps them; they are informative only (ADR-0006), and elapsed-time correctness is never derived from wall-clock subtraction.
 
+### Engine actor and signal coordination (A2 candidate)
+
+`TimeSource.ExecutionReadiness` is a run-internal seam, not a consumer scheduler API. The system clock uses a no-op observer; the controlled contract driver attaches the run-owned readiness observer before constructing the engine run. The engine registers workload, branch and restoration batches before launch, publishes actor body completion, and reports actual mechanical waits on engine signals, barriers and logical actor completion. Signal generations are published under the readiness guard before waking native waiters; no external call or clock query runs under that guard. Logical body completion does not establish native thread termination: physical joins still gate restoration. Controlled execution does not require a polling interval for these notifications (see `ExplicitActorClockCases.controlledScenarioLifecycle`, whose fallback exceeds its watchdog). The driver retains the compatibility fallback for foreign primitives, native termination and opaque waits. External network/process execution and caller-declared checkpoint quiescence are not virtualized or independently proved by this seam.
+
 ### The infrastructure (`kestrel-tests:determinism`)
 
 Test-only; nothing published depends on it.

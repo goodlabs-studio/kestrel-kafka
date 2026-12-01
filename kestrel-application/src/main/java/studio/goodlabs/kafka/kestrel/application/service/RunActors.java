@@ -15,6 +15,16 @@ final class RunActors {
     enum Role { WORK, RESTORATION }
     enum State { NEW, REGISTERED, RUNNING, EXITED, START_FAILED }
 
+    private final TimeSource time;
+    private final TimeSource.ExecutionReadiness readiness;
+
+    RunActors() { this(TimeSource.system()); }
+
+    RunActors(TimeSource time) {
+        this.time = time;
+        readiness = time.executionReadiness();
+    }
+
     private final List<Actor> actors = new ArrayList<>();
     private boolean workSealed;
     private boolean restorationSealed;
@@ -24,6 +34,7 @@ final class RunActors {
         final Thread thread;
         private final RunActors owner = RunActors.this;
         private volatile State state = State.NEW;
+        private final Object completion = new Object();
 
         private Actor(Role role, String name, Runnable body) {
             this.role = role;
@@ -31,14 +42,32 @@ final class RunActors {
                 state = State.RUNNING;
                 try {
                     body.run();
+                } catch (RuntimeException | Error failure) {
+                    readiness.actorFailed(failure);
+                    throw failure;
                 } finally {
-                    state = State.EXITED;
+                    synchronized (completion) {
+                        readiness.transition(() -> state = State.EXITED);
+                        completion.notifyAll();
+                    }
+                    readiness.exited(Thread.currentThread());
                 }
             }, name);
             thread.setDaemon(true);
         }
 
         State state() { return state; }
+
+        boolean finished() { return state == State.EXITED || state == State.START_FAILED; }
+
+        /** Logical completion is a released wait, not a native thread-state observation. */
+        void awaitCompletion(long deadline) throws InterruptedException {
+            synchronized (completion) {
+                while (!finished() && deadline - time.nanoTime() > 0) {
+                    time.waitUntil(completion, deadline, readiness.boundary(this::finished));
+                }
+            }
+        }
     }
 
     Actor create(Role role, String name, Runnable body) {
@@ -53,6 +82,7 @@ final class RunActors {
                 throw new IllegalStateException("cannot start actor " + actor.thread.getName() + " in state " + actor.state);
             }
         }
+        readiness.register(batch.stream().map(a -> a.thread).toList());
         for (Actor actor : batch) {
             actor.state = State.REGISTERED;
             actors.add(actor);
@@ -65,7 +95,14 @@ final class RunActors {
             }
         } finally {
             // On partial launch failure, retain the actors that actually started for cancellation.
-            for (int i = started; i < batch.size(); i++) batch.get(i).state = State.START_FAILED;
+            for (int i = started; i < batch.size(); i++) {
+                Actor actor = batch.get(i);
+                synchronized (actor.completion) {
+                    readiness.transition(() -> actor.state = State.START_FAILED);
+                    actor.completion.notifyAll();
+                }
+                readiness.startFailed(actor.thread);
+            }
         }
     }
 

@@ -15,6 +15,16 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
+import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
+import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
+import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
+import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
+import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceSummary;
@@ -201,6 +211,150 @@ public final class SchedulerProgressCases {
         check(result.evidence().orElseThrow().witnesses().size() == 1, "deferred witness evidence missing");
     }
 
+    /** Typed cancellation outranks a competing transport failure even if listed later. */
+    public static void typedParallelOutcome() {
+        var a = new TopicPartition("t", 0);
+        var b = new TopicPartition("u", 0);
+        var qa = new StateQuery.PartitionOffsets(Set.of(a));
+        var qb = new StateQuery.PartitionOffsets(Set.of(b));
+        var caps = new HashSet<>(ScriptedCluster.WITH_HOLDS);
+        caps.add(CoreCapabilities.STATE_INSPECTION);
+        caps.add(qa.capability());
+        var cluster = new ScriptedCluster(caps);
+        cluster.stateScript = request -> {
+            if (request.query().equals(qa)) throw new BackendError.TransportFailure("transport", null);
+            throw new BackendError.Cancelled("typed cancellation");
+        };
+        var progress = StepProgress.create();
+        var scenario = parallelWitnessScenario(qa, qb);
+        var result = new ScenarioExecutionService(cluster, StepScenarioRunner.withoutWorkload()).run(scenario, progress);
+        check(result.outcome() instanceof ScenarioOutcome.Cancelled cancelled && cancelled.detail().contains("typed cancellation"),
+                "typed cancellation lost: " + result.outcome());
+        check(result.steps().stream().anyMatch(step -> step.path().equals("1.a.1") && step.status() == StepStatus.FAILED), "transport branch verdict lost");
+        check(result.steps().stream().anyMatch(step -> step.path().equals("1.b.1") && step.status() == StepStatus.CANCELLED), "cancellation branch verdict lost");
+
+        // The low-level runner must also retain the selected original throwable, not an outcome wrapper.
+        var direct = new ScriptedCluster(caps);
+        var cancellation = new BackendError.Cancelled("original typed cancellation");
+        direct.stateScript = request -> {
+            if (request.query().equals(qa)) throw new BackendError.TransportFailure("transport", null);
+            throw cancellation;
+        };
+        try (var session = direct.start(scenario.cluster())) {
+            try {
+                StepScenarioRunner.withoutWorkload().run(scenario, session);
+                throw new AssertionError("selected parallel exception did not propagate");
+            } catch (BackendError.Cancelled actual) {
+                check(actual == cancellation, "selected parallel exception was replaced");
+            }
+        }
+    }
+
+    /** Given an effect-unknown arm, restoration must not replace the original exception. */
+    public static void typedFaultRestoration() {
+        for (boolean installed : List.of(false, true)) {
+            for (boolean cleanupFails : List.of(false, true)) {
+                var cluster = new ScriptedCluster();
+                var error = new BackendError.TransportFailure("original arm failure", null);
+                if (installed) cluster.installThenFailArmOf = "second";
+                else {
+                    cluster.failArmOf = "second";
+                    cluster.failArmWith = error;
+                }
+                cluster.failDisarm = cleanupFails;
+                var first = fault("first", 1);
+                var second = fault("second", 2);
+                var scenario = new Scenario("typed-restoration", new ClusterSpecification(1, List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 7)),
+                        Set.of(), List.of(new Step.Inject(first), new Step.Inject(second)), List.of(new ProtocolAssertion() {
+                            @Override public String name() { return "trace"; }
+                            @Override public AssertionResult evaluate(List<ScenarioEvent> trace) { return AssertionResult.pass(name()); }
+                        }), Duration.ofSeconds(10));
+                var session = cluster.start(scenario.cluster());
+                try {
+                    StepScenarioRunner.withoutWorkload().run(scenario, session);
+                    throw new AssertionError("typed arm failure did not propagate");
+                } catch (BackendError.TransportFailure actual) {
+                    check(installed ? actual.getMessage().contains("timed out after install") : actual == error,
+                            "original arm exception replaced: " + actual);
+                    if (cleanupFails) {
+                        check(java.util.Arrays.stream(actual.getSuppressed()).anyMatch(e -> e.getMessage().contains("disarming first failed")),
+                                "restoration failure lost");
+                    } else {
+                        check(cluster.only().armedRules().isEmpty(), "restoration left rules armed");
+                        check(cluster.only().operations().contains("disarm:first"), "first rule was not disarmed");
+                        if (installed) check(cluster.only().operations().contains("disarm:second"), "effect-unknown rule was not disarmed");
+                    }
+                } finally {
+                    session.close();
+                }
+            }
+        }
+    }
+
+    private static FaultRule fault(String id, int nth) {
+        return new FaultRule(
+                new RuleId(id),
+                RequestSelector.of(
+                        KnownKafkaIds.PRODUCE, "t", 0,
+                        new Occurrence(nth,
+                                OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.ReturnError(
+                        new KafkaErrorCode((short) 10)));
+    }
+
+    private static Scenario parallelWitnessScenario(StateQuery qa, StateQuery qb) {
+        var assertion = new ProtocolAssertion() {
+            @Override public String name() { return "trace"; }
+            @Override public AssertionResult evaluate(List<ScenarioEvent> trace) { return AssertionResult.pass(name()); }
+        };
+        var spec = new ClusterSpecification(1, List.of(new TopicSpec("t", 1), new TopicSpec("u", 1)), KafkaTarget.of(3, 7));
+        return new Scenario("parallel-witnesses", spec, Set.of(), List.of(new Step.Parallel("p", List.of(
+                new Step.Branch("a", List.of(new Step.Witness("a", StateRequest.unordered(qa), Step.WitnessTiming.WHEN_REACHED))),
+                new Step.Branch("b", List.of(new Step.Witness("z", StateRequest.unordered(qb), Step.WitnessTiming.WHEN_REACHED)))),
+                Step.JoinPolicy.WAIT_ALL)), List.of(assertion), Duration.ofSeconds(10));
+    }
+
+    /** Given branch b finishes first, final evidence still uses stable witness identities. */
+    public static void reverseWitnessOrder() {
+        var a = new TopicPartition("t", 0);
+        var b = new TopicPartition("u", 0);
+        var qa = new StateQuery.PartitionOffsets(Set.of(a));
+        var qb = new StateQuery.PartitionOffsets(Set.of(b));
+        var caps = new HashSet<>(ScriptedCluster.WITH_HOLDS);
+        caps.add(CoreCapabilities.STATE_INSPECTION);
+        caps.add(qa.capability());
+        var cluster = new ScriptedCluster(caps);
+        var progress = StepProgress.create();
+        var bDone = new CountDownLatch(1);
+        progress.onChange(step -> {
+            if (step.path().equals("1.b.1") && step.status() == StepStatus.COMPLETED) bDone.countDown();
+        });
+        cluster.stateScript = request -> {
+            if (request.query().equals(qa)) {
+                try { check(bDone.await(5, TimeUnit.SECONDS), "second witness did not finish"); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+            }
+            var tp = request.query().equals(qa) ? a : b;
+            return StateSnapshot.unordered(request.query(), new StateValue.PartitionOffsetsValue(
+                    Map.of(tp, new StateValue.PartitionOffset(0, 5, OptionalLong.empty()))), "probe");
+        };
+        var result = new ScenarioExecutionService(cluster, StepScenarioRunner.withoutWorkload()).run(parallelWitnessScenario(qa, qb), progress);
+        check(result.outcome() instanceof ScenarioOutcome.Passed, "witness run failed: " + result.outcome());
+        var completed = progress.changesSince(0).stream().filter(step -> step.status() == StepStatus.COMPLETED && step.path().endsWith(".1")).map(step -> step.path()).toList();
+        check(completed.equals(List.of("1.b.1", "1.a.1")), "reverse completion premise: " + completed);
+        var names = result.evidence().orElseThrow().witnesses().stream().map(witness -> witness.name()).toList();
+        check(names.equals(List.of("a", "z")), "unstable witness order: " + names);
+    }
+
+    /** Structural snapshot order does not depend on which repeat actor declares its iteration first. */
+    public static void repeatSnapshotOrder() {
+        var progress = StepProgress.create();
+        for (String path : List.of("1", "1.a.1", "1.b.1", "2", "1.b.1.1.1", "1.a.1.1.1", "1.b.1.2.1", "1.a.1.2.1")) progress.declare(path, "probe");
+        var paths = progress.snapshot().stream().map(step -> step.path()).toList();
+        check(paths.equals(List.of("1", "1.a.1", "1.a.1.1.1", "1.a.1.2.1", "1.b.1", "1.b.1.1.1", "1.b.1.2.1", "2")), "unstable repeat order: " + paths);
+    }
+
     public static void main(String[] args) throws Exception {
         orderedPublication();
         terminalFreeze();
@@ -209,6 +363,10 @@ public final class SchedulerProgressCases {
         rejectedCommitAndCancellation();
         exactScenarioDeadline();
         deferredWitnessProgress();
-        System.out.println("SchedulerProgressCases: 7/7 passed");
+        typedParallelOutcome();
+        typedFaultRestoration();
+        reverseWitnessOrder();
+        repeatSnapshotOrder();
+        System.out.println("SchedulerProgressCases: 11/11 passed");
     }
 }

@@ -86,7 +86,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         if (!waits.owns(invoker)) throw new IllegalStateException("the clock invoker must be registered before launch");
         this.thread = new Thread(this::drive, "logical-deadline-driver");
         this.thread.setDaemon(true);
-        clockChanges = time.observeChanges(waits::readinessChanged);
+        clockChanges = time.observeChanges(waits::readinessChanged, waits.executionReadiness());
         try {
             waits.start(this.thread);
         } catch (RuntimeException | Error e) {
@@ -242,7 +242,7 @@ public final class LogicalDeadlineDriver implements AutoCloseable {
         Map<Thread, Long> picture = new HashMap<>();
         boolean invokerBlocked = false;
         for (Thread actor : waits.actors()) {
-            if (actor == thread || deliveryThread.test(actor)) continue;
+            if (actor == thread || deliveryThread.test(actor) || waits.bodyExited(actor)) continue;
             // Distinguish terminal actors from registered pending launches. Neither requires blocked-state sampling.
             if (!actor.isAlive()) {
                 if (actor.getState() == Thread.State.TERMINATED) continue;

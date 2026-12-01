@@ -5085,6 +5085,21 @@ class HostContractTest {
         invalid.put("a parallel step with one branch", definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL, branch("a", w))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a parallel step with no join policy",
                 definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_UNSPECIFIED, branch("a", w), branch("b", witnessStep("x", "t", 0)))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        var legacy = parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL, branch("a", w), branch("b", witnessStep("x", "t", 0)));
+        invalid.put("removed fail-fast wire value", definition("n").addSteps(legacy.toBuilder()
+                .setParallel(legacy.getParallel().toBuilder().setJoinValue(1))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        var quiet = createTopic("new-topic", 1);
+        var active = RemoteProto.ScenarioStep.newBuilder().setMutateDuringWorkload(quiet.getMutate()).build();
+        invalid.put("implicit mutation during active workload", definition("n").addSteps(startWorkloadStep()).addSteps(quiet).addSteps(awaitWorkloadStep()).build());
+        invalid.put("explicit active mutation before workload", definition("n").addSteps(active).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("expanded repetition exceeds budget", definition("n").addSteps(repeatStep("outer", 100, repeatStep("middle", 100,
+                repeatStep("inner", 100, w)))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("scenario.mutate-during-workload.v1");
+        var activeDefinition = definition("active-mutation").addSteps(startWorkloadStep()).addSteps(active).addSteps(awaitWorkloadStep()).build();
+        var quietDefinition = definition("quiet-mutation").addSteps(quiet).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        assertThat(principal.scenarios.validateScenario(validating(activeDefinition)).getRequiredCapabilityIdsList())
+                .containsExactlyInAnyOrderElementsOf(principal.scenarios.validateScenario(validating(quietDefinition)).getRequiredCapabilityIdsList());
         invalid.put("a barrier outside a parallel step", definition("n").addSteps(barrierStep("go")).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a barrier reached by one branch", definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL,
                 branch("a", barrierStep("go")), branch("b", w))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
