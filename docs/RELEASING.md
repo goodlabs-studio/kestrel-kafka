@@ -9,7 +9,7 @@ One version, written in `version.txt` and nowhere else, names a GitHub Release `
 | Asset | Contents |
 | --- | --- |
 | `kestrel-kfake-<version>-<platform>[.exe]` | the sidecar executable of each platform (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) |
-| `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar`, `kestrel-junit5`, `kestrel-backend-kafka` and `kestrel-backend-kafka-managed`, and the remote host, in the same archive and format as a development pin (byte-reproducible; [development/pinned-consumption.md](development/pinned-consumption.md)) |
+| `kestrel-pinned-<version>.tar.gz` | the complete pinned distribution: the Maven repository of `kestrel-core`, `kestrel-backend-kfake`, `kestrel-backend-kfake-sidecar`, `kestrel-junit5`, `kestrel-backend-kafka` and `kestrel-backend-kafka-managed`, and the remote host, in the same archive and format as a development pin (designed for byte reproducibility; qualify with the gate for the actual revision/version and environment; [development/pinned-consumption.md](development/pinned-consumption.md)) |
 | `SHA256SUMS` | the SHA-256 of the executables and of the archive (`sha256sum` format) |
 
 A consumer fetches the archive by tag and verifies it by its SHA-256. GitHub Releases are the only destination: nothing is published to Maven Central, and nothing is signed. Release Please writes the body of the release from the conventional commits and the changelog; nothing else edits it.

@@ -27,7 +27,7 @@ From a clean checkout of the commit to pin, with Go on the `PATH` (the build cro
 
 ### Qualify archive reproducibility
 
-For the committed release candidate, run the explicit byte-reproducibility gate from Bash. The output directory must not exist, its parent must exist, and it must be outside the checkout. Supply a fixed version and, on Windows, the documented Git Bash override if needed:
+For the committed release candidate, run the explicit byte-reproducibility gate from Bash. The output directory must not exist, its parent must exist, and it must be outside the checkout. Supply a fixed version and, on Windows, the documented Git Bash override if needed. On Windows use a short, new output path (for example `D:/Developer/e7/rp` with an existing parent): nested evidence directories also contain the temporary build worktrees and may exceed filesystem path limits during cleanup. If cleanup fails, the gate fails even when archive checksums match. Preserve the evidence, remove only the exact worktrees recorded by that invocation, and rerun at a short path. Never delete unrelated temporary directories or worktrees:
 
 ```bash
 bash verification/release/reproduce-pin.sh 0.1.0-candidate.1 ../pin-reproducibility

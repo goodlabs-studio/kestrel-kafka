@@ -54,7 +54,7 @@ release packaging, the PR title check and the normal documentation build. Detail
 
 - A pin is built from a committed revision: `writePinManifest` refuses a dirty tree (`-Pkestrel.pin.allowDirty` exists for a local experiment and never for a pin).
 - `./gradlew build --no-build-cache :kestrel-dist:verifyDistribution :kestrel-dist:pinnedArchive -Pkestrel.version=<version>` takes about 12 minutes and writes `build/pinned/kestrel-pinned-<version>.tar.gz`, its `.sha256` and its manifest.
-- **Reproducibility:** use the [byte-reproducibility gate](pinned-consumption.md#qualify-archive-reproducibility) on the final committed candidate. It builds and consumes two independent archives, compares their bytes and preserves an extracted-tree diff on mismatch. This is a release-candidate check, not a per-iteration one.
+- **Reproducibility:** use the [byte-reproducibility gate](pinned-consumption.md#qualify-archive-reproducibility) on the final committed candidate. It builds and consumes two independent archives, compares their bytes and preserves an extracted-tree diff on mismatch. This is a release-candidate check, not a per-iteration one. On Windows use a short external evidence path with an existing parent (see the linked gate); worktree cleanup failure is a failed gate, even if the archives match.
 - Causes found so far (2026-11-25): `maven-metadata.xml` `<lastUpdated>` and its checksums (normalized to the commit time by `normalizeStagingMetadata`), and the host jars of earlier builds that stayed in `build/host-pin` and went into the next pin (the Sync now owns the whole directory). A pin built before that fix, including pin 13, carries old host versions.
 
 ## Negative controls

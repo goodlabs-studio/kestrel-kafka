@@ -1,8 +1,8 @@
 # ADR-0021: The real Apache Kafka backend and its interposer
 
-**Status:** Accepted (#299, 2026-11-29), on the owner decision to accept it. The owner directed this initiative (a real-Kafka backend and independently verified fault conformance), which is the separate approval ADR-0018 asks for before a second backend exists. It authorises this backend only: another backend, a patch beyond ADR-0018's eight, a maintained fork and an upstream proposal each still need their own authorisation.
+**Status:** Accepted (#299, 2026-11-29), on the owner decision to accept it. The owner directed this initiative (a real-Kafka backend and independently verified fault conformance), which is the separate approval ADR-0018 asks for before a second backend exists. The #316 alpha.3 review (2026-12-01) accepts the observation-integrity and bounded log-witness contracts below. It authorises this backend only: another backend, a patch beyond ADR-0018's eight, a maintained fork and an upstream proposal each still need their own authorisation.
 
-**Implementation:** Partial (#299). A real-Kafka backend (`kafka`) exists behind the backend SPI, with an interposer in front of one broker and a managed provisioner for one pinned `apache/kafka:3.9.0` KRaft broker. It advertises a small set of capabilities, each proven by a registered contract against real Kafka 3.9.0. Two fault scenarios are compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant `withhold-before-send`, and `produce.before-apply-disconnect`. The backend resolves compatibility (ADR-0007): it promises the release the provisioner states and nothing else, and the running session reports what the broker itself states. The backend and the managed provisioner are two artifacts of the distribution (`kestrel-backend-kafka`, `kestrel-backend-kafka-managed`), staged and checked by `verifyDistribution`; no release has been made with them. Not built: multi-broker, broker restart and leader movement, any phase other than `BEFORE_APPLY` and `BEFORE_SEND`, response errors, state other than partition offsets and the bounded log witness described below, Kafka 4.x, and a second client.
+**Implementation:** Partial (#299, #316). A real-Kafka backend (`kafka`) exists behind the backend SPI, with an interposer in front of one broker and a managed provisioner for one pinned `apache/kafka:3.9.0` KRaft broker. It advertises a small set of capabilities, each proven by a registered contract against real Kafka 3.9.0. Two fault scenarios are compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant `withhold-before-send`, and `produce.before-apply-disconnect`. The backend resolves compatibility (ADR-0007): it promises the release the provisioner states and nothing else, and the running session reports what the broker itself states. The backend and the managed provisioner are two artifacts of the distribution (`kestrel-backend-kafka`, `kestrel-backend-kafka-managed`), staged and checked by `verifyDistribution`; they first appear in the alpha.2 release history. Not built: multi-broker, broker restart and leader movement, any phase other than `BEFORE_APPLY` and `BEFORE_SEND`, response errors, state other than partition offsets and the bounded log witness described below, Kafka 4.x, and general cross-client parity.
 
 ## Context
 
@@ -38,7 +38,7 @@ The managed broker has four named listeners. `CLIENT` advertises the interposer'
 
 ### What is advertised
 
-`fault.arming`; observation events and the typed fields the interposer reads from the wire (producer identity, acknowledgment mode, connection identity, frame sizes); `fault.observe`, disconnect and reset at `BEFORE_APPLY`, withhold (signal and bound) at `BEFORE_SEND`, and one synthetic error, all for Produce; partition offsets read through the witness listener. Each is proven by a registered contract against real Kafka 3.9.0 (`RealKafkaBackendContractTest`, with `HonestyCheck`, and `RealKafkaBackendHonestyTest` without Docker). The partition-offsets witness is the backend's own read and its provenance says so; it is not an independent witness.
+`fault.arming`; observation events and the typed fields the interposer reads from the wire (producer identity, acknowledgment mode, connection identity, frame sizes); `fault.observe`, disconnect and reset at `BEFORE_APPLY`, withhold (signal and bound) at `BEFORE_SEND`, and one synthetic error, all for Produce; partition offsets and bounded `state.read.log` read through the witness listener. Each is proven by a registered contract against real Kafka 3.9.0 (`RealKafkaBackendContractTest`, with `HonestyCheck`, and `RealKafkaBackendHonestyTest` without Docker). The partition-offsets witness is the backend's own read and its provenance says so; it is not an independent witness.
 
 ### Compatibility (ADR-0007)
 
@@ -58,11 +58,13 @@ A comparison runs one workload, written once, against both backends; the fault i
 
 ## What is not built
 
-Multi-broker clusters, broker stop and restore, leader movement, ISR and replication faults, coordinator-targeted faults, Fetch and offset faults, genuine broker-originated error injection, response errors (`observation.field.response-written.errors`, so a remote `recovery` assertion is unsupported), Kafka 4.x, a second client, the witness address on a scenario run (a session returns it; a `Run` does not yet), and a release gate of its own for the two artifacts.
+Multi-broker clusters, broker stop and restore, leader movement, ISR and replication faults, coordinator-targeted faults, Fetch and offset faults, genuine broker-originated error injection, response errors (`observation.field.response-written.errors`, so a remote `recovery` assertion is unsupported), Kafka 4.x, general cross-client parity, the witness address on a scenario run (a session returns it; a `Run` does not yet), and a release gate of its own for the two artifacts.
 
-## Observation integrity (proposed clarification)
+<a id="observation-integrity-proposed-clarification"></a>
 
-The interposer records rule arming before matching becomes possible, makes cursor and terminal-state decisions atomically, and isolates subscribers from throwing terminal callbacks (ADR-0006). An incomplete interposer shutdown makes its trace unreliable before log closure. These requirements are implemented and pending decision review. They do not extend the scope of real-Kafka conformance: the fidelity catalogue and separate conformance gate remain authoritative.
+## Observation integrity
+
+The interposer records rule arming before matching becomes possible, makes cursor and terminal-state decisions atomically, and isolates subscribers from throwing terminal callbacks (ADR-0006). An incomplete interposer shutdown makes its trace unreliable before log closure. These requirements are accepted and implemented. They do not extend the scope of real-Kafka conformance: the fidelity catalogue and separate conformance gate remain authoritative.
 
 
 ### Bounded log witness extension

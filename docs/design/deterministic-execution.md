@@ -1,6 +1,6 @@
 # Deterministic execution and scenario semantics
 
-**Status:** Implemented design proposal, pending review of the corresponding ADR-0012 and ADR-0017 changes. It does not supersede accepted decisions until approved.
+**Status:** Accepted by the #316 alpha.3 review (2026-12-01), under ADR-0012 and ADR-0017. This design explains the accepted contracts; the ADRs remain authoritative.
 
 ## Acceptance scenarios
 

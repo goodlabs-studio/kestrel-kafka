@@ -1,8 +1,8 @@
 # ADR-0006: Observation contract
 
-**Status:** Accepted
+**Status:** Accepted; recorder admission and retained replay clarification accepted in the #316 alpha.3 review (2026-12-01).
 
-**Implementation:** Implemented and verified for the kfake backend, each capability behind a contract that runs against the real sidecar: the six event types, the typed fields listed under "Typed fields", connection identity on three events (#120), the state witness record with its frontier and guarantees (`StateWitnessContract`), the hold events (`HoldContract`) and transaction visibility on partition offsets (`TransactionVisibilityContract`; offsets and counts only, never record contents). Not implemented: mechanism and origin on `FaultApplied`, and the `log` witness on kfake (refused). What is not yet recorded is listed under [Implementation status](#implementation-status).
+**Implementation:** Implemented and verified for the kfake backend, each capability behind a contract that runs against the real sidecar: the six event types, the typed fields listed under "Typed fields", connection identity on three events (#120), the state witness record with its frontier and guarantees (`StateWitnessContract`), the hold events (`HoldContract`) and transaction visibility on partition offsets (`TransactionVisibilityContract`; offsets and counts only, never record contents). The bounded `log` witness is implemented in kfake and real Kafka, with different consistency guarantees; see below and ADR-0021. Not implemented: typed mechanism and origin on `FaultApplied`. What is not yet recorded is listed under [Implementation status](#implementation-status).
 
 > **Refined by [ADR-0015](0015-fault-model.md) (accepted, #119).** The fault model extends this ADR additively; nothing accepted here changes.
 
@@ -26,7 +26,7 @@ The audit of the kfake spike (#3) added two requirements: an event must mean the
 
 ### Purpose and non-goals
 
-The stream exists for assertions and for scenario synchronization. It is not a logging, metrics or tracing facility, and events are not persisted beyond their session.
+The stream exists for assertions and for scenario synchronization. It is not a logging, metrics or tracing facility, and the recorder is session-local and not durable. A run may separately retain a bounded terminal copy under ADR-0017.
 
 ### Events and their observation points
 
@@ -302,7 +302,7 @@ The owner decisions the amendment left to #62, designed conservatively. They are
 - **Consistency guarantees** (`ConsistencyGuarantee`, a closed, ordered set; capability `state.guarantee.<name>` for each above unordered): `UNORDERED` (no ordering against any event; needs nothing and is all a witness without a frontier can give), `AT_LEAST_FRONTIER` (the state reflects every event recorded up to and including the frontier, and perhaps later effects; enough for "had already happened", never for "had not") and `ATOMIC_AT_FRONTIER` (exactly the state after the event at the frontier). A consumer states the weakest it accepts; a backend gives at least that or refuses with `CapabilityMissing` naming the guarantee. **`ATOMIC_AT_FRONTIER` has no contract yet, so it is registered nowhere and no backend may advertise it.**
 - **How kfake gives the frontier.** The frontier is the recorder's last sequence read **before** the state is read. kfake applies a request's effect within one turn of its request loop and answers a state read between turns, so every event recorded by that moment is either about a request already applied or about nothing that changes state; the state read afterwards reflects each of them, and may reflect later effects. That is `AT_LEAST_FRONTIER`. It is not atomic, because requests keep being processed between the two reads.
 - **Provenance.** Every witness states a mechanism. The kfake witnesses read kfake's own state: a simulator-truth witness, not what a real broker's administrative API would answer (carried into conformance, #26).
-- **The log on kfake.** The previous limitation was that Fetch would be observed as SUT traffic. The candidate now reuses the existing internal tagged request path, checks physical coverage and isolation, and exposes only bounded substantiated log witnesses. The new capability requires native contract qualification; see [terminal run evidence](../design/terminal-run-evidence.md).
+- **The log on kfake.** The previous limitation was that Fetch would be observed as SUT traffic. The backend reuses the existing internal tagged request path, checks physical coverage and isolation, and exposes only bounded substantiated log witnesses. The owner reported native contract qualification at `16a55325` and the consolidated campaign at `e6e11337`; see [terminal run evidence](../design/terminal-run-evidence.md).
 - **Produce `acks`** is not a witness input; it is the typed `RequestObserved` field of #245, described under "Typed fields".
 - **An `OffsetFetch` response observation** stays a separate, weaker evidence kind (a typed observed field in the pattern of #61, never a witness). B4 adds none; the witness record being a type of its own is what keeps the two from being substituted for each other.
 
@@ -372,6 +372,8 @@ The wire numbers are the member numbers of `RequestDetails` (1 to 3, 5 and 6 in 
 
 **Not provided.** Fetch topic ids by name (the partitions of Fetch are unchanged), Metadata v10+ ids that the client sent without a name are resolved only if the cluster knows them, and nothing about the response.
 
-## Recorder admission and retained replay (proposed clarification)
+<a id="recorder-admission-and-retained-replay-proposed-clarification"></a>
 
-The recorder write lifetime, backend-local retained replay and public stream admission are distinct. Public registration after closure is refused atomically with cursor registration; a pre-admitted subscriber drains retained evidence subject to demand. Backend-local Go replay after closure remains readable, with the same loss/failure checks and subscription bounds. Terminal failure, observation loss and drained completion need no event credit; retained backlog does. Real interposer closure and cursor decisions are atomic; one throwing terminal callback must not prevent other subscribers completing. Rule arming is recorded before matching becomes possible. Confirmed resource release alone does not establish evidence completeness. This clarification is implemented; formal decision acceptance remains pending.
+## Recorder admission and retained replay
+
+The recorder write lifetime, backend-local retained replay and public stream admission are distinct. Public registration after closure is refused atomically with cursor registration; a pre-admitted subscriber drains retained evidence subject to demand. Backend-local Go replay after closure remains readable, with the same loss/failure checks and subscription bounds. Terminal failure, observation loss and drained completion need no event credit; retained backlog does. Real interposer closure and cursor decisions are atomic; one throwing terminal callback must not prevent other subscribers completing. Rule arming is recorded before matching becomes possible. Confirmed resource release alone does not establish evidence completeness.

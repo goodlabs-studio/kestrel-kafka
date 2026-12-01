@@ -4,7 +4,7 @@
 
 KESTREL controls scenario operations and supported fault/evidence boundaries; it does not control arbitrary client threads, network delivery or Kafka itself. The public Java and remote scenario models share one validator and engine. Controlled execution has explicit run-owned readiness and clock advancement, whereas production transport execution uses system time. See [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0017](../adr/0017-remote-control-api.md) and [Deterministic tests](test-determinism.md).
 
-The following describes the implementation, including refinements marked as proposed in the ADRs. Verification is not a substitute for decision review.
+The following describes the implemented contracts, including the refinements accepted in the #316 alpha.3 review. Verification is not a substitute for decision review or a proof of untested guarantees.
 
 | Boundary | Behaviour and limit |
 | --- | --- |
@@ -18,7 +18,7 @@ The following describes the implementation, including refinements marked as prop
 
 Review the candidate diff, stage it (including any newly generated source), run `git diff --cached --check`, and create a **local** candidate commit. A pin describes a committed revision, not a dirty tree. Have Java 17, pinned Go, Docker, Python, Git and the documentation toolchain prerequisites available. Fetch `origin/main` for the documentation schema comparison. See [runbook](runbook.md) for platform-specific options.
 
-From the checkout in Bash, choose a new log directory outside the repository:
+From the checkout in Bash, choose a new log directory outside the repository. On Windows prefer a short external path with an existing parent, particularly for the separate reproducibility gate:
 
 ```bash
 bash verification/determinism/accept.sh ../kestrel-acceptance-logs
