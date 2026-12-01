@@ -37,8 +37,21 @@ final class RemoteCatalogue {
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer());
         for (var phase : entry.phases()) {
             var w = CataloguePhase.newBuilder().setOperation(CatalogueOperation.valueOf("CATALOGUE_OPERATION_"+phase.operation().name()))
-                    .setCheckpoint(phase.checkpoint()).setReadback(phase.readback());
-            for (var r : phase.records()) w.addRecords(CatalogueRecordInput.newBuilder().setPartition(r.partition()).setKey(r.key()).setValue(r.value()));
+                    .setCheckpoint(phase.checkpoint());
+            for (var r : phase.records()) {
+                var record = CatalogueRecordInput.newBuilder().setPartition(r.partition()).setValue(r.value());
+                if (r.key()!=null) record.setKey(r.key());
+                w.addRecords(record);
+            }
+            phase.readback().ifPresent(readback -> {
+                var checks = CatalogueReadback.newBuilder().setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+readback.isolation().name()));
+                for (var r : readback.records()) {
+                    var record = CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value());
+                    if (r.key()!=null) record.setKey(r.key());
+                    checks.addRecords(record);
+                }
+                w.setReadback(checks);
+            });
             if (phase.operation()==Catalogue.Operation.COMMIT_OFFSET || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_RETRY || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_EXPECT_TIMEOUT) w.setOffset(phase.offset());
             workload.addPhases(w);
         }

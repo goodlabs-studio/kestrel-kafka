@@ -33,11 +33,37 @@ public final class Catalogue {
 
     private Catalogue() {}
     public enum Operation { READY, PRODUCE, COMMIT_TRANSACTION, ABORT_TRANSACTION, COMMIT_OFFSET, COMMIT_OFFSET_EXPECT_TIMEOUT, COMMIT_OFFSET_RETRY }
-    /** UTF-8 key and value, on the named recipe topic. */
-    public record RecordInput(int partition, String key, String value) {}
+    /** UTF-8 value and nullable UTF-8 key, on the named recipe topic. */
+    public record RecordInput(int partition, String key, String value) {
+        public RecordInput {
+            if (partition < 0) throw new IllegalArgumentException("negative partition");
+            Objects.requireNonNull(value, "value");
+        }
+    }
+    /** One expected record at its actual Kafka offset, not its index in a visible record list. Null key is distinct from empty. */
+    public record ExpectedRecord(int partition, long offset, String key, String value) {
+        public ExpectedRecord {
+            if (partition < 0 || offset < 0) throw new IllegalArgumentException("negative partition or offset");
+            Objects.requireNonNull(value, "value");
+        }
+    }
+    /** Consumer-visible prefix obligation, not authoritative backend evidence or proof of absence after the prefix. */
+    public record Readback(ReadIsolation isolation, List<ExpectedRecord> records) {
+        public Readback {
+            Objects.requireNonNull(isolation, "isolation");
+            records = List.copyOf(records);
+            if (records.isEmpty()) throw new IllegalArgumentException("readback needs records");
+            Map<Integer,Long> last = new HashMap<>();
+            for (var record : records) {
+                if (record.offset() <= last.getOrDefault(record.partition(), -1L))
+                    throw new IllegalArgumentException("readback offsets must increase within a partition");
+                last.put(record.partition(), record.offset());
+            }
+        }
+    }
     /** Ordered work before a checkpoint; empty checkpoint means continue; complete after the last phase. readback is a consumer obligation. */
-    public record Phase(Operation operation, List<RecordInput> records, String checkpoint, boolean readback, long offset) {
-        public Phase { records = List.copyOf(records); }
+    public record Phase(Operation operation, List<RecordInput> records, String checkpoint, Optional<Readback> readback, long offset) {
+        public Phase { records = List.copyOf(records); Objects.requireNonNull(readback, "readback"); }
     }
     public record Entry(String id, String revision, String description, Scenario scenario,
                         List<Fragment.Parameter> parameters, Map<String,String> arguments,
@@ -55,10 +81,11 @@ public final class Catalogue {
         return List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
                 instantiate(TRANSACTION,"1",Map.of()), instantiate(PRODUCE,"3",Map.of()),
                 instantiate(TRANSACTION,"2",Map.of()), instantiate(OFFSET,"1",Map.of()),
-                instantiate(LEADER,"1",Map.of()), instantiate(OFFSET,"2",Map.of()));
+                instantiate(LEADER,"1",Map.of()), instantiate(OFFSET,"2",Map.of()),
+                instantiate(PRODUCE,"4",Map.of()));
     }
     public static boolean contains(String id, String revision) {
-        return (PRODUCE.equals(id) && List.of("1","2","3").contains(revision))
+        return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
                 || (LEADER.equals(id) && "1".equals(revision));
@@ -66,7 +93,7 @@ public final class Catalogue {
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
-        var params = OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && "3".equals(revision)
+        var params = OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)
                 || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
         var binding = Fragment.binding(params, arguments);
         Map<String,String> bound = new TreeMap<>();
@@ -90,8 +117,21 @@ public final class Catalogue {
         return new Entry(id,revision,description,scenario,params,args,topic,group,phases,instructions);
     }
     private static RecordInput record(int p,String value) { return new RecordInput(p,value,value); }
-    private static Phase phase(Operation operation,String checkpoint,boolean readback,RecordInput... records) {
-        return new Phase(operation,List.of(records),checkpoint,readback,0);
+    private static Phase phase(Operation operation,String checkpoint,RecordInput... records) {
+        return new Phase(operation,List.of(records),checkpoint,Optional.empty(),0);
+    }
+    private static Phase checkedPhase(Operation operation,String checkpoint,Readback readback,RecordInput... records) {
+        return new Phase(operation,List.of(records),checkpoint,Optional.of(readback),0);
+    }
+    private static Readback prefix(ReadIsolation isolation, RecordInput... records) {
+        Map<Integer,Long> next = new HashMap<>();
+        List<ExpectedRecord> expected = new ArrayList<>();
+        for (var record : records) {
+            long offset = next.getOrDefault(record.partition(), 0L);
+            expected.add(new ExpectedRecord(record.partition(), offset, record.key(), record.value()));
+            next.put(record.partition(), offset+1);
+        }
+        return new Readback(isolation,expected);
     }
     private static void checkpoint(List<Step> steps,String name) { steps.add(new Step.AwaitWorkloadCheckpoint(name)); }
     private static void resume(List<Step> steps,String name) { steps.add(new Step.ResumeWorkload(name)); }
@@ -109,25 +149,42 @@ public final class Catalogue {
         for(int i=0;i<values.length;i++) { byte[] b=values[i].getBytes(StandardCharsets.UTF_8); records.add(new StateValue.LogRecord(offsets[i],b,b)); }
         return new ExactLogOracle(name,p,0,end,records);
     }
+    private static ExactLogOracle exactRecords(String name,TopicPartition p,RecordInput... inputs) {
+        List<StateValue.LogRecord> records = new ArrayList<>();
+        for (int i=0;i<inputs.length;i++) {
+            var record = inputs[i];
+            records.add(new StateValue.LogRecord(i,record.key()==null?null:record.key().getBytes(StandardCharsets.UTF_8),record.value().getBytes(StandardCharsets.UTF_8)));
+        }
+        return new ExactLogOracle(name,p,0,inputs.length,records);
+    }
     private static Entry produce(String rev,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
         var p = new TopicPartition(topic,0);
+        boolean complete = rev.equals("4");
+        ReadIsolation isolation = complete ? ReadIsolation.READ_UNCOMMITTED : ReadIsolation.READ_COMMITTED;
         List<Step> steps = new ArrayList<>(); steps.add(new Step.StartWorkload());
         checkpoint(steps,"ready"); offsets(steps,"empty",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"ready");
         checkpoint(steps,"baseline"); offsets(steps,"before",p,Step.WitnessTiming.WHEN_REACHED);
         steps.add(new Step.Inject(new FaultRule(LOST,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
                 RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.DisconnectConnection())));
-        resume(steps,"baseline"); checkpoint(steps,"retried"); offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED); resume(steps,"retried");
+        resume(steps,"baseline"); checkpoint(steps,"retried"); offsets(steps,"retry",p,Step.WitnessTiming.WHEN_REACHED);
+        if (complete) steps.add(witness("retry-records",new StateQuery.LogRead(p,32,isolation),ConsistencyGuarantee.UNORDERED,Step.WitnessTiming.WHEN_REACHED));
+        resume(steps,"retried");
         steps.add(new Step.AwaitWorkload()); offsets(steps,"final",p,Step.WitnessTiming.AFTER_WORKLOAD);
         List<StateInvariant> invariants = new ArrayList<>(); String[] names={"empty","before","retry","final"};
         for(int i=0;i<names.length;i++) invariants.add(new StateInvariant.EndOffset(names[i],p,Comparison.EXACTLY,i));
         List<Assertion> assertions = new ArrayList<>(List.of(new FaultAppliedAssertion(LOST,1),new RetryIdentityOracle(LOST,p,"retry"),
                 new StateInvariantOracle("isolated partition end offsets",invariants)));
         String before=prefix+"before", ambiguous=prefix+"ambiguous", after=prefix+"after";
-        if(!rev.equals("1")) { steps.add(log("records",p,ReadIsolation.READ_COMMITTED)); assertions.add(exact("records",p,3,new long[]{0,1,2},before,ambiguous,after)); }
+        RecordInput first = complete ? new RecordInput(0,null,before) : record(0,before);
+        RecordInput second = complete ? new RecordInput(0,null,ambiguous) : record(0,ambiguous);
+        RecordInput third = complete ? new RecordInput(0,null,after) : record(0,after);
+        if(!rev.equals("1")) { steps.add(log("records",p,isolation)); assertions.add(exactRecords("records",p,first,second,third)); }
+        if(complete) assertions.add(exactRecords("retry-records",p,first,second));
         String description = switch (rev) {
             case "1" -> "Idempotent Produce retry preserves batch identity, acknowledgement mode and partition end offsets after an applied disconnect.";
             case "2" -> "The revision 1 retry scenario with independent exact record-level durability and uniqueness evidence.";
-            default -> "Parameterized idempotent Produce retry after applied disconnect with exact record evidence.";
+            case "3" -> "Parameterized idempotent Produce retry after applied disconnect with exact record evidence.";
+            default -> "Two-broker idempotent Produce recovery with exact null-key records before continuation and at completion, in the read-uncommitted view.";
         };
         List<String> instructions = new ArrayList<>(List.of(
                 "Use one idempotent producer, acks=all, explicit partition t/0, one record per Produce. No other producers to t.",
@@ -138,9 +195,12 @@ public final class Catalogue {
         else instructions.add("Send after using the same producer, confirm acknowledgements and read back all three records; KESTREL independently checks exact committed log contents.");
         if (rev.equals("3")) instructions = List.of("Use one idempotent producer, acks=all, uncompressed, one record per request on the declared partition. Isolate the topic.",
                 "Execute the declared phases in order; wait for resume after each checkpoint. Complete only after acknowledged sends and required client readback.");
-        return entry(PRODUCE,rev,description,params,args,topic,"",1,steps,assertions,
-                List.of(phase(Operation.READY,"ready",false),phase(Operation.PRODUCE,"baseline",false,record(0,before)),
-                        phase(Operation.PRODUCE,"retried",true,record(0,ambiguous)),phase(Operation.PRODUCE,"",true,record(0,after))),
+        if (complete) instructions = List.of("Use one idempotent producer, acks=all, uncompressed, explicit partition, no other writer. Send the declared null-key records.",
+                "Check read-uncommitted records through the SUT before the retried checkpoint and at completion. KESTREL independently reads the exact records at both boundaries.");
+        return entry(PRODUCE,rev,description,params,args,topic,"",complete?2:1,1,steps,assertions,
+                List.of(phase(Operation.READY,"ready"),phase(Operation.PRODUCE,"baseline",first),
+                        checkedPhase(Operation.PRODUCE,"retried",prefix(isolation,first,second),second),
+                        checkedPhase(Operation.PRODUCE,"",prefix(isolation,first,second,third),third)),
                 instructions);
     }
     private static Entry transaction(String rev,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
@@ -151,8 +211,8 @@ public final class Catalogue {
             steps.add(log(c,p,ReadIsolation.READ_COMMITTED)); steps.add(log(u,p,ReadIsolation.READ_UNCOMMITTED));
             assertions.add(exact(c,p,4,new long[]{0},committed)); assertions.add(exact(u,p,4,new long[]{0,2},committed,aborted)); }
         return entry(TRANSACTION,rev,"Committed records on both partitions are visible; aborted records are present physically but absent from read_committed.",params,args,topic,"",2,steps,assertions,
-                List.of(phase(Operation.READY,"ready",false),phase(Operation.COMMIT_TRANSACTION,"",false,record(0,committed),record(1,committed)),
-                        phase(Operation.ABORT_TRANSACTION,"",true,record(0,aborted),record(1,aborted))),
+                List.of(phase(Operation.READY,"ready"),phase(Operation.COMMIT_TRANSACTION,"",record(0,committed),record(1,committed)),
+                        checkedPhase(Operation.ABORT_TRANSACTION,"",prefix(ReadIsolation.READ_COMMITTED,record(0,committed),record(1,committed)),record(0,aborted),record(1,aborted))),
                 rev.equals("1") ? List.of("ready: establish SUT readiness; no producer writes yet.",
                         "Use one transactional producer; commit one record keyed/valued committed on each of t/0 and t/1; abort one record keyed/valued aborted on each partition. Wait for transaction completion before signalling final completion.") :
                         List.of("Use a single transactional producer with uncompressed batches. Commit then abort; read committed through the SUT. Empty checkpoint on an intermediate phase means continue, not complete."));
@@ -189,8 +249,9 @@ public final class Catalogue {
                 exact("records",p,3,new long[]{0,1,2},before,moved,after));
         return entry(LEADER,"1","Quiescent leader movement followed by a one-shot NOT_LEADER_OR_FOLLOWER Produce error; same producer recovers and preserves exact log contents.",
                 params,args,topic,"",2,1,steps,assertions,
-                List.of(phase(Operation.READY,"ready",false),phase(Operation.PRODUCE,"baseline",false,record(0,before)),
-                        phase(Operation.PRODUCE,"recovered",true,record(0,moved)),phase(Operation.PRODUCE,"",true,record(0,after))),
+                List.of(phase(Operation.READY,"ready"),phase(Operation.PRODUCE,"baseline",record(0,before)),
+                        checkedPhase(Operation.PRODUCE,"recovered",prefix(ReadIsolation.READ_COMMITTED,record(0,before),record(0,moved)),record(0,moved)),
+                        checkedPhase(Operation.PRODUCE,"",prefix(ReadIsolation.READ_COMMITTED,record(0,before),record(0,moved),record(0,after)),record(0,after))),
                 List.of("Use one idempotent producer, acks=all, uncompressed, explicit partition, no other writer. Reuse the producer across both broker assignments.",
                         "Leader 0 is established before startup. After baseline KESTREL changes it to 1 and arms one synthetic retriable error. Do not issue extra Produce while at a checkpoint.",
                         "The engine checks fault application, changed leader, clean selected Produce on both witnessed leaders and exact records. No in-flight or automatic metadata-refresh timing guarantee."));
@@ -232,10 +293,10 @@ public final class Catalogue {
         assertions.add(new ExactLogOracle("records",p,0,offset,expected));
         if(move) assertions.add(new TopologyRecoveryOracle(p,Optional.of(group),"coordinator-before","coordinator-after","coordinator-final"));
         return entry(OFFSET,revision,move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry" : "After-apply OffsetCommit timeout; same group retries the same next offset",params,args,topic,group,move?2:1,1,steps,assertions,
-                List.of(phase(Operation.READY,"ready",false),new Phase(Operation.PRODUCE,records,"",false,0),
-                        new Phase(Operation.COMMIT_OFFSET,List.of(),"baseline",false,0),
-                        new Phase(Operation.COMMIT_OFFSET_EXPECT_TIMEOUT,List.of(),"ambiguous",false,offset),
-                        new Phase(Operation.COMMIT_OFFSET_RETRY,List.of(),"",true,offset)),
+                List.of(phase(Operation.READY,"ready"),new Phase(Operation.PRODUCE,records,"",Optional.empty(),0),
+                        new Phase(Operation.COMMIT_OFFSET,List.of(),"baseline",Optional.empty(),0),
+                        new Phase(Operation.COMMIT_OFFSET_EXPECT_TIMEOUT,List.of(),"ambiguous",Optional.empty(),offset),
+                        new Phase(Operation.COMMIT_OFFSET_RETRY,List.of(),"",Optional.of(prefix(ReadIsolation.READ_COMMITTED,records.toArray(RecordInput[]::new))),offset)),
                 move ? List.of("Use a simple group commit outside group membership; no other commits. Require REQUEST_TIMED_OUT before signalling ambiguous.",
                         "KESTREL moves the coordinator while paused and checks the committed offset before allowing retry. Explicitly rediscover the coordinator after resume; retry identical next offset and require success and offset readback.",
                         "This is explicit rediscovery, not automatic recovery of an active consumer group. The engine checks the changed coordinator and clean commits on both witnessed routes.") :

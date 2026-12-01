@@ -1990,15 +1990,28 @@ enum CatalogueOperation {
 }
 message CatalogueRecordInput {
   uint32 partition = 1;
-  string key = 2; // UTF-8
+  optional string key = 2; // UTF-8; absent is a null Kafka key, present empty is an empty key
   string value = 3; // UTF-8
+}
+message CatalogueExpectedRecord {
+  uint32 partition = 1;
+  uint64 offset = 2;
+  optional string key = 3;
+  string value = 4;
+}
+// Expected prefix through the SUT, with explicit physical offsets and isolation.
+// This is a workload obligation, not proof of absence after the prefix.
+message CatalogueReadback {
+  ReadIsolation isolation = 1;
+  repeated CatalogueExpectedRecord records = 2;
 }
 message CataloguePhase {
   CatalogueOperation operation = 1;
   repeated CatalogueRecordInput records = 2;
   string checkpoint = 3; // empty means continue, not implicit completion
-  bool readback = 4; // check acknowledged/committed records through the SUT
+  reserved 4; // pre-release workload v1 boolean readback
   optional uint64 offset = 5; // next offset for group commit operations only
+  CatalogueReadback readback = 6; // absent means no readback required
 }
 message CatalogueScenario {
   string id = 1;

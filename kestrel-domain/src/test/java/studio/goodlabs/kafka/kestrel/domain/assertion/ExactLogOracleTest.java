@@ -36,6 +36,21 @@ class ExactLogOracleTest {
         check(!ORACLE.evaluate(evidence(List.of(new StateValue.LogRecord(0, new byte[0], new byte[0]), B), true, 4)).passed());
         check(!ORACLE.evaluate(evidence(List.of(A, B), true, 5)).passed());
     }
+    @Test void terminalSuccessCannotHideAnIncorrectIntermediateLog() {
+        var recipe = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(
+                studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.PRODUCE, "4", Map.of());
+        var exact = recipe.scenario().assertions().stream().filter(ExactLogOracle.class::isInstance)
+                .map(ExactLogOracle.class::cast).toList();
+        var terminal = exact.stream().filter(x -> x.witness().equals("records")).findFirst().orElseThrow();
+        var intermediate = exact.stream().filter(x -> x.witness().equals("retry-records")).findFirst().orElseThrow();
+        var query = new StateQuery.LogRead(TP, 32, ReadIsolation.READ_UNCOMMITTED);
+        var good = StateSnapshot.unordered(query, new StateValue.LogValue(0, 3, terminal.records(), true), "test");
+        var wrong = StateSnapshot.unordered(query, new StateValue.LogValue(0, 2,
+                List.of(intermediate.records().get(0), new StateValue.LogRecord(1, null, new byte[]{9})), true), "test");
+        var evidence = new Evidence(List.of(), Map.of("records", good, "retry-records", wrong), Optional.empty());
+        check(terminal.evaluate(evidence).passed());
+        check(!intermediate.evaluate(evidence).passed());
+    }
     @Test void incompleteOrMalformedEvidenceIsNeverDecided() {
         invalid(() -> ORACLE.evaluate(evidence(List.of(A, B), false, 4)));
         invalid(() -> ORACLE.evaluate(evidence(List.of(A, A), true, 4)));

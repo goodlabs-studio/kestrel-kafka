@@ -4514,7 +4514,7 @@ class HostContractTest {
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
                 .addRequiredFeatures("scenario.catalogue.v1").build());
-        assertThat(list.getScenariosList()).hasSize(8);
+        assertThat(list.getScenariosList()).hasSize(9);
         var historical = List.of(studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describe(),
                 studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeExact(),
                 studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeTransaction());
@@ -4591,6 +4591,30 @@ class HostContractTest {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                     .setDefinition(invalid).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void catalogueWorkloadV2DeclaresPhysicalReadbackAndNullKeyPresence() {
+        var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
+                .setId("produce.after-apply-response-loss-retry").setRevision("4")
+                .addRequiredFeatures("scenario.catalogue.workload.v2").putArguments("topic", "migration-topic");
+        var entry = principal.catalogue.instantiateScenario(request.build());
+        assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
+        var phase = entry.getWorkload().getPhases(2);
+        assertThat(phase.getCheckpoint()).isEqualTo("retried");
+        assertThat(phase.getRecords(0).hasKey()).isFalse();
+        assertThat(phase.hasReadback()).isTrue();
+        assertThat(phase.getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
+        assertThat(phase.getReadback().getRecordsCount()).isEqualTo(2);
+        assertThat(phase.getReadback().getRecords(1).getOffset()).isEqualTo(1L);
+        assertThat(phase.getReadback().getRecords(1).hasKey()).isFalse();
+        assertThat(phase.getReadback().getRecords(1).getValue()).isEqualTo("ambiguous");
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                .setDefinition(entry.getDefinition()).build());
+        assertThat(validated.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().clearRequiredFeatures()
+                .addRequiredFeatures("scenario.catalogue.workload.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(backend.sessions).isEmpty();
     }
 

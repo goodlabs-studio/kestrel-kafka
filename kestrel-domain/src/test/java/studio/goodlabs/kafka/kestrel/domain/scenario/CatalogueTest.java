@@ -65,6 +65,48 @@ class CatalogueTest {
         assertTrue(invariant.invariants().stream().anyMatch(i -> i instanceof studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant.CommittedOffset c
                 && c.witness().equals("moved-commit") && c.value() == 3));
     }
+    @Test void migrationRevisionChecksNullKeyUncommittedRecordsBeforeContinuation() {
+        var recipe = Catalogue.instantiate(Catalogue.PRODUCE, "4", Map.of("topic", "orders", "prefix", "x-"));
+        assertEquals(2, recipe.scenario().cluster().brokers());
+        assertEquals(5, recipe.scenario().assertions().size());
+        var steps = recipe.scenario().steps();
+        int i = java.util.stream.IntStream.range(0, steps.size()).filter(n -> steps.get(n) instanceof Step.Witness w
+                && w.name().equals("retry-records")).findFirst().orElseThrow();
+        var retry = (Step.Witness) steps.get(i);
+        assertEquals(Step.WitnessTiming.WHEN_REACHED, retry.timing());
+        assertEquals("retried", ((Step.ResumeWorkload) steps.get(i+1)).name());
+        assertEquals(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,
+                ((StateQuery.LogRead) retry.request().query()).isolation());
+        var checks = recipe.scenario().assertions().stream().filter(ExactLogOracle.class::isInstance).map(ExactLogOracle.class::cast).toList();
+        assertEquals(2, checks.size());
+        for (var check : checks) {
+            assertEquals(check.witness().equals("retry-records") ? 2 : 3, check.expectedEnd());
+            assertTrue(check.records().stream().allMatch(r -> r.key() == null));
+        }
+        for (int phaseIndex : java.util.List.of(2, 3)) {
+            var phase = recipe.phases().get(phaseIndex);
+            var readback = phase.readback().orElseThrow();
+            assertEquals(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, readback.isolation());
+            assertEquals(phaseIndex, readback.records().size());
+            assertTrue(readback.records().stream().allMatch(r -> r.key() == null));
+            assertNull(phase.records().get(0).key());
+            assertEquals(phaseIndex-1, readback.records().get(phaseIndex-1).offset());
+        }
+    }
+    @Test void readbackUsesDeclaredOffsetsAndIsolationRatherThanInferringKafkaVisibility() {
+        var tx = Catalogue.instantiate(Catalogue.TRANSACTION, "2", Map.of());
+        var check = tx.phases().get(2).readback().orElseThrow();
+        assertEquals(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, check.isolation());
+        assertEquals(2, check.records().size());
+        assertTrue(check.records().stream().allMatch(r -> r.offset() == 0 && r.value().equals("committed")));
+        var a = new Catalogue.ExpectedRecord(0, 0, null, "first");
+        var b = new Catalogue.ExpectedRecord(0, 2, "", "after-marker");
+        var isolation = studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
+        assertEquals(java.util.List.of(a,b), new Catalogue.Readback(isolation, java.util.List.of(a,b)).records());
+        assertThrows(IllegalArgumentException.class, () -> new Catalogue.Readback(isolation,java.util.List.of(a,a)));
+        assertThrows(IllegalArgumentException.class, () -> new Catalogue.Readback(isolation,java.util.List.of(b,a)));
+        assertThrows(IllegalArgumentException.class, () -> new Catalogue.Readback(isolation,java.util.List.of()));
+    }
     @Test void invalidAndUnknownArgumentsAreRefusedAndOldRevisionsAreImmutable() {
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "3", Map.of("topic", "bad topic")));
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.PRODUCE, "3", Map.of("unknown", "x")));
