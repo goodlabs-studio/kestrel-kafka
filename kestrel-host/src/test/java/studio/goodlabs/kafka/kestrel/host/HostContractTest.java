@@ -4514,7 +4514,16 @@ class HostContractTest {
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
                 .addRequiredFeatures("scenario.catalogue.v1").build());
-        assertThat(list.getScenariosList()).hasSize(3);
+        assertThat(list.getScenariosList()).hasSize(6);
+        var historical = List.of(studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describe(),
+                studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeExact(),
+                studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeTransaction());
+        for (int i = 0; i < historical.size(); i++) {
+            var recipe = list.getScenarios(i);
+            assertThat(recipe.getDefinition()).isEqualTo(historical.get(i).getDefinition());
+            assertThat(recipe.getDescription()).isEqualTo(historical.get(i).getDescription());
+            assertThat(recipe.getWorkloadInstructionsList()).isEqualTo(historical.get(i).getWorkloadInstructionsList());
+        }
         for (var recipe : list.getScenariosList()) {
             var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).build());
             assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
@@ -4535,6 +4544,26 @@ class HostContractTest {
         assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().addRequiredFeatures("scenario.catalogue.v99").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(() -> session.catalogue.describeScenario(request.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
+        var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
+                .setId("produce.after-apply-response-loss-retry").setRevision("3")
+                .addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
+        var entry = principal.catalogue.instantiateScenario(request.build());
+        assertThat(entry.getWorkload().getTopic()).isEqualTo("orders");
+        assertThat(entry.getWorkload().getPhases(2).getRecords(0).getValue()).isEqualTo("x-ambiguous");
+        assertThat(entry.getDefinition().getCluster().getTopics(0).getName()).isEqualTo("orders");
+        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).build());
+        assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().putArguments("topic", "bad topic").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().putArguments("unknown", "x").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> session.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
         assertThat(backend.sessions).isEmpty();
     }

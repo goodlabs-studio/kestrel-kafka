@@ -305,6 +305,14 @@ public final class RemoteServices {
                 return RemoteCatalogue.describe(core, request.getId(), request.getRevision());
             });
         }
+        @Override public void instantiateScenario(RemoteProto.InstantiateScenarioRequest request,
+                StreamObserver<RemoteProto.CatalogueScenario> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
+                return RemoteCatalogue.instantiate(core, request.getId(), request.getRevision(), request.getArgumentsMap());
+            });
+        }
+
     }
 
     private static final class ScenariosService extends ScenariosGrpc.ScenariosImplBase {

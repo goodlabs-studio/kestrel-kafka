@@ -113,6 +113,54 @@ class RealKafkaWitnessIsolationTest {
         }
     }
 
+    @Test
+    void backendLogReadUsesWitnessListenerAndReportsBothTransactionIsolationViews() throws Exception {
+        try (ClusterSession session = start()) {
+            Properties config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, RealKafkaSessions.witnessBootstrap(session));
+            config.put(ProducerConfig.ACKS_CONFIG, "all");
+            config.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "log-witness-transaction");
+            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
+            try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(config)) {
+                producer.initTransactions();
+                producer.beginTransaction();
+                producer.send(new ProducerRecord<>(TOPIC, 0, null, new byte[0])).get(30, TimeUnit.SECONDS);
+                producer.commitTransaction();
+                producer.beginTransaction();
+                producer.send(new ProducerRecord<>(TOPIC, 0, new byte[0], null)).get(30, TimeUnit.SECONDS);
+                producer.abortTransaction();
+            }
+            var raw = log(session, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, 10);
+            var committed = log(session, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, 10);
+            assertThat(raw.complete()).isTrue();
+            assertThat(committed.complete()).isTrue();
+            assertThat(raw.logStart()).isZero();
+            assertThat(raw.end()).isEqualTo(4);
+            assertThat(committed.end()).isEqualTo(4);
+            assertThat(raw.records()).containsExactly(new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(0, null, new byte[0]),
+                    new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(2, new byte[0], null));
+            assertThat(committed.records()).containsExactly(raw.records().get(0));
+            var bounded = log(session, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED, 1);
+            assertThat(bounded.complete()).isFalse();
+            assertThat(bounded.records()).containsExactly(raw.records().get(0));
+            // An exact limit with only invisible control/aborted records remaining is still complete.
+            assertThat(log(session, studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, 1)).isEqualTo(committed);
+            assertThat(RealKafkaSessions.acceptedConnections(session)).isEmpty();
+        }
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogValue log(ClusterSession session,
+            studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, int limit) {
+        var q = new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead(
+                new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0), limit, isolation);
+        var snapshot = session.state().snapshot(studio.goodlabs.kafka.kestrel.domain.state.StateRequest.unordered(q));
+        assertThat(snapshot.guarantee()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.UNORDERED);
+        assertThat(snapshot.answer()).isInstanceOf(studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present.class);
+        return (studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogValue)
+                ((studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present) snapshot.answer()).value();
+    }
+
     private static void produce(String bootstrap, String value) throws Exception {
         Properties config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);

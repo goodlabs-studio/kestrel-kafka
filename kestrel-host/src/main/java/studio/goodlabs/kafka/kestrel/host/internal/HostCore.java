@@ -222,9 +222,12 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
             all.add("scenario.catalogue.v1");
+            all.add("scenario.catalogue.workload.v1");
+            all.add("scenario.catalogue.instantiate.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");
             all.add("scenario.assert.exact-log.v1");
+            all.add("scenario.assert.offset-commit-retry.v1");
         }
         return List.copyOf(all);
     }

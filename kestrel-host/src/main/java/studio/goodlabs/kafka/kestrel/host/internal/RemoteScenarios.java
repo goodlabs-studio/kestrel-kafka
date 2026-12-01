@@ -668,6 +668,12 @@ final class RemoteScenarios {
                     }
                     return new StateInvariantOracle(binding.apply(state.getName()), invariants);
                 }
+                case OFFSET_COMMIT_RETRY: {
+                    var retry = wire.getOffsetCommitRetry();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.OffsetCommitRetryOracle(new RuleId(binding.apply(retry.getRuleId())),
+                            binding.apply(retry.getGroup()), partitionOf(retry.hasPartition(), retry.getPartition(), binding),
+                            binding.apply(retry.getIntermediateWitness()), binding.apply(retry.getAfterWitness()));
+                }
                 case RETRY_IDENTITY: {
                     var retry = wire.getRetryIdentity();
                     return new RetryIdentityOracle(new RuleId(binding.apply(retry.getRuleId())),

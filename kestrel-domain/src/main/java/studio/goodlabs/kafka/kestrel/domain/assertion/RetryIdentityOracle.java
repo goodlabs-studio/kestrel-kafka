@@ -43,6 +43,10 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         if (after.isBlank()) throw new IllegalArgumentException("a recovery witness is required");
     }
 
+    public RuleId rule() { return rule; }
+    public TopicPartition partition() { return partition; }
+    public String after() { return after; }
+
     @Override public String name() { return "idempotent retry identity for " + rule.value(); }
 
     @Override public List<WitnessRequirement> witnesses() {

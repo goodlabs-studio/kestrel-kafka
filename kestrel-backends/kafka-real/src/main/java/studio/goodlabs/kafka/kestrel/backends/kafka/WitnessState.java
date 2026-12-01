@@ -43,6 +43,7 @@ final class WitnessState implements StateInspectionPort, AutoCloseable {
     private static final long TIMEOUT_SECONDS = 30;
 
     private final Admin admin;
+    private final String witnessBootstrap;
     private final Set<CapabilityId> advertised;
     private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -51,6 +52,7 @@ final class WitnessState implements StateInspectionPort, AutoCloseable {
         config.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, witnessBootstrap);
         config.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG, (int) TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
         this.admin = Admin.create(config);
+        this.witnessBootstrap = witnessBootstrap;
         this.advertised = Set.copyOf(advertised);
     }
 
@@ -64,9 +66,10 @@ final class WitnessState implements StateInspectionPort, AutoCloseable {
         if (closed.get()) {
             throw new BackendError.Closed("the session is closed");
         }
+        if (request.query() instanceof StateQuery.LogRead query) return WitnessLog.read(witnessBootstrap, query);
         if (!(request.query() instanceof StateQuery.PartitionOffsets query)) {
             throw new BackendError.CapabilityMissing(Set.of(request.query().capability()),
-                    "the kafka backend answers partition offsets only");
+                    "the kafka backend answers partition offsets and bounded logs only");
         }
         Map<org.apache.kafka.common.TopicPartition, OffsetSpec> earliest = new HashMap<>();
         Map<org.apache.kafka.common.TopicPartition, OffsetSpec> latest = new HashMap<>();

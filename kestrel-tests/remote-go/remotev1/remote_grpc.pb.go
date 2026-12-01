@@ -1389,8 +1389,9 @@ var Cluster_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Catalogue_ListScenarios_FullMethodName    = "/kestrel.remote.v1.Catalogue/ListScenarios"
-	Catalogue_DescribeScenario_FullMethodName = "/kestrel.remote.v1.Catalogue/DescribeScenario"
+	Catalogue_ListScenarios_FullMethodName       = "/kestrel.remote.v1.Catalogue/ListScenarios"
+	Catalogue_DescribeScenario_FullMethodName    = "/kestrel.remote.v1.Catalogue/DescribeScenario"
+	Catalogue_InstantiateScenario_FullMethodName = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
 )
 
 // CatalogueClient is the client API for Catalogue service.
@@ -1402,6 +1403,8 @@ const (
 type CatalogueClient interface {
 	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
 	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 }
 
 type catalogueClient struct {
@@ -1432,6 +1435,16 @@ func (c *catalogueClient) DescribeScenario(ctx context.Context, in *DescribeScen
 	return out, nil
 }
 
+func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CatalogueScenario)
+	err := c.cc.Invoke(ctx, Catalogue_InstantiateScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CatalogueServer is the server API for Catalogue service.
 // All implementations must embed UnimplementedCatalogueServer
 // for forward compatibility.
@@ -1441,6 +1454,8 @@ func (c *catalogueClient) DescribeScenario(ctx context.Context, in *DescribeScen
 type CatalogueServer interface {
 	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
 	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
 	mustEmbedUnimplementedCatalogueServer()
 }
 
@@ -1456,6 +1471,9 @@ func (UnimplementedCatalogueServer) ListScenarios(context.Context, *ListScenario
 }
 func (UnimplementedCatalogueServer) DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenario not implemented")
+}
+func (UnimplementedCatalogueServer) InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method InstantiateScenario not implemented")
 }
 func (UnimplementedCatalogueServer) mustEmbedUnimplementedCatalogueServer() {}
 func (UnimplementedCatalogueServer) testEmbeddedByValue()                   {}
@@ -1514,6 +1532,24 @@ func _Catalogue_DescribeScenario_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Catalogue_InstantiateScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstantiateScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).InstantiateScenario(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_InstantiateScenario_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).InstantiateScenario(ctx, req.(*InstantiateScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Catalogue_ServiceDesc is the grpc.ServiceDesc for Catalogue service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1528,6 +1564,10 @@ var Catalogue_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DescribeScenario",
 			Handler:    _Catalogue_DescribeScenario_Handler,
+		},
+		{
+			MethodName: "InstantiateScenario",
+			Handler:    _Catalogue_InstantiateScenario_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

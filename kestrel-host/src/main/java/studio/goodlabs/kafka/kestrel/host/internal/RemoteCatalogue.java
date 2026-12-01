@@ -6,142 +6,116 @@
 package studio.goodlabs.kafka.kestrel.host.internal;
 
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
+import java.util.List;
+import java.util.Map;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import com.google.protobuf.ByteString;
 
-/** Canonical portable recipes; all execution and validation use the ordinary scenario engine. */
+/** Representation adapter for built-in catalogue recipes. The domain owns every step and assertion. */
 final class RemoteCatalogue {
-    static final String ID = "produce.after-apply-response-loss-retry";
-    static final String REVISION = "1";
-    private static final TopicPartitionRef PARTITION = TopicPartitionRef.newBuilder().setTopic("t").setPartition(0).build();
-    private static final String RULE = "lost";
-    static final String EXACT_REVISION = "2";
-    static final String TXN_ID = "transaction.commit-abort-record-visibility";
     private RemoteCatalogue() {}
-
-    static java.util.List<CatalogueScenario> list(HostCore core) {
-        return java.util.List.of(describe(core), describeExact(core), describeTransaction(core));
+    static List<CatalogueScenario> list(HostCore core) {
+        return Catalogue.list().stream().map(entry -> encode(core, entry)).toList();
     }
-
     static CatalogueScenario describe(HostCore core, String id, String revision) {
-        if (ID.equals(id) && REVISION.equals(revision)) return describe(core);
-        if (ID.equals(id) && EXACT_REVISION.equals(revision)) return describeExact(core);
-        if (TXN_ID.equals(id) && "1".equals(revision)) return describeTransaction(core);
-        throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+        return instantiate(core, id, revision, Map.of());
     }
-
-    private static CatalogueScenario.Builder entry(HostCore core, ScenarioDefinition definition, String description) {
+    static CatalogueScenario instantiate(HostCore core, String id, String revision, Map<String,String> args) {
+        if (!Catalogue.contains(id, revision)) throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+        try { return encode(core, Catalogue.instantiate(id, revision, args)); }
+        catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
+    }
+    private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
+        var definition = definition(entry);
         var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
-        return CatalogueScenario.newBuilder().setId(definition.getName()).setRevision(definition.getRevision())
-                .setDescription(description).setDefinition(definition).setDefinitionDigest(validation.getDefinitionDigest())
-                .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList());
-    }
-
-    static CatalogueScenario describeExact(HostCore core) {
-        var d = definition().toBuilder().setRevision(EXACT_REVISION);
-        d.addSteps(logWitness("records", PARTITION, ReadIsolation.READ_ISOLATION_READ_COMMITTED));
-        d.addAssertions(exact("records", PARTITION, 3, new long[]{0,1,2}, new String[]{"before", "ambiguous", "after"}));
-        return entry(core, d.build(), "The revision 1 retry scenario with independent exact record-level durability and uniqueness evidence.")
-                .addAllWorkloadInstructions(describe(core).getWorkloadInstructionsList().subList(0, 4))
-                .addWorkloadInstructions("Send after using the same producer, confirm acknowledgements and read back all three records; KESTREL independently checks exact committed log contents.")
-                .build();
-    }
-
-    static CatalogueScenario describeTransaction(HostCore core) {
-        var other = TopicPartitionRef.newBuilder().setTopic("t").setPartition(1).build();
-        var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(TXN_ID).setRevision("1")
-                .setDeadlineMillis(180_000).setExternalWorkload(true)
-                .setCluster(ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(KafkaRelease.newBuilder().setMajor(3).setMinor(7))
-                        .addTopics(TopicSpec.newBuilder().setName("t").setPartitions(2)))
-                .addSteps(ScenarioStep.newBuilder().setStartWorkload(StartWorkloadStep.getDefaultInstance()));
-        // Two isolated transactions, one committed and one aborted, on both partitions.
-        checkpoint(d, "ready", "empty");
-        resume(d, "ready");
-        d.addSteps(ScenarioStep.newBuilder().setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance()));
-        for (var p : java.util.List.of(PARTITION, other)) {
-            String committed = "committed-" + p.getPartition();
-            String raw = "uncommitted-" + p.getPartition();
-            d.addSteps(logWitness(committed, p, ReadIsolation.READ_ISOLATION_READ_COMMITTED));
-            d.addSteps(logWitness(raw, p, ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED));
-            d.addAssertions(exact(committed, p, 4, new long[]{0}, new String[]{"committed"}));
-            d.addAssertions(exact(raw, p, 4, new long[]{0,2}, new String[]{"committed","aborted"}));
+        var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer());
+        for (var phase : entry.phases()) {
+            var w = CataloguePhase.newBuilder().setOperation(CatalogueOperation.valueOf("CATALOGUE_OPERATION_"+phase.operation().name()))
+                    .setCheckpoint(phase.checkpoint()).setReadback(phase.readback());
+            for (var r : phase.records()) w.addRecords(CatalogueRecordInput.newBuilder().setPartition(r.partition()).setKey(r.key()).setValue(r.value()));
+            if (phase.operation()==Catalogue.Operation.COMMIT_OFFSET || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_RETRY || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_EXPECT_TIMEOUT) w.setOffset(phase.offset());
+            workload.addPhases(w);
         }
-        return entry(core, d.build(), "Committed records on both partitions are visible; aborted records are present physically but absent from read_committed.")
-                .addWorkloadInstructions("ready: establish SUT readiness; no producer writes yet.")
-                .addWorkloadInstructions("Use one transactional producer; commit one record keyed/valued committed on each of t/0 and t/1; abort one record keyed/valued aborted on each partition. Wait for transaction completion before signalling final completion.")
-                .build();
-    }
-
-    private static ScenarioStep.Builder logWitness(String name, TopicPartitionRef partition, ReadIsolation isolation) {
-        return ScenarioStep.newBuilder().setWitness(WitnessStep.newBuilder().setName(name)
-                .setTiming(WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)
-                .setQuery(StateQuery.newBuilder().setLog(LogReadQuery.newBuilder().setPartition(partition).setMaxRecords(32).setIsolation(isolation)))
-                .setMinimum(StateGuarantee.STATE_GUARANTEE_UNORDERED));
-    }
-
-    private static ScenarioAssertion.Builder exact(String name, TopicPartitionRef partition, long end, long[] offsets, String[] values) {
-        var b = ExactLogAssertion.newBuilder().setWitness(name).setPartition(partition).setExpectedStart(0).setExpectedEnd(end);
-        for (int i = 0; i < values.length; i++) {
-            var bytes = com.google.protobuf.ByteString.copyFromUtf8(values[i]);
-            b.addRecords(ExpectedLogRecord.newBuilder().setOffset(offsets[i]).setKey(bytes).setValue(bytes));
-        }
-        return ScenarioAssertion.newBuilder().setExactLog(b);
-    }
-
-
-    static CatalogueScenario describe(HostCore core) {
-        var definition = definition();
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
-        return CatalogueScenario.newBuilder().setId(ID).setRevision(REVISION)
-                .setDescription("Idempotent Produce retry preserves batch identity, acknowledgement mode and partition end offsets after an applied disconnect.")
+        return CatalogueScenario.newBuilder().setId(entry.id()).setRevision(entry.revision()).setDescription(entry.description())
                 .setDefinition(definition).setDefinitionDigest(validation.getDefinitionDigest())
-                .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList())
-                .addWorkloadInstructions("Use one idempotent producer, acks=all, explicit partition t/0, one record per Produce. No other producers to t.")
-                .addWorkloadInstructions("ready: start and verify the SUT before signalling arrival; no Produce yet.")
-                .addWorkloadInstructions("baseline: send before, wait for acknowledgement, then arrive; wait for resume before sending ambiguous.")
-                .addWorkloadInstructions("retried: send ambiguous and wait for acknowledgement, read back before and ambiguous, then arrive; wait for resume.")
-                .addWorkloadInstructions("Send after using the same producer; read back all three values in order; complete only after these checks. Record readback is consumer evidence, not a backend log witness.")
-                .build();
+                .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList()).addAllWorkloadInstructions(entry.instructions())
+                .setWorkload(workload).build();
     }
-
-    static ScenarioDefinition definition() {
-        var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(ID).setRevision(REVISION)
-                .setDeadlineMillis(180_000).setExternalWorkload(true)
-                .setCluster(ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(KafkaRelease.newBuilder().setMajor(3).setMinor(7))
-                        .addTopics(TopicSpec.newBuilder().setName("t").setPartitions(1)))
-                .addSteps(ScenarioStep.newBuilder().setStartWorkload(StartWorkloadStep.getDefaultInstance()));
-        checkpoint(d, "ready", "empty");
-        resume(d, "ready");
-        checkpoint(d, "baseline", "before");
-        d.addSteps(ScenarioStep.newBuilder().setArm(ArmStep.newBuilder().setRule(FaultRuleSpec.newBuilder().setRuleId(RULE)
-                .setSelector(FaultSelector.newBuilder().setApiKey(0).setTopic("t").setPartition(0).setOccurrence(1)
-                        .setScope(OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))
-                .setPhase(RequestPhase.REQUEST_PHASE_AFTER_APPLY_BEFORE_RESPONSE)
-                .setAction(FaultAction.newBuilder().setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance())))));
-        resume(d, "baseline");
-        checkpoint(d, "retried", "retry");
-        resume(d, "retried");
-        d.addSteps(ScenarioStep.newBuilder().setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance()));
-        d.addSteps(witness("final", WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD));
-        d.addAssertions(ScenarioAssertion.newBuilder().setFaultApplied(FaultAppliedAssertion.newBuilder().setRuleId(RULE).setExactly(1)));
-        d.addAssertions(ScenarioAssertion.newBuilder().setRetryIdentity(RetryIdentityAssertion.newBuilder().setRuleId(RULE)
-                .setPartition(PARTITION).setAfterWitness("retry")));
-        var offsets = StateInvariantAssertion.newBuilder().setName("isolated partition end offsets");
-        String[] names = {"empty", "before", "retry", "final"};
-        for (int i = 0; i < names.length; i++) {
-            offsets.addInvariants(StateInvariantSpec.newBuilder().setEndOffset(EndOffsetInvariant.newBuilder()
-                    .setWitness(names[i]).setPartition(PARTITION).setComparison(StateComparison.STATE_COMPARISON_EXACTLY).setValue(i)));
+    /** A closed projection of the supported catalogue vocabulary, not a general serializer of arbitrary Java scenarios. */
+    static ScenarioDefinition definition(Catalogue.Entry entry) {
+        var s=entry.scenario(); var cluster=s.cluster(); var release=cluster.target().release();
+        var d=ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(entry.id()).setRevision(entry.revision())
+                .setDeadlineMillis(Math.toIntExact(s.deadline().toMillis())).setExternalWorkload(true);
+        var c=ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder().setMajor(release.major()).setMinor(release.minor()));
+        for(var topic:cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()));
+        d.setCluster(c);
+        for(var parameter:entry.parameters()) {
+            var b=ParameterDecl.newBuilder().setName(parameter.name());
+            if(parameter.type()==Fragment.Type.STRING) b.setType(ParameterType.PARAMETER_TYPE_STRING).setPattern(parameter.pattern().orElseThrow().pattern());
+            else b.setType(ParameterType.PARAMETER_TYPE_INTEGER).setMin(parameter.min().orElseThrow()).setMax(parameter.max().orElseThrow());
+            parameter.defaultValue().ifPresent(b::setDefaultValue); d.addParameters(b);
         }
-        return d.addAssertions(ScenarioAssertion.newBuilder().setStateInvariant(offsets)).build();
+        d.putAllArguments(entry.arguments());
+        for(var step:s.steps()) d.addSteps(step(step));
+        for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
+        return d.build();
     }
-    private static void checkpoint(ScenarioDefinition.Builder d, String name, String witness) {
-        d.addSteps(ScenarioStep.newBuilder().setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(name)));
-        d.addSteps(witness(witness, WitnessTiming.WITNESS_TIMING_WHEN_REACHED));
+    private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
+    private static ScenarioStep step(Step step) {
+        var b=ScenarioStep.newBuilder();
+        if(step instanceof Step.StartWorkload) b.setStartWorkload(StartWorkloadStep.getDefaultInstance());
+        else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
+        else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.Inject inject) {
+            var r=inject.rule(); var s=r.selector(); var sel=FaultSelector.newBuilder().setApiKey(s.api().value()).setOccurrence(s.occurrence().nth())
+                    .setScope(OccurrenceScope.valueOf("OCCURRENCE_SCOPE_"+s.occurrence().scope().name()));
+            s.topic().ifPresent(sel::setTopic); s.partition().ifPresent(sel::setPartition); s.group().ifPresent(sel::setGroup);
+            var action=FaultAction.newBuilder();
+            if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
+            else if(r.action() instanceof RuleAction.ReturnError error) action.setReturnError(ReturnErrorAction.newBuilder().setErrorCode(error.error().value()));
+            else throw new IllegalStateException("unsupported catalogue action "+r.action());
+            b.setArm(ArmStep.newBuilder().setRule(FaultRuleSpec.newBuilder().setRuleId(r.id().value()).setSelector(sel)
+                    .setPhase(RequestPhase.valueOf("REQUEST_PHASE_"+r.phase().name())).setAction(action)));
+        } else if(step instanceof Step.Witness w) {
+            var q=StateQuery.newBuilder(); var query=w.request().query();
+            if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets offsets) {
+                var x=PartitionOffsetsQuery.newBuilder(); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setPartitionOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.CommittedOffsets offsets) {
+                var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setCommittedOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead log) {
+                q.setLog(LogReadQuery.newBuilder().setPartition(partition(log.partition())).setMaxRecords(log.maxRecords())
+                        .setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+log.isolation().name())));
+            } else throw new IllegalStateException("unsupported catalogue witness "+query);
+            b.setWitness(WitnessStep.newBuilder().setName(w.name()).setQuery(q).setTiming(WitnessTiming.valueOf("WITNESS_TIMING_"+w.timing().name()))
+                    .setMinimum(StateGuarantee.valueOf("STATE_GUARANTEE_"+w.request().minimum().name())));
+        } else throw new IllegalStateException("unsupported catalogue step "+step);
+        return b.build();
     }
-    private static void resume(ScenarioDefinition.Builder d, String name) {
-        d.addSteps(ScenarioStep.newBuilder().setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(name)));
-    }
-    private static ScenarioStep.Builder witness(String name, WitnessTiming timing) {
-        return ScenarioStep.newBuilder().setWitness(WitnessStep.newBuilder().setName(name).setTiming(timing)
-                .setQuery(StateQuery.newBuilder().setPartitionOffsets(PartitionOffsetsQuery.newBuilder().addPartitions(PARTITION)))
-                .setMinimum(StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+    private static ScenarioAssertion assertion(Assertion a) {
+        var b=ScenarioAssertion.newBuilder();
+        if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
+        else if(a instanceof OffsetCommitRetryOracle retry) b.setOffsetCommitRetry(OffsetCommitRetryAssertion.newBuilder().setRuleId(retry.rule().value()).setGroup(retry.group()).setPartition(partition(retry.partition())).setIntermediateWitness(retry.intermediate()).setAfterWitness(retry.after()));
+        else if(a instanceof RetryIdentityOracle retry) b.setRetryIdentity(RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after()));
+        else if(a instanceof StateInvariantOracle state) {
+            var s=StateInvariantAssertion.newBuilder().setName(state.name());
+            for(var invariant:state.invariants()) {
+                var i=StateInvariantSpec.newBuilder();
+                if(invariant instanceof StateInvariant.EndOffset offset) i.setEndOffset(EndOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                else if(invariant instanceof StateInvariant.CommittedOffset offset) i.setCommittedOffset(CommittedOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                else throw new IllegalStateException("unsupported catalogue invariant "+invariant);
+                s.addInvariants(i);
+            } b.setStateInvariant(s);
+        } else if(a instanceof ExactLogOracle log) {
+            var x=ExactLogAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
+            for(var record:log.records()) { var r=ExpectedLogRecord.newBuilder().setOffset(record.offset()); if(record.key()!=null) r.setKey(ByteString.copyFrom(record.key())); if(record.value()!=null) r.setValue(ByteString.copyFrom(record.value())); x.addRecords(r); }
+            b.setExactLog(x);
+        } else throw new IllegalStateException("unsupported catalogue assertion "+a);
+        return b.build();
     }
 }
