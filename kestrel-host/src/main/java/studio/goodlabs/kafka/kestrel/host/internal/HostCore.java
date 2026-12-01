@@ -141,7 +141,7 @@ public final class HostCore {
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
     /** The report of a terminal run (D7-18, #205; before #205 the evidence export, scenario.export.v1). */
     static final String FEATURE_REPORT = "scenario.report.v1";
-    static final int PROTOCOL_MINOR = 0;
+    static final int PROTOCOL_MINOR = 1;
 
     private final String instanceId = UUID.randomUUID().toString();
     private final BackendRegistry registry;
@@ -221,6 +221,14 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
+            all.add("scenario.catalogue.v1");
+            all.add("scenario.catalogue.workload.v2");
+            all.add("scenario.catalogue.instantiate.v1");
+            all.add("scenario.evidence.v1");
+            all.add("scenario.assert.retry-identity.v1");
+            all.add("scenario.assert.exact-log.v1");
+            all.add("scenario.assert.offset-commit-retry.v1");
+            all.add("scenario.assert.topology-recovery.v1");
         }
         return List.copyOf(all);
     }
@@ -1522,6 +1530,10 @@ public final class HostCore {
 
     public RemoteProto.Run getRun(String runId) {
         return runs.get(runId);
+    }
+
+    public RemoteProto.RunEvidencePage readRunEvidence(RemoteProto.ReadRunEvidenceRequest request) {
+        return runs.readEvidence(request);
     }
 
     public RemoteProto.RunReportExport exportRunReport(String runId) {

@@ -53,6 +53,7 @@ final class HostRuns {
     private final ExecutorService executor;
     /** Runs that are not yet terminal. Guarded by {@link #lock}. */
     private int active;
+    private long evidenceReserved;
     private boolean shutdown;
 
     HostRuns(BackendRegistry registry, RunLimits limits, boolean holds) {
@@ -114,7 +115,11 @@ final class HostRuns {
                                 + "once one has ended")
                         .build());
             }
+            if (launch.retainEvidence() && evidenceReserved + RunEvidenceArchive.MAX_BYTES > RunEvidenceArchive.HOST_BYTES) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED, "terminal evidence quota exhausted; no run created");
+            }
             run = new Run("run-" + UUID.randomUUID(), launch);
+            if (launch.retainEvidence()) evidenceReserved += RunEvidenceArchive.MAX_BYTES;
             runs.put(run.id, run);
             active++;
             OperationRecord record = new OperationRecord(key, launch.fingerprint());
@@ -273,6 +278,10 @@ final class HostRuns {
         return run.snapshot();
     }
 
+    RemoteProto.RunEvidencePage readEvidence(RemoteProto.ReadRunEvidenceRequest request) {
+        return find(request.getRunId()).readEvidence(request);
+    }
+
     private Run find(String runId) {
         synchronized (lock) {
             Run run = runs.get(runId);
@@ -403,6 +412,7 @@ final class HostRuns {
         private long lastSequence;
         private int streams;
         private RemoteProto.EvidenceReference finalEvidence;
+        private RunEvidenceArchive archive;
         private RemoteProto.RunVariantSelection finalSelection;
         private byte[] exportDocument;
         /** What becomes of each step; the engine writes it while the run goes. */
@@ -415,8 +425,31 @@ final class HostRuns {
             this.launch = launch;
             this.plan = launch.plan();
             progress.onChange(step -> publishStepChanges());
+            if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
                     .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)));
+        }
+
+        private void capture(studio.goodlabs.kafka.kestrel.domain.assertion.Evidence evidence) {
+            RunEvidenceArchive captured = RunEvidenceArchive.capture(evidence, report);
+            synchronized (this) {
+                if (state != RemoteProto.RunState.RUN_STATE_TERMINAL) archive = captured;
+            }
+        }
+
+        private RemoteProto.Run snapshotForEvidence() {
+            var builder = RemoteProto.Run.newBuilder().setRunId(id).setProvenance(plan.provenance())
+                    .setExecution(launch.provenance()).setOutcome(outcome);
+            if (finalEvidence != null) builder.setEvidence(finalEvidence);
+            return builder.build();
+        }
+
+        synchronized RemoteProto.RunEvidencePage readEvidence(RemoteProto.ReadRunEvidenceRequest request) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder().setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY)
+                        .setRetryable(true).setHint("run is not terminal").build());
+            }
+            return archive.page(request, snapshot());
         }
 
         /** The journal is authoritative even when a progress notification is still in flight. */
@@ -673,6 +706,16 @@ final class HostRuns {
             publishStepChanges();
             finalSteps = progress.snapshot();
             finalEvidence = progress.evidence().map(RemoteScenarios::evidenceToWire).orElse(null);
+            if (!launch.retainEvidence()) archive = RunEvidenceArchive.unavailable(RemoteProto.RunEvidenceStatus.RUN_EVIDENCE_STATUS_NOT_REQUESTED);
+            else {
+                if (archive == null) archive = RunEvidenceArchive.unavailable(finalEvidence != null
+                        ? RemoteProto.RunEvidenceStatus.RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED
+                        : (result.outcome() instanceof ScenarioOutcome.Unsupported || result.outcome() instanceof ScenarioOutcome.Inapplicable
+                            ? RemoteProto.RunEvidenceStatus.RUN_EVIDENCE_STATUS_NOT_EXECUTED
+                            : RemoteProto.RunEvidenceStatus.RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED));
+                archive = archive.fit(snapshotForEvidence());
+                evidenceReserved -= RunEvidenceArchive.MAX_BYTES - archive.reservation();
+            }
             // The report is made once, here, from the same things the run now states: it can never disagree with them or change.
             exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()),
                             new EvidenceExport.Provenance(plan.provenance().getDigest(), plan.provenance().getSchemaVersion(),

@@ -153,6 +153,9 @@ func (t *Transport) ownListeners() int {
 // the list is closed, and a request is added to it with the capability that needs it.
 func tagOwn(req kmsg.Request, nonce []byte) bool {
 	switch r := req.(type) {
+	case *kmsg.FetchRequest:
+		r.UnknownTags.Set(ownTagKey, nonce)
+		return true
 	case *kmsg.DescribeTransactionsRequest:
 		r.UnknownTags.Set(ownTagKey, nonce)
 		return true

@@ -15,7 +15,7 @@ acts at two points only:
 | the broker's genuine response read, not yet written | `BEFORE_SEND` | withhold it (until released, or for a bound) |
 
 All of it for Produce. Observation events carry the typed Produce details the interposer reads from the wire (producer
-identity, acknowledgment mode, connection). Partition offsets can be read through the ports.
+identity, acknowledgment mode, connection). Partition offsets can be read through the ports. A bounded log witness is implemented as a candidate capability, with native qualification required.
 
 A scenario that needs more is refused `UNSUPPORTED` at preflight, naming the capability, before anything starts. Not
 offered: the phase between apply and response (the interposer has no such point), a broker-originated error, response
@@ -77,3 +77,8 @@ recorded configuration. The other declared variant of the first, `disconnect-aft
 interposer has no such phase) and stays Unverified. That says nothing about other Kafka releases, clients or faults; see the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) and
 ADR-0009. To run the real-Kafka tests: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (needs Docker, fails
 without it, never part of `build`).
+
+
+## Bounded record witness
+
+`LogRead` uses the witness listener directly with a Kafka consumer, not the interposer or the SUT. In the candidate implementation it returns actual visible record offsets, key/value bytes, start/end bounds and completeness for `READ_COMMITTED` or `READ_UNCOMMITTED`. It uses the ordinary Kafka visibility rules (including control-record and aborted-transaction filtering), `UNORDERED` consistency and no event frontier. Read quiescent isolated partitions; no atomicity across reads or safety under concurrent destructive mutation is promised. Oversized, unstable and unreadable ranges do not become complete evidence; a smaller caller record limit returns an incomplete prefix. The limit is 16,384 offsets, 1 MiB of retained record data/accounting and a 30-second read deadline. See the [ADR](../adr/0021-real-kafka-backend.md) for scope and qualification.

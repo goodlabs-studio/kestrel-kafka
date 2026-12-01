@@ -32,7 +32,7 @@ The decisions are recorded as ADRs and are authoritative where this overview is 
 
 KESTREL tests Kafka clients, applications, Kafka Streams, Flink Kafka integrations and proxies under normal and pathological cluster behavior. Real-broker tests remain valuable but are expensive to start, resource-intensive and hard to make repeatable under precisely timed faults.
 
-[kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) is the initial simulator. It must **not** become a dependency of scenarios or orchestration. We may later use a Java-native simulator, a custom engine or a real Kafka cluster. Scenario semantics and execution are the stable product (a reusable scenario catalog is intended but not built); simulators are replaceable infrastructure.
+[kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake) is the initial simulator. It must **not** become a dependency of scenarios or orchestration. We may later use a Java-native simulator, a custom engine or a real Kafka cluster. Scenario semantics and execution are the stable product (the [shared catalogue](design/remote-catalogue.md) supplies reusable immutable scenario definitions and external workload contracts); simulators are replaceable infrastructure.
 
 ## Structure
 
@@ -220,7 +220,7 @@ What conformance compares and records is defined in [ADR-0009](adr/0009-conforma
 
 Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Under consideration, not accepted: **accelerated scenario execution** with minimal intrusion on the system under test ([#296](https://github.com/goodlabs-studio/kestrel-kafka/issues/296)): event-driven waiting, transparent backend-local acceleration, configuration-based guidance and, only if a feasibility study justifies it, cooperative virtual time. Black-box testing of unmodified systems through their Kafka protocol boundary stays a first-class objective and real-time execution a first-class mode; a decision not to build any of it is a valid outcome. It is a candidate, not a contract.
 
-Not built: a reusable scenario catalog, a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a proof that scenarios in general run unchanged on every backend (the real Kafka backend of [ADR-0021](adr/0021-real-kafka-backend.md) is a second backend that processes Kafka requests, but advertises a small set; [ADR-0003](adr/0003-backend-portability-contract.md) stays partial), fault conformance against real Kafka beyond `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`, and publication of a release or of the real Kafka backend as an artifact.
+Not built: a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a proof that scenarios in general run unchanged on every backend (the real Kafka backend of [ADR-0021](adr/0021-real-kafka-backend.md) is a second backend that processes Kafka requests, but advertises a small set; [ADR-0003](adr/0003-backend-portability-contract.md) stays partial), fault conformance against real Kafka beyond `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`, and publication of a release or of the real Kafka backend as an artifact.
 
 ## Consumption and distribution
 

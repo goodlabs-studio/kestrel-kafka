@@ -87,6 +87,18 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		if err == nil {
 			value = connectionStatsValue(stats)
 		}
+	case capability.StateLog:
+		q := query.GetLogRead()
+		var log cluster.LogRead
+		log, at, err = sess.ReadLog(ctx, partitions[0], int(q.GetMaxRecords()), q.GetIsolation() == wire.ReadIsolation_READ_ISOLATION_COMMITTED)
+		snapshot.Provenance = "kestrel-kfake: internal unobserved Fetch with stable physical log boundaries"
+		if err == nil {
+			body := &wire.LogValue{LogStart: log.Start, End: log.End, Complete: log.Complete}
+			for _, r := range log.Records {
+				body.Records = append(body.Records, &wire.LogRecord{Offset: r.Offset, Key: r.Key, Value: r.Value})
+			}
+			value = &wire.StateValue{Value: &wire.StateValue_Log{Log: body}}
+		}
 	case capability.StatePartitionOffsets:
 		var offsets map[cluster.Partition]cluster.PartitionOffsets
 		offsets, at, err = sess.PartitionOffsets(partitions)
@@ -169,7 +181,11 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 		if l.GetPartition() == nil || l.GetMaxRecords() < 1 {
 			return "", nil, "", errors.New("a log read names its partition and a positive bound")
 		}
-		return capability.StateLog, nil, "", nil
+		if l.GetIsolation() != wire.ReadIsolation_READ_ISOLATION_UNCOMMITTED && l.GetIsolation() != wire.ReadIsolation_READ_ISOLATION_COMMITTED {
+			return "", nil, "", errors.New("log read requires known isolation")
+		}
+		partitions, err = refs([]*wire.PartitionRef{l.GetPartition()})
+		return capability.StateLog, partitions, "", err
 	}
 	return "", nil, "", errors.New("a state read names no query, or one this version does not know")
 }

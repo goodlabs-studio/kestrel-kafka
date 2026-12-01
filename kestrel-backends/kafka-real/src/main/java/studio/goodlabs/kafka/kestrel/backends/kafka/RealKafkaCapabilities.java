@@ -28,6 +28,7 @@ final class RealKafkaCapabilities {
             CoreCapabilities.OBSERVATION,
             CoreCapabilities.STATE_INSPECTION,
             StateQuery.capabilityOf("partition-offsets"),
+            StateQuery.capabilityOf("log"),
             id("fault.observe.api-0"),
             // A response made by the interposer, never by the broker: the id carries the origin (ADR-0015 section 5).
             id("fault.before-apply.error.api-0.code-7"),

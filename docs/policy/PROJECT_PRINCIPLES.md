@@ -22,6 +22,7 @@ KESTREL (Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab) is a g
 6. **Coherent public contracts.** Design an API surface as a whole before implementing it incrementally. Do not add one-off public operations solely to unblock a ticket.
 7. **Minimal justified abstraction.** Support extensibility through explicit contracts and realistic workflows, not speculative frameworks or features without a use case.
 8. **Architectural continuity.** Preserve established ownership and dependency boundaries. A locally convenient change is not grounds to bypass an accepted decision.
+9. **Product claims are executable contracts.** Every advertised behavioural capability needs reproducible acceptance evidence and a documented consumer workflow. Use ORKA as a demanding integration consumer, not an architectural dependency. Prioritize deterministic execution, reusable and externally composable scenarios, coherent language-neutral APIs, explicit capability boundaries and trustworthy verdicts. Before the first release, prefer justified, reviewed architectural corrections over compatibility with unpublished intermediate contracts.
 
 ## What we optimize for
 

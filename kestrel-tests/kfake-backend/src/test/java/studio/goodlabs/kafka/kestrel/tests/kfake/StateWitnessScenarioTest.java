@@ -64,8 +64,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  * as the workload, the real sidecar, and the runner taking a witness while the session is open and judging it
  * after the trace is complete.
  *
- * <p>What the real backend cannot substantiate stays refused: kfake exposes no record contents, so the log
- * oracles are Unsupported before anything is provisioned rather than judged on a weaker read.
+ * <p>Record-level oracles require a complete, bounded log witness; offsets alone are not sufficient.
  */
 class StateWitnessScenarioTest {
 
@@ -205,7 +204,7 @@ class StateWitnessScenarioTest {
     }
 
     @Test
-    void theLogOraclesAreUnsupportedOnABackendThatCannotReadTheLogAndNothingIsProvisioned() {
+    void theLogOraclesJudgeActualRecordContents() {
         Scenario scenario = new Scenario(
                 "no-loss",
                 SPEC,
@@ -219,9 +218,6 @@ class StateWitnessScenarioTest {
 
         ScenarioOutcome outcome = run(scenario);
 
-        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class, unsupported -> {
-            assertThat(unsupported.missing()).extracting(Object::toString).containsExactly("state.read.log");
-            assertThat(unsupported.stage()).hasToString("PREFLIGHT");
-        });
+        assertThat(outcome).as("%s", outcome).isInstanceOf(ScenarioOutcome.Passed.class);
     }
 }

@@ -17,7 +17,7 @@ dependencies {
     // of the sidecar with real Kafka through it. All of it that needs Docker is tagged real-kafka, like the differential.
     testImplementation(project(":kestrel-backends:kafka-real"))
     testImplementation(project(":kestrel-backends:kafka-real-managed"))
-    // The cross-client run (CrossClientScenarioTest) starts the remote host over the real sidecar, as the Go suite does.
+    // The cross-client runs (CrossClientScenarioTest) start the remote host over the real sidecar, as the Go suite does.
     testImplementation(project(":kestrel-host"))
     testImplementation(libs.grpc.api)
     testImplementation(libs.grpc.stub)
@@ -49,6 +49,7 @@ tasks.test {
     inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")
     // The scenario both clients run (CrossClientScenarioTest here, crossclient_test.go in the Go suite).
     inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/cross-client.textproto")).withPathSensitivity(PathSensitivity.NONE).withPropertyName("crossClientScenario")
+    inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/portable-record-recovery.textproto")).withPathSensitivity(PathSensitivity.NONE).withPropertyName("portableRecordRecoveryScenario")
     // Test classes run in parallel JVM forks (#303): the backend contract suite is split into partition classes
     // (KfakeContractPartitions), each starting a sidecar of its own on 127.0.0.1:0, so nothing is shared between forks. A fork's
     // sidecars end with it (--exit-on-stdin-eof), however it ended. -Pkestrel.test.forks=1 runs everything in one JVM, as before.

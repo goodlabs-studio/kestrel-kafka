@@ -1,6 +1,8 @@
-# Cooperative workload checkpoints (proposed)
+<a id="cooperative-workload-checkpoints-proposed"></a>
 
-Status: implemented contract proposal; review with ADR-0012 and ADR-0017 before acceptance.
+# Cooperative workload checkpoints
+
+Status: accepted under ADR-0012 and ADR-0017 in the #316 alpha.3 review (2026-12-01).
 
 ## Consumer workflow and guarantees
 
@@ -16,4 +18,4 @@ Java `WorkloadDriver.Cooperative` receives the run-owned `Checkpoints` interface
 
 Remote `ScenarioStep.await_workload_checkpoint` and `resume_workload` encode the same steps. The existing SignalWorkload RPC accepts `checkpoint` separately from named barrier and final report. Activation publishes selected checkpoint names with endpoints. An arrival is accepted only for the next checkpoint; repeated accepted arrivals are idempotent. The remote workload must stop traffic before signalling and wait for the name in `Run.resumed_workload_checkpoints` before issuing more traffic; the signal response alone is not permission. `Run.arrived_workload_checkpoints` records accepted arrivals; `RunEvent.workload_checkpoint_changed` reports arrival and resume. Final completion before all checkpoints resume is refused. A terminal run grants no new permission. The remote driver bridges this handshake to the same Java checkpoint controller. A client receiving a terminal run must stop, even if a previous checkpoint was resumed.
 
-Feature `scenario.workload-checkpoint.v1` is a host feature; no new backend capability is implied. Existing fault/mutation/observation capability derivation applies unchanged. The fields are additive; the schema is still pre-release v1. Definitions and fingerprints include checkpoint names. Java and remote report equivalent runtime outcomes. Not supported: distributed virtual time, automatic Kafka client pause, repeated/reentrant checkpoints, or holding a request across a claimed quiescent checkpoint. No ORKA-specific coordination.
+Feature `scenario.workload-checkpoint.v1` is a host feature; no new backend capability is implied. Existing fault/mutation/observation capability derivation applies unchanged. The fields are additive; the schema remains Experimental v1. Definitions and fingerprints include checkpoint names. Java and remote report equivalent runtime outcomes. Not supported: distributed virtual time, automatic Kafka client pause, repeated/reentrant checkpoints, or holding a request across a claimed quiescent checkpoint. No ORKA-specific coordination.

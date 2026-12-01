@@ -7,6 +7,7 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,9 +21,10 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 /**
  * A consumer group recovered (D7-15), judged on the group-state witness taken after the workload: it exists, it is stable, it
  * has at least the members required and every required partition is assigned to exactly one of them. With a witness taken
- * before the fault it also requires that the group moved on, its generation (or epoch) strictly higher: a group that never
+ * before the fault it also requires that the same group moved on, its generation (or epoch) strictly higher: a group that never
  * rebalanced did not recover from anything. The two witnesses must be placed against each other by a frontier, or the
- * oracle cannot decide.
+ * oracle cannot decide. The baseline must exist and identify the same group; known incompatible protocols
+ * and duplicate member identities are invalid evidence.
  *
  * <p>The state is what the backend holds, not what a member has acted on: this judges assignment and epoch, and a recovery of
  * a client's committed offsets is judged by a {@link StateInvariantOracle} on a committed-offsets witness. The backend must
@@ -78,7 +80,11 @@ public final class GroupRecoveryOracle implements EvidenceAssertion {
             problems.add("the group has " + group.members().size() + " member(s), fewer than " + minimumMembers);
         }
         Map<TopicPartition, Integer> owners = new HashMap<>();
+        Set<String> memberIds = new HashSet<>();
         for (StateValue.GroupMemberState member : group.members()) {
+            if (!memberIds.add(member.memberId())) {
+                throw new AssertionEvidenceException("duplicate member identity " + member.memberId() + " in witness " + after);
+            }
             member.assignment().forEach((topic, partitions) -> partitions.forEach(partition ->
                     owners.merge(new TopicPartition(topic, partition), 1, Integer::sum)));
         }
@@ -99,7 +105,15 @@ public final class GroupRecoveryOracle implements EvidenceAssertion {
             if (first.frontier().getAsLong() > second.frontier().getAsLong()) {
                 throw new AssertionEvidenceException("witness " + after + " was read before " + before.get() + ", so it is no recovery from it");
             }
-            long was = group(evidence, before.get()).epoch();
+            StateValue.GroupStateValue previous = group(evidence, before.get());
+            if (!previous.group().equals(group.group()) || !previous.exists()) {
+                throw new AssertionEvidenceException("recovery requires an existing baseline of the same group");
+            }
+            if (previous.protocol().isPresent() && group.protocol().isPresent()
+                    && !previous.protocol().equals(group.protocol())) {
+                throw new AssertionEvidenceException("epochs of different group protocols are not comparable");
+            }
+            long was = previous.epoch();
             if (group.epoch() <= was) {
                 problems.add("the epoch is " + group.epoch() + ", not beyond " + was + ": the group never rebalanced, so it did not recover from anything");
             }

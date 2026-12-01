@@ -34,6 +34,31 @@ public final class StepProgress {
     private final Map<String, StepResult> steps = new LinkedHashMap<>();
     private final List<Consumer<StepResult>> listeners = new CopyOnWriteArrayList<>();
     private EvidenceSummary evidence;
+    private Consumer<studio.goodlabs.kafka.kestrel.domain.assertion.Evidence> evidenceListener;
+
+    /** Optional one-shot synchronous delivery of the complete trace and captured witnesses at judgment.
+     * Register before execution; the consumer owns bounded retention and must not block. A callback is
+     * diagnostic, not an assertion, and a callback failure cannot change the verdict. */
+    public synchronized void onJudgedEvidence(Consumer<studio.goodlabs.kafka.kestrel.domain.assertion.Evidence> listener) {
+        if (finished || evidence != null || evidenceListener != null) throw new IllegalStateException("register evidence before execution, once");
+        evidenceListener = Objects.requireNonNull(listener);
+    }
+
+    /** Engine-only. No delivery when the trace cannot be completed. */
+    public void recordJudgedEvidence(java.util.function.Supplier<studio.goodlabs.kafka.kestrel.domain.assertion.Evidence> capture) {
+        Consumer<studio.goodlabs.kafka.kestrel.domain.assertion.Evidence> listener;
+        synchronized (this) {
+            if (finished) return;
+            listener = evidenceListener;
+            evidenceListener = null;
+        }
+        if (listener != null) {
+            try { listener.accept(capture.get()); }
+            catch (RuntimeException failure) {
+                System.getLogger(StepProgress.class.getName()).log(System.Logger.Level.WARNING, "Evidence capture failed", failure);
+            }
+        }
+    }
     private boolean finished;
     private boolean publishing;
     private final List<StepResult> journal = new ArrayList<>();
@@ -136,6 +161,7 @@ public final class StepProgress {
                 }
             }
             finished = true;
+            evidenceListener = null;
         }
         publish();
     }

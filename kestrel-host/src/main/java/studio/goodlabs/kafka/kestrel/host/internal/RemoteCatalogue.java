@@ -1,0 +1,154 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
+import java.util.List;
+import java.util.Map;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import com.google.protobuf.ByteString;
+
+/** Representation adapter for built-in catalogue recipes. The domain owns every step and assertion. */
+final class RemoteCatalogue {
+    private RemoteCatalogue() {}
+    static List<CatalogueScenario> list(HostCore core) {
+        return Catalogue.list().stream().map(entry -> encode(core, entry)).toList();
+    }
+    static CatalogueScenario describe(HostCore core, String id, String revision) {
+        return instantiate(core, id, revision, Map.of());
+    }
+    static CatalogueScenario instantiate(HostCore core, String id, String revision, Map<String,String> args) {
+        if (!Catalogue.contains(id, revision)) throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+        try { return encode(core, Catalogue.instantiate(id, revision, args)); }
+        catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
+    }
+    private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
+        var definition = definition(entry);
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
+        var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer());
+        for (var phase : entry.phases()) {
+            var w = CataloguePhase.newBuilder().setOperation(CatalogueOperation.valueOf("CATALOGUE_OPERATION_"+phase.operation().name()))
+                    .setCheckpoint(phase.checkpoint());
+            for (var r : phase.records()) {
+                var record = CatalogueRecordInput.newBuilder().setPartition(r.partition()).setValue(r.value());
+                if (r.key()!=null) record.setKey(r.key());
+                w.addRecords(record);
+            }
+            phase.readback().ifPresent(readback -> {
+                var checks = CatalogueReadback.newBuilder().setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+readback.isolation().name()));
+                for (var r : readback.records()) {
+                    var record = CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value());
+                    if (r.key()!=null) record.setKey(r.key());
+                    checks.addRecords(record);
+                }
+                w.setReadback(checks);
+            });
+            if (phase.operation()==Catalogue.Operation.COMMIT_OFFSET || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_RETRY || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_EXPECT_TIMEOUT) w.setOffset(phase.offset());
+            workload.addPhases(w);
+        }
+        return CatalogueScenario.newBuilder().setId(entry.id()).setRevision(entry.revision()).setDescription(entry.description())
+                .setDefinition(definition).setDefinitionDigest(validation.getDefinitionDigest())
+                .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList()).addAllWorkloadInstructions(entry.instructions())
+                .setWorkload(workload).build();
+    }
+    /** A closed projection of the supported catalogue vocabulary, not a general serializer of arbitrary Java scenarios. */
+    static ScenarioDefinition definition(Catalogue.Entry entry) {
+        var s=entry.scenario(); var cluster=s.cluster(); var release=cluster.target().release();
+        var d=ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(entry.id()).setRevision(entry.revision())
+                .setDeadlineMillis(Math.toIntExact(s.deadline().toMillis())).setExternalWorkload(true);
+        var c=ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder().setMajor(release.major()).setMinor(release.minor()));
+        for(var topic:cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()));
+        d.setCluster(c);
+        for(var parameter:entry.parameters()) {
+            var b=ParameterDecl.newBuilder().setName(parameter.name());
+            if(parameter.type()==Fragment.Type.STRING) b.setType(ParameterType.PARAMETER_TYPE_STRING).setPattern(parameter.pattern().orElseThrow().pattern());
+            else b.setType(ParameterType.PARAMETER_TYPE_INTEGER).setMin(parameter.min().orElseThrow()).setMax(parameter.max().orElseThrow());
+            parameter.defaultValue().ifPresent(b::setDefaultValue); d.addParameters(b);
+        }
+        d.putAllArguments(entry.arguments());
+        for(var step:s.steps()) d.addSteps(step(step));
+        for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
+        return d.build();
+    }
+    private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
+    private static ScenarioStep step(Step step) {
+        var b=ScenarioStep.newBuilder();
+        if(step instanceof Step.StartWorkload) b.setStartWorkload(StartWorkloadStep.getDefaultInstance());
+        else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
+        else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.Mutate m) {
+            if(m.timing()!=Step.MutationTiming.QUIESCENT) throw new IllegalStateException("unsupported catalogue mutation timing "+m.timing());
+            var mutation=MutateStep.newBuilder();
+            if(m.mutation() instanceof ClusterMutation.MoveLeader leader)
+                mutation.setMoveLeader(MoveLeaderMutation.newBuilder().setPartition(partition(leader.partition())).setNewLeader(leader.newLeader().value()));
+            else if(m.mutation() instanceof ClusterMutation.MoveGroupCoordinator group) {
+                var move=MoveGroupCoordinatorMutation.newBuilder().setGroup(group.group());
+                group.destination().ifPresent(broker->move.setBrokerId(broker.value()));
+                mutation.setMoveGroupCoordinator(move);
+            } else throw new IllegalStateException("unsupported catalogue mutation "+m.mutation());
+            b.setMutate(mutation);
+        }
+        else if(step instanceof Step.Inject inject) {
+            var r=inject.rule(); var s=r.selector(); var sel=FaultSelector.newBuilder().setApiKey(s.api().value()).setOccurrence(s.occurrence().nth())
+                    .setScope(OccurrenceScope.valueOf("OCCURRENCE_SCOPE_"+s.occurrence().scope().name()));
+            s.topic().ifPresent(sel::setTopic); s.partition().ifPresent(sel::setPartition); s.group().ifPresent(sel::setGroup);
+            var action=FaultAction.newBuilder();
+            if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
+            else if(r.action() instanceof RuleAction.ReturnError error) action.setReturnError(ReturnErrorAction.newBuilder().setErrorCode(error.error().value()));
+            else throw new IllegalStateException("unsupported catalogue action "+r.action());
+            b.setArm(ArmStep.newBuilder().setRule(FaultRuleSpec.newBuilder().setRuleId(r.id().value()).setSelector(sel)
+                    .setPhase(RequestPhase.valueOf("REQUEST_PHASE_"+r.phase().name())).setAction(action)));
+        } else if(step instanceof Step.Witness w) {
+            var q=StateQuery.newBuilder(); var query=w.request().query();
+            if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets offsets) {
+                var x=PartitionOffsetsQuery.newBuilder(); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setPartitionOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.CommittedOffsets offsets) {
+                var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setCommittedOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology topology) {
+                q.setTopology(TopologyQuery.newBuilder().addAllTopics(topology.topics().stream().sorted().toList()).addAllGroups(topology.groups().stream().sorted().toList()));
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead log) {
+                q.setLog(LogReadQuery.newBuilder().setPartition(partition(log.partition())).setMaxRecords(log.maxRecords())
+                        .setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+log.isolation().name())));
+            } else throw new IllegalStateException("unsupported catalogue witness "+query);
+            b.setWitness(WitnessStep.newBuilder().setName(w.name()).setQuery(q).setTiming(WitnessTiming.valueOf("WITNESS_TIMING_"+w.timing().name()))
+                    .setMinimum(StateGuarantee.valueOf("STATE_GUARANTEE_"+w.request().minimum().name())));
+        } else throw new IllegalStateException("unsupported catalogue step "+step);
+        return b.build();
+    }
+    private static ScenarioAssertion assertion(Assertion a) {
+        var b=ScenarioAssertion.newBuilder();
+        if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
+        else if(a instanceof TopologyRecoveryOracle recovery) {
+            var r=TopologyRecoveryAssertion.newBuilder().setPartition(partition(recovery.partition()))
+                    .setBeforeWitness(recovery.before()).setAfterWitness(recovery.after()).setTerminalWitness(recovery.terminal());
+            recovery.group().ifPresent(r::setGroup); b.setTopologyRecovery(r);
+        }
+        else if(a instanceof OffsetCommitRetryOracle retry) b.setOffsetCommitRetry(OffsetCommitRetryAssertion.newBuilder().setRuleId(retry.rule().value()).setGroup(retry.group()).setPartition(partition(retry.partition())).setIntermediateWitness(retry.intermediate()).setAfterWitness(retry.after()));
+        else if(a instanceof RetryIdentityOracle retry) b.setRetryIdentity(RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after()));
+        else if(a instanceof StateInvariantOracle state) {
+            var s=StateInvariantAssertion.newBuilder().setName(state.name());
+            for(var invariant:state.invariants()) {
+                var i=StateInvariantSpec.newBuilder();
+                if(invariant instanceof StateInvariant.EndOffset offset) i.setEndOffset(EndOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                else if(invariant instanceof StateInvariant.CommittedOffset offset) i.setCommittedOffset(CommittedOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                else throw new IllegalStateException("unsupported catalogue invariant "+invariant);
+                s.addInvariants(i);
+            } b.setStateInvariant(s);
+        } else if(a instanceof ExactLogOracle log) {
+            var x=ExactLogAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
+            for(var record:log.records()) { var r=ExpectedLogRecord.newBuilder().setOffset(record.offset()); if(record.key()!=null) r.setKey(ByteString.copyFrom(record.key())); if(record.value()!=null) r.setValue(ByteString.copyFrom(record.value())); x.addRecords(r); }
+            b.setExactLog(x);
+        } else throw new IllegalStateException("unsupported catalogue assertion "+a);
+        return b.build();
+    }
+}

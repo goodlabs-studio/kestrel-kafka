@@ -75,6 +75,7 @@ nav:
       - Verify the fault was applied: guide/recipes/verify-fault-applied.md
       - Unsupported capabilities: guide/recipes/unsupported-capabilities.md
       - A complete remote-control scenario: guide/recipes/remote-scenario.md
+      - Author and share a portable scenario: guide/recipes/portable-scenarios.md
       - Running against real Apache Kafka: guide/real-kafka-backend.md
   - Core concepts:
       - Overview: guide/concepts/index.md

@@ -1389,6 +1389,192 @@ var Cluster_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
+	Catalogue_ListScenarios_FullMethodName       = "/kestrel.remote.v1.Catalogue/ListScenarios"
+	Catalogue_DescribeScenario_FullMethodName    = "/kestrel.remote.v1.Catalogue/DescribeScenario"
+	Catalogue_InstantiateScenario_FullMethodName = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
+)
+
+// CatalogueClient is the client API for Catalogue service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Read-only, host-owned portable recipes. No resource is allocated by these calls.
+// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+type CatalogueClient interface {
+	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
+	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
+}
+
+type catalogueClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewCatalogueClient(cc grpc.ClientConnInterface) CatalogueClient {
+	return &catalogueClient{cc}
+}
+
+func (c *catalogueClient) ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListScenariosResponse)
+	err := c.cc.Invoke(ctx, Catalogue_ListScenarios_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogueClient) DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CatalogueScenario)
+	err := c.cc.Invoke(ctx, Catalogue_DescribeScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CatalogueScenario)
+	err := c.cc.Invoke(ctx, Catalogue_InstantiateScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CatalogueServer is the server API for Catalogue service.
+// All implementations must embed UnimplementedCatalogueServer
+// for forward compatibility.
+//
+// Read-only, host-owned portable recipes. No resource is allocated by these calls.
+// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+type CatalogueServer interface {
+	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
+	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
+	mustEmbedUnimplementedCatalogueServer()
+}
+
+// UnimplementedCatalogueServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedCatalogueServer struct{}
+
+func (UnimplementedCatalogueServer) ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListScenarios not implemented")
+}
+func (UnimplementedCatalogueServer) DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenario not implemented")
+}
+func (UnimplementedCatalogueServer) InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method InstantiateScenario not implemented")
+}
+func (UnimplementedCatalogueServer) mustEmbedUnimplementedCatalogueServer() {}
+func (UnimplementedCatalogueServer) testEmbeddedByValue()                   {}
+
+// UnsafeCatalogueServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to CatalogueServer will
+// result in compilation errors.
+type UnsafeCatalogueServer interface {
+	mustEmbedUnimplementedCatalogueServer()
+}
+
+func RegisterCatalogueServer(s grpc.ServiceRegistrar, srv CatalogueServer) {
+	// If the following call pancis, it indicates UnimplementedCatalogueServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&Catalogue_ServiceDesc, srv)
+}
+
+func _Catalogue_ListScenarios_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListScenariosRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).ListScenarios(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_ListScenarios_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).ListScenarios(ctx, req.(*ListScenariosRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Catalogue_DescribeScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DescribeScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).DescribeScenario(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_DescribeScenario_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).DescribeScenario(ctx, req.(*DescribeScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Catalogue_InstantiateScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InstantiateScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).InstantiateScenario(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_InstantiateScenario_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).InstantiateScenario(ctx, req.(*InstantiateScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// Catalogue_ServiceDesc is the grpc.ServiceDesc for Catalogue service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var Catalogue_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "kestrel.remote.v1.Catalogue",
+	HandlerType: (*CatalogueServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ListScenarios",
+			Handler:    _Catalogue_ListScenarios_Handler,
+		},
+		{
+			MethodName: "DescribeScenario",
+			Handler:    _Catalogue_DescribeScenario_Handler,
+		},
+		{
+			MethodName: "InstantiateScenario",
+			Handler:    _Catalogue_InstantiateScenario_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "kestrel/remote/v1/remote.proto",
+}
+
+const (
 	Scenarios_ValidateScenario_FullMethodName = "/kestrel.remote.v1.Scenarios/ValidateScenario"
 	Scenarios_CreateRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CreateRun"
 	Scenarios_GetRun_FullMethodName           = "/kestrel.remote.v1.Scenarios/GetRun"
@@ -1396,6 +1582,7 @@ const (
 	Scenarios_CancelRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CancelRun"
 	Scenarios_StreamRunEvents_FullMethodName  = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
 	Scenarios_ExportRunReport_FullMethodName  = "/kestrel.remote.v1.Scenarios/ExportRunReport"
+	Scenarios_ReadRunEvidence_FullMethodName  = "/kestrel.remote.v1.Scenarios/ReadRunEvidence"
 )
 
 // ScenariosClient is the client API for Scenarios service.
@@ -1434,11 +1621,12 @@ type ScenariosClient interface {
 	// evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
 	// what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
 	// evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-	// State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-	// and this host archives none after a run ends. The same run
+	// State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
 	// reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(ctx context.Context, in *ExportRunReportRequest, opts ...grpc.CallOption) (*RunReportExport, error)
+	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	ReadRunEvidence(ctx context.Context, in *ReadRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidencePage, error)
 }
 
 type scenariosClient struct {
@@ -1528,6 +1716,16 @@ func (c *scenariosClient) ExportRunReport(ctx context.Context, in *ExportRunRepo
 	return out, nil
 }
 
+func (c *scenariosClient) ReadRunEvidence(ctx context.Context, in *ReadRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidencePage, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RunEvidencePage)
+	err := c.cc.Invoke(ctx, Scenarios_ReadRunEvidence_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ScenariosServer is the server API for Scenarios service.
 // All implementations must embed UnimplementedScenariosServer
 // for forward compatibility.
@@ -1564,11 +1762,12 @@ type ScenariosServer interface {
 	// evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
 	// what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
 	// evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-	// State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-	// and this host archives none after a run ends. The same run
+	// State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
 	// reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(context.Context, *ExportRunReportRequest) (*RunReportExport, error)
+	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	ReadRunEvidence(context.Context, *ReadRunEvidenceRequest) (*RunEvidencePage, error)
 	mustEmbedUnimplementedScenariosServer()
 }
 
@@ -1599,6 +1798,9 @@ func (UnimplementedScenariosServer) StreamRunEvents(*StreamRunEventsRequest, grp
 }
 func (UnimplementedScenariosServer) ExportRunReport(context.Context, *ExportRunReportRequest) (*RunReportExport, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExportRunReport not implemented")
+}
+func (UnimplementedScenariosServer) ReadRunEvidence(context.Context, *ReadRunEvidenceRequest) (*RunEvidencePage, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReadRunEvidence not implemented")
 }
 func (UnimplementedScenariosServer) mustEmbedUnimplementedScenariosServer() {}
 func (UnimplementedScenariosServer) testEmbeddedByValue()                   {}
@@ -1740,6 +1942,24 @@ func _Scenarios_ExportRunReport_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Scenarios_ReadRunEvidence_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReadRunEvidenceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ReadRunEvidence(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ReadRunEvidence_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ReadRunEvidence(ctx, req.(*ReadRunEvidenceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Scenarios_ServiceDesc is the grpc.ServiceDesc for Scenarios service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1770,6 +1990,10 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExportRunReport",
 			Handler:    _Scenarios_ExportRunReport_Handler,
+		},
+		{
+			MethodName: "ReadRunEvidence",
+			Handler:    _Scenarios_ReadRunEvidence_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

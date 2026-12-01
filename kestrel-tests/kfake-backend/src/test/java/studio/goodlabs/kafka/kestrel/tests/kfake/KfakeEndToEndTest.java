@@ -184,9 +184,13 @@ class KfakeEndToEndTest {
     void whatTheBackendDoesNotDoIsReportedAsUnsupportedAndNeverIgnored() {
         GrpcClusterBackend backend = GrpcClusterBackend.connect(sidecar.channel());
 
+        // The bounded log witness is now supported; a guarantee with no contract yet still is not.
         assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG))))
+                .isInstanceOf(PreflightResult.Supported.class);
+        CapabilityId atomicAtFrontier = new CapabilityId("state.guarantee.atomic-at-frontier");
+        assertThat(backend.preflight(SPEC, Set.of(new CapabilityRequirement(atomicAtFrontier))))
                 .isInstanceOfSatisfying(PreflightResult.Unsupported.class, unsupported ->
-                        assertThat(unsupported.missing()).containsExactly(studio.goodlabs.kafka.kestrel.contract.StateWitnessContract.LOG));
+                        assertThat(unsupported.missing()).containsExactly(atomicAtFrontier));
         try (ClusterSession session = backend.start(SPEC)) {
             FaultRule afterApply = produceFault("after", RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,
                     new RuleAction.ReturnError(new KafkaErrorCode((short) 3)));

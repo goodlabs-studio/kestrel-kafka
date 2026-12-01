@@ -748,10 +748,14 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
         File(out, "quickstart").mkdirs()
         File(source, "remotev1").copyRecursively(File(out, "remotev1"))
         File(out, "remotev1/go.mod").let { it.writeText(it.readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1")) }
-        File(source, "contracts/cross-client.textproto").copyTo(File(out, "contracts/cross-client.textproto"))
-        File(out, "quickstart/quickstart_test.go").writeText(
-            File(source, "quickstart/quickstart_test.go").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
-        )
+        for (name in listOf("cross-client.textproto", "portable-record-recovery.textproto")) {
+            File(source, "contracts/$name").copyTo(File(out, "contracts/$name"))
+        }
+        for (name in listOf("quickstart_test.go", "portable_recipe_test.go")) {
+            File(out, "quickstart/$name").writeText(
+                File(source, "quickstart/$name").readText().replace("$kestrelModule/remotev1", "$consumerModule/remotev1"),
+            )
+        }
         File(out, "go.mod").writeText(File(source, "go.mod").readText().replace(kestrelModule, consumerModule))
         File(source, "go.sum").copyTo(File(out, "go.sum"))
         workingDir = out

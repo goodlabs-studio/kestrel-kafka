@@ -49,6 +49,8 @@ public final class StateInvariantOracle implements EvidenceAssertion {
         this.witnesses = List.copyOf(merged.values());
     }
 
+    public List<StateInvariant> invariants() { return invariants; }
+
     @Override
     public String name() {
         return name;

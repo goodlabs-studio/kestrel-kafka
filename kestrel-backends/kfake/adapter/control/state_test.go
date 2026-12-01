@@ -52,7 +52,7 @@ func (h *harness) readState(id string, q *wire.StateQuery, minimum wire.Consiste
 
 func produceKeyed(t *testing.T, addrs []string, n int) {
 	t.Helper()
-	cl, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	cl, err := kgo.NewClient(kgo.SeedBrokers(addrs...), kgo.RecordPartitioner(kgo.ManualPartitioner()), kgo.ProducerBatchCompression(kgo.NoCompression()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,12 +240,51 @@ func TestStateCapabilitiesAreAdvertisedOnlyWithWhatIsProven(t *testing.T) {
 	for _, id := range capability.Advertised() {
 		ids[id] = true
 	}
-	for _, want := range []string{"state.inspection", "state.read.committed-offsets", "state.read.partition-offsets", "state.guarantee.at-least-frontier"} {
+	for _, want := range []string{"state.inspection", "state.read.committed-offsets", "state.read.partition-offsets", "state.read.log", "state.guarantee.at-least-frontier"} {
 		if !ids[want] {
 			t.Errorf("%s is proven by the state contract and must be advertised", want)
 		}
 	}
 	if ids["state.guarantee.atomic-at-frontier"] {
 		t.Error("the atomic guarantee has no contract, so it must not be advertised")
+	}
+}
+
+func logQueryForTest(max int32, isolation wire.ReadIsolation) *wire.StateQuery {
+	return &wire.StateQuery{Query: &wire.StateQuery_LogRead{LogRead: &wire.LogReadQuery{Partition: tpRef("t", 0), MaxRecords: max, Isolation: isolation}}}
+}
+
+func TestLogWitnessIsCompleteOrAnExplicitBoundedPrefixAndDoesNotObserveItself(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	opened := h.start("s1", spec(1, nil))
+	produceKeyed(t, opened.GetBootstrapAddresses(), 3)
+	events := h.closeAndCollect("s1", func() {
+		for _, bound := range []int32{2, 3} {
+			snapshot, err, _ := h.readState("s1", logQueryForTest(bound, wire.ReadIsolation_READ_ISOLATION_UNCOMMITTED), wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_UNORDERED)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := snapshot.GetPresent().GetLog()
+			if log == nil || log.GetLogStart() != 0 || log.GetEnd() != 3 || log.GetComplete() != (bound == 3) || len(log.GetRecords()) != int(bound) {
+				t.Fatalf("bad log: %v", snapshot)
+			}
+			for i, record := range log.GetRecords() {
+				if record.GetOffset() != int64(i) || string(record.GetKey()) != string(rune('a'+i)) || string(record.GetValue()) != "v" {
+					t.Fatalf("wrong record: %v", record)
+				}
+			}
+		}
+		if code := fetchError(t, opened.GetBootstrapAddresses()[0]); code != 0 {
+			t.Fatalf("external Fetch failed: %d", code)
+		}
+	})
+	count := 0
+	for _, event := range events {
+		if ro := event.GetRequestObserved(); ro != nil && ro.GetApiKey() == 1 {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("only the external Fetch must be observed, got %d", count)
 	}
 }

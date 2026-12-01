@@ -4,7 +4,7 @@
 
 KESTREL controls scenario operations and supported fault/evidence boundaries; it does not control arbitrary client threads, network delivery or Kafka itself. The public Java and remote scenario models share one validator and engine. Controlled execution has explicit run-owned readiness and clock advancement, whereas production transport execution uses system time. See [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0017](../adr/0017-remote-control-api.md) and [Deterministic tests](test-determinism.md).
 
-The following describes the implementation, including refinements marked as proposed in the ADRs. Verification is not a substitute for decision review.
+The following describes the implemented contracts, including the refinements accepted in the #316 alpha.3 review. Verification is not a substitute for decision review or a proof of untested guarantees.
 
 | Boundary | Behaviour and limit |
 | --- | --- |
@@ -18,7 +18,7 @@ The following describes the implementation, including refinements marked as prop
 
 Review the candidate diff, stage it (including any newly generated source), run `git diff --cached --check`, and create a **local** candidate commit. A pin describes a committed revision, not a dirty tree. Have Java 17, pinned Go, Docker, Python, Git and the documentation toolchain prerequisites available. Fetch `origin/main` for the documentation schema comparison. See [runbook](runbook.md) for platform-specific options.
 
-From the checkout in Bash, choose a new log directory outside the repository:
+From the checkout in Bash, choose a new log directory outside the repository. On Windows prefer a short external path with an existing parent, particularly for the separate reproducibility gate:
 
 ```bash
 bash verification/determinism/accept.sh ../kestrel-acceptance-logs
@@ -45,3 +45,19 @@ Each distinct verification gate runs once. Repetition is an investigation techni
 No retry may mask a failed run, and no dirty pin or skipped Docker stage is accepted. This campaign does not vary hardware or OS; additional environments require their own evidence.
 
 The script does not merge, tag or publish. Keep the checkout and its revision unchanged throughout the campaign; use a separate worktree for concurrent development. A passing campaign does not establish formal ADR acceptance, resolve known correctness findings, or prove untested behaviour. Record the exact revision, complete logs, disposition of known defects and review decisions in the associated issue or PR.
+
+## Product acceptance
+
+Treat the README's advertised behaviour as a release review checklist, not a claim that every backend or client is interchangeable. The existing campaign is the consolidated KESTREL gate. Review these outcomes within its logs rather than duplicating the tests.
+
+| Claim | Executable acceptance |
+| --- | --- |
+| Causal, repeatable fault placement and lifecycle | Causality, controlled execution, cancellation and deliberate-flaw controls in the ordinary build and the determinism probes. |
+| Evidence-backed verdict | Domain oracle controls, typed evidence and loss/attribution host contracts; externally authored recipe's wrong-record control. |
+| Extensible scenario library | Built-in catalogue contracts plus the consumer-owned [portable recipe](../guide/recipes/portable-scenarios.md), including typed fragment expansion, Java gRPC and the independently packaged Go consumer. |
+| Explicit capabilities and backend portability | Unsupported-capability contracts and the same external recipe run with both kfake and the managed real-Kafka target in the campaign. |
+| Flexible API | Packaged Java/JUnit, remote imperative and declarative conformance, and the independently packaged Go consumer. |
+
+For final candidate qualification, run the separate [archive byte-reproducibility gate](pinned-consumption.md#qualify-archive-reproducibility) once at the same committed revision. Its synthetic controls verify the gate, not the product archive. Retain the archive and exact hashes for downstream testing.
+
+For a distribution intended for ORKA adoption, also qualify the ordinary ORKA test identity using the exact matching bindings and pinned distribution, check the retained evidence, proxy cleanup and suite result artifact, then run the applicable normal regression and reproducibility gates on the final committed candidate. An isolated direct/proxy example is not a substitute for ordinary-suite adoption. Do not mark an unresolved defect as resolved by an unrelated green test.

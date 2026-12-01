@@ -514,12 +514,12 @@ func TestPreflightNamesExactlyTheCapabilitiesTheBackendLacks(t *testing.T) {
 	h := newHarness(t, control.Options{})
 
 	resp, err := h.client.Preflight(context.Background(), &wire.PreflightRequest{Spec: spec(1, nil),
-		RequiredCapabilityIds: []string{"fault.arming", "state.read.log", "fault.before-send.disconnect.api-0"}})
+		RequiredCapabilityIds: []string{"fault.arming", "state.guarantee.atomic-at-frontier", "fault.before-send.disconnect.api-0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resp.Supported || len(resp.MissingCapabilityIds) != 2 ||
-		resp.MissingCapabilityIds[0] != "fault.before-send.disconnect.api-0" || resp.MissingCapabilityIds[1] != "state.read.log" {
+		resp.MissingCapabilityIds[0] != "fault.before-send.disconnect.api-0" || resp.MissingCapabilityIds[1] != "state.guarantee.atomic-at-frontier" {
 		t.Fatalf("expected exactly the two unadvertised ids, got %v", resp)
 	}
 }
@@ -530,7 +530,7 @@ func TestTheBackendNeverAdvertisesWhatItCannotRecordOrDo(t *testing.T) {
 		caps[id] = true
 	}
 	for _, id := range []string{
-		"state.read.log", "state.guarantee.atomic-at-frontier", "fault.before-send.disconnect.api-0",
+		"state.guarantee.atomic-at-frontier", "fault.before-send.disconnect.api-0",
 		"fault.after-apply-before-response.error.api-0.code-3",
 	} {
 		if caps[id] {

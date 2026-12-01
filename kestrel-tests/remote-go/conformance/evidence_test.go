@@ -241,14 +241,14 @@ func TestC101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsu
 
 	l := scenarioDefinition("c101b")
 	l.Steps = []*remotev1.ScenarioStep{
-		witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED),
+		witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_ATOMIC_AT_FRONTIER),
 		startWorkloadStep(),
 		awaitWorkloadStep(),
 	}
 	log := f.awaitTerminal(t, f.createRun(t, "k2", l))
 	if log.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
-		!contains(log.GetOutcome().GetMissingCapabilityIds(), "state.read.log") || isRunPass(log) {
-		t.Fatalf("a witness kind the backend does not serve is UNSUPPORTED naming it: %v", log)
+		!contains(log.GetOutcome().GetMissingCapabilityIds(), "state.guarantee.atomic-at-frontier") || isRunPass(log) {
+		t.Fatalf("a witness guarantee the backend does not serve is UNSUPPORTED naming it: %v", log)
 	}
 }
 
@@ -318,7 +318,7 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 	_, err = f.signalWithReport(bare, workloadReport("a", 1))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_ALREADY_EXISTS)
 
-	// The oracles over a log the backend cannot serve are unsupported, not judged.
+	// A complete log without a workload report still cannot establish NoLoss.
 	n := scenarioDefinition("c102d")
 	n.Steps = []*remotev1.ScenarioStep{
 		witnessQuery("log", logReadQuery("t", 0), remotev1.StateGuarantee_STATE_GUARANTEE_UNORDERED),
@@ -326,8 +326,11 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 		awaitWorkloadStep(),
 	}
 	n.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_NoLoss{NoLoss: &remotev1.NoLossAssertion{LogWitnesses: []string{"log"}}}}}
-	noLog := f.awaitTerminal(t, f.createRun(t, "k4", n))
-	if noLog.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED || !contains(noLog.GetOutcome().GetMissingCapabilityIds(), "state.read.log") || isRunPass(noLog) {
-		t.Fatalf("an oracle over a log the backend cannot serve is UNSUPPORTED naming it: %v", noLog)
+	logRun := f.createRun(t, "k4", n)
+	f.awaitPublished(t, logRun)
+	f.signalWorkload(t, logRun)
+	noReport := f.awaitTerminal(t, logRun)
+	if noReport.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID || isRunPass(noReport) {
+		t.Fatalf("a complete log without the required workload report is INVALID: %v", noReport)
 	}
 }

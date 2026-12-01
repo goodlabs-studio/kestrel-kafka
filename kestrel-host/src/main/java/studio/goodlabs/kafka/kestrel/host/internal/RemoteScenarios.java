@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.NoLossOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NoUnjustifiedDuplicatesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ObservedOrderOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.RecoveryOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
@@ -105,7 +106,7 @@ final class RemoteScenarios {
             Optional<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity> security) {}
 
     /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
-    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint) {
+    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence) {
 
         RemoteProto.ExecutionProvenance provenance() {
             // The Java ports do not report the backend implementation's version, and the host never invents one.
@@ -157,7 +158,10 @@ final class RemoteScenarios {
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
         }
-        return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget()));
+        var policy = request.getEvidencePolicy();
+        if (policy == RemoteProto.RunEvidencePolicy.UNRECOGNIZED) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "unknown evidence policy");
+        boolean retain = policy == RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL;
+        return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain), retain);
     }
 
     /**
@@ -663,6 +667,38 @@ final class RemoteScenarios {
                         invariants.add(invariant(spec, binding));
                     }
                     return new StateInvariantOracle(binding.apply(state.getName()), invariants);
+                }
+                case TOPOLOGY_RECOVERY: {
+                    var recovery = wire.getTopologyRecovery();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.TopologyRecoveryOracle(
+                            partitionOf(recovery.hasPartition(), recovery.getPartition(), binding),
+                            recovery.hasGroup() ? Optional.of(binding.apply(recovery.getGroup())) : Optional.empty(),
+                            binding.apply(recovery.getBeforeWitness()), binding.apply(recovery.getAfterWitness()),
+                            binding.apply(recovery.getTerminalWitness()));
+                }
+                case OFFSET_COMMIT_RETRY: {
+                    var retry = wire.getOffsetCommitRetry();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.OffsetCommitRetryOracle(new RuleId(binding.apply(retry.getRuleId())),
+                            binding.apply(retry.getGroup()), partitionOf(retry.hasPartition(), retry.getPartition(), binding),
+                            binding.apply(retry.getIntermediateWitness()), binding.apply(retry.getAfterWitness()));
+                }
+                case RETRY_IDENTITY: {
+                    var retry = wire.getRetryIdentity();
+                    return new RetryIdentityOracle(new RuleId(binding.apply(retry.getRuleId())),
+                            partitionOf(retry.hasPartition(), retry.getPartition(), binding), binding.apply(retry.getAfterWitness()));
+                }
+                case EXACT_LOG: {
+                    var exact = wire.getExactLog();
+                    if (!exact.hasExpectedStart() || !exact.hasExpectedEnd()) {
+                        throw new IllegalArgumentException("exact log requires both boundaries");
+                    }
+                    var records = exact.getRecordsList().stream().map(record ->
+                            new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(record.getOffset(),
+                                    record.hasKey() ? record.getKey().toByteArray() : null,
+                                    record.hasValue() ? record.getValue().toByteArray() : null)).toList();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(binding.apply(exact.getWitness()),
+                            partitionOf(exact.hasPartition(), exact.getPartition(), binding), exact.getExpectedStart(),
+                            exact.getExpectedEnd(), records);
                 }
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));

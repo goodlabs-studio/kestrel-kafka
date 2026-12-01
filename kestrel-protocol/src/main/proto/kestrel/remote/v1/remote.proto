@@ -99,6 +99,10 @@ message Limits {
   uint32 max_run_events = 13;
   // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
   uint32 max_streams_per_run = 14;
+  uint32 max_run_evidence_bytes = 15;
+  uint32 max_retained_run_evidence_bytes = 16;
+  uint32 max_run_evidence_items = 17;
+  uint32 max_run_evidence_page_bytes = 18;
 }
 
 // ---- Operations -----------------------------------------------------------------------------------------------
@@ -1940,6 +1944,88 @@ message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
+// Read-only, host-owned portable recipes. No resource is allocated by these calls.
+// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+service Catalogue {
+  rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
+  rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
+  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+  rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
+}
+message ListScenariosRequest {
+  repeated string required_features = 1;
+  string host_instance_id = 2;
+}
+message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
+message DescribeScenarioRequest {
+  string id = 1;
+  string revision = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+message InstantiateScenarioRequest {
+  string id = 1;
+  string revision = 2;
+  map<string, string> arguments = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+// Consumer obligations, not evidence. Execute in order, signal each named checkpoint and await resume.
+// Signal completion only after every phase (including consumer checks) succeeds.
+message CatalogueWorkload {
+  string topic = 1;
+  string group = 2; // empty for workloads that do not commit group offsets
+  repeated CataloguePhase phases = 3;
+  bool transactional_producer = 4; // otherwise one idempotent producer; acks=all, uncompressed, explicit partition
+}
+enum CatalogueOperation {
+  CATALOGUE_OPERATION_UNSPECIFIED = 0;
+  CATALOGUE_OPERATION_READY = 1;
+  CATALOGUE_OPERATION_PRODUCE = 2;
+  CATALOGUE_OPERATION_COMMIT_TRANSACTION = 3;
+  CATALOGUE_OPERATION_ABORT_TRANSACTION = 4;
+  CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
+  CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
+  CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
+}
+message CatalogueRecordInput {
+  uint32 partition = 1;
+  optional string key = 2; // UTF-8; absent is a null Kafka key, present empty is an empty key
+  string value = 3; // UTF-8
+}
+message CatalogueExpectedRecord {
+  uint32 partition = 1;
+  uint64 offset = 2;
+  optional string key = 3;
+  string value = 4;
+}
+// Expected prefix through the SUT, with explicit physical offsets and isolation.
+// This is a workload obligation, not proof of absence after the prefix.
+message CatalogueReadback {
+  ReadIsolation isolation = 1;
+  repeated CatalogueExpectedRecord records = 2;
+}
+message CataloguePhase {
+  CatalogueOperation operation = 1;
+  repeated CatalogueRecordInput records = 2;
+  string checkpoint = 3; // empty means continue, not implicit completion
+  reserved 4; // pre-release workload v1 boolean readback
+  optional uint64 offset = 5; // next offset for group commit operations only
+  CatalogueReadback readback = 6; // absent means no readback required
+}
+message CatalogueScenario {
+  string id = 1;
+  string revision = 2;
+  string description = 3;
+  ScenarioDefinition definition = 4;
+  repeated string required_capability_ids = 5;
+  string definition_digest = 6;
+  // Human-readable instructions for the external workload, not broker evidence.
+  repeated string workload_instructions = 7;
+  // Declarations and canonical bound values also appear in the concrete definition's provenance.
+  CatalogueWorkload workload = 8;
+}
+
 // The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
 // (ADR-0017, "Decisions for review (D9 scenario runs)"). Feature `scenario.v1`. A run is owned by the principal, whose
 // credential authorises every call of this service; runs are retained in memory up to a cap and never durable.
@@ -1972,11 +2058,12 @@ service Scenarios {
   // evidence: no event bodies and no witness values, so a witness summary says a witness was taken and what it guaranteed, never
   // what it held, and a consumer must never treat it as an authoritative value. The report is a bounded summary and not raw
   // evidence: a remote run owns its session internally, exposes no session, and releases it when it ends, so FinishSession and
-  // State.ReadState do not reach a run's evidence. Durable or independently retrievable raw run evidence is NOT implemented,
-  // and this host archives none after a run ends. The same run
+  // State.ReadState do not reach a run's evidence. Durable storage is not implemented; opt-in typed terminal evidence is read separately. The same run
   // reports the same bytes every time (built once when the run ends, bounded by construction). A run that is not terminal is BUSY
   // (retryable) and reports nothing; an unknown run is NOT_FOUND.
   rpc ExportRunReport(ExportRunReportRequest) returns (RunReportExport);
+  // Read-only, terminal, principal-owned, opt-in evidence. No session access.
+  rpc ReadRunEvidence(ReadRunEvidenceRequest) returns (RunEvidencePage);
 }
 
 message ExportRunReportRequest {
@@ -2595,6 +2682,13 @@ message ScenarioAssertion {
     // `scenario.assert.group-recovery.v1` and `scenario.assert.transaction-visibility.v1`.
     GroupRecoveryAssertion group_recovery = 11;
     TransactionVisibilityAssertion transaction_visibility = 12;
+    // Feature scenario.assert.retry-identity.v1. A single-partition, nontransactional retry window.
+    RetryIdentityAssertion retry_identity = 13;
+    // Feature scenario.assert.exact-log.v1; a complete record witness, not an offset-delta check.
+    ExactLogAssertion exact_log = 14;
+    OffsetCommitRetryAssertion offset_commit_retry = 15;
+    // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
+    TopologyRecoveryAssertion topology_recovery = 16;
   }
 }
 
@@ -2602,6 +2696,44 @@ message ScenarioAssertion {
 // `assigned` assigned to exactly one of them; with `before` set it also shows the epoch advanced beyond that witness (the group
 // rebalanced), and then both witnesses need a frontier that orders them, else the run is INVALID. A group-state witness the backend
 // cannot give is UNSUPPORTED before anything runs.
+// Feature scenario.assert.offset-commit-retry.v1. One group/partition, after-apply error then successful retry.
+message OffsetCommitRetryAssertion {
+  string rule_id = 1;
+  string group = 2;
+  TopicPartitionRef partition = 3;
+  string intermediate_witness = 4;
+  string after_witness = 5;
+}
+// The group is absent for partition leader/Produce recovery, present for group coordinator/OffsetCommit recovery.
+// The before and after witnesses bracket an explicitly quiescent move; terminal follows workload completion.
+message TopologyRecoveryAssertion {
+  TopicPartitionRef partition = 1;
+  optional string group = 2;
+  string before_witness = 3;
+  string after_witness = 4;
+  string terminal_witness = 5;
+}
+message RetryIdentityAssertion {
+  string rule_id = 1;
+  TopicPartitionRef partition = 2;
+  // A partition-offsets witness taken at the cooperative recovery checkpoint.
+  string after_witness = 3;
+}
+
+// The expected ordered visible records and isolation-specific log boundaries.
+message ExpectedLogRecord {
+  int64 offset = 1;
+  optional bytes key = 2;
+  optional bytes value = 3;
+}
+message ExactLogAssertion {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  optional int64 expected_start = 3;
+  optional int64 expected_end = 4;
+  repeated ExpectedLogRecord records = 5;
+}
+
 message GroupRecoveryAssertion {
   string after = 1;
   optional string before = 2;
@@ -2715,7 +2847,7 @@ message OffsetsNeverRegressedInvariant {
 }
 
 // Reads the workload's report (WorkloadReport, a client claim) and complete log witnesses taken by witness steps. Needs an
-// external workload and a backend that serves the log witness; on one that does not (kfake) a run that needs it is UNSUPPORTED.
+// external workload and a backend that serves the log witness; on one that does not a run that needs it is UNSUPPORTED.
 message NoLossAssertion {
   repeated string log_witnesses = 1;
 }
@@ -2793,6 +2925,7 @@ message CreateRunRequest {
   string host_instance_id = 4;
   // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
   ExecutionTarget target = 5;
+  RunEvidencePolicy evidence_policy = 6;
 }
 
 // Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
@@ -2993,4 +3126,52 @@ enum UnresolvedCause {
   UNRESOLVED_CAUSE_TRANSPORT = 2;
   UNRESOLVED_CAUSE_BACKEND_REPORTED = 3;
   UNRESOLVED_CAUSE_UNRECOGNISED_ERROR_KIND = 4;
+}
+
+// Unspecified preserves the old no-retention behavior. Retention is in host memory only.
+enum RunEvidencePolicy {
+  RUN_EVIDENCE_POLICY_UNSPECIFIED = 0;
+  RUN_EVIDENCE_POLICY_RETAIN_TERMINAL = 1;
+}
+enum RunEvidenceStatus {
+  RUN_EVIDENCE_STATUS_UNSPECIFIED = 0;
+  RUN_EVIDENCE_STATUS_COMPLETE = 1;
+  RUN_EVIDENCE_STATUS_NOT_REQUESTED = 2;
+  RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED = 3;
+  RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED = 4;
+  RUN_EVIDENCE_STATUS_NOT_EXECUTED = 5;
+  RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED = 6;
+}
+message ReadRunEvidenceRequest {
+  string run_id = 1;
+  repeated string required_features = 2;
+  string host_instance_id = 3;
+  // Empty only on initial request. Cursor is bound to this run and snapshot.
+  string snapshot_id = 4;
+  uint32 after_item = 5;
+}
+message NamedRunWitness {
+  string name = 1;
+  StateWitness witness = 2;
+}
+message RunEvidenceItem {
+  uint32 index = 1;
+  oneof item {
+    ObservedEvent observation = 2;
+    NamedRunWitness witness = 3;
+    WorkloadReport workload_report = 4;
+  }
+}
+message RunEvidencePage {
+  RunEvidenceStatus status = 1;
+  string snapshot_id = 2;
+  string run_id = 3;
+  DefinitionProvenance provenance = 4;
+  ExecutionProvenance execution = 5;
+  RunOutcome outcome = 6;
+  EvidenceReference reference = 7;
+  repeated RunEvidenceItem items = 8;
+  uint32 total_items = 9;
+  uint32 next_after_item = 10;
+  bool end = 11;
 }

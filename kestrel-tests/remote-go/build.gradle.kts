@@ -286,7 +286,7 @@ val goTestRealKafka by tasks.registering(Exec::class) {
         environment("KESTREL_JAVA", javaBinary)
         environment("KESTREL_HOST_CLASSPATH", realKafkaHostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
         environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
-        commandLine("go", "test", "-count=1", "-tags", "realkafka", "-run", "TestRealKafka_", "-v", "./conformance/")
+        commandLine("go", "test", "-count=1", "-tags", "realkafka", "-run", providers.gradleProperty("kestrel.realKafkaGoRun").orElse("TestRealKafka_").get(), "-v", "-p", "1", "./conformance/", "./quickstart/")
     }
 }
 
