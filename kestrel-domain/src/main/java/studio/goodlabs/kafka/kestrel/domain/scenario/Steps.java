@@ -87,7 +87,11 @@ public final class Steps {
 
     /** The stable name of a step's kind, for reports. */
     public static String kind(Step step) {
-        if (step instanceof Step.PrepareObservation) {
+        if (step instanceof Step.StartWorkload) {
+            return "start-workload";
+        } else if (step instanceof Step.AwaitWorkload) {
+            return "await-workload";
+        } else if (step instanceof Step.PrepareObservation) {
             return "prepare-observation";
         } else if (step instanceof Step.AwaitObservation) {
             return "await-observation";
@@ -149,6 +153,16 @@ public final class Steps {
         return checker.problem == null ? ScenarioCausality.problem(steps) : Optional.of(checker.problem);
     }
 
+    /** Complete-scenario check: workload availability must agree with the explicitly declared lifecycle. */
+    public static Optional<String> workloadProblem(List<Step> steps, boolean supplied) {
+        boolean starts = flatten(steps).stream().anyMatch(Step.StartWorkload.class::isInstance);
+        if (starts != supplied) {
+            return Optional.of(supplied ? "a supplied workload requires explicit StartWorkload and AwaitWorkload steps"
+                    : "StartWorkload requires a supplied workload (no workload)");
+        }
+        return Optional.empty();
+    }
+
     /** Facts established on every path that reaches this step. */
     private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
@@ -192,7 +206,10 @@ public final class Steps {
         }
 
         Path one(Step step, Path path, int depth, String repeat) {
-            if (step instanceof Step.PrepareObservation prepare) {
+            if (step instanceof Step.StartWorkload || step instanceof Step.AwaitWorkload) {
+                if (repeat != null) fail("repetition " + repeat + " contains a workload lifecycle step: it must execute once");
+                return path;
+            } else if (step instanceof Step.PrepareObservation prepare) {
                 String id = prepare.id().value();
                 if (repeat != null) {
                     fail("repetition " + repeat + " prepares observation " + id + ": a rule is armed once");

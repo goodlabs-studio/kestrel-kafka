@@ -159,21 +159,23 @@ class CompositionTest {
         Step.Inject late = new Step.Inject(errorOn("late", "t"));
         Step.Witness w = offsets("w", "t");
         Condition condition = new Condition.WitnessAnswered("w");
-        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await, late), List.of())))
+        Step start = new Step.StartWorkload();
+        Step finish = new Step.AwaitWorkload();
+        assertThat(problem(prepare, w, start, new Step.Conditional("c", condition, List.of(await, late), List.of()), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
-        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of()), late))
+        assertThat(problem(prepare, w, start, new Step.Conditional("c", condition, List.of(await), List.of()), late, finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
-        assertThat(problem(prepare, new Step.Repeat("r", 2, List.of(await), Optional.empty()), late))
+        assertThat(problem(prepare, start, new Step.Repeat("r", 2, List.of(await), Optional.empty()), late, finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
         Step.Barrier ready = new Step.Barrier("ready");
-        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", await, ready), branch("b", ready)), late))
+        assertThat(problem(prepare, start, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", await, ready), branch("b", ready)), late, finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
-        assertThat(problem(prepare, await, w, new Step.Conditional("c", condition, List.of(late), List.of())))
+        assertThat(problem(prepare, start, await, w, new Step.Conditional("c", condition, List.of(late), List.of()), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
-        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of(late)))).isEmpty();
-        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of()),
-                new Step.Inject(errorOn("elsewhere", "u")))).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(late, prepare, await)).isEmpty();
+        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(late), List.of()), start, await, finish)).isEmpty();
+        assertThat(problem(prepare, start, await, new Step.Inject(errorOn("elsewhere", "u")), finish))
+                .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
+        assertThat(problem(late, prepare, start, await, finish)).isEmpty();
     }
 
     @Test
@@ -182,14 +184,16 @@ class CompositionTest {
         Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
         Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
         Step.Barrier barrier = new Step.Barrier("armed");
-        assertThat(problem(new Step.AwaitSignal("ready"), arm)).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(prepare, await, await)).isEmpty();
-        assertThat(problem(prepare, await, new Step.PrepareObservation(new RuleId("late"), produce("t", 2))))
+        Step start = new Step.StartWorkload();
+        Step finish = new Step.AwaitWorkload();
+        assertThat(problem(new Step.AwaitSignal("ready"), arm, start, finish)).isEmpty();
+        assertThat(problem(prepare, start, await, await, finish)).isEmpty();
+        assertThat(problem(prepare, start, await, new Step.PrepareObservation(new RuleId("late"), produce("t", 2)), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm, barrier), branch("b", barrier, await)))).isEmpty();
-        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", await, barrier), branch("b", barrier, arm))))
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm, barrier), branch("b", barrier, start, await)), finish)).isEmpty();
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", start, await, barrier), branch("b", barrier, arm)), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", await))))
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", start, await)), finish))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
         assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST, branch("a", offsets("a", "t")), branch("b", offsets("b", "t")))))
                 .hasValueSatisfying(t -> assertThat(t).contains("FAIL_FAST"));
@@ -197,6 +201,28 @@ class CompositionTest {
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation), branch("b", offsets("b", "t")))))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation, barrier), branch("b", barrier, offsets("b", "t"))))).isEmpty();
+    }
+
+    @Test
+    void workloadLifecycleMustBeExplicitUniqueMandatoryAndCausallyOrdered() {
+        Step start = new Step.StartWorkload();
+        Step finish = new Step.AwaitWorkload();
+        Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
+        Step await = new Step.AwaitObservation(prepare.id());
+        assertThat(problem(start, finish)).isEmpty();
+        assertThat(problem()).isEmpty();
+        assertThat(problem(start)).isPresent();
+        assertThat(problem(finish)).isPresent();
+        assertThat(problem(finish, start)).isPresent();
+        assertThat(problem(start, start, finish)).isPresent();
+        assertThat(problem(start, finish, finish)).isPresent();
+        assertThat(problem(prepare, await, start, finish)).hasValueSatisfying(t -> assertThat(t).contains("StartWorkload"));
+        assertThat(problem(prepare, start, finish, await)).isEmpty();
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", start), branch("b", finish)))).isPresent();
+        assertThat(problem(offsets("w", "t"), new Step.Conditional("c", new Condition.WitnessAnswered("w"), List.of(start), List.of()), finish)).isPresent();
+        assertThat(problem(new Step.Repeat("r", 2, List.of(start), Optional.empty()), finish)).isPresent();
+        assertThat(Steps.workloadProblem(List.of(), true)).isPresent();
+        assertThat(Steps.workloadProblem(List.of(start, finish), false)).isPresent();
     }
 
     @Test
@@ -212,7 +238,7 @@ class CompositionTest {
                 .hasValueSatisfying(t -> assertThat(t).contains("no causal predecessor"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", prepare), branch("b", await))))
                 .hasValueSatisfying(t -> assertThat(t).contains("no causal predecessor"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", ready, await), branch("b", prepare, ready)))).isEmpty();
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", ready, new Step.StartWorkload(), await), branch("b", prepare, ready)), new Step.AwaitWorkload())).isEmpty();
     }
 
     @Test
@@ -253,11 +279,11 @@ class CompositionTest {
         Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
         Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
         Step.Parallel racing = parallel("p", Step.JoinPolicy.WAIT_ALL,
-                branch("a", await), branch("b", new Step.Inject(errorOn("r", "t"))));
-        assertThat(problem(prepare, racing)).hasValueSatisfying(t -> assertThat(t).contains("conflicting effects").contains("race"));
+                branch("a", new Step.StartWorkload(), await), branch("b", new Step.Inject(errorOn("r", "t"))));
+        assertThat(problem(prepare, racing, new Step.AwaitWorkload())).hasValueSatisfying(t -> assertThat(t).contains("conflicting effects").contains("race"));
         Step.Parallel elsewhere = parallel("p", Step.JoinPolicy.WAIT_ALL,
-                branch("a", await), branch("b", new Step.Inject(errorOn("r", "u"))));
-        assertThat(problem(prepare, elsewhere)).as("traffic can include another topic").hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
+                branch("a", new Step.StartWorkload(), await), branch("b", new Step.Inject(errorOn("r", "u"))));
+        assertThat(problem(prepare, elsewhere, new Step.AwaitWorkload())).as("traffic can include another topic").hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
     }
 
     @Test
@@ -266,7 +292,7 @@ class CompositionTest {
         Step.Parallel siblings = parallel("p", Step.JoinPolicy.WAIT_ALL,
                 branch("a", new Step.Inject(hold)), branch("b", new Step.ReleaseHold(new RuleId("h"))));
         assertThat(problem(siblings)).hasValueSatisfying(t -> assertThat(t).contains("rule h").contains("sibling"));
-        assertThat(problem(new Step.Inject(hold), new Step.ReleaseHold(new RuleId("h")))).isEmpty();
+        assertThat(problem(new Step.Inject(hold), new Step.StartWorkload(), new Step.ReleaseHold(new RuleId("h")), new Step.AwaitWorkload())).isEmpty();
         Step.Conditional maybe = new Step.Conditional("c", new Condition.WitnessAnswered("w"), List.of(new Step.Inject(hold)), List.of());
         assertThat(problem(offsets("w", "t"), maybe, new Step.ReleaseHold(new RuleId("h"))))
                 .as("armed on one path only").hasValueSatisfying(t -> assertThat(t).contains("rule h"));
@@ -280,7 +306,7 @@ class CompositionTest {
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
                 branch("reader", ready, read), branch("writer", offsets("w", "t"), ready)))).isEmpty();
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
-                branch("release", ready, new Step.ReleaseHold(hold.id())), branch("arm", new Step.Inject(hold), ready)))).isEmpty();
+                branch("release", ready, new Step.StartWorkload(), new Step.ReleaseHold(hold.id())), branch("arm", new Step.Inject(hold), ready)), new Step.AwaitWorkload())).isEmpty();
         Step.Conditional maybe = new Step.Conditional("maybe", new Condition.WitnessAnswered("initial"),
                 List.of(new Step.Inject(hold)), List.of());
         assertThat(problem(offsets("initial", "t"), parallel("p", Step.JoinPolicy.WAIT_ALL,

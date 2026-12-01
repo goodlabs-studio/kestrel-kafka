@@ -383,8 +383,8 @@ class HoldLifecycleTest {
         ScenarioOutcome outcome = run(
                 List.of(
                         new Step.Inject(hold),
-                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")),
-                        new Step.ReleaseHold(hold.id())),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")),
+                        new Step.ReleaseHold(hold.id()), new Step.AwaitWorkload()),
                 Duration.ofSeconds(20),
                 oneProduce());
 
@@ -399,9 +399,9 @@ class HoldLifecycleTest {
         FaultRule hold = hold("h");
         Step.Barrier ready = new Step.Barrier("ready");
         Step.Parallel p = new Step.Parallel("hold", List.of(
-                new Step.Branch("release", List.of(ready, new Step.ReleaseHold(hold.id()))),
+                new Step.Branch("release", List.of(ready, new Step.StartWorkload(), new Step.ReleaseHold(hold.id()))),
                 new Step.Branch("arm", List.of(new Step.Inject(hold), ready))), Step.JoinPolicy.WAIT_ALL);
-        ScenarioOutcome outcome = run(List.of(p), Duration.ofSeconds(20), oneProduce());
+        ScenarioOutcome outcome = run(List.of(p, new Step.AwaitWorkload()), Duration.ofSeconds(20), oneProduce());
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
         assertThat(cluster.only().holdOutcomes()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
     }
@@ -409,7 +409,7 @@ class HoldLifecycleTest {
     @Test
     void aReleaseStepForARuleNoEarlierStepArmedAsAHoldIsInvalid() {
         ScenarioOutcome outcome = run(
-                List.of(new Step.ReleaseHold(new RuleId("ghost")), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.StartWorkload(), new Step.ReleaseHold(new RuleId("ghost")), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 Duration.ofSeconds(20),
                 oneProduce());
 
@@ -435,7 +435,7 @@ class HoldLifecycleTest {
         long start = time.nanoTime();
 
         java.util.concurrent.Future<ScenarioOutcome> running = VirtualWaits.start(
-                () -> run(List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), Duration.ofMillis(800), blocked));
+                () -> run(List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), Duration.ofMillis(800), blocked));
         assertThat(requested.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         time.awaitWaiterWithDeadline(start + Duration.ofMillis(800).toNanos()); // the run waits for its own deadline
         time.advance(Duration.ofMillis(800));
@@ -461,7 +461,7 @@ class HoldLifecycleTest {
         FaultRule hold = hold("h");
 
         ScenarioOutcome outcome = run(
-                List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.ReleaseHold(hold.id())),
+                List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.ReleaseHold(hold.id()), new Step.AwaitWorkload()),
                 Duration.ofSeconds(20),
                 oneProduce());
 

@@ -12,6 +12,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource;
+import studio.goodlabs.kafka.kestrel.determinism.VirtualWaits;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -88,7 +93,7 @@ public final class CausalPlanProbe {
         if (!ok) failures++;
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         var cluster = backend();
         var read = new Step.Conditional("read", new Condition.PartitionEndAtLeast("w", T, 5), List.of(witness("confirmed")), List.of());
         var result = run(cluster, StepScenarioRunner.withoutWorkload(),
@@ -101,8 +106,8 @@ public final class CausalPlanProbe {
             holdCluster.only().request(KnownKafkaIds.PRODUCE, "t", 0);
             return new WorkloadObservations() {};
         });
-        result = run(holdCluster, workload, parallel(branch("release", READY, new Step.ReleaseHold(HOLD.id())),
-                branch("arm", new Step.Inject(HOLD), READY)));
+        result = run(holdCluster, workload, parallel(branch("release", READY, new Step.StartWorkload(), new Step.ReleaseHold(HOLD.id())),
+                branch("arm", new Step.Inject(HOLD), READY)), new Step.AwaitWorkload());
         check("barrier-ordered hold release in earlier-declared branch", result.outcome() instanceof ScenarioOutcome.Passed
                 && holdCluster.only().holdOutcomes().size() == 1 && holdCluster.only().holdOutcomes().get(0).state() == HoldState.RELEASED);
         var maybe = new Step.Conditional("maybe", new Condition.WitnessAnswered("initial"), List.of(new Step.Inject(HOLD)), List.of());
@@ -118,6 +123,45 @@ public final class CausalPlanProbe {
         check("parallel scope retains iteration identity", result.evidence().map(e -> e.witnesses().stream().map(w -> w.name()).collect(java.util.stream.Collectors.toSet())
                 .equals(Set.of("w", "w#1", "w#2"))).orElse(false));
         check("reserved witness separator", Steps.problem(List.of(witness("w#1"))).isPresent());
+        // A signal is permitted before activation. State reads after explicit completion must see the report boundary.
+        var lifecycleCluster = backend();
+        var permit = new AtomicBoolean();
+        var finished = new AtomicBoolean();
+        var postRead = new AtomicBoolean();
+        var script = lifecycleCluster.stateScript;
+        lifecycleCluster.stateScript = request -> {
+            if (!finished.get()) throw new AssertionError("post-completion witness preceded workload return");
+            postRead.set(true);
+            return script.apply(request);
+        };
+        var lifecycleRunner = StepScenarioRunner.withWorkload(endpoints -> {
+            if (!permit.get()) throw new AssertionError("traffic preceded permission");
+            finished.set(true);
+            return new WorkloadObservations() {};
+        }).withSignals((name, max) -> { permit.set(true); return true; });
+        result = run(lifecycleCluster, lifecycleRunner, new Step.AwaitSignal("permit"), new Step.StartWorkload(),
+                new Step.AwaitWorkload(), witness("post"));
+        check("explicit activation follows permission and completion precedes state read", result.outcome() instanceof ScenarioOutcome.Passed
+                && postRead.get() && result.steps().stream().allMatch(step -> step.status() == StepStatus.COMPLETED));
+        var invalidCluster = backend();
+        result = run(invalidCluster, StepScenarioRunner.withWorkload(endpoints -> { throw new AssertionError("invalid run launched traffic"); }));
+        check("supplied driver without explicit lifecycle refused before provisioning", result.outcome() instanceof ScenarioOutcome.Invalid
+                && invalidCluster.sessions.isEmpty());
+        try (var time = new ManualTimeSource()) {
+            var pending = backend().onTime(time);
+            var entered = new CountDownLatch(1);
+            var never = new CountDownLatch(1);
+            var runner = StepScenarioRunner.withWorkload(endpoints -> {
+                entered.countDown();
+                never.await();
+                return new WorkloadObservations() {};
+            }).withTimeSource(time);
+            var deadline = VirtualWaits.endingExactlyAt(time, Duration.ofSeconds(10), () -> {
+                if (!entered.await(30, TimeUnit.SECONDS)) throw new AssertionError("driver never started");
+            }, () -> run(pending, runner, new Step.StartWorkload(), new Step.AwaitWorkload()));
+            check("explicit completion waits to exact deadline", deadline.outcome() instanceof ScenarioOutcome.Failed f
+                    && f.reason() == studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason.DEADLINE_EXCEEDED);
+        }
         if (failures != 0) throw new AssertionError(failures + " causal plan probes failed");
     }
 }

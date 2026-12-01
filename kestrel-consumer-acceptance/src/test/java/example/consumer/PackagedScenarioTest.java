@@ -131,7 +131,7 @@ class PackagedScenarioTest {
                 "produce-recovers-from-a-retriable-error",
                 SPEC,
                 Set.of(),
-                List.of(new Step.Inject(notLeaderOnTheFirstProduce), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.Inject(notLeaderOnTheFirstProduce), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(theFaultHitOnceAndTheClientSentAgain(), everyRecordWasAcknowledged()),
                 Duration.ofSeconds(90));
     }
@@ -149,7 +149,7 @@ class PackagedScenarioTest {
                 "needs-a-before-send-fault",
                 SPEC,
                 Set.of(),
-                List.of(new Step.Inject(beforeSend), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.Inject(beforeSend), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(everyRecordWasAcknowledged()),
                 Duration.ofSeconds(30));
     }

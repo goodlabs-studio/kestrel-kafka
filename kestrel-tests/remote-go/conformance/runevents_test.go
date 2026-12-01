@@ -47,7 +47,11 @@ func cursor(b []byte) uint64 { return binary.BigEndian.Uint64(b) }
 func TestC90_aRunThatJudgedACompleteTraceReferencesItsEvidenceWithProvenanceAndOneThatDidNotReferencesNone(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c90")
-	d.Steps = []*remotev1.ScenarioStep{witnessStep("end", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessStep("end", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 	produce(t, f.awaitPublished(t, id).GetBootstrapServers()[0])
 	f.signalWorkload(t, id)
@@ -71,7 +75,11 @@ func TestC90_aRunThatJudgedACompleteTraceReferencesItsEvidenceWithProvenanceAndO
 	}
 
 	cancelledDef := scenarioDefinition("c90b")
-	cancelledDef.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	cancelledDef.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	waiting := f.createRun(t, "k2", cancelledDef)
 	f.awaitPublished(t, waiting)
 	cancelled := f.cancelRun(t, waiting)
@@ -83,7 +91,12 @@ func TestC90_aRunThatJudgedACompleteTraceReferencesItsEvidenceWithProvenanceAndO
 func TestC91_aRunStreamsItsOwnEventsInOrderWithGapFreeSequencesFromTheStartThroughTheTerminalOneAndThenEnds(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c91")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go"), witnessStep("end", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		witnessStep("end", "t", 0),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 	published := f.awaitPublished(t, id)
 
@@ -125,7 +138,7 @@ func TestC91_aRunStreamsItsOwnEventsInOrderWithGapFreeSequencesFromTheStartThrou
 			barrier++
 		case e.GetTerminal() != nil:
 			terminals++
-		case e.GetStepChanged().GetPath() == "1":
+		case e.GetStepChanged().GetPath() == "2":
 			stepOne = append(stepOne, e.GetStepChanged().GetState())
 		}
 	}
@@ -144,7 +157,13 @@ func TestC91_aRunStreamsItsOwnEventsInOrderWithGapFreeSequencesFromTheStartThrou
 func TestC92_aReaderThatReconnectsGetsExactlyTheEventsAfterItsCursorFromARetainedWindowAndALostOrFutureCursorIsNeverASilentSkip(t *testing.T) {
 	f := newFixture(t, "--max-run-events", "6")
 	d := scenarioDefinition("c92")
-	d.Steps = []*remotev1.ScenarioStep{witnessStep("a", "t", 0), witnessStep("b", "t", 0), witnessStep("c", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessStep("a", "t", 0),
+		witnessStep("b", "t", 0),
+		witnessStep("c", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 	produce(t, f.awaitPublished(t, id).GetBootstrapServers()[0])
 	f.signalWorkload(t, id)
@@ -194,7 +213,11 @@ func TestC93_theHostBoundsTheStreamsOpenOnARunAndAdvertisesItsEventLimitsAndAFre
 		t.Fatalf("the limits are advertised: %v", caps.GetLimits())
 	}
 	d := scenarioDefinition("c93")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 	f.awaitPublished(t, id)
 

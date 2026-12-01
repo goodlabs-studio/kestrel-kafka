@@ -92,7 +92,11 @@ func TestC125_theSameDefinitionRunsOnABackendThatCanAndIsUnsupportedOnOneThatCan
 		d := scenarioDefinition(name)
 		rule := returnsError("r1")
 		rule.Action = &remotev1.FaultAction{Kind: &remotev1.FaultAction_ReturnError{ReturnError: &remotev1.ReturnErrorAction{ErrorCode: &code}}}
-		d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: rule}}}}
+		d.Steps = []*remotev1.ScenarioStep{
+			{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: rule}}},
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		return d
 	}
 

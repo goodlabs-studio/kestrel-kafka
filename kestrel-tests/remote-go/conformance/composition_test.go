@@ -95,7 +95,7 @@ func (f *fixture) validate(d *remotev1.ScenarioDefinition) (*remotev1.ValidateSc
 
 func withSteps(steps ...*remotev1.ScenarioStep) *remotev1.ScenarioDefinition {
 	d := scenarioDefinition("n")
-	d.Steps = steps
+	d.Steps = append(append([]*remotev1.ScenarioStep{}, steps...), startWorkloadStep(), awaitWorkloadStep())
 	return d
 }
 
@@ -127,8 +127,11 @@ func TestC84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClus
 		"a parallel step with one branch": withSteps(parallelStep("p", join, branch("a", w))),
 		"a legacy fail-fast parallel step": withSteps(parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_FAIL_FAST,
 			branch("a", w), branch("b", witnessStep("x", "t", 0)))),
-		"a rule armed after starting the workload": withSteps(awaitSignalStep("go"),
-			&remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}),
+		"a rule armed after starting the workload": func() *remotev1.ScenarioDefinition {
+			d := scenarioDefinition("n")
+			d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), awaitSignalStep("go"), &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}, awaitWorkloadStep()}
+			return d
+		}(),
 		"a parallel step with no join policy": withSteps(parallelStep("p", remotev1.JoinPolicy_JOIN_POLICY_UNSPECIFIED,
 			branch("a", w), branch("b", witnessStep("x", "t", 0)))),
 		"a barrier outside a parallel step":          withSteps(barrierStep("go")),
@@ -182,17 +185,21 @@ func TestC85_aComposedRunTakesTheArmItsWitnessDecidesWaitsForAnExternalSignalAnd
 	f := newFixture(t)
 	d := scenarioDefinition("c85")
 	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
 		awaitSignalStep("produced"),
 		witnessStep("end", "t", 0),
 		conditionalStep("by-offset", endAtLeast("end", "t", 0, 1),
 			[]*remotev1.ScenarioStep{witnessStep("yes", "t", 0)}, []*remotev1.ScenarioStep{witnessStep("no", "t", 0)}),
 		parallelStep("both", remotev1.JoinPolicy_JOIN_POLICY_WAIT_ALL,
 			branch("a", witnessStep("wa", "t", 0)), branch("b", witnessStep("wb", "t", 0))),
+		awaitWorkloadStep(),
 	}
 	id := f.createRun(t, "k1", d)
 
-	waiting := f.awaitPublished(t, id)
-	if stepStates(waiting)["1"] != remotev1.StepState_STEP_STATE_RUNNING {
+	waiting := f.awaitRun(t, id, func(r *remotev1.Run) bool {
+		return len(r.GetBootstrapServers()) > 0 && stepStates(r)["2"] == remotev1.StepState_STEP_STATE_RUNNING
+	})
+	if stepStates(waiting)["2"] != remotev1.StepState_STEP_STATE_RUNNING {
 		t.Fatalf("the run waits at the external barrier: %v", waiting.GetSteps())
 	}
 	produce(t, waiting.GetBootstrapServers()[0])
@@ -200,7 +207,7 @@ func TestC85_aComposedRunTakesTheArmItsWitnessDecidesWaitsForAnExternalSignalAnd
 	if err != nil || len(signalled.GetSignalledBarriers()) != 1 || signalled.GetSignalledBarriers()[0] != "produced" {
 		t.Fatalf("the barrier is recorded: %v %v", signalled, err)
 	}
-	f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["4"] == remotev1.StepState_STEP_STATE_COMPLETED })
+	f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["5"] == remotev1.StepState_STEP_STATE_COMPLETED })
 	f.signalWorkload(t, id)
 	done := f.awaitTerminal(t, id)
 
@@ -209,9 +216,9 @@ func TestC85_aComposedRunTakesTheArmItsWitnessDecidesWaitsForAnExternalSignalAnd
 	}
 	want := map[string]remotev1.StepState{
 		"1": remotev1.StepState_STEP_STATE_COMPLETED, "2": remotev1.StepState_STEP_STATE_COMPLETED,
-		"3": remotev1.StepState_STEP_STATE_COMPLETED, "3.then.1": remotev1.StepState_STEP_STATE_COMPLETED,
-		"3.else.1": remotev1.StepState_STEP_STATE_SKIPPED, "4": remotev1.StepState_STEP_STATE_COMPLETED,
-		"4.a.1": remotev1.StepState_STEP_STATE_COMPLETED, "4.b.1": remotev1.StepState_STEP_STATE_COMPLETED,
+		"3": remotev1.StepState_STEP_STATE_COMPLETED, "4.then.1": remotev1.StepState_STEP_STATE_COMPLETED,
+		"4.else.1": remotev1.StepState_STEP_STATE_SKIPPED, "4": remotev1.StepState_STEP_STATE_COMPLETED,
+		"5.a.1": remotev1.StepState_STEP_STATE_COMPLETED, "5.b.1": remotev1.StepState_STEP_STATE_COMPLETED, "5": remotev1.StepState_STEP_STATE_COMPLETED, "6": remotev1.StepState_STEP_STATE_COMPLETED,
 	}
 	got := stepStates(done)
 	for path, state := range want {
@@ -232,8 +239,13 @@ func TestC86_parametersAndFragmentsAreTypedAndExpandedWhenTheDefinitionIsDecoded
 	d := scenarioDefinition("c86")
 	d.Parameters = []*remotev1.ParameterDecl{stringParameter("topic", "[a-z]+", str("t"))}
 	d.Fragments = []*remotev1.FragmentDecl{observe, unused}
-	d.Steps = []*remotev1.ScenarioStep{witnessStep("top-${topic}", "${topic}", 0), invokeStep("observe", map[string]string{"tag": "a"}),
-		invokeStep("observe", map[string]string{"tag": "${topic}"})}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessStep("top-${topic}", "${topic}", 0),
+		invokeStep("observe", map[string]string{"tag": "a"}),
+		invokeStep("observe", map[string]string{"tag": "${topic}"}),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 
 	got, err := f.validate(d)
 	if err != nil || !contains(got.GetRequiredCapabilityIds(), "state.read.partition-offsets") {
@@ -246,8 +258,8 @@ func TestC86_parametersAndFragmentsAreTypedAndExpandedWhenTheDefinitionIsDecoded
 	if !isRunPass(done) {
 		t.Fatalf("the run did not pass: %v", done)
 	}
-	if paths := stepPaths(done); fmt.Sprint(paths) != "[1 2 3]" {
-		t.Fatalf("the invocations are expanded in place into three plain steps: %v", paths)
+	if paths := stepPaths(done); fmt.Sprint(paths) != "[1 2 3 4 5]" {
+		t.Fatalf("the invocations are expanded in place into three plain steps and two lifecycle steps: %v", paths)
 	}
 
 	same := proto.Clone(d).(*remotev1.ScenarioDefinition)
@@ -297,7 +309,11 @@ func TestC86_parametersAndFragmentsAreTypedAndExpandedWhenTheDefinitionIsDecoded
 func TestC87_anExternalBarrierIsGivenOnceStaysGivenIsRefusedForANameTheDefinitionDoesNotAwaitAndAnUngivenOneIsADeadlineFailure(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c87")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 	published := f.awaitPublished(t, id)
 
@@ -317,13 +333,17 @@ func TestC87_anExternalBarrierIsGivenOnceStaysGivenIsRefusedForANameTheDefinitio
 
 	never := scenarioDefinition("c87b")
 	never.DeadlineMillis = 600
-	never.Steps = []*remotev1.ScenarioStep{awaitSignalStep("never")}
+	never.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("never"),
+		awaitWorkloadStep(),
+	}
 	waiting := f.createRun(t, "k2", never)
 	done := f.awaitTerminal(t, waiting)
 	if done.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED || isRunPass(done) {
 		t.Fatalf("a barrier nobody gives is the run's deadline, never a pass: %v", done)
 	}
-	if stepStates(done)["1"] != remotev1.StepState_STEP_STATE_FAILED {
+	if stepStates(done)["2"] != remotev1.StepState_STEP_STATE_FAILED {
 		t.Fatalf("the waiting step failed: %v", done.GetSteps())
 	}
 }
@@ -331,20 +351,28 @@ func TestC87_anExternalBarrierIsGivenOnceStaysGivenIsRefusedForANameTheDefinitio
 func TestC88_aRunReportsWhereEachStepStandsWhileItGoesAndCancellingItEndsTheRunningStepCancelledAndTheRestNotReached(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("c88")
-	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go"), witnessStep("a", "t", 0), witnessStep("b", "t", 0)}
+	d.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		witnessStep("a", "t", 0),
+		witnessStep("b", "t", 0),
+		awaitWorkloadStep(),
+	}
 	id := f.createRun(t, "k1", d)
 
-	running := f.awaitPublished(t, id)
+	running := f.awaitRun(t, id, func(r *remotev1.Run) bool {
+		return len(r.GetBootstrapServers()) > 0 && stepStates(r)["2"] == remotev1.StepState_STEP_STATE_RUNNING
+	})
 	states := stepStates(running)
-	if len(running.GetSteps()) != 3 || states["1"] != remotev1.StepState_STEP_STATE_RUNNING ||
-		states["2"] != remotev1.StepState_STEP_STATE_PENDING || states["3"] != remotev1.StepState_STEP_STATE_PENDING {
+	if len(running.GetSteps()) != 5 || states["1"] != remotev1.StepState_STEP_STATE_COMPLETED || states["2"] != remotev1.StepState_STEP_STATE_RUNNING ||
+		states["3"] != remotev1.StepState_STEP_STATE_PENDING || states["4"] != remotev1.StepState_STEP_STATE_PENDING || states["5"] != remotev1.StepState_STEP_STATE_PENDING {
 		t.Fatalf("the step it waits at is running, the rest pending: %v", running.GetSteps())
 	}
 	var kinds []string
 	for _, s := range running.GetSteps() {
 		kinds = append(kinds, s.GetKind())
 	}
-	if fmt.Sprint(kinds) != "[await-signal witness witness]" {
+	if fmt.Sprint(kinds) != "[start-workload await-signal witness witness await-workload]" {
 		t.Fatalf("each step names its kind: %v", kinds)
 	}
 
@@ -354,7 +382,7 @@ func TestC88_aRunReportsWhereEachStepStandsWhileItGoesAndCancellingItEndsTheRunn
 		t.Fatalf("the run is cancelled: %v", cancelled)
 	}
 	got := stepStates(cancelled)
-	if got["1"] != remotev1.StepState_STEP_STATE_CANCELLED || got["2"] != remotev1.StepState_STEP_STATE_NOT_REACHED || got["3"] != remotev1.StepState_STEP_STATE_NOT_REACHED {
+	if got["1"] != remotev1.StepState_STEP_STATE_COMPLETED || got["2"] != remotev1.StepState_STEP_STATE_CANCELLED || got["3"] != remotev1.StepState_STEP_STATE_NOT_REACHED || got["4"] != remotev1.StepState_STEP_STATE_NOT_REACHED || got["5"] != remotev1.StepState_STEP_STATE_NOT_REACHED {
 		t.Fatalf("the running step is cancelled and the rest were not reached: %v", cancelled.GetSteps())
 	}
 	if !proto.Equal(f.getRun(t, id), cancelled) || !proto.Equal(f.cancelRun(t, id), cancelled) {

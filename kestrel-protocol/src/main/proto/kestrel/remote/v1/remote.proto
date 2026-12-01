@@ -2235,8 +2235,14 @@ message ScenarioStep {
     MutateStep mutate = 11;
     PrepareObservationStep prepare_observation = 12;
     AwaitObservationStep await_observation = 13;
+    StartWorkloadStep start_workload = 14;
+    AwaitWorkloadStep await_workload = 15;
   }
 }
+
+// Explicit lifecycle of the caller-provided workload. No backend capabilities are needed.
+message StartWorkloadStep {}
+message AwaitWorkloadStep {}
 
 enum JoinPolicy {
   JOIN_POLICY_UNSPECIFIED = 0;  // never valid

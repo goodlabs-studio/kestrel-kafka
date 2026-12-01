@@ -17,6 +17,8 @@ Steps run in order. Core step kinds include:
 | --- | --- |
 | Inject | Installs a [fault rule](faults.md), for example "answer the first Produce to `orders-0` with a retriable error". The run continues only once the backend has confirmed the rule is armed. |
 | Mutate | Changes the cluster, for example moving a partition leader, so a client has to rediscover it. Available only where the backend advertises the mutation ([capabilities](capabilities.md)). |
+| StartWorkload | Explicitly activates the supplied workload. |
+| AwaitWorkload | Waits for the workload report before advancing to subsequent steps. |
 | PrepareObservation | Arms a named observation rule before traffic starts, for example "the second Produce to `orders-0`". It has no fault effect. |
 | AwaitObservation | Waits for the backend’s recorded match of a prepared observation by id. A match already recorded satisfies the await; repeating an await does not consume or rearm it. See [evidence](evidence.md). |
 
@@ -29,7 +31,7 @@ The excerpt below is the complete scenario of the Java quickstart: one injected 
 Two ordering rules follow from how Kafka clients behave, and the runner enforces them:
 
 - A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a fault or observation after possible workload startup is refused as `Invalid` before anything runs.
-- In the current migration, KESTREL activates the workload at the first observation await, signal await or hold release (or after the steps if none activated it). Prepare all required observations and faults before that boundary. Explicit workload activation and completion are planned next.
+- A scenario with a supplied workload must explicitly declare one `StartWorkload` followed by one `AwaitWorkload`. Prepare all rules before activation. Waiting for a signal, observation or hold does not start traffic.
 
 ## Where your application fits
 

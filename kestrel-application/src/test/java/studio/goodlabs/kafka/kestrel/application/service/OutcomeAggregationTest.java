@@ -199,7 +199,7 @@ class OutcomeAggregationTest {
 
         rows.add(new Row(
                 "valid, supported, every mandatory assertion proved, cleanup succeeded: Passed",
-                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", true)), 2),
+                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(protocol("holds", true)), 2),
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class)));
 
@@ -232,21 +232,21 @@ class OutcomeAggregationTest {
 
         rows.add(new Row(
                 "a conclusive invariant violation: Failed, the evidence is kept",
-                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", false)), 2),
+                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(protocol("holds", false)), 2),
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
                         failed -> assertThat(failed.assertions()).hasSize(1))));
 
         rows.add(new Row(
                 "a requested fault that never matched: Invalid (it was not exercised), never Passed",
-                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 99))), List.of(protocol("holds", true)), 2),
+                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 99)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(protocol("holds", true)), 2),
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class)));
 
         rows.add(new Row(
                 "required evidence lost before evaluation: InfrastructureError, never Passed",
                 () -> {
-                    Staged staged = standard(List.of(), List.of(protocol("holds", true)), 3);
+                    Staged staged = standard(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(protocol("holds", true)), 3);
                     staged.cluster.loseAfter = 1;
                     return staged;
                 },
@@ -260,7 +260,7 @@ class OutcomeAggregationTest {
                 () -> {
                     ScriptedCluster cluster = new ScriptedCluster().onTime(drainTime);
                     cluster.neverComplete = true;
-                    return new Staged(cluster, scenario(List.of(), List.of(protocol("holds", true))),
+                    return new Staged(cluster, scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(protocol("holds", true))),
                             new StepScenarioRunner(produces(cluster, 1), Duration.ofMillis(300)).withTimeSource(drainTime));
                 },
                 staged -> {
@@ -276,7 +276,7 @@ class OutcomeAggregationTest {
                 "cancellation before any proof: Cancelled, with nothing decided",
                 () -> {
                     ScriptedCluster cluster = new ScriptedCluster();
-                    return new Staged(cluster, scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", true))),
+                    return new Staged(cluster, scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(protocol("holds", true))),
                             StepScenarioRunner.withWorkload(produces(cluster, 1)));
                 },
                 staged -> interruptedAfter(staged, operation(staged, "arm:kestrel-wait-1")),
@@ -288,7 +288,7 @@ class OutcomeAggregationTest {
                 () -> {
                     assertionStarted = new CountDownLatch(1);
                     ScriptedCluster cluster = new ScriptedCluster();
-                    return new Staged(cluster, scenario(List.of(), List.of(failsWhileBeingCancelled())),
+                    return new Staged(cluster, scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(failsWhileBeingCancelled())),
                             StepScenarioRunner.withWorkload(produces(cluster, 1)));
                 },
                 staged -> interruptedAfter(staged, assertionStarted()),
@@ -300,7 +300,7 @@ class OutcomeAggregationTest {
         rows.add(new Row(
                 "every assertion held but the rules the run armed could not be taken away: InfrastructureError that keeps the asserted facts",
                 () -> {
-                    Staged staged = standard(List.of(new Step.Inject(tooLargeOn("r", 1))), List.of(protocol("holds", true)), 2);
+                    Staged staged = standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(protocol("holds", true)), 2);
                     staged.cluster.failDisarm = true;
                     return staged;
                 },

@@ -58,8 +58,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * <p><b>Steps.</b> Inject and PrepareObservation arm and acknowledge rules. AwaitObservation
  * reads the named observation's match from the complete-from-start trace, using its arming cursor.
  * Awaiting never installs a rule, changes occurrence counting, or consumes the evidence.
- * Until the explicit workload lifecycle migration, traffic still starts at the first await/release/signal
- * or after the steps. Every observation must be prepared before possible startup.
+ * Only StartWorkload activates traffic; AwaitWorkload retains its completion report.
+ * Every observation must be prepared before activation.
  *
  * <p><b>Completeness.</b> The trace is complete only when the backend says so, and the only way the
  * observation port says so is by completing a subscription after the session closed. So when the
@@ -218,6 +218,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
         if (composition.isPresent()) {
             return invalid("scenario " + scenario.name() + ": " + composition.get());
         }
+        Optional<String> lifecycle = Steps.workloadProblem(scenario.steps(), workload != null);
+        if (lifecycle.isPresent()) return invalid(lifecycle.get());
         if (signals == null) {
             for (Step step : Steps.flatten(scenario.steps())) {
                 if (step instanceof Step.AwaitSignal await) {
@@ -345,6 +347,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private ObservedTrace trace;
         private volatile Thread workloadThread;
         private volatile CompletableFuture<WorkloadObservations> workloadResult;
+        private volatile WorkloadObservations completedWorkload;
         private final java.util.Map<RuleId, Long> observationCursors = new java.util.concurrent.ConcurrentHashMap<>();
         private final StepProgress progress;
         // Branches of a parallel step run these from their own threads.
@@ -396,8 +399,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
             trace = ObservedTrace.subscribe(session, signal);
             declare("", scenario.steps());
             sequence("", scenario.steps(), Scope.TOP);
-            startWorkload();
-            WorkloadObservations observations = awaitWorkload();
+            if (workload != null && completedWorkload == null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("validated workload lifecycle did not complete"));
+            }
+            WorkloadObservations observations = completedWorkload;
             // State is read while the session is still open, now that the workload has finished: the
             // session is never read after it closes (ADR-0012, #133).
             for (Step.Witness deferred : List.copyOf(afterWorkload)) {
@@ -777,7 +782,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void dispatch(String path, Step step, Scope scope) {
-            if (step instanceof Step.Inject inject) {
+            if (step instanceof Step.StartWorkload) {
+                requireRunning("before workload activation");
+                startWorkload();
+            } else if (step instanceof Step.AwaitWorkload) {
+                completedWorkload = awaitWorkload();
+            } else if (step instanceof Step.Inject inject) {
                 // Tracked before the call: an arm that throws is effect-unknown, so restore() disarms it by its id.
                 this.armed.add(inject.rule().id());
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
@@ -871,9 +881,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void awaitSignal(String path, Step.AwaitSignal step) {
-            // The signal comes from the workload, so the workload starts here if it has not (as at an AwaitObservation): traffic is what
-            // an external barrier waits for, and a rule must be armed before it, which is what the steps before this one did.
-            startWorkload();
             while (true) {
                 long left = deadline - time.nanoTime();
                 if (left <= 0) {
@@ -1107,7 +1114,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * trace and the assertions say, and a release is never retried.
          */
         private void releaseHold(String number, Step.ReleaseHold release) {
-            startWorkload();
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
             session.faults().release(release.rule());
         }
@@ -1132,7 +1138,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (AwaitObservation " + id
                         + ") has no acknowledged preparation"));
             }
-            startWorkload();
             await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null));
             // Observation rules are one-arming, non-consuming evidence. Restore them with the other owned rules.
         }
@@ -1156,7 +1161,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
         private synchronized void startWorkload() {
             if (workload == null || workloadThread != null) {
-                return;
+                throw new Abort(new ScenarioOutcome.InfrastructureError("invalid workload activation state"));
             }
             workloadResult = new CompletableFuture<>();
             workloadResult.whenComplete((result, error) -> signal.signal());
@@ -1173,10 +1178,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
             workloadThread.start();
         }
 
-        /** Waits for the workload to finish and returns what it reported; null if there is none. */
+        /** Waits for the explicitly activated workload to finish and returns its non-null report. */
         private WorkloadObservations awaitWorkload() {
-            if (workload == null) {
-                return null;
+            if (workloadResult == null || completedWorkload != null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("invalid workload completion state"));
             }
             await("the workload to finish", () -> workloadResult.isDone() ? Boolean.TRUE : null);
             WorkloadObservations observations = workloadResult.join();

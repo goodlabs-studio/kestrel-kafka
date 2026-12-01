@@ -64,8 +64,8 @@ public final class PreparedObservationProbe {
             });
             long before = time.nanoTime();
             var outcome = VirtualWaits.get(VirtualWaits.start(() -> run(cluster, runner, prepare(FIRST, 1), prepare(SECOND, 2),
-                    new Step.AwaitSignal("recorded"), new Step.AwaitObservation(SECOND), new Step.AwaitObservation(FIRST),
-                    new Step.AwaitObservation(SECOND))));
+                    new Step.StartWorkload(), new Step.AwaitSignal("recorded"), new Step.AwaitObservation(SECOND), new Step.AwaitObservation(FIRST),
+                    new Step.AwaitObservation(SECOND), new Step.AwaitWorkload())));
             require(outcome instanceof ScenarioOutcome.Passed, "retained matches: " + outcome);
             require(time.nanoTime() == before, "clock moved");
             require(cluster.only().operations().equals(List.of("arm:first", "arm:second", "request", "request", "disarm:second", "disarm:first")), "unexpected operations: " + cluster.only().operations());
@@ -86,7 +86,7 @@ public final class PreparedObservationProbe {
                 return new WorkloadObservations() {};
             }).withTimeSource(time);
             var outcome = VirtualWaits.endingExactlyAt(time, BOUND, () -> require(recorded.await(30, TimeUnit.SECONDS), "workload watchdog"),
-                    () -> run(cluster, runner, prepare(FIRST, 2), new Step.AwaitObservation(FIRST)));
+                    () -> run(cluster, runner, prepare(FIRST, 2), new Step.StartWorkload(), new Step.AwaitObservation(FIRST), new Step.AwaitWorkload()));
             require(outcome instanceof ScenarioOutcome.Failed f && f.reason() == FailureReason.DEADLINE_EXCEEDED
                     && f.detail().contains("AwaitObservation"), "missing match did not fail at its deadline: " + outcome);
             require(cluster.only().operations().contains("disarm:first"), "unrestored observation");
@@ -98,7 +98,7 @@ public final class PreparedObservationProbe {
             var cluster = new ScriptedCluster().onTime(time);
             cluster.noCursor = true;
             var runner = StepScenarioRunner.withWorkload(endpoints -> { throw new AssertionError("workload started before preparation succeeded"); }).withTimeSource(time);
-            var outcome = run(cluster, runner, prepare(FIRST, 1), new Step.AwaitObservation(FIRST));
+            var outcome = run(cluster, runner, prepare(FIRST, 1), new Step.StartWorkload(), new Step.AwaitObservation(FIRST), new Step.AwaitWorkload());
             require(outcome instanceof ScenarioOutcome.InfrastructureError e && e.detail().contains("without a replay cursor"), "missing cursor: " + outcome);
             require(cluster.only().operations().equals(List.of("arm:first", "disarm:first")), "unexpected operations: " + cluster.only().operations());
         }

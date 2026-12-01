@@ -1801,7 +1801,7 @@ class HostContractTest {
     void c165_aPortableScenarioDefinitionThatCarriesACredentialOrCertificateChangeIsRefusedInvalidAndTheRefusalNamesNoSecret() {
         for (RemoteProto.MutateStep secretStep : List.of(
                 scramStep("alice", PASSWORD_SECRET, true), certificateStep("chain", PRIVATE_KEY_SECRET))) {
-            RemoteProto.ScenarioDefinition d = definition("c165").addSteps(mutation(secretStep.toBuilder())).build();
+            RemoteProto.ScenarioDefinition d = definition("c165").addSteps(mutation(secretStep.toBuilder())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
             StatusRuntimeException refused = null;
             try {
                 principal.scenarios.validateScenario(validating(d));
@@ -3962,6 +3962,14 @@ class HostContractTest {
                 .addAssertions(produceAtLeast(1));
     }
 
+    private static RemoteProto.ScenarioStep startWorkloadStep() {
+        return RemoteProto.ScenarioStep.newBuilder().setStartWorkload(RemoteProto.StartWorkloadStep.getDefaultInstance()).build();
+    }
+
+    private static RemoteProto.ScenarioStep awaitWorkloadStep() {
+        return RemoteProto.ScenarioStep.newBuilder().setAwaitWorkload(RemoteProto.AwaitWorkloadStep.getDefaultInstance()).build();
+    }
+
     /** Where a run executes (#205): the scripted backend, with no endpoint settings and no security. */
     private static RemoteProto.ExecutionTarget.Builder target(String backendName) {
         return RemoteProto.ExecutionTarget.newBuilder().setBackend(backendName);
@@ -4032,34 +4040,37 @@ class HostContractTest {
     @Test
     void c74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownVersionIsRefusedBeforeAnyRunRecordOrCluster() throws IOException {
         startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
-        RemoteProto.ScenarioDefinition ok = definition("c74").build();
+        RemoteProto.ScenarioDefinition ok = definition("c74").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
-        invalid.put("no name", definition(" ").build());
-        invalid.put("no schema version", definition("n").setSchemaVersion(0).build());
-        invalid.put("no cluster release", definition("n").setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)).build());
-        invalid.put("no assertions", definition("n").clearAssertions().build());
-        invalid.put("an unset step", definition("n").addSteps(RemoteProto.ScenarioStep.getDefaultInstance()).build());
-        invalid.put("an unset assertion", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).build());
+        invalid.put("no name", definition(" ").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("no schema version", definition("n").setSchemaVersion(0).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("no cluster release", definition("n").setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("no assertions", definition("n").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an unset step", definition("n").addSteps(RemoteProto.ScenarioStep.getDefaultInstance()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an unset assertion", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an assertion that cannot fail",
-                definition("n").clearAssertions().addAssertions(produceAtLeast(0)).build());
+                definition("n").clearAssertions().addAssertions(produceAtLeast(0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("at_least not set", definition("n").clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
-                .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0))).build());
+                .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("exactly not set", definition("n").clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
-                .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1"))).build());
-        invalid.put("no deadline", definition("n").setDeadlineMillis(0).build());
+                .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("no deadline", definition("n").setDeadlineMillis(0).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         RemoteProto.ScenarioStep prepare = RemoteProto.ScenarioStep.newBuilder()
                 .setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("observed").setSelector(produceOfT0())).build();
         RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder()
                 .setAwaitObservation(RemoteProto.AwaitObservationStep.newBuilder().setRuleId("observed")).build();
+        invalid.put("external workload without lifecycle", definition("n").build());
+        invalid.put("start without completion", definition("n").addSteps(startWorkloadStep()).build());
+        invalid.put("completion before start", definition("n").addSteps(awaitWorkloadStep()).addSteps(startWorkloadStep()).build());
         invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(prepare).addSteps(await).build());
-        invalid.put("await without preparation", definition("n").addSteps(await).build());
-        invalid.put("await before preparation", definition("n").addSteps(await).addSteps(prepare).build());
-        invalid.put("duplicate preparation", definition("n").addSteps(prepare).addSteps(prepare).addSteps(await).build());
-        invalid.put("prepare after traffic starts", definition("n").addSteps(awaitSignalStep("go")).addSteps(prepare).build());
+        invalid.put("await without preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(awaitWorkloadStep()).build());
+        invalid.put("await before preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(prepare).addSteps(awaitWorkloadStep()).build());
+        invalid.put("duplicate preparation", definition("n").addSteps(prepare).addSteps(prepare).addSteps(startWorkloadStep()).addSteps(await).addSteps(awaitWorkloadStep()).build());
+        invalid.put("prepare after traffic starts", definition("n").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(prepare).addSteps(awaitWorkloadStep()).build());
         invalid.put("prepare with no selector", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
-                .setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("observed"))).build());
+                .setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("observed"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an arm step with an unset rule", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
-                .setArm(RemoteProto.ArmStep.getDefaultInstance())).build());
+                .setArm(RemoteProto.ArmStep.getDefaultInstance())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
 
         // A ReleaseHold is legal only after an actual hold has been armed (ADR-0012).
         RemoteProto.ScenarioStep releaseR1 = RemoteProto.ScenarioStep.newBuilder()
@@ -4068,9 +4079,9 @@ class HostContractTest {
                 .setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build();
         RemoteProto.ScenarioStep armHold = RemoteProto.ScenarioStep.newBuilder()
                 .setArm(RemoteProto.ArmStep.newBuilder().setRule(holdsRequest("r1"))).build();
-        invalid.put("release of an unarmed rule", definition("n").addSteps(releaseR1).build());
-        invalid.put("release of a non-hold rule", definition("n").addSteps(armError).addSteps(releaseR1).build());
-        invalid.put("release before arming a hold", definition("n").addSteps(releaseR1).addSteps(armHold).build());
+        invalid.put("release of an unarmed rule", definition("n").addSteps(startWorkloadStep()).addSteps(releaseR1).addSteps(awaitWorkloadStep()).build());
+        invalid.put("release of a non-hold rule", definition("n").addSteps(armError).addSteps(startWorkloadStep()).addSteps(releaseR1).addSteps(awaitWorkloadStep()).build());
+        invalid.put("release before arming a hold", definition("n").addSteps(startWorkloadStep()).addSteps(releaseR1).addSteps(armHold).addSteps(awaitWorkloadStep()).build());
 
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
@@ -4078,7 +4089,7 @@ class HostContractTest {
             assertThat(refusedWith(() -> createRun("bad", entry.getValue())))
                     .as("creating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
-        RemoteProto.ScenarioDefinition future = definition("n").setSchemaVersion(2).build();
+        RemoteProto.ScenarioDefinition future = definition("n").setSchemaVersion(2).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         StatusRuntimeException unknownVersion = refusal(() -> principal.scenarios.validateScenario(validating(future)));
         assertThat(RemoteClient.kindOf(unknownVersion)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(RemoteClient.detailOf(unknownVersion).getMissingCapabilityIdsList()).containsExactly("scenario.schema.v2");
@@ -4087,9 +4098,9 @@ class HostContractTest {
         // A valid definition answers what it needs, derived from its steps and assertions.
         RemoteProto.ScenarioDefinition withSteps = definition("c74-steps")
                 .addSteps(armError)
-                .addSteps(prepare).addSteps(await).addSteps(await)
+                .addSteps(prepare).addSteps(startWorkloadStep()).addSteps(await).addSteps(await)
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
-                        .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(1)))
+                        .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(1))).addSteps(awaitWorkloadStep())
                 .build();
         assertThat(principal.scenarios.validateScenario(validating(ok)).getRequiredCapabilityIdsList())
                 .contains("observation.events", "observation.event.request-observed");
@@ -4097,7 +4108,7 @@ class HostContractTest {
                 .contains("fault.arming", "fault.before-apply.error.api-0.code-10", "fault.observe.api-0", "observation.event.fault-applied");
 
         // Verify capability derivation for release separately, with an actual hold.
-        RemoteProto.ScenarioDefinition withHold = definition("c74-hold").addSteps(armHold).addSteps(releaseR1).build();
+        RemoteProto.ScenarioDefinition withHold = definition("c74-hold").addSteps(armHold).addSteps(startWorkloadStep()).addSteps(releaseR1).addSteps(awaitWorkloadStep()).build();
         assertThat(principal.scenarios.validateScenario(validating(withHold)).getRequiredCapabilityIdsList())
                 .contains("fault.arming", "fault.before-apply.hold.api-0.signal", "observation.events",
                         "observation.event.request-observed", "observation.event.fault-applied");
@@ -4110,7 +4121,7 @@ class HostContractTest {
 
     @Test
     void c75_aRunWithAnExternalWorkloadPublishesItsBootstrapServersIsSignalledAndEndsPassedWithItsAssertionsEvaluatedOnTheCompleteTrace() {
-        String runId = runIdOf(createRun("run-1", definition("c75").build()));
+        String runId = runIdOf(createRun("run-1", definition("c75").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
 
         RemoteProto.Run running = awaitPublished(runId);
 
@@ -4133,7 +4144,7 @@ class HostContractTest {
     @Test
     void c76_creatingARunIsIdempotentByKeyAndSemanticDefinitionAndADifferentDefinitionUnderTheKeyIsRefused() throws IOException {
         startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(2));
-        RemoteProto.ScenarioDefinition d = definition("c76").build();
+        RemoteProto.ScenarioDefinition d = definition("c76").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
 
         RemoteProto.Operation first = createRun("k1", d);
         RemoteProto.Operation retried = createRun("k1", d);
@@ -4160,7 +4171,7 @@ class HostContractTest {
 
     @Test
     void c77_cancellingAnActiveRunEndsItCancelledAndCancellingATerminalRunReturnsTheRecordedOutcomeUnchanged() {
-        String active = runIdOf(createRun("k1", definition("c77").build()));
+        String active = runIdOf(createRun("k1", definition("c77").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(active);
 
         RemoteProto.Run cancelled = cancel(active);
@@ -4174,7 +4185,7 @@ class HostContractTest {
         assertThat(getRun(active)).isEqualTo(cancelled);
 
         // A run that passed is not turned into a cancellation.
-        String finished = runIdOf(createRun("k2", definition("c77b").build()));
+        String finished = runIdOf(createRun("k2", definition("c77b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(finished);
         backend.last().request();
         signal(finished);
@@ -4187,7 +4198,7 @@ class HostContractTest {
     @Test
     void c78_aDefinitionNeedingACapabilityTheBackendLacksIsARunThatEndsUnsupportedNamingTheIdsAndNoClusterIsLeftRunning() {
         RemoteProto.ScenarioDefinition needsFaults = definition("c78")
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1")))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .build();
 
         String runId = runIdOf(createRun("k1", needsFaults));
@@ -4203,7 +4214,7 @@ class HostContractTest {
 
     @Test
     void c79_aConclusivelyFailingAssertionEndsTheRunFailedAndNeverPassed() {
-        RemoteProto.ScenarioDefinition fiveProduces = definition("c79").clearAssertions().addAssertions(produceAtLeast(5)).build();
+        RemoteProto.ScenarioDefinition fiveProduces = definition("c79").clearAssertions().addAssertions(produceAtLeast(5)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", fiveProduces));
         awaitPublished(runId);
         backend.last().request();
@@ -4223,27 +4234,27 @@ class HostContractTest {
     void c80_theRunCapsRefuseAtTheLifetimeCapTheConcurrentCapAndTheDefinitionSizeAndNeverEvictOrTruncate() throws IOException {
         // The lifetime cap: a new key is refused with no record, an existing key is still answered.
         startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
-        RemoteProto.Operation first = createRun("k1", definition("c80").build());
-        assertThat(refusedWith(() -> createRun("k2", definition("c80b").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
-        assertThat(createRun("k1", definition("c80").build())).isEqualTo(first);
+        RemoteProto.Operation first = createRun("k1", definition("c80").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        assertThat(refusedWith(() -> createRun("k2", definition("c80b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
+        assertThat(createRun("k1", definition("c80").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build())).isEqualTo(first);
 
         // The concurrent cap: refused while one is active, accepted once it ended; a refusal left no record behind.
         startWithRunLimits(RunLimits.defaults().withMaxConcurrentRuns(1));
-        String active = runIdOf(createRun("k1", definition("c80").build()));
+        String active = runIdOf(createRun("k1", definition("c80").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(active);
-        RemoteProto.ScenarioDefinition second = definition("c80b").build();
+        RemoteProto.ScenarioDefinition second = definition("c80b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         StatusRuntimeException busy = refusal(() -> createRun("k2", second));
         assertThat(RemoteClient.kindOf(busy)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
         assertThat(RemoteClient.detailOf(busy).getRetryable()).isTrue();
         cancel(active);
         String later = runIdOf(createRun("k2", second));
         assertThat(later).isNotEqualTo(active);
-        assertThat(runIdOf(createRun("k1", definition("c80").build()))).as("the first key is still answered").isEqualTo(active);
+        assertThat(runIdOf(createRun("k1", definition("c80").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()))).as("the first key is still answered").isEqualTo(active);
 
         // The size cap: a larger definition is refused whole, never truncated.
         startWithRunLimits(RunLimits.defaults().withMaxDefinitionBytes(1024));
-        runIdOf(createRun("small", definition("small").build()));
-        RemoteProto.ScenarioDefinition large = definition("x".repeat(4000)).build();
+        runIdOf(createRun("small", definition("small").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
+        RemoteProto.ScenarioDefinition large = definition("x".repeat(4000)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         assertThat(large.getSerializedSize()).isGreaterThan(1024);
         assertThat(refusedWith(() -> createRun("large", large))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED);
         assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(large))))
@@ -4275,7 +4286,7 @@ class HostContractTest {
                         }).execute(scenario);
 
                 // Remotely, the same definition.
-                String runId = runIdOf(createRun("k" + required, definition("c81").clearAssertions().addAssertions(produceAtLeast(required)).build()));
+                String runId = runIdOf(createRun("k" + required, definition("c81").clearAssertions().addAssertions(produceAtLeast(required)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
                 awaitPublished(runId);
                 backend.last().request();
                 signal(runId);
@@ -4349,12 +4360,12 @@ class HostContractTest {
     @Test
     void c83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutScenariosIsExactlyThePreviousSurface() throws IOException {
         RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
-        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1", "scenario.prepared-observation.v1");
+        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1", "scenario.prepared-observation.v1", "scenario.explicit-workload.v1");
         assertThat(capabilities.getLimits().getMaxRunsPerPrincipal()).isEqualTo(RunLimits.defaults().maxRunsPerPrincipal());
         assertThat(capabilities.getLimits().getMaxConcurrentRuns()).isEqualTo(RunLimits.defaults().maxConcurrentRuns());
         assertThat(capabilities.getLimits().getMaxDefinitionBytes()).isEqualTo(RunLimits.defaults().maxDefinitionBytes());
 
-        RemoteProto.ScenarioDefinition d = definition("c83").build();
+        RemoteProto.ScenarioDefinition d = definition("c83").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         List<java.util.function.Function<RemoteClient, Runnable>> calls = List.of(
                 c -> () -> c.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
                         .addRequiredFeatures("scenario.v9").setHostInstanceId("").build()),
@@ -4422,7 +4433,7 @@ class HostContractTest {
             RemoteProto.ScenarioDefinition d = definition("fault-" + exactly)
                     .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
                     .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
-                            .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(exactly)))
+                            .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(exactly))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                     .build();
             String runId = runIdOf(createRun("k" + exactly, d));
             awaitPublished(runId);
@@ -4453,13 +4464,13 @@ class HostContractTest {
 
     private RemoteProto.ScenarioDefinition armingDefinition(String name) {
         return definition(name)
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1")))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .build();
     }
 
     @Test
     void c124_aDefinitionIsValidatedWithNoBackendAndItsDigestIsTheSameOnEveryBackendAndForEveryTarget() {
-        RemoteProto.ScenarioDefinition d = definition("c124").build();
+        RemoteProto.ScenarioDefinition d = definition("c124").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
 
         RemoteProto.ValidateScenarioResponse validated = principal.scenarios.validateScenario(validating(d));
 
@@ -4508,7 +4519,7 @@ class HostContractTest {
 
     @Test
     void c126_theRunCreationIdentityIsTheDefinitionAndTheTargetTogetherAChangedTargetUnderTheSameKeyIsRefusedAndAnEquivalentRetryReturnsTheOperation() {
-        RemoteProto.ScenarioDefinition d = definition("c126").build();
+        RemoteProto.ScenarioDefinition d = definition("c126").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.ExecutionTarget one = target("scripted").putBackendOptions("ok", "1").build();
         RemoteProto.Operation first = createRun("k1", d, one);
 
@@ -4551,7 +4562,7 @@ class HostContractTest {
     @Test
     void c127_anInvalidTargetIsRefusedBeforeAnyRunRecordOrBackendSessionAndSpendsNothingOfTheCap() throws IOException {
         startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
-        RemoteProto.ScenarioDefinition d = definition("c127").build();
+        RemoteProto.ScenarioDefinition d = definition("c127").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         Map<String, RemoteProto.CreateRunRequest> invalid = new java.util.LinkedHashMap<>();
         RemoteProto.CreateRunRequest.Builder base = RemoteProto.CreateRunRequest.newBuilder().setDefinition(d);
         invalid.put("no target", base.clone().setIdempotencyKey("a").build());
@@ -4580,7 +4591,7 @@ class HostContractTest {
     @Test
     void c128_theSecurityOfATargetReachesTheBackendAndIsNeverReturnedInARunAnOperationAnErrorOrTheExport() {
         backend.securityAdvertised = true;
-        RemoteProto.ScenarioDefinition d = definition("c128").build();
+        RemoteProto.ScenarioDefinition d = definition("c128").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.ExecutionTarget protectedTarget = target("scripted").setSecurity(secured(PASSWORD_SECRET)).build();
 
         RemoteProto.Operation created = createRun("k1", d, protectedTarget);
@@ -4605,7 +4616,7 @@ class HostContractTest {
 
     @Test
     void c129_aRunCreationLostAcknowledgmentIsReconciledByItsKeyWithTheRetainedOperationAndNeverCreatesOrReruns() {
-        RemoteProto.ScenarioDefinition d = definition("c129").build();
+        RemoteProto.ScenarioDefinition d = definition("c129").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.Operation created = createRun("k1", d);
         String runId = runIdOf(created);
         awaitPublished(runId);
@@ -4623,7 +4634,7 @@ class HostContractTest {
 
     @Test
     void c130_aRunCreationKeyIsASeparateNamespaceFromSessionCreationKeysAndOnlyThePrincipalReadsIt() {
-        runIdOf(createRun("run-key", definition("c130").build()));
+        runIdOf(createRun("run-key", definition("c130").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         open("session-key");
 
         // Each key answers only through its own scope.
@@ -4653,7 +4664,7 @@ class HostContractTest {
 
     @Test
     void c131_theCreationOperationStaysSucceededWhateverTheRunLaterEndsAs() {
-        RemoteProto.ScenarioDefinition fiveProduces = definition("c131").clearAssertions().addAssertions(produceAtLeast(5)).build();
+        RemoteProto.ScenarioDefinition fiveProduces = definition("c131").clearAssertions().addAssertions(produceAtLeast(5)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", fiveProduces));
         awaitPublished(runId);
         backend.last().request();
@@ -4799,10 +4810,10 @@ class HostContractTest {
     void c135_aRunOutcomeCarriesItsVerdictAssertionsOnlyForAPassOrAFailureAndWhatWasDecidedBeforeACancellationOrAnInfrastructureErrorOnlyAsDiagnostics() {
         scriptPartitionEnd(1);
         RemoteProto.ScenarioDefinition passing = definition("c135").addSteps(witnessAfter("ends", "t", 0))
-                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.Run passed = runToEnd("k1", passing);
-        RemoteProto.Run failed = runToEnd("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build());
-        String waiting = runIdOf(createRun("k3", definition("c135c").addSteps(awaitSignalStep("go")).build()));
+        RemoteProto.Run failed = runToEnd("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        String waiting = runIdOf(createRun("k3", definition("c135c").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(waiting);
         RemoteProto.Run cancelledBefore = cancel(waiting);
 
@@ -4817,7 +4828,7 @@ class HostContractTest {
         assertThat(cancelledBefore.getOutcome().getDiagnosticAssertionsList()).isEmpty();
 
         // The terminal event of the stream says the same as the run.
-        List<RemoteProto.RunEvent> events = streamAll(runIdOf(createRun("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build())), null);
+        List<RemoteProto.RunEvent> events = streamAll(runIdOf(createRun("k2", definition("c135b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build())), null);
         assertThat(events.get(events.size() - 1).getTerminal().getOutcome()).isEqualTo(failed.getOutcome());
     }
 
@@ -4915,7 +4926,7 @@ class HostContractTest {
     }
 
     private static RemoteProto.BranchSpec branch(String name, RemoteProto.ScenarioStep... steps) {
-        return RemoteProto.BranchSpec.newBuilder().setName(name).addAllSteps(List.of(steps)).build();
+        return RemoteProto.BranchSpec.newBuilder().setName(name).addAllSteps(List.of(steps)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
     }
 
     private static RemoteProto.ScenarioStep parallelStep(String name, RemoteProto.JoinPolicy join, RemoteProto.BranchSpec... branches) {
@@ -4982,32 +4993,32 @@ class HostContractTest {
     void c84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClusterAndAValidOneAnswersWhatItNeeds() {
         RemoteProto.ScenarioStep w = witnessStep("w", "t", 0);
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
-        invalid.put("a parallel step with one branch", definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL, branch("a", w))).build());
+        invalid.put("a parallel step with one branch", definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL, branch("a", w))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a parallel step with no join policy",
-                definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_UNSPECIFIED, branch("a", w), branch("b", witnessStep("x", "t", 0)))).build());
-        invalid.put("a barrier outside a parallel step", definition("n").addSteps(barrierStep("go")).build());
+                definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_UNSPECIFIED, branch("a", w), branch("b", witnessStep("x", "t", 0)))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a barrier outside a parallel step", definition("n").addSteps(barrierStep("go")).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a barrier reached by one branch", definition("n").addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL,
-                branch("a", barrierStep("go")), branch("b", w))).build());
-        invalid.put("a condition reading a witness no step took", definition("n").addSteps(conditionalStep("c", endAtLeast("nobody", "t", 0, 1), List.of(), List.of())).build());
+                branch("a", barrierStep("go")), branch("b", w))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a condition reading a witness no step took", definition("n").addSteps(conditionalStep("c", endAtLeast("nobody", "t", 0, 1), List.of(), List.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a condition whose offset is not set", definition("n").addSteps(w).addSteps(conditionalStep("c",
                 RemoteProto.ScenarioCondition.newBuilder().setPartitionEndAtLeast(RemoteProto.PartitionEndAtLeastCondition.newBuilder()
-                        .setWitness("w").setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t"))).build(), List.of(), List.of())).build());
-        invalid.put("an unset condition", definition("n").addSteps(w).addSteps(conditionalStep("c", RemoteProto.ScenarioCondition.getDefaultInstance(), List.of(), List.of())).build());
-        invalid.put("a repetition of zero", definition("n").addSteps(repeatStep("r", 0, w)).build());
-        invalid.put("a repetition of more than the bound", definition("n").addSteps(repeatStep("r", 101, w)).build());
+                        .setWitness("w").setPartition(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t"))).build(), List.of(), List.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an unset condition", definition("n").addSteps(w).addSteps(conditionalStep("c", RemoteProto.ScenarioCondition.getDefaultInstance(), List.of(), List.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a repetition of zero", definition("n").addSteps(repeatStep("r", 0, w)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a repetition of more than the bound", definition("n").addSteps(repeatStep("r", 101, w)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a repetition that arms a rule", definition("n").addSteps(repeatStep("r", 2,
-                RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build())).build());
+                RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an external signal with no external workload", definition("n").setExternalWorkload(false).addSteps(awaitSignalStep("go")).build());
-        invalid.put("an invocation of a fragment nobody declared", definition("n").addSteps(invoke("ghost", Map.of())).build());
+        invalid.put("an invocation of a fragment nobody declared", definition("n").addSteps(invoke("ghost", Map.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a witness naming no partition", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
-                RemoteProto.WitnessStep.newBuilder().setName("w").setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_WHEN_REACHED)).build()).build());
+                RemoteProto.WitnessStep.newBuilder().setName("w").setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_WHEN_REACHED)).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a witness stating no timing", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
-                RemoteProto.WitnessStep.newBuilder().setName("w").addPartitions(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t"))).build()).build());
-        invalid.put("two steps taking one witness name", definition("n").addSteps(w).addSteps(w).build());
+                RemoteProto.WitnessStep.newBuilder().setName("w").addPartitions(RemoteProto.TopicPartitionRef.newBuilder().setTopic("t"))).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("two steps taking one witness name", definition("n").addSteps(w).addSteps(w).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a rule armed twice", definition("n")
                 .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build())
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build()).build());
-        invalid.put("a nest deeper than the bound", definition("n").addSteps(deeplyNested(10)).build());
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a nest deeper than the bound", definition("n").addSteps(deeplyNested(10)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
 
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
@@ -5021,8 +5032,8 @@ class HostContractTest {
                 .addSteps(parallelStep("p", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL,
                         branch("a", witnessStep("wa", "t", 0), barrierStep("go")), branch("b", barrierStep("go"), witnessStep("wb", "t", 0))))
                 .addSteps(conditionalStep("c", endAtLeast("w", "t", 0, 1), List.of(witnessStep("yes", "t", 0)), List.of()))
-                .addSteps(repeatStep("r", 3, witnessStep("again", "t", 0)))
-                .addSteps(awaitSignalStep("ready"))
+                .addSteps(repeatStep("r", 3, witnessStep("again", "t", 0))).addSteps(startWorkloadStep())
+                .addSteps(awaitSignalStep("ready")).addSteps(awaitWorkloadStep())
                 .build();
         assertThat(principal.scenarios.validateScenario(validating(valid)).getRequiredCapabilityIdsList())
                 .as("composition adds nothing a backend must provide: exactly what its witness steps need")
@@ -5041,21 +5052,21 @@ class HostContractTest {
     @Test
     void c85_aComposedRunTakesTheArmItsWitnessDecidesWaitsForAnExternalSignalAndReportsEveryStep() {
         scriptPartitionEnd(1);
-        RemoteProto.ScenarioDefinition d = definition("c85")
+        RemoteProto.ScenarioDefinition d = definition("c85").addSteps(startWorkloadStep())
                 .addSteps(awaitSignalStep("produced"))
                 .addSteps(witnessStep("end", "t", 0))
                 .addSteps(conditionalStep("by-offset", endAtLeast("end", "t", 0, 1),
                         List.of(witnessStep("yes", "t", 0)), List.of(witnessStep("no", "t", 0))))
                 .addSteps(parallelStep("both", RemoteProto.JoinPolicy.JOIN_POLICY_WAIT_ALL,
-                        branch("a", witnessStep("wa", "t", 0)), branch("b", witnessStep("wb", "t", 0))))
+                        branch("a", witnessStep("wa", "t", 0)), branch("b", witnessStep("wb", "t", 0)))).addSteps(awaitWorkloadStep())
                 .build();
         String runId = runIdOf(createRun("k1", d));
 
-        RemoteProto.Run waiting = awaitPublished(runId);
-        assertThat(stepStates(waiting).get("1")).as("the run waits at the external barrier").isEqualTo(RemoteProto.StepState.STEP_STATE_RUNNING);
+        RemoteProto.Run waiting = awaitRun(runId, r -> r.getBootstrapServersCount() > 0 && stepStates(r).get("2") == RemoteProto.StepState.STEP_STATE_RUNNING);
+        assertThat(stepStates(waiting).get("2")).as("the run waits at the external barrier").isEqualTo(RemoteProto.StepState.STEP_STATE_RUNNING);
         backend.last().request();
         assertThat(signalBarrier(runId, "produced").getSignalledBarriersList()).containsExactly("produced");
-        awaitRun(runId, r -> RUNS.run(r) == RemoteReader.RunReading.RUNNING && stepStates(r).get("4") == RemoteProto.StepState.STEP_STATE_COMPLETED);
+        awaitRun(runId, r -> RUNS.run(r) == RemoteReader.RunReading.RUNNING && stepStates(r).get("5") == RemoteProto.StepState.STEP_STATE_COMPLETED);
         signal(runId);
         RemoteProto.Run done = awaitTerminal(runId);
 
@@ -5063,11 +5074,13 @@ class HostContractTest {
         assertThat(stepStates(done)).containsEntry("1", RemoteProto.StepState.STEP_STATE_COMPLETED)
                 .containsEntry("2", RemoteProto.StepState.STEP_STATE_COMPLETED)
                 .containsEntry("3", RemoteProto.StepState.STEP_STATE_COMPLETED)
-                .containsEntry("3.then.1", RemoteProto.StepState.STEP_STATE_COMPLETED)
-                .containsEntry("3.else.1", RemoteProto.StepState.STEP_STATE_SKIPPED)
+                .containsEntry("4.then.1", RemoteProto.StepState.STEP_STATE_COMPLETED)
+                .containsEntry("4.else.1", RemoteProto.StepState.STEP_STATE_SKIPPED)
                 .containsEntry("4", RemoteProto.StepState.STEP_STATE_COMPLETED)
-                .containsEntry("4.a.1", RemoteProto.StepState.STEP_STATE_COMPLETED)
-                .containsEntry("4.b.1", RemoteProto.StepState.STEP_STATE_COMPLETED);
+                .containsEntry("5.a.1", RemoteProto.StepState.STEP_STATE_COMPLETED)
+                .containsEntry("5.b.1", RemoteProto.StepState.STEP_STATE_COMPLETED)
+                .containsEntry("5", RemoteProto.StepState.STEP_STATE_COMPLETED)
+                .containsEntry("6", RemoteProto.StepState.STEP_STATE_COMPLETED);
         assertThat(backend.stateReads.get()).as("end, yes, wa and wb were read; no was not").isEqualTo(4);
         assertThat(getRun(runId)).as("a terminal run, its steps included, is immutable").isEqualTo(done);
     }
@@ -5086,7 +5099,7 @@ class HostContractTest {
                 .addFragments(observe).addFragments(unused)
                 .addSteps(witnessStep("top-${topic}", "${topic}", 0))
                 .addSteps(invoke("observe", Map.of("tag", "a")))
-                .addSteps(invoke("observe", Map.of("tag", "${topic}")));
+                .addSteps(invoke("observe", Map.of("tag", "${topic}"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
 
         assertThat(principal.scenarios.validateScenario(validating(d.build())).getRequiredCapabilityIdsList())
                 .contains("state.inspection", "state.read.partition-offsets");
@@ -5096,7 +5109,7 @@ class HostContractTest {
         signal(runId);
         RemoteProto.Run done = awaitTerminal(runId);
         assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
-        assertThat(stepStates(done).keySet()).as("the invocations are expanded in place: three plain steps").containsExactly("1", "2", "3");
+        assertThat(stepStates(done).keySet()).as("the invocations are expanded in place: three plain steps and two lifecycle steps").containsExactly("1", "2", "3", "4", "5");
         assertThat(backend.stateReads.get()).isEqualTo(3);
 
         // The same meaning written another way (fragments declared in another order, arguments given explicitly) is the same run.
@@ -5111,18 +5124,18 @@ class HostContractTest {
 
         // What cannot be bound is refused, never defaulted.
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
-        invalid.put("a required argument that is missing", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of())).build());
-        invalid.put("an argument that breaks its pattern", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of("tag", "UPPER"))).build());
-        invalid.put("an argument that is not a parameter", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of("tag", "a", "nope", "1"))).build());
-        invalid.put("a scenario argument that is not a parameter", definition("n").putArguments("nope", "1").addSteps(witnessStep("w", "t", 0)).build());
+        invalid.put("a required argument that is missing", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an argument that breaks its pattern", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of("tag", "UPPER"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an argument that is not a parameter", definition("n").addFragments(observe).addSteps(invoke("observe", Map.of("tag", "a", "nope", "1"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a scenario argument that is not a parameter", definition("n").putArguments("nope", "1").addSteps(witnessStep("w", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an integer argument out of its range", definition("n").addParameters(integerParameter("n", 1, 5)).putArguments("n", "6")
-                .addSteps(witnessStep("w-${n}", "t", 0)).build());
-        invalid.put("a reference to a parameter nobody declared", definition("n").addSteps(witnessStep("w-${ghost}", "t", 0)).build());
+                .addSteps(witnessStep("w-${n}", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a reference to a parameter nobody declared", definition("n").addSteps(witnessStep("w-${ghost}", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a fragment referring to a parameter it did not declare", definition("n").addFragments(
-                RemoteProto.FragmentDecl.newBuilder().setName("f").addSteps(witnessStep("w-${ghost}", "t", 0))).addSteps(invoke("f", Map.of())).build());
+                RemoteProto.FragmentDecl.newBuilder().setName("f").addSteps(witnessStep("w-${ghost}", "t", 0))).addSteps(invoke("f", Map.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a fragment invoking a fragment", definition("n").addFragments(
-                RemoteProto.FragmentDecl.newBuilder().setName("f").addSteps(invoke("f", Map.of()))).addSteps(invoke("f", Map.of())).build());
-        invalid.put("a fragment declared twice", definition("n").addFragments(observe).addFragments(observe).addSteps(invoke("observe", Map.of("tag", "a"))).build());
+                RemoteProto.FragmentDecl.newBuilder().setName("f").addSteps(invoke("f", Map.of()))).addSteps(invoke("f", Map.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a fragment declared twice", definition("n").addFragments(observe).addFragments(observe).addSteps(invoke("observe", Map.of("tag", "a"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
                     .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -5131,7 +5144,7 @@ class HostContractTest {
 
     @Test
     void c87_anExternalBarrierIsGivenOnceStaysGivenIsRefusedForANameTheDefinitionDoesNotAwaitAndAnUngivenOneIsADeadlineFailure() {
-        RemoteProto.ScenarioDefinition d = definition("c87").addSteps(awaitSignalStep("go")).build();
+        RemoteProto.ScenarioDefinition d = definition("c87").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", d));
         awaitPublished(runId);
 
@@ -5143,36 +5156,40 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(awaitTerminal(runId))).isTrue();
 
         // A barrier nobody gives is the run's deadline, and it is never a pass.
-        RemoteProto.ScenarioDefinition never = definition("c87b").setDeadlineMillis(600).addSteps(awaitSignalStep("never")).build();
+        RemoteProto.ScenarioDefinition never = definition("c87b").setDeadlineMillis(600).addSteps(startWorkloadStep()).addSteps(awaitSignalStep("never")).addSteps(awaitWorkloadStep()).build();
         String waiting = runIdOf(createRun("k2", never));
         RemoteProto.Run done = awaitTerminal(waiting);
         assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         assertThat(RUNS.isRunPass(done)).isFalse();
-        assertThat(stepStates(done)).containsEntry("1", RemoteProto.StepState.STEP_STATE_FAILED);
+        assertThat(stepStates(done)).containsEntry("2", RemoteProto.StepState.STEP_STATE_FAILED);
     }
 
     @Test
     void c88_aRunReportsWhereEachStepStandsWhileItGoesAndCancellingItEndsTheRunningStepCancelledAndTheRestNotReached() {
-        RemoteProto.ScenarioDefinition d = definition("c88")
-                .addSteps(awaitSignalStep("go")).addSteps(witnessStep("a", "t", 0)).addSteps(witnessStep("b", "t", 0)).build();
+        RemoteProto.ScenarioDefinition d = definition("c88").addSteps(startWorkloadStep())
+                .addSteps(awaitSignalStep("go")).addSteps(witnessStep("a", "t", 0)).addSteps(witnessStep("b", "t", 0)).addSteps(awaitWorkloadStep()).build();
         scriptPartitionEnd(1);
         String runId = runIdOf(createRun("k1", d));
 
-        RemoteProto.Run running = awaitPublished(runId);
+        RemoteProto.Run running = awaitRun(runId, r -> r.getBootstrapServersCount() > 0 && stepStates(r).get("2") == RemoteProto.StepState.STEP_STATE_RUNNING);
         assertThat(stepStates(running)).containsExactly(
-                Map.entry("1", RemoteProto.StepState.STEP_STATE_RUNNING),
-                Map.entry("2", RemoteProto.StepState.STEP_STATE_PENDING),
-                Map.entry("3", RemoteProto.StepState.STEP_STATE_PENDING));
-        assertThat(running.getStepsList()).extracting(RemoteProto.StepStatus::getKind).containsExactly("await-signal", "witness", "witness");
+                Map.entry("1", RemoteProto.StepState.STEP_STATE_COMPLETED),
+                Map.entry("2", RemoteProto.StepState.STEP_STATE_RUNNING),
+                Map.entry("3", RemoteProto.StepState.STEP_STATE_PENDING),
+                Map.entry("4", RemoteProto.StepState.STEP_STATE_PENDING),
+                Map.entry("5", RemoteProto.StepState.STEP_STATE_PENDING));
+        assertThat(running.getStepsList()).extracting(RemoteProto.StepStatus::getKind).containsExactly("start-workload", "await-signal", "witness", "witness", "await-workload");
 
         RemoteProto.Run cancelled = cancel(runId);
 
         assertThat(cancelled.getState()).isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
         assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
         assertThat(stepStates(cancelled)).containsExactly(
-                Map.entry("1", RemoteProto.StepState.STEP_STATE_CANCELLED),
-                Map.entry("2", RemoteProto.StepState.STEP_STATE_NOT_REACHED),
-                Map.entry("3", RemoteProto.StepState.STEP_STATE_NOT_REACHED));
+                Map.entry("1", RemoteProto.StepState.STEP_STATE_COMPLETED),
+                Map.entry("2", RemoteProto.StepState.STEP_STATE_CANCELLED),
+                Map.entry("3", RemoteProto.StepState.STEP_STATE_NOT_REACHED),
+                Map.entry("4", RemoteProto.StepState.STEP_STATE_NOT_REACHED),
+                Map.entry("5", RemoteProto.StepState.STEP_STATE_NOT_REACHED));
         assertThat(getRun(runId)).as("what became of each step is as final as the outcome").isEqualTo(cancelled);
         assertThat(cancel(runId)).isEqualTo(cancelled);
     }
@@ -5228,7 +5245,7 @@ class HostContractTest {
     @Test
     void c90_aRunThatJudgedACompleteTraceReferencesItsEvidenceWithProvenanceAndOneThatDidNotReferencesNone() {
         scriptPartitionEnd(1);
-        String runId = runIdOf(createRun("k1", definition("c90").addSteps(witnessStep("end", "t", 0)).build()));
+        String runId = runIdOf(createRun("k1", definition("c90").addSteps(witnessStep("end", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(runId);
         backend.last().request();
         signal(runId);
@@ -5251,7 +5268,7 @@ class HostContractTest {
         assertThat(getRun(runId)).as("the reference is as immutable as the outcome").isEqualTo(done);
 
         // A run that never established a complete trace claims none: cancelled while it waited.
-        String cancelledId = runIdOf(createRun("k2", definition("c90b").addSteps(awaitSignalStep("go")).build()));
+        String cancelledId = runIdOf(createRun("k2", definition("c90b").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(cancelledId);
         RemoteProto.Run cancelled = cancel(cancelledId);
         assertThat(cancelled.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
@@ -5261,7 +5278,7 @@ class HostContractTest {
     @Test
     void c91_aRunStreamsItsOwnEventsInOrderWithGapFreeSequencesFromTheStartThroughTheTerminalOneAndThenEnds() throws Exception {
         scriptPartitionEnd(1);
-        RemoteProto.ScenarioDefinition d = definition("c91").addSteps(awaitSignalStep("go")).addSteps(witnessStep("end", "t", 0)).build();
+        RemoteProto.ScenarioDefinition d = definition("c91").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(witnessStep("end", "t", 0)).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", d));
         awaitPublished(runId);
         java.util.concurrent.CompletableFuture<List<RemoteProto.RunEvent>> live = java.util.concurrent.CompletableFuture.supplyAsync(() -> streamAll(runId, null));
@@ -5278,9 +5295,9 @@ class HostContractTest {
         assertThat(events.stream().filter(e -> e.hasStateChanged()).map(e -> e.getStateChanged().getState()).toList())
                 .contains(RemoteProto.RunState.RUN_STATE_RUNNING);
         assertThat(events.stream().filter(e -> e.hasBarrierSignalled()).map(e -> e.getBarrierSignalled().getName()).toList()).containsExactly("go");
-        List<String> stepOne = events.stream().filter(e -> e.hasStepChanged() && e.getStepChanged().getPath().equals("1"))
+        List<String> stepOne = events.stream().filter(e -> e.hasStepChanged() && e.getStepChanged().getPath().equals("2"))
                 .map(e -> e.getStepChanged().getState().name()).toList();
-        assertThat(stepOne).as("step 1 is seen going and then done, in that order").containsSubsequence("STEP_STATE_RUNNING", "STEP_STATE_COMPLETED");
+        assertThat(stepOne).as("the await-signal step is seen going and then done, in that order").containsSubsequence("STEP_STATE_RUNNING", "STEP_STATE_COMPLETED");
         RemoteProto.RunEvent last = events.get(events.size() - 1);
         assertThat(last.hasTerminal()).as("the stream ends with the terminal event").isTrue();
         assertThat(events.stream().filter(RemoteProto.RunEvent::hasTerminal).count()).isEqualTo(1);
@@ -5293,7 +5310,7 @@ class HostContractTest {
         startWithRunLimits(RunLimits.defaults().withMaxRunEvents(6));
         scriptPartitionEnd(1);
         String runId = runIdOf(createRun("k1", definition("c92").addSteps(witnessStep("a", "t", 0)).addSteps(witnessStep("b", "t", 0))
-                .addSteps(witnessStep("c", "t", 0)).build()));
+                .addSteps(witnessStep("c", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(runId);
         backend.last().request();
         signal(runId);
@@ -5323,7 +5340,7 @@ class HostContractTest {
         RemoteProto.Limits limits = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getLimits();
         assertThat(limits.getMaxRunEvents()).isEqualTo(50);
         assertThat(limits.getMaxStreamsPerRun()).isEqualTo(1);
-        String runId = runIdOf(createRun("k1", definition("c93").addSteps(awaitSignalStep("go")).build()));
+        String runId = runIdOf(createRun("k1", definition("c93").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(runId);
 
         java.util.Iterator<RemoteProto.RunEvent> held = principal.scenarios.streamRunEvents(
@@ -5490,7 +5507,7 @@ class HostContractTest {
         RemoteProto.Run done = awaitTerminal(runId);
 
         assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
-        assertThat(stepStates(done).keySet()).as("only the selected variant's steps are the run's steps").containsExactly("1");
+        assertThat(stepStates(done).keySet()).as("only the selected variant's steps are the run's steps").containsExactly("1", "2", "3");
         assertThat(backend.stateReads.get()).as("the other variant's two witnesses were never read").isEqualTo(1);
         assertThat(done.getSelection().getVariant()).isEqualTo("classic");
         assertThat(done.getSelection().getEvidenceList()).anyMatch(line -> line.contains("client mode classic"));
@@ -5506,7 +5523,7 @@ class HostContractTest {
         signal(other);
         RemoteProto.Run consumer = awaitTerminal(other);
         assertThat(consumer.getSelection().getVariant()).isEqualTo("consumer");
-        assertThat(stepStates(consumer).keySet()).containsExactly("1", "2");
+        assertThat(stepStates(consumer).keySet()).containsExactly("1", "2", "3", "4");
 
         // No variant applying, two applying and an undecided selection are runs that end so, never a run of some variant.
         RemoteProto.Run none = awaitTerminal(runIdOf(createRun("k3", byClientMode("c96c", "streams").build())));
@@ -5554,7 +5571,7 @@ class HostContractTest {
                 .addParameters(stringParameter("topic", "[a-z]+", "t")).addParameters(integerParameter("n", 1, 9))
                 .putArguments("n", "4")
                 .addFragments(observe).addFragments(unused)
-                .addSteps(witnessStep("top-${topic}", "${topic}", 0)).addSteps(invoke("observe", Map.of("tag", "a${n}")));
+                .addSteps(witnessStep("top-${topic}", "${topic}", 0)).addSteps(invoke("observe", Map.of("tag", "a${n}"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
         String runId = runIdOf(createRun("k1", d.build()));
         RemoteProto.DefinitionProvenance created = getRun(runId).getProvenance();
 
@@ -5686,39 +5703,39 @@ class HostContractTest {
         RemoteProto.StateQuery offsets = RemoteProto.StateQuery.newBuilder().setPartitionOffsets(
                 RemoteProto.PartitionOffsetsQuery.newBuilder().addPartitions(tp("t", 0))).build();
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
-        invalid.put("an unset mutation kind", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder())).build());
+        invalid.put("an unset mutation kind", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a topic expanded to one partition", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
-                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(1)))).build());
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(1)))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an expansion with no partition count", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
-                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t")))).build());
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t")))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a broker removal naming no broker", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setRemoveBroker(
-                RemoteProto.RemoveBrokerMutation.newBuilder()))).build());
+                RemoteProto.RemoveBrokerMutation.newBuilder()))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a leader move to no broker", definition("n").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setMoveLeader(
-                RemoteProto.MoveLeaderMutation.newBuilder().setPartition(tp("t", 0))))).build());
-        invalid.put("a topic created with no name", definition("n").addSteps(createTopic("", 1)).build());
+                RemoteProto.MoveLeaderMutation.newBuilder().setPartition(tp("t", 0))))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a topic created with no name", definition("n").addSteps(createTopic("", 1)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a witness with partitions and a query", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
                 RemoteProto.WitnessStep.newBuilder().setName("w").addPartitions(tp("t", 0)).setQuery(offsets)
-                        .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).build());
+                        .setMinimum(RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a witness with a query and no stated minimum", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
-                RemoteProto.WitnessStep.newBuilder().setName("w").setQuery(offsets).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).build());
-        invalid.put("an unset assertion kind", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).build());
-        invalid.put("a count with no target", definition("n").addAssertions(count(0, RemoteProto.CountTarget.COUNT_TARGET_UNSPECIFIED, AT_LEAST, 1L)).build());
-        invalid.put("a count with no comparison", definition("n").addAssertions(count(0, REQUESTS, RemoteProto.CountComparison.COUNT_COMPARISON_UNSPECIFIED, 1L)).build());
-        invalid.put("a count with no expected value (0 is a claim)", definition("n").addAssertions(count(0, REQUESTS, AT_LEAST, null)).build());
-        invalid.put("a count with no API (0 is Produce)", definition("n").addAssertions(count(null, REQUESTS, AT_LEAST, 1L)).build());
-        invalid.put("a never-observed with no API", definition("n").addAssertions(neverObserved(null, null)).build());
-        invalid.put("an empty observed order", definition("n").addAssertions(observedOrder()).build());
+                RemoteProto.WitnessStep.newBuilder().setName("w").setQuery(offsets).setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_AFTER_WORKLOAD)).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an unset assertion kind", definition("n").addAssertions(RemoteProto.ScenarioAssertion.getDefaultInstance()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a count with no target", definition("n").addAssertions(count(0, RemoteProto.CountTarget.COUNT_TARGET_UNSPECIFIED, AT_LEAST, 1L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a count with no comparison", definition("n").addAssertions(count(0, REQUESTS, RemoteProto.CountComparison.COUNT_COMPARISON_UNSPECIFIED, 1L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a count with no expected value (0 is a claim)", definition("n").addAssertions(count(0, REQUESTS, AT_LEAST, null)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a count with no API (0 is Produce)", definition("n").addAssertions(count(null, REQUESTS, AT_LEAST, 1L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a never-observed with no API", definition("n").addAssertions(neverObserved(null, null)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an empty observed order", definition("n").addAssertions(observedOrder()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a recovery with no bound", definition("n").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setRecovery(
-                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0)).build()).build());
-        invalid.put("a state invariant with no invariants", definition("n").addAssertions(stateInvariant("empty")).build());
-        invalid.put("an unset state invariant", definition("n").addAssertions(stateInvariant("unset", RemoteProto.StateInvariantSpec.getDefaultInstance())).build());
-        invalid.put("an end offset with no value (0 is a claim)", definition("n").addSteps(w).addAssertions(stateInvariant("no value", endOffset("w", "t", 0, STATE_EXACTLY, null))).build());
+                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0)).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("a state invariant with no invariants", definition("n").addAssertions(stateInvariant("empty")).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an unset state invariant", definition("n").addAssertions(stateInvariant("unset", RemoteProto.StateInvariantSpec.getDefaultInstance())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        invalid.put("an end offset with no value (0 is a claim)", definition("n").addSteps(w).addAssertions(stateInvariant("no value", endOffset("w", "t", 0, STATE_EXACTLY, null))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an end offset with no comparison", definition("n").addSteps(w).addAssertions(stateInvariant("no comparison",
-                endOffset("w", "t", 0, RemoteProto.StateComparison.STATE_COMPARISON_UNSPECIFIED, 1L))).build());
+                endOffset("w", "t", 0, RemoteProto.StateComparison.STATE_COMPARISON_UNSPECIFIED, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an assertion reading the workload report with no external workload", definition("n").setExternalWorkload(false).clearAssertions()
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1"))).build());
         invalid.put("a no-loss assertion naming no log witness", definition("n").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(
-                RemoteProto.NoLossAssertion.getDefaultInstance())).build());
+                RemoteProto.NoLossAssertion.getDefaultInstance())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         for (Map.Entry<String, RemoteProto.ScenarioDefinition> entry : invalid.entrySet()) {
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(entry.getValue()))))
                     .as("validating: " + entry.getKey()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -5729,7 +5746,7 @@ class HostContractTest {
         RemoteProto.ScenarioDefinition valid = definition("c99").addSteps(createTopic("u", 1)).addSteps(w)
                 .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
                 .addAssertions(count(0, REQUESTS, AT_LEAST, 1L))
-                .addAssertions(stateInvariant("end", endOffset("w", "t", 0, STATE_EXACTLY, 1L))).build();
+                .addAssertions(stateInvariant("end", endOffset("w", "t", 0, STATE_EXACTLY, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         assertThat(principal.scenarios.validateScenario(validating(valid)).getRequiredCapabilityIdsList())
                 .contains("cluster.mutation", "cluster.mutation.create-topic", "state.read.partition-offsets", "state.read.log",
                         "state.guarantee.at-least-frontier", "observation.events");
@@ -5741,7 +5758,7 @@ class HostContractTest {
     void c100_aRunThatMutatesTheClusterTakesAWitnessAndJudgesCountsOrderAbsenceAndStateInvariantsPassesFailsConclusivelyAndIsInvalidForAWitnessNoStepTook() {
         backend.mutationsAdvertised = true;
         scriptPartitionEnd(1);
-        RemoteProto.ScenarioDefinition.Builder base = definition("c100").addSteps(createTopic("u", 1)).addSteps(witnessAfter("ends", "t", 0));
+        RemoteProto.ScenarioDefinition.Builder base = definition("c100").addSteps(createTopic("u", 1)).addSteps(witnessAfter("ends", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
         RemoteProto.ScenarioDefinition passing = base.clone()
                 .addAssertions(count(0, REQUESTS, AT_LEAST, 1L))
                 .addAssertions(neverObserved(1, null))
@@ -5778,12 +5795,12 @@ class HostContractTest {
         backend.mutationsAdvertised = true;
         scriptPartitionEnd(1);
         RemoteProto.Run expand = awaitTerminal(runIdOf(createRun("k1", definition("c101").addSteps(mutation(RemoteProto.MutateStep.newBuilder().setExpandPartitions(
-                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(2)))).build())));
+                RemoteProto.ExpandPartitionsMutation.newBuilder().setTopic("t").setPartitions(2)))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build())));
         assertThat(expand.getOutcome().getKind()).as(expand.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(expand.getOutcome().getMissingCapabilityIdsList()).contains("cluster.mutation.expand-partitions");
 
         RemoteProto.Run log = awaitTerminal(runIdOf(createRun("k2", definition("c101b")
-                .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).build())));
+                .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build())));
         assertThat(log.getOutcome().getKind()).as(log.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(log.getOutcome().getMissingCapabilityIdsList()).contains("state.read.log");
 
@@ -5797,7 +5814,7 @@ class HostContractTest {
     void c102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracleThatCannotBeServedOrJudgedIsNeverPassed() {
         backend.faultsAdvertised = true;
         // A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
-        String plain = runIdOf(createRun("k1", definition("c102").addSteps(awaitSignalStep("go")).build()));
+        String plain = runIdOf(createRun("k1", definition("c102").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(plain);
         assertThat(refusedWith(() -> signalWith(plain, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder()
@@ -5813,7 +5830,7 @@ class HostContractTest {
         // An oracle that reads the report records it once: the same one is idempotent and a different one is refused.
         RemoteProto.ScenarioDefinition effective = definition("c102b").clearAssertions()
                 .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
-                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1")))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
                 .build();
         String reported = runIdOf(createRun("k2", effective));
         awaitPublished(reported);
@@ -5837,7 +5854,7 @@ class HostContractTest {
         scriptPartitionEnd(1);
         RemoteProto.Run noLog = awaitTerminal(runIdOf(createRun("k4", definition("c102c").clearAssertions()
                 .addSteps(witnessQuery("log", logQuery("t", 0), RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
-                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses("log"))).build())));
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses("log"))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build())));
         assertThat(noLog.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(noLog.getOutcome().getMissingCapabilityIdsList()).contains("state.read.log");
         assertThat(RUNS.isRunPass(noLog)).isFalse();
@@ -5853,7 +5870,7 @@ class HostContractTest {
     void c103_aTerminalRunExportsItsEvidenceAsOneDeterministicDocumentThatAgreesWithTheRunAndStatesWhatItDidNotKnow() {
         scriptPartitionEnd(1);
         RemoteProto.ScenarioDefinition passing = definition("c103").addSteps(witnessAfter("ends", "t", 0))
-                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.Run done = runToEnd("k1", passing);
         RemoteProto.RunReportExport first = export(runIdOf(createRun("k1", passing)));
         String json = first.getDocument().toStringUtf8();
@@ -5868,12 +5885,12 @@ class HostContractTest {
                 .doesNotContain("logStart");
         assertThat(export(runIdOf(createRun("k1", passing))).getDocument()).as("the same bytes on every read").isEqualTo(first.getDocument());
 
-        RemoteProto.Run failed = runToEnd("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build());
-        String failedJson = export(runIdOf(createRun("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).build()))).getDocument().toStringUtf8();
+        RemoteProto.Run failed = runToEnd("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
+        String failedJson = export(runIdOf(createRun("k2", definition("c103b").addAssertions(count(0, REQUESTS, EXACTLY, 5L)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()))).getDocument().toStringUtf8();
         assertThat(failed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         assertThat(failedJson).contains("\"kind\":\"FAILED\"").contains("\"passed\":false");
 
-        String waiting = runIdOf(createRun("k3", definition("c103c").addSteps(awaitSignalStep("go")).build()));
+        String waiting = runIdOf(createRun("k3", definition("c103c").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(waiting);
         RemoteProto.Run cancelled = cancel(waiting);
         String cancelledJson = export(waiting).getDocument().toStringUtf8();
@@ -5885,7 +5902,7 @@ class HostContractTest {
 
     @Test
     void c104_aRunThatIsNotTerminalExportsNothingAndSaysToRetryAnUnknownRunIsNotFoundAndAnUnknownFeatureIsRefusedBeforeAnythingIsRead() {
-        String waiting = runIdOf(createRun("k1", definition("c104").addSteps(awaitSignalStep("go")).build()));
+        String waiting = runIdOf(createRun("k1", definition("c104").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(waiting);
 
         try {
@@ -5913,7 +5930,7 @@ class HostContractTest {
     void c137_aReportStatesTheDefinitionAndExecutionProvenanceKeepsVerdictAndDiagnosticAssertionsApartSaysWhenEvidenceWasNotCompleteAndNeverCarriesASecretOrAWitnessValue() {
         scriptPartitionEnd(1);
         RemoteProto.ScenarioDefinition passing = definition("c137").addSteps(witnessAfter("ends", "t", 0))
-                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).build();
+                .addAssertions(stateInvariant("end of t-0", endOffset("ends", "t", 0, STATE_EXACTLY, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", passing));
         awaitPublished(runId);
         backend.last().request();
@@ -5939,7 +5956,7 @@ class HostContractTest {
         assertThat(securedJson + json).as("no credential and no private configuration").doesNotContain(PASSWORD_SECRET)
                 .doesNotContain("PRIVATE KEY").doesNotContain("19092").doesNotContain("127.0.0.1");
 
-        String waiting = runIdOf(createRun("k2", definition("c137b").addSteps(awaitSignalStep("go")).build()));
+        String waiting = runIdOf(createRun("k2", definition("c137b").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(waiting);
         cancel(waiting);
         String incomplete = export(waiting).getDocument().toStringUtf8();
@@ -6100,7 +6117,7 @@ class HostContractTest {
         };
         RemoteProto.ScenarioDefinition.Builder base = definition("c109")
                 .addSteps(witnessQuery("before", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
-                .addSteps(witnessQuery("after", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+                .addSteps(witnessQuery("after", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
 
         RemoteProto.Run passed = runToEnd("k1", base.clone().addAssertions(groupRecovery("after", "before", 2, ref("t", 0), ref("t", 1))).build());
         assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
@@ -6143,7 +6160,7 @@ class HostContractTest {
         RemoteProto.ScenarioDefinition.Builder base = definition("c110")
                 .addSteps(witnessQuery("during", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
                 .addSteps(witnessQuery("after", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
-                .addAssertions(transactionVisibility("during", "after", ref("t", 0)));
+                .addAssertions(transactionVisibility("during", "after", ref("t", 0))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
 
         assertThat(RUNS.isRunPass(runToEnd("k1", base.clone().build()))).isTrue();
 
@@ -6172,7 +6189,7 @@ class HostContractTest {
         RemoteProto.ScenarioDefinition.Builder base = definition("n")
                 .addSteps(witnessQuery("a", groupStateQuery("g"), RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
                 .addSteps(witnessQuery("during", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
-                .addSteps(witnessQuery("after", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER));
+                .addSteps(witnessQuery("after", offsets, RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
         Map<String, RemoteProto.ScenarioDefinition> invalid = new java.util.LinkedHashMap<>();
         invalid.put("a group recovery with no minimum", base.clone().addAssertions(groupRecovery("a", null, -1, ref("t", 0))).build());
         invalid.put("a group recovery with zero members required", base.clone().addAssertions(groupRecovery("a", null, 0, ref("t", 0))).build());
@@ -6202,17 +6219,17 @@ class HostContractTest {
         // trace of a real retrying client in the Go suite, against the real sidecar.
         backend.faultsAdvertised = true;
         RemoteProto.ScenarioDefinition.Builder base = definition("c112").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setRecovery(
-                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0).setWithinMillis(30000)));
+                RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0).setWithinMillis(30000))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
         RemoteProto.Run unsupported = awaitTerminal(runIdOf(createRun("k1", base.build())));
 
         assertThat(unsupported.getOutcome().getKind()).as(unsupported.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(unsupported.getOutcome().getMissingCapabilityIdsList()).contains("observation.event.response-written");
         assertThat(RUNS.isRunPass(unsupported)).isFalse();
         assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(definition("n").addAssertions(
-                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0))).build()))))
+                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setRuleId("r1").setApiKey(0))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()))))
                 .as("no bound").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> principal.scenarios.validateScenario(validating(definition("n").addAssertions(
-                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setApiKey(0).setWithinMillis(10))).build()))))
+                RemoteProto.ScenarioAssertion.newBuilder().setRecovery(RemoteProto.RecoveryAssertion.newBuilder().setApiKey(0).setWithinMillis(10))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()))))
                 .as("no rule").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
     }
 
@@ -6885,7 +6902,7 @@ class HostContractTest {
     @Test
     void c122_aPortableDefinitionThatCarriesSecurityOrEndpointSettingsIsRefusedInvalidBeforeAnyRunRecordBecauseTheyBelongToTheExecutionTarget() {
         backend.securityAdvertised = true;
-        RemoteProto.ScenarioDefinition base = definition("c122").build();
+        RemoteProto.ScenarioDefinition base = definition("c122").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         RemoteProto.ScenarioDefinition secure = base.toBuilder().setCluster(base.getCluster().toBuilder().setSecurity(secured(PASSWORD_SECRET))).build();
         RemoteProto.ScenarioDefinition endpoints = base.toBuilder().setCluster(base.getCluster().toBuilder()
                 .setEndpoints(RemoteProto.EndpointSpec.newBuilder().setBindHost("127.0.0.1").setBasePort(19092))).build();

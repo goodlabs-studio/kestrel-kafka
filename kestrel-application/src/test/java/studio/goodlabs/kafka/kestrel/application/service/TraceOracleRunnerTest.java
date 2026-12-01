@@ -42,7 +42,7 @@ class TraceOracleRunnerTest {
     private final ScriptedCluster cluster = new ScriptedCluster();
 
     private static Scenario scenario(Assertion... assertions) {
-        return new Scenario("trace-oracles", SPEC, Set.of(), List.<Step>of(), List.of(assertions), Duration.ofSeconds(20));
+        return new Scenario("trace-oracles", SPEC, Set.of(), List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(assertions), Duration.ofSeconds(20));
     }
 
     private WorkloadDriver produces(int n) {

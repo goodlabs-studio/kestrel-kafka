@@ -222,6 +222,9 @@ final class RemoteScenarios {
             if (composition.isPresent()) {
                 throw invalid("the steps are not valid: " + composition.get());
             }
+            if (definition.getVariantsCount() == 0) {
+                Steps.workloadProblem(steps, definition.getExternalWorkload()).ifPresent(detail -> { throw invalid(detail); });
+            }
             for (Assertion assertion : assertions) {
                 if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !definition.getExternalWorkload()) {
                     throw invalid("'" + assertion.name() + "' reads what the workload reports and the run has no external workload to report it");
@@ -234,6 +237,7 @@ final class RemoteScenarios {
                 if (problem.isPresent()) {
                     throw invalid(where + ": the steps are not valid: " + problem.get());
                 }
+                Steps.workloadProblem(variantSteps, definition.getExternalWorkload()).ifPresent(detail -> { throw invalid(where + ": " + detail); });
                 List<RuntimePremise> premises = new ArrayList<>();
                 for (RemoteProto.PremiseSpec premise : variant.getPremisesList()) {
                     premises.add(premise(where, premise));
@@ -442,6 +446,10 @@ final class RemoteScenarios {
 
         private List<Step> step(String label, RemoteProto.ScenarioStep wire, int depth, boolean allowInvoke) {
             switch (wire.getKindCase()) {
+                case START_WORKLOAD:
+                    return List.of(new Step.StartWorkload());
+                case AWAIT_WORKLOAD:
+                    return List.of(new Step.AwaitWorkload());
                 case PREPARE_OBSERVATION:
                     if (!wire.getPrepareObservation().hasSelector()) {
                         throw invalid(label + " must state its selector");

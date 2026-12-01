@@ -42,7 +42,7 @@ func observedVersion(api int32, min, max uint32) *remotev1.PremiseSpec {
 }
 
 func variantSpec(name string, applicability []*remotev1.CompatibilityRequirementSpec, steps ...*remotev1.ScenarioStep) *remotev1.VariantSpec {
-	return &remotev1.VariantSpec{Name: name, Applicability: applicability, Steps: steps}
+	return &remotev1.VariantSpec{Name: name, Applicability: applicability, Steps: append(append([]*remotev1.ScenarioStep{}, steps...), startWorkloadStep(), awaitWorkloadStep())}
 }
 
 func clientProfile(modes ...string) *remotev1.ClientProfileSpec {
@@ -52,6 +52,7 @@ func clientProfile(modes ...string) *remotev1.ClientProfileSpec {
 // byClientMode is a definition whose variant the declared client mode chooses: "classic" takes one witness step, "consumer" two.
 func byClientMode(name, declared string) *remotev1.ScenarioDefinition {
 	d := scenarioDefinition(name)
+	d.Steps = nil
 	d.Variants = []*remotev1.VariantSpec{
 		variantSpec("classic", []*remotev1.CompatibilityRequirementSpec{clientMode("classic")}, witnessStep("c", "t", 0)),
 		variantSpec("consumer", []*remotev1.CompatibilityRequirementSpec{clientMode("consumer")}, witnessStep("g", "t", 0), witnessStep("g2", "t", 0)),
@@ -72,7 +73,7 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 		return d
 	}
 	variants := func(v ...*remotev1.VariantSpec) func(*remotev1.ScenarioDefinition) {
-		return func(d *remotev1.ScenarioDefinition) { d.Variants = v }
+		return func(d *remotev1.ScenarioDefinition) { d.Steps = nil; d.Variants = v }
 	}
 	enabled := remotev1.FeatureRequirementState_FEATURE_REQUIREMENT_STATE_ENABLED
 	disabled := remotev1.FeatureRequirementState_FEATURE_REQUIREMENT_STATE_DISABLED
@@ -83,13 +84,18 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 	invertedPremise.Premises = []*remotev1.PremiseSpec{observedVersion(0, 9, 3)}
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"shared steps next to variants": with(func(d *remotev1.ScenarioDefinition) {
-			d.Steps = []*remotev1.ScenarioStep{w}
+			d.Steps = []*remotev1.ScenarioStep{
+				w,
+				startWorkloadStep(),
+				awaitWorkloadStep(),
+			}
 			d.Variants = []*remotev1.VariantSpec{classic}
 		}),
 		"a repeated variant name": with(variants(classic, classic)),
 		"an unnamed variant":      with(variants(variantSpec("", reqs(clientMode("classic")), w))),
 		"an unset requirement":    with(variants(variantSpec("v", reqs(&remotev1.CompatibilityRequirementSpec{}), w))),
 		"an unset shared requirement": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = nil
 			d.Requirements = reqs(&remotev1.CompatibilityRequirementSpec{})
 			d.Variants = []*remotev1.VariantSpec{classic}
 		}),
@@ -101,13 +107,15 @@ func TestC95_aDefinitionWithVariantsThatCannotMeanOneThingIsRefusedBeforeAnyRunR
 		"a feature required both enabled and disabled": with(variants(variantSpec("v",
 			reqs(featureRequirement("f", enabled), featureRequirement("f", disabled)), w))),
 		"a variant contradicting the shared requirements": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = nil
 			d.Requirements = reqs(featureRequirement("f", enabled))
 			d.Variants = []*remotev1.VariantSpec{variantSpec("v", reqs(featureRequirement("f", disabled)), w)}
 		}),
-		"an unset premise":                     with(variants(unsetPremise)),
-		"a premise with an inverted range":     with(variants(invertedPremise)),
-		"a variant step the engine refuses":    with(variants(variantSpec("v", reqs(clientMode("classic")), barrierStep("go")))),
+		"an unset premise":                  with(variants(unsetPremise)),
+		"a premise with an inverted range":  with(variants(invertedPremise)),
+		"a variant step the engine refuses": with(variants(variantSpec("v", reqs(clientMode("classic")), barrierStep("go")))),
 		"a client profile with a blank mode": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = nil
 			d.Client = clientProfile("")
 			d.Variants = []*remotev1.VariantSpec{classic}
 		}),
@@ -156,7 +164,7 @@ func TestC96_aRunOfADefinitionWithVariantsRunsExactlyTheVariantTheCompatibilityE
 	if !isRunPass(done) {
 		t.Fatalf("the run did not pass: %v", done)
 	}
-	if paths := stepPaths(done); fmt.Sprint(paths) != "[1]" {
+	if paths := stepPaths(done); fmt.Sprint(paths) != "[1 2 3]" {
 		t.Fatalf("only the selected variant's steps are the run's steps: %v", paths)
 	}
 	sel := done.GetSelection()
@@ -182,11 +190,12 @@ func TestC96_aRunOfADefinitionWithVariantsRunsExactlyTheVariantTheCompatibilityE
 	produce(t, f.awaitPublished(t, other).GetBootstrapServers()[0])
 	f.signalWorkload(t, other)
 	consumer := f.awaitTerminal(t, other)
-	if consumer.GetSelection().GetVariant() != "consumer" || fmt.Sprint(stepPaths(consumer)) != "[1 2]" {
+	if consumer.GetSelection().GetVariant() != "consumer" || fmt.Sprint(stepPaths(consumer)) != "[1 2 3 4]" {
 		t.Fatalf("the other mode takes the other variant: %v", consumer)
 	}
 
 	two := scenarioDefinition("c96d")
+	two.Steps = nil
 	two.Variants = []*remotev1.VariantSpec{variantSpec("a", nil), variantSpec("b", nil)}
 	cases := []struct {
 		what string
@@ -211,6 +220,7 @@ func TestC97_aVariantsRuntimePremiseIsJudgedOnTheCompleteTraceAndAViolatedOneEnd
 		d := scenarioDefinition(name)
 		v := variantSpec("v", nil)
 		v.Premises = []*remotev1.PremiseSpec{observedVersion(0, min, max)}
+		d.Steps = nil
 		d.Variants = []*remotev1.VariantSpec{v}
 		return d
 	}
@@ -241,7 +251,12 @@ func TestC98_everyRunStatesWhatItIsARunOfAndTheRevisionIsPartOfTheIdentityForIde
 		{Name: "n", Type: remotev1.ParameterType_PARAMETER_TYPE_INTEGER, Min: i64(1), Max: i64(9)}}
 	d.Arguments = map[string]string{"n": "4"}
 	d.Fragments = []*remotev1.FragmentDecl{observe, unused}
-	d.Steps = []*remotev1.ScenarioStep{witnessStep("top-${topic}", "${topic}", 0), invokeStep("observe", map[string]string{"tag": "a${n}"})}
+	d.Steps = []*remotev1.ScenarioStep{
+		witnessStep("top-${topic}", "${topic}", 0),
+		invokeStep("observe", map[string]string{"tag": "a${n}"}),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 
 	id := f.createRun(t, "k1", d)
 	created := f.getRun(t, id).GetProvenance()

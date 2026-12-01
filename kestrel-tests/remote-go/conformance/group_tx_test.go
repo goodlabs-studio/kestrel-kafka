@@ -206,7 +206,11 @@ func TestC109_aRunJudgesGroupRecoveryOnTheGroupWitnessesPassesWhenTheGroupSettle
 	tp := tpRef("t", 0)
 	d := func(assertion *remotev1.ScenarioAssertion, name string) *remotev1.ScenarioDefinition {
 		def := scenarioDefinition(name)
-		def.Steps = []*remotev1.ScenarioStep{witnessQuery("after", groupStateQ("g"), atLeast)}
+		def.Steps = []*remotev1.ScenarioStep{
+			witnessQuery("after", groupStateQ("g"), atLeast),
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		def.Assertions = append(def.Assertions, assertion)
 		return def
 	}
@@ -235,10 +239,12 @@ func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNo
 	def := func(name string, withSecond bool) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition(name)
 		d.Steps = []*remotev1.ScenarioStep{
+			startWorkloadStep(),
 			awaitSignalStep("joined"),
 			witnessWhenReached("before", groupStateQ("g"), atLeast),
 			awaitSignalStep("rebalanced"),
 			witnessWhenReached("after", groupStateQ("g"), atLeast),
+			awaitWorkloadStep(),
 		}
 		d.Assertions = append(d.Assertions, groupRecoveryAssertion("after", str("before"), u32p(1), tp))
 		return d
@@ -254,7 +260,7 @@ func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNo
 		if _, err := f.signalBarrier(t, id, "joined"); err != nil {
 			t.Fatal(err)
 		}
-		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["2"] == remotev1.StepState_STEP_STATE_COMPLETED })
+		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["3"] == remotev1.StepState_STEP_STATE_COMPLETED })
 		if secondMember {
 			c2 := joinedGroup(t, bootstrap, "g", &second)
 			defer c2.Close()
@@ -272,7 +278,7 @@ func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNo
 		if _, err := f.signalBarrier(t, id, "rebalanced"); err != nil {
 			t.Fatal(err)
 		}
-		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["4"] == remotev1.StepState_STEP_STATE_COMPLETED })
+		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["5"] == remotev1.StepState_STEP_STATE_COMPLETED })
 		f.signalWorkload(t, id)
 		return f.awaitTerminal(t, id)
 	}
@@ -297,10 +303,12 @@ func TestC110_aRunJudgesTransactionVisibilityOnOffsetsAndCountsOnlyWithATransact
 	def := func(name string, assertion *remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition(name)
 		d.Steps = []*remotev1.ScenarioStep{
+			startWorkloadStep(),
 			awaitSignalStep("open"),
 			witnessWhenReached("during", offsets, atLeast),
 			awaitSignalStep("ended"),
 			witnessWhenReached("after", offsets, atLeast),
+			awaitWorkloadStep(),
 		}
 		d.Assertions = append(d.Assertions, assertion)
 		return d
@@ -324,14 +332,14 @@ func TestC110_aRunJudgesTransactionVisibilityOnOffsetsAndCountsOnlyWithATransact
 		if _, err := f.signalBarrier(t, id, "open"); err != nil {
 			t.Fatal(err)
 		}
-		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["2"] == remotev1.StepState_STEP_STATE_COMPLETED })
+		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["3"] == remotev1.StepState_STEP_STATE_COMPLETED })
 		if err := cl.EndTransaction(ctx, end); err != nil {
 			t.Fatalf("ending the transaction: %v", err)
 		}
 		if _, err := f.signalBarrier(t, id, "ended"); err != nil {
 			t.Fatal(err)
 		}
-		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["4"] == remotev1.StepState_STEP_STATE_COMPLETED })
+		f.awaitRun(t, id, func(r *remotev1.Run) bool { return stepStates(r)["5"] == remotev1.StepState_STEP_STATE_COMPLETED })
 		f.signalWorkload(t, id)
 		return f.awaitTerminal(t, id)
 	}
@@ -356,7 +364,13 @@ func TestC111_aGroupRecoveryOrTransactionVisibilityThatCannotMeanOneThingIsRefus
 	offsets := offsetsQuery(tpRef("t", 0))
 	with := func(assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition("n")
-		d.Steps = []*remotev1.ScenarioStep{witnessQuery("a", groupStateQ("g"), atLeast), witnessQuery("during", offsets, atLeast), witnessQuery("after", offsets, atLeast)}
+		d.Steps = []*remotev1.ScenarioStep{
+			witnessQuery("a", groupStateQ("g"), atLeast),
+			witnessQuery("during", offsets, atLeast),
+			witnessQuery("after", offsets, atLeast),
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		d.Assertions = append(d.Assertions, assertions...)
 		return d
 	}
@@ -416,13 +430,18 @@ func produceRetrying(t *testing.T, bootstrap string) error {
 	defer cancel()
 	return cl.ProduceSync(ctx, &kgo.Record{Value: []byte("hello")}).FirstErr()
 }
+
 // --8<-- [end:remote-franz-go-workload]
 
 func TestC112_aRunJudgesRecoveryOnTheTraceOfARealRetryingClientPassesWhenItGotACleanResponseAfterTheFaultFailsWhenItNeverDidAndIsNeverAPassForAFaultThatNeverApplied(t *testing.T) {
 	f := newFixture(t)
 	def := func(name string, step *remotev1.ScenarioStep, assertion *remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
 		d := scenarioDefinition(name)
-		d.Steps = []*remotev1.ScenarioStep{step}
+		d.Steps = []*remotev1.ScenarioStep{
+			step,
+			startWorkloadStep(),
+			awaitWorkloadStep(),
+		}
 		d.Assertions = append(d.Assertions, assertion)
 		return d
 	}

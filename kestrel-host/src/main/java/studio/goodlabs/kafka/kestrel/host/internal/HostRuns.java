@@ -518,6 +518,10 @@ final class HostRuns {
          * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
          */
         synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain) {
+            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && endpoints.isEmpty()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "the workload has not been activated; await publication of its bootstrap servers before signalling completion");
+            }
             if (given != null) {
                 if (report != null ? !report.equals(given) : signalled) {
                     throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, report != null

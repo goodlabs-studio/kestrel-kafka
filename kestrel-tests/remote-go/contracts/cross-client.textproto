@@ -31,5 +31,7 @@ assertions { request_observed { api_key: 0 at_least: 2 } }
 assertions { fault_applied { rule_id: "r1" exactly: 1 } }
 assertions { recovery { rule_id: "r1" api_key: 0 within_millis: 30000 } }
 deadline_millis: 120000
+steps { start_workload {} }
+steps { await_workload {} }
 external_workload: true
 # --8<-- [end:remote-scenario-definition]

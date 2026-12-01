@@ -24,6 +24,16 @@ public sealed interface Step {
     /** What a backend must provide to execute this step. */
     Set<CapabilityId> requiredCapabilities();
 
+    /** Activate the one supplied workload. All required traffic rules must already be acknowledged. */
+    record StartWorkload() implements Step {
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
+    /** Await the supplied workload's completion and retain its report. Never starts a workload. */
+    record AwaitWorkload() implements Step {
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
+    }
+
     /** Install a named observation-only rule before traffic can start. Counts are backend-owned. */
     record PrepareObservation(RuleId id, RequestSelector selector) implements Step {
         public PrepareObservation {

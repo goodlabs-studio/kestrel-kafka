@@ -20,14 +20,22 @@ import (
 func TestC135_aRunOutcomeCarriesItsVerdictAssertionsOnlyForAPassOrAFailureAndWhatWasDecidedBeforeACancellationOrAnInfrastructureErrorOnlyAsDiagnostics(t *testing.T) {
 	f := newFixture(t)
 	passing := scenarioDefinition("c135")
-	passing.Steps = []*remotev1.ScenarioStep{witnessAfter("ends", "t", 0)}
+	passing.Steps = []*remotev1.ScenarioStep{
+		witnessAfter("ends", "t", 0),
+		startWorkloadStep(),
+		awaitWorkloadStep(),
+	}
 	passing.Assertions = append(passing.Assertions, stateInvariantAssertion("end of t-0", endOffsetInvariant("ends", "t", 0, stateEq, u64p(1))))
 	passed := f.runToEnd(t, "k1", passing)
 	wrong := scenarioDefinition("c135b")
 	wrong.Assertions = []*remotev1.ScenarioAssertion{countAssertion(i32p(0), countRequests, countExactly, u64p(5))}
 	failed := f.runToEnd(t, "k2", wrong)
 	wait := scenarioDefinition("c135c")
-	wait.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go")}
+	wait.Steps = []*remotev1.ScenarioStep{
+		startWorkloadStep(),
+		awaitSignalStep("go"),
+		awaitWorkloadStep(),
+	}
 	waiting := f.createRun(t, "k3", wait)
 	f.awaitPublished(t, waiting)
 	cancelled := f.cancelRun(t, waiting)

@@ -61,6 +61,8 @@ class RemoteAssertionsDecodingTest {
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(RemoteProto.NoLossAssertion.newBuilder().addLogWitnesses("log")))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoUnjustifiedDuplicates(RemoteProto.NoUnjustifiedDuplicatesAssertion.newBuilder().addLogWitnesses("log")))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1")))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setStartWorkload(RemoteProto.StartWorkloadStep.getDefaultInstance()))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setAwaitWorkload(RemoteProto.AwaitWorkloadStep.getDefaultInstance()))
                 .build();
 
         List<Assertion> assertions = assertionsOf(d);
@@ -87,10 +89,12 @@ class RemoteAssertionsDecodingTest {
                 .addSteps(step(RemoteProto.MutateStep.newBuilder().setAdvanceLogStart(RemoteProto.AdvanceLogStartMutation.newBuilder().setPartition(tp("t", 0)).setOffset(0))))
                 .addSteps(step(RemoteProto.MutateStep.newBuilder().setDeleteTopic(RemoteProto.DeleteTopicMutation.newBuilder().setTopic("t"))))
                 .addSteps(step(RemoteProto.MutateStep.newBuilder().setRehashCoordinators(RemoteProto.RehashCoordinatorsMutation.getDefaultInstance())))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setStartWorkload(RemoteProto.StartWorkloadStep.getDefaultInstance()))
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setAwaitWorkload(RemoteProto.AwaitWorkloadStep.getDefaultInstance()))
                 .build();
 
         List<ClusterMutation> mutations = RemoteScenarios.toPlan(d, true).scenario().steps().stream()
-                .map(s -> ((Step.Mutate) s).mutation()).toList();
+                .filter(Step.Mutate.class::isInstance).map(s -> ((Step.Mutate) s).mutation()).toList();
 
         assertThat(mutations).extracting(ClusterMutation::kind).containsExactly("add-broker", "add-broker", "remove-broker", "move-leader",
                 "advance-log-start", "delete-topic", "rehash-coordinators");

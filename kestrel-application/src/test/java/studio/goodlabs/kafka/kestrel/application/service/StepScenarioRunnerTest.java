@@ -169,7 +169,7 @@ class StepScenarioRunnerTest {
     @Test
     void aFaultAnObservationWaitAndAnAssertionRunEndToEnd() {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("too-large", 2)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(3)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.Inject(tooLargeOn("too-large", 2)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(3)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(
                         faultAppliedOnce(),
                         application("the client saw the error on the second request only", answers -> answers.perRequest()
@@ -187,7 +187,7 @@ class StepScenarioRunnerTest {
     void anInjectIsAcknowledgedBeforeAnyTrafficAndTheWaitIsArmedBeforeTheWorkloadStarts() {
         Scenario scenario = scenario(
                 List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Mutate(new ClusterMutation.MoveLeader(
-                        new TopicPartition("t", 0), new BrokerId(0))), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                        new TopicPartition("t", 0), new BrokerId(0))), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(faultAppliedOnce()));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
@@ -207,11 +207,11 @@ class StepScenarioRunnerTest {
         CountDownLatch recorded = new CountDownLatch(1);
         Scenario scenario = scenario(List.of(
                 new Step.PrepareObservation(first, produce(1)),
-                new Step.PrepareObservation(second, produce(2)),
+                new Step.PrepareObservation(second, produce(2)), new Step.StartWorkload(),
                 new Step.AwaitSignal("recorded"),
                 new Step.AwaitObservation(second),
                 new Step.AwaitObservation(first),
-                new Step.AwaitObservation(second)), List.of(protocol("both matches", trace -> {
+                new Step.AwaitObservation(second), new Step.AwaitWorkload()), List.of(protocol("both matches", trace -> {
                     List<RuleId> matches = trace.stream().filter(ScenarioEvent.RuleMatched.class::isInstance)
                             .map(ScenarioEvent.RuleMatched.class::cast).map(ScenarioEvent.RuleMatched::ruleId).toList();
                     return matches.equals(List.of(first, second)) && count(trace, ScenarioEvent.FaultApplied.class) == 0
@@ -247,7 +247,7 @@ class StepScenarioRunnerTest {
                 : AssertionResult.fail("all 40 requests were observed", "saw " + count(trace, ScenarioEvent.RequestObserved.class)));
 
         long start = time.nanoTime();
-        CompletableFuture<ScenarioOutcome> running = runOnVirtualTime(scenario(List.of(), List.of(allRequestsSeen)), StepScenarioRunner.withWorkload(produces(40)));
+        CompletableFuture<ScenarioOutcome> running = runOnVirtualTime(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(allRequestsSeen)), StepScenarioRunner.withWorkload(produces(40)));
         // The workload is done and nothing has been delivered: the run waits for the backend's completion, with its drain bound.
         time.awaitWaiterWithDeadline(start + StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT.toNanos());
         assertThat(running.isDone()).as("the run did not evaluate on what had arrived (nothing)").isFalse();
@@ -262,7 +262,7 @@ class StepScenarioRunnerTest {
 
     @Test
     void interruptingTheRunIsCancellationAndLeavesTheInterruptSet() throws Exception {
-        Scenario scenario = scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()));
+        Scenario scenario = scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(faultAppliedOnce()));
         ScenarioOutcome[] outcome = new ScenarioOutcome[1];
         AtomicBoolean interruptStillSet = new AtomicBoolean();
         Thread runner = new Thread(() -> {
@@ -299,7 +299,7 @@ class StepScenarioRunnerTest {
         });
         long start = time.nanoTime();
         CompletableFuture<ScenarioOutcome> run = CompletableFuture.supplyAsync(() -> run(
-                scenario(List.of(), List.of(slow), Duration.ofMillis(100)),
+                scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(slow), Duration.ofMillis(100)),
                 StepScenarioRunner.withWorkload(produces(1)).withTimeSource(time)));
         time.awaitWaiterWithDeadline(start + Duration.ofMillis(250).toNanos()); // inside the evaluation, which has not yet ended
 
@@ -323,7 +323,7 @@ class StepScenarioRunnerTest {
         Scenario scenario = scenario(
                 List.of(
                         new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0))),
-                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(faultAppliedOnce()),
                 Duration.ofMillis(50));
 
@@ -354,7 +354,7 @@ class StepScenarioRunnerTest {
         ScenarioOutcome[] outcome = new ScenarioOutcome[1];
         AtomicBoolean interruptStillSet = new AtomicBoolean();
         Thread runner = new Thread(() -> {
-            outcome[0] = run(scenario(List.of(), List.of(swallowsInterrupt)), StepScenarioRunner.withWorkload(produces(1)));
+            outcome[0] = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(swallowsInterrupt)), StepScenarioRunner.withWorkload(produces(1)));
             interruptStillSet.set(Thread.currentThread().isInterrupted());
         });
         runner.start();
@@ -372,7 +372,7 @@ class StepScenarioRunnerTest {
         WorkloadDriver silent = endpoints -> null;
         Assertion ignoresEvidence = application("ignores its evidence", answers -> AssertionResult.pass("ignores its evidence"));
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(ignoresEvidence)), StepScenarioRunner.withWorkload(silent));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(ignoresEvidence)), StepScenarioRunner.withWorkload(silent));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("no observations"));
@@ -382,7 +382,7 @@ class StepScenarioRunnerTest {
     void aFaultAndAPreparedObservationCannotShareAnId() {
         // An injected rule must never satisfy a prepared observation through an id collision.
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(faultAppliedOnce()));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
@@ -397,7 +397,7 @@ class StepScenarioRunnerTest {
     @Test
     void aFailedAssertionIsAFailureThatCarriesEveryResult() {
         Scenario scenario = scenario(
-                List.of(),
+                List.of(new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(
                         faultAppliedOnce(), // no fault was injected: zero applications
                         protocol("a request was observed", trace -> count(trace, ScenarioEvent.RequestObserved.class) > 0
@@ -415,7 +415,7 @@ class StepScenarioRunnerTest {
 
     @Test
     void aScenarioThatAssertsNothingCannotPass() {
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of()), StepScenarioRunner.withWorkload(produces(1)));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of()), StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
     }
@@ -426,7 +426,7 @@ class StepScenarioRunnerTest {
             throw new IllegalStateException("bug in the assertion");
         });
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(broken)), StepScenarioRunner.withWorkload(produces(1)));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(broken)), StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
                 invalid -> assertThat(invalid.detail()).contains("broken").contains("bug in the assertion"));
@@ -439,7 +439,7 @@ class StepScenarioRunnerTest {
         cluster.loseAfter = 3;
         Assertion vacuous = protocol("nothing bad was seen", trace -> AssertionResult.pass("nothing bad was seen"));
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("observation lost"));
@@ -450,7 +450,7 @@ class StepScenarioRunnerTest {
         cluster.gapAt = 2;
         Assertion vacuous = protocol("nothing bad was seen", trace -> AssertionResult.pass("nothing bad was seen"));
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(vacuous)), StepScenarioRunner.withWorkload(produces(5)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("gap-free"));
@@ -468,7 +468,7 @@ class StepScenarioRunnerTest {
 
         // The drain waits exactly its 300 ms for a completion that never comes.
         ScenarioOutcome outcome = VirtualWaits.endingExactlyAt(time, Duration.ofMillis(300),
-                () -> run(scenario(List.of(), List.of(vacuous)), impatient));
+                () -> run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(vacuous)), impatient));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("did not complete"));
@@ -480,11 +480,45 @@ class StepScenarioRunnerTest {
         cluster.noCursor = true;
 
         ScenarioOutcome outcome = run(
-                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce())),
+                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(faultAppliedOnce())),
                 StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("replay cursor"));
+    }
+
+    @Test
+    void aPreactivationSignalDoesNotStartTrafficAndCompletionPrecedesLaterSteps() throws Exception {
+        AtomicBoolean permitted = new AtomicBoolean();
+        AtomicBoolean finished = new AtomicBoolean();
+        AtomicBoolean postCompletion = new AtomicBoolean();
+        Scenario scenario = scenario(List.of(new Step.AwaitSignal("permit"), new Step.StartWorkload(),
+                new Step.AwaitWorkload(), new Step.AwaitSignal("after")), List.of(protocol("one request", trace ->
+                count(trace, ScenarioEvent.RequestObserved.class) == 1 ? AssertionResult.pass("one request")
+                        : AssertionResult.fail("one request", "wrong request count"))));
+        StepScenarioRunner runner = StepScenarioRunner.withWorkload(endpoints -> {
+            if (!permitted.get()) throw new AssertionError("workload started before permission");
+            var report = produces(1).run(endpoints);
+            finished.set(true);
+            return report;
+        }).withSignals((name, max) -> {
+            if (name.equals("permit")) permitted.set(true);
+            else {
+                if (!finished.get()) throw new AssertionError("post-completion step ran before the workload returned");
+                postCompletion.set(true);
+            }
+            return true;
+        });
+        assertThat(await(runOnVirtualTime(scenario, runner))).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(postCompletion.get()).isTrue();
+    }
+
+    @Test
+    void aSuppliedWorkloadWithoutLifecycleIsInvalidBeforeProvisioning() {
+        ScenarioOutcome outcome = run(scenario(List.of(), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(produces(1)));
+        assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
+                invalid -> assertThat(invalid.detail()).contains("explicit StartWorkload"));
+        assertThat(cluster.sessions).isEmpty();
     }
 
     // --- the workload ---
@@ -495,7 +529,7 @@ class StepScenarioRunnerTest {
             throw new IllegalStateException("client crashed");
         };
 
-        ScenarioOutcome outcome = run(scenario(List.of(), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(crashing));
+        ScenarioOutcome outcome = run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(crashing));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
                 error -> assertThat(error.detail()).contains("workload failed").contains("client crashed"));
@@ -510,7 +544,7 @@ class StepScenarioRunnerTest {
         long start = time.nanoTime();
         // On time that does not move, only the workload's failure can end the wait: the deadline cannot.
         ScenarioOutcome outcome = await(runOnVirtualTime(
-                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
+                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
                 StepScenarioRunner.withWorkload(crashing)));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
@@ -539,7 +573,7 @@ class StepScenarioRunnerTest {
     void aWorkloadWhoseClientIsNotTheOneTheCompatibilityWasSettledAgainstIsInvalid() {
         ClientProfile settledAgainst = ClientProfile.declared("kafka-clients", Set.of(new ClientProtocolMode("classic-consumer-group")));
         Scenario scenario = new Scenario(
-                "profiled", SPEC, Set.of(), List.of(), List.of(faultAppliedOnce()), Duration.ofSeconds(20),
+                "profiled", SPEC, Set.of(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce()), Duration.ofSeconds(20),
                 new ScenarioCompatibility(CompatibilityRequirements.none(), settledAgainst));
         WorkloadDriver other = new WorkloadDriver() {
             @Override
@@ -563,16 +597,16 @@ class StepScenarioRunnerTest {
     @Test
     void noOutcomeOtherThanAPassOfACompleteTraceReportsAsPassed() {
         List<ScenarioOutcome> notPasses = new ArrayList<>();
-        notPasses.add(run(scenario(List.of(), List.of()), StepScenarioRunner.withWorkload(produces(1))));
+        notPasses.add(run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of()), StepScenarioRunner.withWorkload(produces(1))));
         cluster.loseAfter = 1;
-        notPasses.add(run(scenario(List.of(), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(produces(3))));
+        notPasses.add(run(scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce())), StepScenarioRunner.withWorkload(produces(3))));
 
         assertThat(notPasses).noneMatch(o -> o instanceof ScenarioOutcome.Passed);
     }
 
     @Test
     void theRunnerNeverReturnsAnOutcomeThatNegotiationAlreadySettled() {
-        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("f", 1))), List.of(faultAppliedOnce()));
+        Scenario scenario = scenario(List.of(new Step.Inject(tooLargeOn("f", 1)), new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce()));
 
         ScenarioOutcome outcome = StepScenarioRunner.withWorkload(produces(1)).run(scenario, startedSession());
 
@@ -584,7 +618,7 @@ class StepScenarioRunnerTest {
     /** The scenario as the service hands it to a runner: resolved to a variant that carries premises. */
     private static Scenario withPremise(RuntimePremise premise, Assertion... assertions) {
         ScenarioVariant variant = new ScenarioVariant(
-                "variant", CompatibilityRequirements.none(), List.of(), List.of(premise));
+                "variant", CompatibilityRequirements.none(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(premise));
         return new Scenario(
                         "runner-under-test", SPEC, Set.of(), List.of(), List.of(assertions), Duration.ofSeconds(20),
                         ScenarioCompatibility.none(), List.of(variant))
@@ -710,7 +744,7 @@ class StepScenarioRunnerTest {
     @Test
     void aWaitIsADeadlineFailureExactlyAtTheDeadlineAndNotOneNanosecondBefore() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()), Duration.ofMillis(300));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()), List.of(faultAppliedOnce()), Duration.ofMillis(300));
         long start = time.nanoTime();
         CompletableFuture<ScenarioOutcome> run = runOnVirtualTime(scenario, StepScenarioRunner.withWorkload(produces(2)));
         // The run waits for exactly its deadline: not a nanosecond less, which the wait's own end would show.
@@ -723,7 +757,7 @@ class StepScenarioRunnerTest {
         time.advance(Duration.ofNanos(1));
         assertThat(await(run)).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
             assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
-            assertThat(failed.detail()).contains("step 2").contains("AwaitObservation");
+            assertThat(failed.detail()).contains("step 3").contains("AwaitObservation");
             assertThat(failed.assertions()).as("no assertion was evaluated on a trace that is not complete").isEmpty();
         });
         time.assertNoOutstandingWork();
@@ -732,7 +766,7 @@ class StepScenarioRunnerTest {
     @Test
     void aRunThatFinishesBeforeItsDeadlineNeedsNoTimeToPass() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("too-large", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                List.of(new Step.Inject(tooLargeOn("too-large", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                 List.of(faultAppliedOnce()),
                 Duration.ofMillis(300));
 
@@ -758,7 +792,7 @@ class StepScenarioRunnerTest {
             return new Answers(List.of());
         };
         CompletableFuture<ScenarioOutcome> run = runOnVirtualTime(
-                scenario(List.of(), List.of(faultAppliedOnce()), Duration.ofMillis(300)), StepScenarioRunner.withWorkload(blocked));
+                scenario(List.of(new Step.StartWorkload(), new Step.AwaitWorkload()), List.of(faultAppliedOnce()), Duration.ofMillis(300)), StepScenarioRunner.withWorkload(blocked));
         assertThat(started.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         time.awaitWaiters(1);
 
@@ -810,7 +844,7 @@ class StepScenarioRunnerTest {
             StepScenarioRunner runner = new StepScenarioRunner(
                     produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofSeconds(2));
             Scenario scenario = scenario(
-                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
+                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.StartWorkload(), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
                     List.of(faultAppliedOnce()),
                     Duration.ofMillis(100));
             long start = time.nanoTime();
