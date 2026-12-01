@@ -395,6 +395,18 @@ class HoldLifecycleTest {
     }
 
     @Test
+    void aBarrierOrdersArmingBeforeReleaseEvenWhenReleaseIsDeclaredFirst() {
+        FaultRule hold = hold("h");
+        Step.Barrier ready = new Step.Barrier("ready");
+        Step.Parallel p = new Step.Parallel("hold", List.of(
+                new Step.Branch("release", List.of(ready, new Step.ReleaseHold(hold.id()))),
+                new Step.Branch("arm", List.of(new Step.Inject(hold), ready))), Step.JoinPolicy.WAIT_ALL);
+        ScenarioOutcome outcome = run(List.of(p), Duration.ofSeconds(20), oneProduce());
+        assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(cluster.only().holdOutcomes()).singleElement().satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.RELEASED));
+    }
+
+    @Test
     void aReleaseStepForARuleNoEarlierStepArmedAsAHoldIsInvalid() {
         ScenarioOutcome outcome = run(
                 List.of(new Step.ReleaseHold(new RuleId("ghost")), new Step.WaitFor(produce(1))),

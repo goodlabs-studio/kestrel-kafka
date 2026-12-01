@@ -353,6 +353,32 @@ class CompositionRunnerTest {
         assertThat(statusOf(result, "2")).isEqualTo(StepStatus.FAILED);
     }
 
+    @Test
+    void barrierMakesAWitnessAvailableEvenWhenItsProducerBranchIsDeclaredSecond() {
+        cluster.stateScript = request -> endsAt("t", 5);
+        Step.Barrier ready = new Step.Barrier("ready");
+        ScenarioResult result = run(scenario(parallel(Step.JoinPolicy.WAIT_ALL,
+                branch("reader", ready, new Step.Conditional("read", new Condition.PartitionEndAtLeast("w", T, 5),
+                        List.of(offsets("confirmed", "t")), List.of())),
+                branch("writer", offsets("w", "t"), ready))), StepScenarioRunner.withoutWorkload());
+        assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(statusOf(result, "1.reader.2.then.1")).isEqualTo(StepStatus.COMPLETED);
+    }
+
+    @Test
+    void nestedRepetitionsAndParallelScopesRetainEveryWitnessIdentity() {
+        cluster.stateScript = request -> endsAt("t", 5);
+        Step.Barrier ready = new Step.Barrier("ready");
+        Step.Parallel p = parallel(Step.JoinPolicy.WAIT_ALL,
+                branch("a", offsets("w", "t"), ready), branch("b", ready));
+        ScenarioResult result = run(scenario(new Step.Repeat("outer", 2, List.of(
+                new Step.Repeat("inner", 2, List.of(p), Optional.empty())), Optional.empty())),
+                StepScenarioRunner.withoutWorkload());
+        assertThat(result.outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(result.evidence().orElseThrow().witnesses()).extracting(w -> w.name())
+                .containsExactlyInAnyOrder("w", "w#1#1", "w#1#2", "w#2#1", "w#2#2");
+    }
+
     // --- D8.B06 / B07: bounded repetition ---
 
     @Test

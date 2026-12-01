@@ -250,6 +250,32 @@ class CompositionTest {
                 .as("armed on one path only").hasValueSatisfying(t -> assertThat(t).contains("rule h"));
     }
 
+    @Test
+    void barrierPredecessorsEstablishDefiniteWitnessAndHoldDependencies() {
+        Step.Barrier ready = new Step.Barrier("ready");
+        Step.Conditional read = new Step.Conditional("read", new Condition.WitnessAnswered("w"), List.of(), List.of());
+        FaultRule hold = new FaultRule(new RuleId("h"), produce("t", 1), RequestPhase.BEFORE_APPLY, new RuleAction.HoldRequest());
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
+                branch("reader", ready, read), branch("writer", offsets("w", "t"), ready)))).isEmpty();
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL,
+                branch("release", ready, new Step.ReleaseHold(hold.id())), branch("arm", new Step.Inject(hold), ready)))).isEmpty();
+        Step.Conditional maybe = new Step.Conditional("maybe", new Condition.WitnessAnswered("initial"),
+                List.of(new Step.Inject(hold)), List.of());
+        assertThat(problem(offsets("initial", "t"), parallel("p", Step.JoinPolicy.WAIT_ALL,
+                branch("release", ready, new Step.ReleaseHold(hold.id())), branch("arm", maybe, ready))))
+                .hasValueSatisfying(t -> assertThat(t).contains("rule h").contains("certainly"));
+    }
+
+    @Test
+    void nestedParallelOwnsItsBarriersAndIterationNamesCannotCollide() {
+        Step.Barrier ready = new Step.Barrier("ready");
+        Step.Parallel inner = parallel("inner", Step.JoinPolicy.WAIT_ALL,
+                branch("a", new Step.Barrier("ready")), branch("b", new Step.Barrier("ready")));
+        assertThat(problem(parallel("outer", Step.JoinPolicy.WAIT_ALL,
+                branch("a", inner, ready), branch("b", ready)))).isEmpty();
+        assertThat(problem(offsets("w#1", "t"))).hasValueSatisfying(t -> assertThat(t).contains("reserved"));
+    }
+
     // --- conditions over a witness ---
 
     private static StateSnapshot snapshot(StateAnswer answer, String topic) {

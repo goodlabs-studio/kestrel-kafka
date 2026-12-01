@@ -14,12 +14,13 @@ mkdir -p "$classes"
 cd "$root"
 sources=$(mktemp)
 trap 'rm -f "$sources"' EXIT
-find kestrel-domain/src/main/java kestrel-application/src/main/java -name '*.java' -print > "$sources"
+find kestrel-domain/src/main/java kestrel-application/src/main/java kestrel-tests/determinism/src/main/java -name '*.java' -print > "$sources"
 find kestrel-backends/kafka-real/src/main/java -name EventLog.java -print >> "$sources"
+find kestrel-application/src/test/java -name ScriptedCluster.java -print >> "$sources"
 lint=cast,deprecation,divzero,empty,fallthrough,finally,overrides,rawtypes,removal,serial,static,try,unchecked,varargs
-javac --release 17 "-Xlint:$lint" -Werror -d "$classes" @"$sources" "$here/CompositionProbe.java" "$here/EventLogProbe.java"
+javac --release 17 "-Xlint:$lint" -Werror -d "$classes" @"$sources" "$here/CompositionProbe.java" "$here/EventLogProbe.java" "$here/CausalPlanProbe.java"
 failed=0
-for probe in domain.scenario.CompositionProbe backends.kafka.EventLogProbe; do
+for probe in domain.scenario.CompositionProbe backends.kafka.EventLogProbe application.service.CausalPlanProbe; do
     java -cp "$classes" studio.goodlabs.kafka.kestrel."$probe" || failed=1
 done
 exit "$failed"

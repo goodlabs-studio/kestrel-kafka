@@ -49,3 +49,14 @@ bash .github/scripts/test-remote-go-reuse.sh
 ```
 
 Review all changed detector expectations against the exact full suite, including negative controls. Run the existing real-network, race, remote and real-Kafka suites, and verify the remaining D14/D17–D19 scope. The complete repository is delivered so it can be tested as a unit; **it is not certified deterministic, and not all earlier audit findings have been closed**. Do not merge or release on the basis of the isolated probes alone.
+
+
+## Phase 1 increment: shared causal composition
+
+The baseline is the replacement archive plus baseline patches 01–03. The local owner reported a successful backend-contract module build after patch 03; other ordinary build components had passed in the preceding runs, not in one combined successful build.
+
+`ParallelPlan` provides a single causal graph implementation for definition checks: shared barrier vertices, topological order, predecessor sets and reachability. A barrier joins facts guaranteed by its participants; conditional alternatives still intersect definite facts. Runtime uses the existing scoped barrier protocol, and no longer performs a contradictory flattened hold-reference check. Nested scopes own their barriers, and full repetition ancestry is retained in witness keys. `#` in declared witness names is reserved to prevent evidence overwrite. The Java/remote wire shape is unchanged; the ADR-0012/0017 semantic amendments are review candidates.
+
+Verification: `bash verification/determinism/run-probes.sh .` compiles actual domain/application and the existing ScriptedCluster fixture with strict lint and Java 17 targeting. Previous 19 cases pass; eight new causal-plan cases pass, versus two passing and six failing on the baseline. The new cases cover ordered/unordered cross-branch references, conditional non-guarantees, nested barriers, and witness identity. The repository JUnit tests are added but the complete Gradle suite requires the owner's environment.
+
+Remaining architecture work: explicit workload activation and preparation, deterministic observation trigger registration, cooperative external workload phase boundaries, structured actor ownership and cleanup, stable result/progress publication, and comprehensive semantic audit. This is not a complete deterministic scheduler and does not establish determinism for arbitrary external traffic. Keep current restrictions on late arming and fail-fast until the coherent replacement API is designed and verified.

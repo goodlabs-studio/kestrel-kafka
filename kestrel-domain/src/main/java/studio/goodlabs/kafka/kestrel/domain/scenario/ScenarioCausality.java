@@ -5,7 +5,6 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -75,68 +74,34 @@ final class ScenarioCausality {
         return effects;
     }
 
-    private record Node(int branch, Step step, int before, int after, Set<Effect> effects) {}
-
-    /** A barrier is one shared vertex; normal steps are edges between branch-local frontiers. */
+    /** Use the same graph as the definite-witness/hold analysis. A join propagates possible startup from any predecessor. */
     private static boolean parallel(Step.Parallel parallel, boolean started) {
         if (parallel.policy() == Step.JoinPolicy.FAIL_FAST) {
             throw new Invalid("parallel " + parallel.name() + ": FAIL_FAST is not deterministic; use WAIT_ALL");
         }
-        Map<String, Integer> barriers = new HashMap<>();
-        List<Set<Integer>> edges = new ArrayList<>();
-        List<Node> nodes = new ArrayList<>();
-        for (int b = 0; b < parallel.branches().size(); b++) {
-            int frontier = vertex(edges);
-            for (Step step : parallel.branches().get(b).steps()) {
-                int end;
-                if (step instanceof Step.Barrier barrier) {
-                    end = barriers.computeIfAbsent(barrier.name(), ignored -> vertex(edges));
-                } else {
-                    end = vertex(edges);
-                    nodes.add(new Node(b, step, frontier, end, effects(step, started)));
-                }
-                edges.get(frontier).add(end);
-                frontier = end;
+        ParallelPlan plan = ParallelPlan.compile(parallel);
+        Map<ParallelPlan.Node, Boolean> after = new HashMap<>();
+        Map<ParallelPlan.Node, Set<Effect>> effects = new java.util.LinkedHashMap<>();
+        for (ParallelPlan.Node node : plan.ordered) {
+            boolean incoming = started || node.predecessors.stream().anyMatch(after::get);
+            if (!node.barrier()) {
+                effects.put(node, effects(node.step, incoming));
+                after.put(node, sequence(List.of(node.step), incoming));
+            } else {
+                after.put(node, incoming);
             }
         }
-        // At most MAX_STEPS + branch count vertices. Reachability, not thread scheduling, orders effects.
-        boolean[][] reaches = new boolean[edges.size()][edges.size()];
-        for (int i = 0; i < edges.size(); i++) {
-            java.util.ArrayDeque<Integer> todo = new java.util.ArrayDeque<>();
-            todo.add(i);
-            while (!todo.isEmpty()) {
-                int v = todo.removeFirst();
-                if (!reaches[i][v]) {
-                    reaches[i][v] = true;
-                    todo.addAll(edges.get(v));
+        for (var a : effects.entrySet()) {
+            for (var b : effects.entrySet()) {
+                if (a.getKey().branch == b.getKey().branch || a.getValue().isEmpty() || b.getValue().isEmpty()) continue;
+                if (!plan.before(a.getKey(), b.getKey()) && !plan.before(b.getKey(), a.getKey())
+                        && conflict(a.getValue(), b.getValue())) {
+                    throw new Invalid("parallel " + parallel.name() + ": unordered " + Steps.kind(a.getKey().step)
+                            + " and " + Steps.kind(b.getKey().step) + " have conflicting effects (a race); order them with a barrier");
                 }
             }
         }
-        for (Node a : nodes) {
-            for (Node b : nodes) {
-                if (a.branch == b.branch || a.effects.isEmpty() || b.effects.isEmpty()) continue;
-                boolean before = reaches[a.after][b.before];
-                boolean after = reaches[b.after][a.before];
-                if (before && a.effects.contains(Effect.START)
-                        && (b.effects.contains(Effect.ARM) || b.effects.contains(Effect.WAIT))) {
-                    throw new Invalid("parallel " + parallel.name() + ": arming after workload start is a race");
-                }
-                if (!before && !after && conflict(a.effects, b.effects)) {
-                    throw new Invalid("parallel " + parallel.name() + ": unordered " + Steps.kind(a.step)
-                            + " and " + Steps.kind(b.step) + " have conflicting effects (a race); order them with a barrier");
-                }
-            }
-        }
-        boolean anyStarted = started;
-        for (Step.Branch branch : parallel.branches()) {
-            anyStarted |= sequence(branch.steps(), started);
-        }
-        return anyStarted;
-    }
-
-    private static int vertex(List<Set<Integer>> edges) {
-        edges.add(new java.util.HashSet<>());
-        return edges.size() - 1;
+        return started || plan.ends.stream().anyMatch(after::get);
     }
 
     private static boolean conflict(Set<Effect> a, Set<Effect> b) {

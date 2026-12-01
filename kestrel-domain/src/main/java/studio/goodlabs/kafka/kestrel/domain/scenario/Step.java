@@ -211,8 +211,8 @@ public sealed interface Step {
      * Runs {@code body} up to {@code maxIterations} times. With {@code until}, it stops after the first iteration at the end of
      * which the condition holds, and a repetition that used every iteration without it ending is a failed scenario
      * ({@code RETRIES_EXHAUSTED}); without it, it runs exactly {@code maxIterations} times. A body may not arm a rule, release a
-     * hold or defer a witness (those are done once), and a witness it takes is kept as {@code name#k} for iteration k and as
-     * {@code name} for the latest.
+     * hold or defer a witness (those are done once), and a witness it takes is kept as {@code name#k} for iteration k (nested repetitions append each enclosing iteration, e.g. {@code name#2#1}) and as
+     * {@code name} for the latest. The separator {@code #} is reserved in declared witness names.
      */
     record Repeat(String name, int maxIterations, List<Step> body, Optional<Condition> until) implements Step {
         public static final int MAX_ITERATIONS = 100;

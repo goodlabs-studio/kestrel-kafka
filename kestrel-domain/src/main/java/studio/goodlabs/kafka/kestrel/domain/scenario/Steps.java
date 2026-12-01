@@ -5,7 +5,6 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -15,8 +14,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
@@ -130,9 +127,9 @@ public final class Steps {
     /**
      * Why the steps cannot be run as written, or empty. The rules: bounded depth and size; a rule is armed once and never
      * inside a repetition; a barrier is reached by two or more branches of one parallel step, once each, at the top level of
-     * the branch, with acyclic ordering; a condition reads a witness an earlier step of its own path certainly took; a hold is released only by a
+     * the branch, with acyclic ordering; a condition reads a witness a causal predecessor certainly took; a hold is released only by a
      * step certainly after its arming; and a rule armed after a potentially preceding WaitFor for a request it can select,
-     * or in a sibling branch of one, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, a sibling
+     * or in a sibling branch of one, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, an unordered sibling
      * branch, and a witness deferred until the workload has finished never count.
      */
     public static Optional<String> problem(List<Step> steps) {
@@ -215,13 +212,18 @@ public final class Steps {
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
                 }
-                // A release of a rule that is not a hold at all is the runner's to refuse; here, a hold released out of order.
-                if (holdIds.contains(release.rule().value()) && !path.holds().contains(release.rule().value())) {
+                if (!holdIds.contains(release.rule().value())) {
+                    fail("step releases rule " + release.rule() + ", which no earlier step armed as a hold "
+                            + "(HoldRequest or WithholdResponse), so there is nothing for it to release");
+                } else if (!path.holds().contains(release.rule().value())) {
                     fail("a step releases rule " + release.rule() + " but is not certainly after the step that arms it as a hold: "
-                            + "it is armed in a sibling branch or on a path that may not run, so there may be nothing to release");
+                            + "it is armed in an unordered sibling branch or on a path that may not run, so there may be nothing to release");
                 }
                 return path;
             } else if (step instanceof Step.Witness witness) {
+                if (witness.name().contains("#")) {
+                    fail("witness " + witness.name() + " uses the reserved '#' iteration separator");
+                }
                 if (!witnessNames.add(witness.name())) {
                     fail("witness " + witness.name() + " is taken twice: the later record would hide the earlier one, "
                             + "so an assertion could not say which state it read");
@@ -268,8 +270,8 @@ public final class Steps {
         void requireWitnesses(String who, Condition condition, Path path) {
             for (String witness : condition.witnesses()) {
                 if (!path.witnesses().contains(witness)) {
-                    fail(who + " reads witness " + witness + " and no earlier step of its path certainly took it (a witness taken "
-                            + "in a sibling branch, on a path that may not run, or deferred until the workload has finished is not one)");
+                    fail(who + " reads witness " + witness + " and no earlier step of its causal path certainly took it (a witness taken "
+                            + "in an unordered sibling branch, on a path that may not run, or deferred until the workload has finished is not one)");
                 }
             }
         }
@@ -279,81 +281,34 @@ public final class Steps {
                 fail("parallel " + parallel.name() + " is nested deeper than " + MAX_DEPTH);
                 return path;
             }
-            // Barriers: top level of a branch, once there, shared by two or more branches.
-            Map<String, Integer> parties = new TreeMap<>();
-            Map<String, Set<String>> successors = new TreeMap<>();
-            for (Step.Branch branch : parallel.branches()) {
-                Set<String> seen = new HashSet<>();
-                String previous = null;
-                for (Step step : branch.steps()) {
-                    if (step instanceof Step.Barrier barrier) {
-                        String name = barrier.name();
-                        if (!seen.add(name)) {
-                            fail("barrier " + name + " appears in branch " + branch.name() + " of " + parallel.name()
-                                    + " more than once: a branch reaches a barrier once");
-                        }
-                        successors.computeIfAbsent(name, ignored -> new TreeSet<>());
-                        if (previous != null) {
-                            successors.get(previous).add(name);
-                        }
-                        previous = name;
-                    }
-                }
-                for (Step nested : flatten(branch.steps())) {
-                    if (nested instanceof Step.Barrier barrier && branch.steps().stream().noneMatch(top -> top == nested)) {
-                        fail("barrier " + barrier.name() + " in branch " + branch.name() + " of " + parallel.name()
-                                + " is not at the top level of the branch: a branch that does not reach it would leave the others waiting");
-                    }
-                }
-                seen.forEach(name -> parties.merge(name, 1, Integer::sum));
+            ParallelPlan plan;
+            try {
+                plan = ParallelPlan.compile(parallel);
+            } catch (IllegalArgumentException invalid) {
+                fail(invalid.getMessage());
+                return path;
             }
-            parties.forEach((name, count) -> {
-                if (count < 2) {
-                    fail("barrier " + name + " is reached by one branch of " + parallel.name()
-                            + ": a barrier needs at least two branches to wait for each other");
-                }
-            });
-            // A branch cannot arrive at its next barrier until its previous barrier has released.
-            // Even with partial participation, a cycle in those dependencies can never release.
-            if (barrierCycle(successors)) {
-                fail("parallel " + parallel.name() + " has a cycle in barrier ordering: its branches cannot all arrive");
+            Map<ParallelPlan.Node, Path> after = new HashMap<>();
+            for (ParallelPlan.Node node : plan.ordered) {
+                // Each predecessor is mandatory at a join. Facts certain at any of them are certain here.
+                Path incoming = merge(path, node.predecessors.stream().map(after::get).toList());
+                after.put(node, node.barrier() ? incoming : one(node.step, incoming, depth + 1, repeat));
+                if (problem != null) return path;
             }
-            Set<String> witnesses = new HashSet<>();
-            Set<String> holds = new HashSet<>();
-            Set<RequestSelector> awaited = new HashSet<>(path.awaited());
-            for (Step.Branch branch : parallel.branches()) {
-                // Each branch starts from what was certain before the step; a sibling's work is not certain to it.
-                Path end = sequence(branch.steps().stream().filter(step -> !(step instanceof Step.Barrier)).toList(), path, depth + 1, repeat);
-                witnesses.addAll(end.witnesses());
-                holds.addAll(end.holds());
-                awaited.addAll(end.awaited());
-            }
-            Path established = path.with(witnesses, holds);
-            return new Path(established.witnesses(), established.holds(), awaited);
+            return merge(path, plan.ends.stream().map(after::get).toList());
         }
     }
 
-    /** Topological elimination of the barrier dependency graph (including barriers shared by only some branches). */
-    private static boolean barrierCycle(Map<String, Set<String>> successors) {
-        Map<String, Integer> incoming = new TreeMap<>();
-        successors.keySet().forEach(name -> incoming.put(name, 0));
-        successors.values().forEach(next -> next.forEach(name -> incoming.merge(name, 1, Integer::sum)));
-        ArrayDeque<String> ready = new ArrayDeque<>();
-        incoming.forEach((name, count) -> {
-            if (count == 0) {
-                ready.add(name);
-            }
-        });
-        int visited = 0;
-        while (!ready.isEmpty()) {
-            visited++;
-            for (String next : successors.get(ready.remove())) {
-                if (incoming.merge(next, -1, Integer::sum) == 0) {
-                    ready.add(next);
-                }
-            }
+    private static Path merge(Path base, List<Path> predecessors) {
+        Set<String> witnesses = new HashSet<>(base.witnesses());
+        Set<String> holds = new HashSet<>(base.holds());
+        Set<RequestSelector> awaited = new HashSet<>(base.awaited());
+        for (Path predecessor : predecessors) {
+            witnesses.addAll(predecessor.witnesses());
+            holds.addAll(predecessor.holds());
+            awaited.addAll(predecessor.awaited());
         }
-        return visited != successors.size();
+        return new Path(witnesses, holds, awaited);
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------

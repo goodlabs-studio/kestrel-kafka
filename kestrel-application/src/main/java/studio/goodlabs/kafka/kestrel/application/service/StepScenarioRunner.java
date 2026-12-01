@@ -229,10 +229,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         + "be taken for the other");
             }
         }
-        Optional<ScenarioOutcome> release = releaseOfANonHold(scenario);
-        if (release.isPresent()) {
-            return release;
-        }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : Steps.flatten(scenario.steps())) {
             if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
@@ -276,33 +272,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
         return Optional.empty();
     }
 
-    /**
-     * A {@code ReleaseHold} releases a hold rule an earlier {@code Inject} armed: one for a rule nobody armed, armed
-     * later, or armed with another action has nothing to release, so it could only fail at run time.
-     */
-    private static Optional<ScenarioOutcome> releaseOfANonHold(Scenario scenario) {
-        List<Step> steps = Steps.flatten(scenario.steps());
-        for (int i = 0; i < steps.size(); i++) {
-            if (!(steps.get(i) instanceof Step.ReleaseHold release)) {
-                continue;
-            }
-            boolean armedAsHold = false;
-            for (int earlier = 0; earlier < i; earlier++) {
-                if (steps.get(earlier) instanceof Step.Inject inject
-                        && inject.rule().id().equals(release.rule())
-                        && (inject.rule().action() instanceof RuleAction.HoldRequest
-                                || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
-                    armedAsHold = true;
-                }
-            }
-            if (!armedAsHold) {
-                return invalid("step " + (i + 1) + " releases rule " + release.rule() + ", which no earlier step armed "
-                        + "as a hold (HoldRequest or WithholdResponse), so there is nothing for it to release");
-            }
-        }
-        return Optional.empty();
-    }
-
     private static Optional<ScenarioOutcome> invalid(String detail) {
         return Optional.of(new ScenarioOutcome.Invalid(detail));
     }
@@ -326,12 +295,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
     }
 
-    /** The place a step runs: the parallel step it is a branch of, if any, and the iteration of the repetition it is in (0: none). */
-    private record Scope(BarrierGroup group, int branch, int iteration) {
-        static final Scope TOP = new Scope(null, -1, 0);
+    /** The place a step runs: the parallel step it is a branch of, if any, and the full enclosing iteration identity (empty outside repetitions). */
+    private record Scope(BarrierGroup group, int branch, String iterations) {
+        static final Scope TOP = new Scope(null, -1, "");
 
         Scope inIteration(int k) {
-            return new Scope(group, branch, k);
+            return new Scope(group, branch, iterations + "#" + k);
         }
     }
 
@@ -454,7 +423,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
             // State is read while the session is still open, now that the workload has finished: the
             // session is never read after it closes (ADR-0012, #133).
             for (Step.Witness deferred : List.copyOf(afterWorkload)) {
-                takeWitness(deferred, 0);
+                takeWitness(deferred, "");
                 requireRunning("witness " + deferred.name());
             }
             // The faults are over: restore the cluster while it is still open, so a rule that cannot be
@@ -846,10 +815,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 if (witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
                     afterWorkload.add(witness);
                 } else {
-                    takeWitness(witness, scope.iteration());
+                    takeWitness(witness, scope.iterations());
                 }
             } else if (step instanceof Step.Parallel parallel) {
-                parallel(path, parallel);
+                parallel(path, parallel, scope);
             } else if (step instanceof Step.Conditional conditional) {
                 conditional(path, conditional, scope);
             } else if (step instanceof Step.Repeat repeat) {
@@ -956,7 +925,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * branches' own failures (a cancellation, then infrastructure, then a failed scenario, then an invalid one; the
          * branch listed first among equals), never by which branch happened to end first. A broken barrier induces cancellation.
          */
-        private void parallel(String path, Step.Parallel parallel) {
+        private void parallel(String path, Step.Parallel parallel, Scope scope) {
             BarrierGroup group = new BarrierGroup(parallel, time);
             int n = parallel.branches().size();
             BranchEnd[] ends = new BranchEnd[n];
@@ -968,7 +937,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ends[i] = end;
                 threads[i] = new Thread(() -> {
                     try {
-                        sequence(path + "." + branch.name(), branch.steps(), new Scope(group, index, 0));
+                        sequence(path + "." + branch.name(), branch.steps(), new Scope(group, index, scope.iterations()));
                     } catch (Abort abort) {
                         end.abort = abort;
                     } catch (RuntimeException | Error failure) {
@@ -1087,7 +1056,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * asked (another kind of query, or a weaker guarantee than the step required) is a backend defect, and
          * a refusal propagates as the typed error it is.
          */
-        private void takeWitness(Step.Witness step, int iteration) {
+        private void takeWitness(Step.Witness step, String iterations) {
             StateSnapshot snapshot = session.state().snapshot(step.request());
             if (snapshot == null) {
                 throw new Abort(new ScenarioOutcome.InfrastructureError(
@@ -1103,8 +1072,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                         + step.request().minimum() + "); a backend refuses what it cannot substantiate and does not weaken it"));
             }
             witnesses.put(step.name(), snapshot);
-            if (iteration > 0) {
-                witnesses.put(step.name() + "#" + iteration, snapshot);
+            if (!iterations.isEmpty()) {
+                witnesses.put(step.name() + iterations, snapshot);
             }
         }
 
