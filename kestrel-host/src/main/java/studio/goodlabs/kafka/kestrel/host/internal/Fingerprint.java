@@ -631,9 +631,14 @@ final class Fingerprint {
     private static String canonicalStep(RemoteProto.ScenarioStep step) {
         StringBuilder one = new StringBuilder();
         switch (step.getKindCase()) {
-            case WAIT_FOR:
-                one.append("wait-for\n");
-                selector(one, step.getWaitFor().getSelector());
+            case PREPARE_OBSERVATION:
+                one.append("prepare-observation\n");
+                field(one, "rule", step.getPrepareObservation().getRuleId());
+                selector(one, step.getPrepareObservation().getSelector());
+                break;
+            case AWAIT_OBSERVATION:
+                one.append("await-observation\n");
+                field(one, "rule", step.getAwaitObservation().getRuleId());
                 break;
             case ARM:
                 RemoteProto.FaultRuleSpec rule = step.getArm().getRule();

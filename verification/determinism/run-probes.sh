@@ -18,9 +18,9 @@ find kestrel-domain/src/main/java kestrel-application/src/main/java kestrel-test
 find kestrel-backends/kafka-real/src/main/java -name EventLog.java -print >> "$sources"
 find kestrel-application/src/test/java -name ScriptedCluster.java -print >> "$sources"
 lint=cast,deprecation,divzero,empty,fallthrough,finally,overrides,rawtypes,removal,serial,static,try,unchecked,varargs
-javac --release 17 "-Xlint:$lint" -Werror -d "$classes" @"$sources" "$here/CompositionProbe.java" "$here/EventLogProbe.java" "$here/CausalPlanProbe.java"
+javac --release 17 "-Xlint:$lint" -Werror -d "$classes" @"$sources" "$here/CompositionProbe.java" "$here/EventLogProbe.java" "$here/CausalPlanProbe.java" "$here/PreparedObservationProbe.java"
 failed=0
-for probe in domain.scenario.CompositionProbe backends.kafka.EventLogProbe application.service.CausalPlanProbe; do
+for probe in domain.scenario.CompositionProbe backends.kafka.EventLogProbe application.service.CausalPlanProbe application.service.PreparedObservationProbe; do
     java -cp "$classes" studio.goodlabs.kafka.kestrel."$probe" || failed=1
 done
 exit "$failed"

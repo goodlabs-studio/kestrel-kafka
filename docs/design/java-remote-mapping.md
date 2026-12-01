@@ -221,3 +221,12 @@ ADR-0017 ("Extensions since the first acceptance") decides them and carries the 
 | C211 | `RequestSelector.includingPending()` | `FaultSelector.include_pending` (9) | not set is false |
 | C212 | `HoldRequest.answeringWith(error)` | `HoldRequestAction.answer_on_release_error_code` (2) | 0 is a real code |
 | C216 | `ClusterMutation.AddBroker(id?, newEndpoint)`; `ScenarioEvent.ControllerMoved` | `AddBrokerMutation.new_endpoint` (2); `ObservedEvent.controller_moved` (22) | a deterministic selection, never an election |
+
+### Prepared scenario observations (stabilization candidate)
+
+| Java step | Remote `ScenarioStep` | Contract |
+|---|---|---|
+| `Step.PrepareObservation(RuleId, RequestSelector)` | `prepare_observation` (12) | Acknowledged observe-only rule, shared rule id namespace |
+| `Step.AwaitObservation(RuleId)` | `await_observation` (13) | Non-consuming read of that rule’s matched event, from its acknowledged cursor |
+
+Former field 1 / `wait_for` is reserved. Both operations participate in definition validation and fingerprinting. Required feature: `scenario.prepared-observation.v1`. See ADR-0012 and ADR-0017.

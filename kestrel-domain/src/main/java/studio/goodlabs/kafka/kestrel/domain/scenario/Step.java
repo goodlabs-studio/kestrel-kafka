@@ -24,19 +24,10 @@ public sealed interface Step {
     /** What a backend must provide to execute this step. */
     Set<CapabilityId> requiredCapabilities();
 
-    /**
-     * Block until the selected request occurrence has been observed. This awaits an
-     * observation; it does not hold the request.
-     *
-     * <p>It is realized by arming a backend-side observation-only rule ({@code RuleAction.Observe})
-     * and waiting for that rule's {@code RuleMatched} event, subscribed from the cursor
-     * {@code arm} returned so the match cannot be missed. The engine does not count occurrences
-     * itself (ADR-0006), so it needs arming, replayable observation, and the three event types involved: a
-     * {@code RuleMatched} is always caused by a {@code RequestObserved}, so a backend cannot
-     * honestly offer the one without the other.
-     */
-    record WaitFor(RequestSelector selector) implements Step {
-        public WaitFor {
+    /** Install a named observation-only rule before traffic can start. Counts are backend-owned. */
+    record PrepareObservation(RuleId id, RequestSelector selector) implements Step {
+        public PrepareObservation {
+            Objects.requireNonNull(id, "id");
             Objects.requireNonNull(selector, "selector");
         }
 
@@ -49,6 +40,19 @@ public sealed interface Step {
                     ObservationCapabilities.RULE_ARMED,
                     ObservationCapabilities.REQUEST_OBSERVED,
                     ObservationCapabilities.RULE_MATCHED);
+        }
+    }
+
+    /** Await the recorded match of a definitely prepared observation. Does not arm or consume a rule or match. */
+    record AwaitObservation(RuleId id) implements Step {
+        public AwaitObservation {
+            Objects.requireNonNull(id, "id");
+        }
+
+        @Override
+        public Set<CapabilityId> requiredCapabilities() {
+            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.RULE_MATCHED,
+                    ObservationCapabilities.REQUEST_OBSERVED);
         }
     }
 

@@ -4047,8 +4047,17 @@ class HostContractTest {
         invalid.put("exactly not set", definition("n").clearAssertions().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                 .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1"))).build());
         invalid.put("no deadline", definition("n").setDeadlineMillis(0).build());
-        invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(RemoteProto.ScenarioStep.newBuilder()
-                .setWaitFor(RemoteProto.WaitForStep.newBuilder().setSelector(produceOfT0()))).build());
+        RemoteProto.ScenarioStep prepare = RemoteProto.ScenarioStep.newBuilder()
+                .setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("observed").setSelector(produceOfT0())).build();
+        RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder()
+                .setAwaitObservation(RemoteProto.AwaitObservationStep.newBuilder().setRuleId("observed")).build();
+        invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(prepare).addSteps(await).build());
+        invalid.put("await without preparation", definition("n").addSteps(await).build());
+        invalid.put("await before preparation", definition("n").addSteps(await).addSteps(prepare).build());
+        invalid.put("duplicate preparation", definition("n").addSteps(prepare).addSteps(prepare).addSteps(await).build());
+        invalid.put("prepare after traffic starts", definition("n").addSteps(awaitSignalStep("go")).addSteps(prepare).build());
+        invalid.put("prepare with no selector", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
+                .setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("observed"))).build());
         invalid.put("an arm step with an unset rule", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder()
                 .setArm(RemoteProto.ArmStep.getDefaultInstance())).build());
 
@@ -4078,7 +4087,7 @@ class HostContractTest {
         // A valid definition answers what it needs, derived from its steps and assertions.
         RemoteProto.ScenarioDefinition withSteps = definition("c74-steps")
                 .addSteps(armError)
-                .addSteps(RemoteProto.ScenarioStep.newBuilder().setWaitFor(RemoteProto.WaitForStep.newBuilder().setSelector(produceOfT0())))
+                .addSteps(prepare).addSteps(await).addSteps(await)
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setFaultApplied(RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId("r1").setExactly(1)))
                 .build();
@@ -4340,7 +4349,7 @@ class HostContractTest {
     @Test
     void c83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutScenariosIsExactlyThePreviousSurface() throws IOException {
         RemoteProto.GetCapabilitiesResponse capabilities = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance());
-        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1");
+        assertThat(capabilities.getSupportedFeaturesList()).contains("scenario.v1", "scenario.prepared-observation.v1");
         assertThat(capabilities.getLimits().getMaxRunsPerPrincipal()).isEqualTo(RunLimits.defaults().maxRunsPerPrincipal());
         assertThat(capabilities.getLimits().getMaxConcurrentRuns()).isEqualTo(RunLimits.defaults().maxConcurrentRuns());
         assertThat(capabilities.getLimits().getMaxDefinitionBytes()).isEqualTo(RunLimits.defaults().maxDefinitionBytes());

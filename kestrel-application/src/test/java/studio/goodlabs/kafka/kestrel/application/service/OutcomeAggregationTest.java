@@ -199,7 +199,7 @@ class OutcomeAggregationTest {
 
         rows.add(new Row(
                 "valid, supported, every mandatory assertion proved, cleanup succeeded: Passed",
-                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.WaitFor(produce(2))), List.of(protocol("holds", true)), 2),
+                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", true)), 2),
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOf(ScenarioOutcome.Passed.class)));
 
@@ -232,7 +232,7 @@ class OutcomeAggregationTest {
 
         rows.add(new Row(
                 "a conclusive invariant violation: Failed, the evidence is kept",
-                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.WaitFor(produce(2))), List.of(protocol("holds", false)), 2),
+                () -> standard(List.of(new Step.Inject(tooLargeOn("r", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", false)), 2),
                 OutcomeAggregationTest::execute,
                 (outcome, staged) -> assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
                         failed -> assertThat(failed.assertions()).hasSize(1))));
@@ -276,7 +276,7 @@ class OutcomeAggregationTest {
                 "cancellation before any proof: Cancelled, with nothing decided",
                 () -> {
                     ScriptedCluster cluster = new ScriptedCluster();
-                    return new Staged(cluster, scenario(List.of(new Step.WaitFor(produce(99))), List.of(protocol("holds", true))),
+                    return new Staged(cluster, scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(protocol("holds", true))),
                             StepScenarioRunner.withWorkload(produces(cluster, 1)));
                 },
                 staged -> interruptedAfter(staged, operation(staged, "arm:kestrel-wait-1")),

@@ -212,7 +212,7 @@ class ScenarioRequirementsTest {
     void stepsDeriveTheirCapabilities() {
         ClusterMutation move = new ClusterMutation.MoveLeader(new TopicPartition("orders", 0), new BrokerId(1));
 
-        assertThat(new Step.WaitFor(RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD))
+        assertThat(new Step.PrepareObservation(new RuleId("observe"), RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD))
                         .requiredCapabilities())
                 .containsExactlyInAnyOrder(
                         CoreCapabilities.FAULT_ARMING,
@@ -243,7 +243,7 @@ class ScenarioRequirementsTest {
     void statedRequirementsAreKeptAlongsideDerivedOnes() {
         Scenario scenario = scenario(
                 Set.of(CapabilityRequirement.of("kafka.protocol.3-7")),
-                List.of(new Step.WaitFor(RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD))),
+                List.of(new Step.PrepareObservation(new RuleId("observe"), RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0, THIRD))),
                 List.of());
 
         assertThat(scenario.requiredCapabilities())

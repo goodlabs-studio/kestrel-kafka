@@ -11,13 +11,14 @@ KESTREL runs your application's ordinary Kafka client against that cluster. The 
 
 ## Steps
 
-Steps run in order. The three kinds are:
+Steps run in order. Core step kinds include:
 
 | Step | What it does for your test |
 | --- | --- |
 | Inject | Installs a [fault rule](faults.md), for example "answer the first Produce to `orders-0` with a retriable error". The run continues only once the backend has confirmed the rule is armed. |
 | Mutate | Changes the cluster, for example moving a partition leader, so a client has to rediscover it. Available only where the backend advertises the mutation ([capabilities](capabilities.md)). |
-| WaitFor | Waits until the client has made a particular request, for example "a second Produce was observed". It never holds the request, and it counts nothing itself: it waits for the backend's own report ([evidence](evidence.md)). |
+| PrepareObservation | Arms a named observation rule before traffic starts, for example "the second Produce to `orders-0`". It has no fault effect. |
+| AwaitObservation | Waits for the backend’s recorded match of a prepared observation by id. A match already recorded satisfies the await; repeating an await does not consume or rearm it. See [evidence](evidence.md). |
 
 The excerpt below is the complete scenario of the Java quickstart: one injected error, then a wait for the retry, then two assertions.
 
@@ -27,8 +28,8 @@ The excerpt below is the complete scenario of the Java quickstart: one injected 
 
 Two ordering rules follow from how Kafka clients behave, and the runner enforces them:
 
-- A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a rule after waiting for a request that rule could select is refused as `Invalid` before anything runs.
-- Your application starts after the steps listed before the first `WaitFor` have run, so the first rule is in place before the first request. It then runs while the remaining steps execute.
+- A rule counts requests from the moment it is armed. Arm it before the traffic it is meant for. A scenario that arms a fault or observation after possible workload startup is refused as `Invalid` before anything runs.
+- In the current migration, KESTREL activates the workload at the first observation await, signal await or hold release (or after the steps if none activated it). Prepare all required observations and faults before that boundary. Explicit workload activation and completion are planned next.
 
 ## Where your application fits
 

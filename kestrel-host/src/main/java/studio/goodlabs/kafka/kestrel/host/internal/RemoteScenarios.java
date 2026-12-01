@@ -442,14 +442,17 @@ final class RemoteScenarios {
 
         private List<Step> step(String label, RemoteProto.ScenarioStep wire, int depth, boolean allowInvoke) {
             switch (wire.getKindCase()) {
-                case WAIT_FOR:
+                case PREPARE_OBSERVATION:
+                    if (!wire.getPrepareObservation().hasSelector()) {
+                        throw invalid(label + " must state its selector");
+                    }
+                    return List.of(new Step.PrepareObservation(new RuleId(wire.getPrepareObservation().getRuleId()),
+                            RemoteFaults.selectorToDomain(wire.getPrepareObservation().getSelector())));
+                case AWAIT_OBSERVATION:
                     if (!externalWorkload) {
                         throw invalid(label + " waits for traffic and the run has no external workload to produce it");
                     }
-                    if (!wire.getWaitFor().hasSelector()) {
-                        throw invalid(label + " must state its selector");
-                    }
-                    return List.of(new Step.WaitFor(RemoteFaults.selectorToDomain(wire.getWaitFor().getSelector())));
+                    return List.of(new Step.AwaitObservation(new RuleId(wire.getAwaitObservation().getRuleId())));
                 case ARM:
                     if (!wire.getArm().hasRule()) {
                         throw invalid(label + " must state its rule");

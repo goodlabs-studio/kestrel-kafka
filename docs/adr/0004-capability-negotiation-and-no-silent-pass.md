@@ -35,7 +35,7 @@ A scenario definition states backend-independent behavioural and evidence requir
 
 A scenario's required capabilities are `Scenario.requiredCapabilities()`: what its steps and assertions need, derived from them, plus any the author states in `Scenario.requirements` (for example one tied to the cluster configuration). A scenario cannot under-declare, because the derivation is not optional. This matters because whether a fault can be honored depends on its phase, the Kafka API, the action and the error code.
 
-- Every step and assertion reports what it needs: `WaitFor` and assertions need `observation.events`, a standalone `Mutate` step needs `cluster.mutation` and `cluster.mutation.<kind>`, and `Inject` needs what `FaultRule.requiredCapabilities()` returns.
+- Every step and assertion reports what it needs: `PrepareObservation`, `AwaitObservation` and assertions need `observation.events`, a standalone `Mutate` step needs `cluster.mutation` and `cluster.mutation.<kind>`, and `Inject` needs what `FaultRule.requiredCapabilities()` returns.
 - A fault rule needs `fault.arming` plus one qualified id. The ids are exact strings and backends advertise each one they can honor. Every action is qualified by the Kafka API of the request it applies to, so a backend can say it disconnects after applying a Produce but not a Fetch:
 
 | Rule action | Capability |

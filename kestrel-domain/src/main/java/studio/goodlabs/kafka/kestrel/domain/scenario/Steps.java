@@ -87,8 +87,10 @@ public final class Steps {
 
     /** The stable name of a step's kind, for reports. */
     public static String kind(Step step) {
-        if (step instanceof Step.WaitFor) {
-            return "wait-for";
+        if (step instanceof Step.PrepareObservation) {
+            return "prepare-observation";
+        } else if (step instanceof Step.AwaitObservation) {
+            return "await-observation";
         } else if (step instanceof Step.Inject) {
             return "inject";
         } else if (step instanceof Step.ReleaseHold) {
@@ -128,8 +130,7 @@ public final class Steps {
      * Why the steps cannot be run as written, or empty. The rules: bounded depth and size; a rule is armed once and never
      * inside a repetition; a barrier is reached by two or more branches of one parallel step, once each, at the top level of
      * the branch, with acyclic ordering; a condition reads a witness a causal predecessor certainly took; a hold is released only by a
-     * step certainly after its arming; and a rule armed after a potentially preceding WaitFor for a request it can select,
-     * or in a sibling branch of one, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, an unordered sibling
+     * step certainly after its arming; an observation is awaited only after definite preparation; and a rule armed after possible workload startup, or unordered with it, is a race. "Certainly" means on every path that reaches the step: the arm of a conditional that may not run, an unordered sibling
      * branch, and a witness deferred until the workload has finished never count.
      */
     public static Optional<String> problem(List<Step> steps) {
@@ -148,19 +149,19 @@ public final class Steps {
         return checker.problem == null ? ScenarioCausality.problem(steps) : Optional.of(checker.problem);
     }
 
-    /** What earlier steps certainly established, and which requests they may have awaited. */
-    private record Path(Set<String> witnesses, Set<String> holds, Set<RequestSelector> awaited) {
+    /** Facts established on every path that reaches this step. */
+    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
             Set<String> w = new HashSet<>(witnesses);
             w.addAll(moreWitnesses);
             Set<String> h = new HashSet<>(holds);
             h.addAll(moreHolds);
-            return new Path(w, h, awaited);
+            return new Path(w, h, observations);
         }
 
-        Path afterAwaiting(RequestSelector selector) {
-            Set<RequestSelector> next = new HashSet<>(awaited);
-            next.add(selector);
+        Path prepared(String id) {
+            Set<String> next = new HashSet<>(observations);
+            next.add(id);
             return new Path(witnesses, holds, next);
         }
     }
@@ -191,14 +192,22 @@ public final class Steps {
         }
 
         Path one(Step step, Path path, int depth, String repeat) {
-            if (step instanceof Step.WaitFor waitFor) {
-                return path.afterAwaiting(waitFor.selector());
+            if (step instanceof Step.PrepareObservation prepare) {
+                String id = prepare.id().value();
+                if (repeat != null) {
+                    fail("repetition " + repeat + " prepares observation " + id + ": a rule is armed once");
+                }
+                if (rules.merge(id, 1, Integer::sum) > 1) {
+                    fail("rule " + id + " is armed twice: fault and observation ids share one namespace");
+                }
+                return path.prepared(id);
+            } else if (step instanceof Step.AwaitObservation await) {
+                if (!path.observations().contains(await.id().value())) {
+                    fail("awaits observation " + await.id() + " but no causal predecessor certainly prepared it");
+                }
+                return path;
             } else if (step instanceof Step.Inject inject) {
                 String id = inject.rule().id().value();
-                if (path.awaited().stream().anyMatch(selector -> canSelectSameRequest(selector, inject.rule().selector()))) {
-                    fail("rule " + id + " is armed after the scenario already awaited a request it can select: "
-                            + "which request the rule counts would be a race. Arm the rule before the WaitFor");
-                }
                 if (repeat != null) {
                     fail("repetition " + repeat + " arms rule " + id + ": a rule is armed once, so a repetition cannot contain an Inject");
                 }
@@ -249,9 +258,9 @@ public final class Steps {
                 witnesses.retainAll(otherwise.witnesses());
                 Set<String> holds = new HashSet<>(then.holds());
                 holds.retainAll(otherwise.holds());
-                Set<RequestSelector> awaited = new HashSet<>(then.awaited());
-                awaited.addAll(otherwise.awaited());
-                return new Path(witnesses, holds, awaited);
+                Set<String> observations = new HashSet<>(then.observations());
+                observations.retainAll(otherwise.observations());
+                return new Path(witnesses, holds, observations);
             } else if (step instanceof Step.Repeat repetition) {
                 if (depth + 1 > MAX_DEPTH) {
                     fail("repetition " + repetition.name() + " is nested deeper than " + MAX_DEPTH);
@@ -302,21 +311,23 @@ public final class Steps {
     private static Path merge(Path base, List<Path> predecessors) {
         Set<String> witnesses = new HashSet<>(base.witnesses());
         Set<String> holds = new HashSet<>(base.holds());
-        Set<RequestSelector> awaited = new HashSet<>(base.awaited());
+        Set<String> observations = new HashSet<>(base.observations());
         for (Path predecessor : predecessors) {
             witnesses.addAll(predecessor.witnesses());
             holds.addAll(predecessor.holds());
-            awaited.addAll(predecessor.awaited());
+            observations.addAll(predecessor.observations());
         }
-        return new Path(witnesses, holds, awaited);
+        return new Path(witnesses, holds, observations);
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------
 
     /** The step with every name, rule id, topic and group passed through {@code text}; nothing else is touched. */
     public static Step map(Step step, UnaryOperator<String> text) {
-        if (step instanceof Step.WaitFor wait) {
-            return new Step.WaitFor(selector(wait.selector(), text));
+        if (step instanceof Step.PrepareObservation prepare) {
+            return new Step.PrepareObservation(new RuleId(text.apply(prepare.id().value())), selector(prepare.selector(), text));
+        } else if (step instanceof Step.AwaitObservation await) {
+            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())));
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));

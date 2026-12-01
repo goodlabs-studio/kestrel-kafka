@@ -2213,9 +2213,9 @@ message FragmentDecl {
 
 // A closed set. An unset step is refused.
 message ScenarioStep {
+  reserved 1;
+  reserved "wait_for";
   oneof kind {
-    // Block until the selected request occurrence is observed (realised by an observe rule, as the Java Step.WaitFor).
-    WaitForStep wait_for = 1;
     // Arm a fault rule.
     ArmStep arm = 2;
     // Release what a hold rule holds.
@@ -2233,6 +2233,8 @@ message ScenarioStep {
     // Apply a cluster mutation directly (S10a; feature `scenario.mutate.v1`). A kind the backend does not advertise is a
     // run that ends UNSUPPORTED naming the capability ids; it is never applied in part and never substituted.
     MutateStep mutate = 11;
+    PrepareObservationStep prepare_observation = 12;
+    AwaitObservationStep await_observation = 13;
   }
 }
 
@@ -2534,8 +2536,13 @@ message PartitionEndAtLeastCondition {
   optional uint64 offset = 3;
 }
 
-message WaitForStep {
-  FaultSelector selector = 1;
+message PrepareObservationStep {
+  string rule_id = 1;
+  FaultSelector selector = 2;
+}
+
+message AwaitObservationStep {
+  string rule_id = 1;
 }
 
 message ArmStep {

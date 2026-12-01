@@ -10,7 +10,7 @@
 
 ## Context
 
-Scenarios have to see what a backend did, for two reasons: assertions are evaluated over an event trace, and a step such as `WaitFor` blocks until a request occurrence has been observed. Both need an event stream that is correct, replayable and honest about what it can substantiate.
+Scenarios have to see what a backend did, for two reasons: assertions are evaluated over an event trace, and a step such as `AwaitObservation` blocks until a request occurrence has been observed. Both need an event stream that is correct, replayable and honest about what it can substantiate.
 
 ADR-0003 fixed the identity and ordering model, and ADR-0005 fixed what a request is and how occurrences are counted. This ADR specifies the stream itself: what each event means, how it is correlated and ordered, how it is buffered and retained, how a subscriber replays it, and how it fails. It is **backend-neutral**: the same contract must hold for kfake, a Java simulator or real Kafka, and it does not mention a transport. It is the specification against which every backend's observation is tested.
 
@@ -90,9 +90,9 @@ Positions are strict. If the event at the requested position has already been ev
 - `arm` **always** acknowledges that the rule is installed, with or without observation.
 - When replayable observation is supported **and negotiated** for the scenario, `arm` additionally returns the **sequence of the rule's `RuleArmed` event** as an atomic replay cursor. The recorder records `RuleArmed` **before** `arm` returns, and the returned cursor identifies exactly that event.
 
-For an observation-backed scenario the cursor is mandatory. The scenario subscribes `from` it, so a rule that fires immediately cannot fire before the subscription exists, and the event is replayed rather than missed. Without it `WaitFor` would be racy.
+For an observation-backed scenario the cursor is mandatory. The scenario subscribes `from` it, so a rule that fires immediately cannot fire before the subscription exists, and the event is replayed rather than missed. The prepared observation requires this cursor for match attribution.
 
-`WaitFor` uses a **backend-side observation-only trigger**, a rule with no effect whose `RuleMatched` event is the barrier. It does not count occurrences itself.
+`PrepareObservation` uses a **backend-side observation-only trigger**, a rule with no effect whose `RuleMatched` event is the barrier. It does not count occurrences itself.
 
 ### Failure
 
@@ -184,7 +184,7 @@ Every backend that advertises observation must pass tests proving each row. The 
 - Assertion and synchronization semantics no longer depend on how a backend instruments events. Two backends must record the same events at the same points, or advertise that they do not.
 - Observation cannot slow the request path, and a slow consumer cannot cause unbounded memory: the cost of falling behind is an explicit, local failure.
 - Retention is by count, so a long scenario on a busy cluster can outrun a slow subscriber. The failure is explicit, but the default capacity matters and needs measuring.
-- The domain and ports changed with the implementation: `RuleMatched` was added, `ResponseDelivered` became `ResponseWritten`, `RequestObserved` lost `matchedRule`, events carry an explicit topic reference, `BackendError.ObservationLost` exists, `ArmedRule` carries an optional replay cursor, and `ClusterObservationPort` takes a strict `ReplayPosition` instead of "zero replays everything". `WaitFor` is realized by a rule action that observes without effect (`RuleAction.Observe`).
+- The domain and ports changed with the implementation: `RuleMatched` was added, `ResponseDelivered` became `ResponseWritten`, `RequestObserved` lost `matchedRule`, events carry an explicit topic reference, `BackendError.ObservationLost` exists, `ArmedRule` carries an optional replay cursor, and `ClusterObservationPort` takes a strict `ReplayPosition` instead of "zero replays everything". Observation preparation is realized by a rule action that observes without effect (`RuleAction.Observe`).
 - Events that need a view of responses and connections depend on a transport-level layer in the kfake backend ([ADR-0013](0013-kfake-transport-view.md)). That layer is experimental, and those event types are advertised only behind the contracts that prove them.
 - A transport maps replay positions onto its own stream resume (for example a gRPC stream resumed from a sequence). The positions and failures here are the contract; the transport is not specified.
 
@@ -192,8 +192,8 @@ Every backend that advertises observation must pass tests proving each row. The 
 
 What exists:
 
-- **Causes in the types:** `RuleMatched`, `FaultApplied` and `ResponseWritten` must name their cause, and `RuleArmed` and `RequestObserved` must not have one, so a backend cannot record a `RuleMatched` without its `RequestObserved`. `WaitFor` therefore requires `observation.event.request-observed` as well. (A constructor checks that a cause is named, not its type.)
-- **Domain:** the event vocabulary above (`RuleArmed`, `RequestObserved`, `RuleMatched`, `FaultApplied`, `ResponseWritten`, `ConnectionClosed`), `TopicReference` (resolved name or unresolved ID), the per-type capabilities in `ObservationCapabilities`, and `RuleAction.Observe` with the capability `fault.observe.api-N` (an observation-only rule needs no phase, because the match is recorded as the request arrives). `WaitFor` derives `fault.arming`, `fault.observe.api-N`, `observation.events`, `observation.event.rule-armed`, `observation.event.request-observed` and `observation.event.rule-matched`. Sequences start at 1 and the event constructors reject 0.
+- **Causes in the types:** `RuleMatched`, `FaultApplied` and `ResponseWritten` must name their cause, and `RuleArmed` and `RequestObserved` must not have one, so a backend cannot record a `RuleMatched` without its `RequestObserved`. `AwaitObservation` therefore requires `observation.event.request-observed` as well. (A constructor checks that a cause is named, not its type.)
+- **Domain:** the event vocabulary above (`RuleArmed`, `RequestObserved`, `RuleMatched`, `FaultApplied`, `ResponseWritten`, `ConnectionClosed`), `TopicReference` (resolved name or unresolved ID), the per-type capabilities in `ObservationCapabilities`, and `RuleAction.Observe` with the capability `fault.observe.api-N` (an observation-only rule needs no phase, because the match is recorded as the request arrives). `PrepareObservation` derives `fault.arming`, `fault.observe.api-N`, `observation.events`, `observation.event.rule-armed`, `observation.event.request-observed` and `observation.event.rule-matched`. Sequences start at 1 and the event constructors reject 0.
 - **Ports:** `ReplayPosition` (`from(n)`, start of session, live), `BackendError.ObservationLost` (an infrastructure error when it ends a scenario, never `Unsupported`), and `ArmedRule.replayCursor()`.
 - **kfake adapter (Go):** `adapter/recorder` is the recorder (atomic sequence assignment and append, a count-bounded ring of 16,384 events by default, payload bound with an explicit truncation marker, strict replay, a loss that fails only the affected subscription, drain-or-`ObservationLost` on close, and an atomic live position). `adapter/observe` records the request engine's activity through it: `RequestObserved`, `RuleArmed` (recorded under the engine's lock, so a rule's events never precede its `RuleArmed`) and `RuleMatched`, each caused by the right `RequestObserved`. Each row of the acceptance table has a test, run under the race detector.
 

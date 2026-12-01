@@ -11,7 +11,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -37,7 +36,6 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
-import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
@@ -57,20 +55,11 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * {@link ScenarioOutcome}, and only an assertion verdict reached on a <em>complete</em> trace can
  * produce {@code Passed}.
  *
- * <p><b>Steps.</b> {@code Inject} arms the rule and returns only once the backend acknowledged it.
- * {@code Mutate} applies the mutation. {@code WaitFor} arms an observation-only rule and waits for
- * that rule's {@code RuleMatched} in the run's trace, which is read from the first event of the
- * session, so a match cannot be missed whatever the cursor; it awaits an observation and never holds
- * the request (#13).
- *
- * <p><b>The workload starts once the first {@code WaitFor} is armed.</b> Traffic is what makes an
- * occurrence happen, and a rule must be armed before the traffic it is meant for, so the
- * {@code Inject} and {@code Mutate} steps a scenario lists before its first {@code WaitFor} are
- * applied with the cluster idle, the wait's observation rule is armed, and only then is the workload
- * started; it runs while the remaining steps execute. A scenario with no {@code WaitFor} starts it
- * after all its steps. Either way the run waits for the workload to finish. A rule counts
- * occurrences from the moment it is armed (ADR-0005), so only the first {@code WaitFor} is
- * guaranteed to be armed before the traffic it targets; a later one counts what happens after it.
+ * <p><b>Steps.</b> Inject and PrepareObservation arm and acknowledge rules. AwaitObservation
+ * reads the named observation's match from the complete-from-start trace, using its arming cursor.
+ * Awaiting never installs a rule, changes occurrence counting, or consumes the evidence.
+ * Until the explicit workload lifecycle migration, traffic still starts at the first await/release/signal
+ * or after the steps. Every observation must be prepared before possible startup.
  *
  * <p><b>Completeness.</b> The trace is complete only when the backend says so, and the only way the
  * observation port says so is by completing a subscription after the session closed. So when the
@@ -91,9 +80,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * (so an {@code Invalid} verdict from a slow assertion is reported as the deadline failure). Interrupting the thread that runs the scenario cancels it:
  * {@code Cancelled}, with the interrupt left set. A failed assertion is
  * {@code Failed(ASSERTION_FAILED)} and carries every result. A scenario that cannot be run as
- * described (no assertions, an application assertion with no workload, a {@code WaitFor} nothing
- * will satisfy, a client profile the workload does not have, an injected rule using the reserved
- * {@code kestrel-wait-} id prefix) is {@code Invalid}. A workload that returns no observations is an
+ * described (no assertions, an application assertion with no workload, an {@code AwaitObservation} nothing
+ * will satisfy, a client profile the workload does not have, a duplicate rule id) is {@code Invalid}. A workload that returns no observations is an
  * {@code InfrastructureError}: missing evidence is never left for an assertion to accept. A runner never
  * returns {@code Unsupported} or {@code Inapplicable}: both are settled before it is called.
  *
@@ -107,9 +95,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
 
     /** How long the trace may take to complete once the session has been closed. */
     public static final Duration DEFAULT_DRAIN_TIMEOUT = Duration.ofSeconds(30);
-
-    /** Rule ids the runner generates for {@code WaitFor}; a scenario's own rules may not use it. */
-    static final String WAIT_RULE_PREFIX = "kestrel-wait-";
 
     /** How long the runner waits for the backend to disarm the rules a run armed, before it stops waiting and reports it. */
     public static final Duration DEFAULT_CLEANUP_TIMEOUT = Duration.ofSeconds(5);
@@ -222,13 +207,6 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return invalid("scenario " + scenario.name() + " has no assertions: a run that asserts nothing "
                     + "proves nothing, so it cannot pass");
         }
-        for (Step step : Steps.flatten(scenario.steps())) {
-            if (step instanceof Step.Inject inject && inject.rule().id().value().startsWith(WAIT_RULE_PREFIX)) {
-                return invalid("rule id " + inject.rule().id() + " uses the prefix " + WAIT_RULE_PREFIX
-                        + ", which the runner reserves for its own WaitFor rules: a match of one must never "
-                        + "be taken for the other");
-            }
-        }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : Steps.flatten(scenario.steps())) {
             if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
@@ -257,7 +235,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 }
             }
             for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.WaitFor || step instanceof Step.ReleaseHold) {
+                if (step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) {
                     return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
                             + "could never be satisfied");
                 }
@@ -367,7 +345,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         private ObservedTrace trace;
         private volatile Thread workloadThread;
         private volatile CompletableFuture<WorkloadObservations> workloadResult;
-        private final AtomicInteger waits = new AtomicInteger();
+        private final java.util.Map<RuleId, Long> observationCursors = new java.util.concurrent.ConcurrentHashMap<>();
         private final StepProgress progress;
         // Branches of a parallel step run these from their own threads.
         private final List<RuleId> armed = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -809,8 +787,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 releaseHold(path, release);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
-            } else if (step instanceof Step.WaitFor waitFor) {
-                waitFor(path, waitFor);
+            } else if (step instanceof Step.PrepareObservation prepare) {
+                prepareObservation(path, prepare);
+            } else if (step instanceof Step.AwaitObservation await) {
+                awaitObservation(path, await);
             } else if (step instanceof Step.Witness witness) {
                 if (witness.timing() == Step.WitnessTiming.AFTER_WORKLOAD) {
                     afterWorkload.add(witness);
@@ -891,7 +871,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void awaitSignal(String path, Step.AwaitSignal step) {
-            // The signal comes from the workload, so the workload starts here if it has not (as at a WaitFor): traffic is what
+            // The signal comes from the workload, so the workload starts here if it has not (as at an AwaitObservation): traffic is what
             // an external barrier waits for, and a rule must be armed before it, which is what the steps before this one did.
             startWorkload();
             while (true) {
@@ -1132,22 +1112,29 @@ public final class StepScenarioRunner implements ScenarioRunner {
             session.faults().release(release.rule());
         }
 
-        private void waitFor(String number, Step.WaitFor waitFor) {
-            RuleId id = new RuleId(WAIT_RULE_PREFIX + waits.incrementAndGet());
-            FaultRule observe =
-                    new FaultRule(id, waitFor.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
+        private void prepareObservation(String number, Step.PrepareObservation prepare) {
+            RuleId id = prepare.id();
+            FaultRule observe = new FaultRule(id, prepare.selector(), RequestPhase.BEFORE_APPLY, new RuleAction.Observe());
             this.armed.add(id);
             ArmedRule acknowledged = session.faults().arm(observe);
             requireArmed(number, id, acknowledged);
             if (acknowledged.replayCursor().isEmpty()) {
-                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (WaitFor) was armed "
-                        + "without a replay cursor, although observation was negotiated: a backend contract violation"));
+                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (PrepareObservation " + id
+                        + ") was armed without a replay cursor, although observation was negotiated: a backend contract violation"));
             }
-            long cursor = acknowledged.replayCursor().getAsLong();
+            observationCursors.put(id, acknowledged.replayCursor().getAsLong());
+        }
+
+        private void awaitObservation(String number, Step.AwaitObservation observation) {
+            RuleId id = observation.id();
+            Long cursor = observationCursors.get(id);
+            if (cursor == null) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (AwaitObservation " + id
+                        + ") has no acknowledged preparation"));
+            }
             startWorkload();
-            await("step " + number + " (WaitFor " + waitFor.selector() + ")", () -> trace.matchOf(id, cursor).orElse(null));
-            Disarming.toAbsence(session.faults(), id);
-            this.armed.remove(id);
+            await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null));
+            // Observation rules are one-arming, non-consuming evidence. Restore them with the other owned rules.
         }
 
         /**

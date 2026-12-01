@@ -169,7 +169,7 @@ class StepScenarioRunnerTest {
     @Test
     void aFaultAnObservationWaitAndAnAssertionRunEndToEnd() {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("too-large", 2)), new Step.WaitFor(produce(3))),
+                List.of(new Step.Inject(tooLargeOn("too-large", 2)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(3)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 List.of(
                         faultAppliedOnce(),
                         application("the client saw the error on the second request only", answers -> answers.perRequest()
@@ -187,7 +187,7 @@ class StepScenarioRunnerTest {
     void anInjectIsAcknowledgedBeforeAnyTrafficAndTheWaitIsArmedBeforeTheWorkloadStarts() {
         Scenario scenario = scenario(
                 List.of(new Step.Inject(tooLargeOn("first", 1)), new Step.Mutate(new ClusterMutation.MoveLeader(
-                        new TopicPartition("t", 0), new BrokerId(0))), new Step.WaitFor(produce(2))),
+                        new TopicPartition("t", 0), new BrokerId(0))), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 List.of(faultAppliedOnce()));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
@@ -198,6 +198,42 @@ class StepScenarioRunnerTest {
                 .containsExactly(
                         "arm:first", "mutate:move-leader", "arm:kestrel-wait-1", "request", "request", "disarm:kestrel-wait-1",
                         "disarm:first");
+    }
+
+    @Test
+    void preparedObservationsRetainMatchesThatPrecedeEveryAwaitAndCanBeReadAgain() throws Exception {
+        RuleId first = new RuleId("first-observation");
+        RuleId second = new RuleId("second-observation");
+        CountDownLatch recorded = new CountDownLatch(1);
+        Scenario scenario = scenario(List.of(
+                new Step.PrepareObservation(first, produce(1)),
+                new Step.PrepareObservation(second, produce(2)),
+                new Step.AwaitSignal("recorded"),
+                new Step.AwaitObservation(second),
+                new Step.AwaitObservation(first),
+                new Step.AwaitObservation(second)), List.of(protocol("both matches", trace -> {
+                    List<RuleId> matches = trace.stream().filter(ScenarioEvent.RuleMatched.class::isInstance)
+                            .map(ScenarioEvent.RuleMatched.class::cast).map(ScenarioEvent.RuleMatched::ruleId).toList();
+                    return matches.equals(List.of(first, second)) && count(trace, ScenarioEvent.FaultApplied.class) == 0
+                            ? AssertionResult.pass("both matches") : AssertionResult.fail("both matches", matches.toString());
+                })));
+        WorkloadDriver driver = endpoints -> {
+            var result = produces(2).run(endpoints);
+            recorded.countDown(); // both requests and their matches have been recorded before any await
+            return result;
+        };
+        StepScenarioRunner runner = StepScenarioRunner.withWorkload(driver)
+                .withSignals((name, max) -> {
+                    // The test never advances time here; this is a watchdog, not a behavioural deadline.
+                    if (!recorded.await(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new AssertionError("workload did not record its requests");
+                    }
+                    return true;
+                });
+        assertThat(await(runOnVirtualTime(scenario, runner))).isInstanceOf(ScenarioOutcome.Passed.class);
+        assertThat(cluster.only().operations()).containsExactly("arm:first-observation", "arm:second-observation",
+                "request", "request", "disarm:second-observation", "disarm:first-observation");
+        time.assertNoOutstandingWork();
     }
 
     @Test
@@ -226,7 +262,7 @@ class StepScenarioRunnerTest {
 
     @Test
     void interruptingTheRunIsCancellationAndLeavesTheInterruptSet() throws Exception {
-        Scenario scenario = scenario(List.of(new Step.WaitFor(produce(99))), List.of(faultAppliedOnce()));
+        Scenario scenario = scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()));
         ScenarioOutcome[] outcome = new ScenarioOutcome[1];
         AtomicBoolean interruptStillSet = new AtomicBoolean();
         Thread runner = new Thread(() -> {
@@ -287,7 +323,7 @@ class StepScenarioRunnerTest {
         Scenario scenario = scenario(
                 List.of(
                         new Step.Mutate(new ClusterMutation.MoveLeader(new TopicPartition("t", 0), new BrokerId(0))),
-                        new Step.WaitFor(produce(1))),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 List.of(faultAppliedOnce()),
                 Duration.ofMillis(50));
 
@@ -343,16 +379,16 @@ class StepScenarioRunnerTest {
     }
 
     @Test
-    void aScenarioRuleCannotTakeTheIdOfTheRunnersOwnWaitRule() {
-        // An injected rule named like the runner's wait rule used to satisfy the wait with its own match.
+    void aFaultAndAPreparedObservationCannotShareAnId() {
+        // An injected rule must never satisfy a prepared observation through an id collision.
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.WaitFor(produce(99))),
+                List.of(new Step.Inject(tooLargeOn("kestrel-wait-1", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 List.of(faultAppliedOnce()));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class,
-                invalid -> assertThat(invalid.detail()).contains("kestrel-wait-1").contains("reserves"));
+                invalid -> assertThat(invalid.detail()).contains("kestrel-wait-1").contains("twice"));
         assertThat(cluster.sessions).as("detected before any backend was asked, so nothing was armed").isEmpty();
     }
 
@@ -444,7 +480,7 @@ class StepScenarioRunnerTest {
         cluster.noCursor = true;
 
         ScenarioOutcome outcome = run(
-                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce())),
+                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce())),
                 StepScenarioRunner.withWorkload(produces(1)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.InfrastructureError.class,
@@ -474,7 +510,7 @@ class StepScenarioRunnerTest {
         long start = time.nanoTime();
         // On time that does not move, only the workload's failure can end the wait: the deadline cannot.
         ScenarioOutcome outcome = await(runOnVirtualTime(
-                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
+                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()), Duration.ofSeconds(30)),
                 StepScenarioRunner.withWorkload(crashing)));
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.InfrastructureError.class);
@@ -493,7 +529,7 @@ class StepScenarioRunnerTest {
     @Test
     void aWaitNothingCanSatisfyIsInvalidRatherThanAWaitForTheDeadline() {
         ScenarioOutcome outcome = run(
-                scenario(List.of(new Step.WaitFor(produce(1))), List.of(faultAppliedOnce())), StepScenarioRunner.withoutWorkload());
+                scenario(List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce())), StepScenarioRunner.withoutWorkload());
 
         assertThat(outcome).isInstanceOf(ScenarioOutcome.Invalid.class);
         assertThat(cluster.sessions).as("detected before any backend was asked").isEmpty();
@@ -674,7 +710,7 @@ class StepScenarioRunnerTest {
     @Test
     void aWaitIsADeadlineFailureExactlyAtTheDeadlineAndNotOneNanosecondBefore() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(99))), List.of(faultAppliedOnce()), Duration.ofMillis(300));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(faultAppliedOnce()), Duration.ofMillis(300));
         long start = time.nanoTime();
         CompletableFuture<ScenarioOutcome> run = runOnVirtualTime(scenario, StepScenarioRunner.withWorkload(produces(2)));
         // The run waits for exactly its deadline: not a nanosecond less, which the wait's own end would show.
@@ -687,7 +723,7 @@ class StepScenarioRunnerTest {
         time.advance(Duration.ofNanos(1));
         assertThat(await(run)).isInstanceOfSatisfying(ScenarioOutcome.Failed.class, failed -> {
             assertThat(failed.reason()).isEqualTo(FailureReason.DEADLINE_EXCEEDED);
-            assertThat(failed.detail()).contains("step 1").contains("WaitFor");
+            assertThat(failed.detail()).contains("step 2").contains("AwaitObservation");
             assertThat(failed.assertions()).as("no assertion was evaluated on a trace that is not complete").isEmpty();
         });
         time.assertNoOutstandingWork();
@@ -696,7 +732,7 @@ class StepScenarioRunnerTest {
     @Test
     void aRunThatFinishesBeforeItsDeadlineNeedsNoTimeToPass() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("too-large", 1)), new Step.WaitFor(produce(2))),
+                List.of(new Step.Inject(tooLargeOn("too-large", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 List.of(faultAppliedOnce()),
                 Duration.ofMillis(300));
 
@@ -774,7 +810,7 @@ class StepScenarioRunnerTest {
             StepScenarioRunner runner = new StepScenarioRunner(
                     produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofSeconds(2));
             Scenario scenario = scenario(
-                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))),
+                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                     List.of(faultAppliedOnce()),
                     Duration.ofMillis(100));
             long start = time.nanoTime();

@@ -228,17 +228,17 @@ class FaultLifecycleRunnerTest {
     // --- #13: a rule installed against a request the scenario already awaited ---
 
     @Test
-    void aRuleInstalledAfterAWaitForTheSameRequestIsInvalidBeforeAnythingIsTouched() {
-        // WaitFor(produce #1) then Inject(error on produce #2): the request may already have happened by the
+    void aRuleInstalledAfterAwaitingAnObservationIsInvalidBeforeAnythingIsTouched() {
+        // AwaitObservation(produce #1) then Inject(error on produce #2): the request may already have happened by the
         // time the rule is armed. The step engine refuses it; the rule must be armed ahead of the traffic,
-        // which means before the WaitFor.
+        // which means before activation.
         Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(1)), new Step.Inject(tooLargeOn("late", 2))), List.of(anyTrace("anything")));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.Inject(tooLargeOn("late", 2))), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(2)));
 
         assertThat(outcome).isInstanceOfSatisfying(ScenarioOutcome.Invalid.class, invalid ->
-                assertThat(invalid.detail()).contains("late").contains("already awaited").contains("before the WaitFor"));
+                assertThat(invalid.detail()).contains("late").contains("workload start"));
         assertThat(cluster.sessions).as("detected before any backend was asked, so no session was started").isEmpty();
     }
 
@@ -250,7 +250,7 @@ class FaultLifecycleRunnerTest {
                 RequestPhase.BEFORE_APPLY,
                 new RuleAction.Observe());
         Scenario scenario = scenario(
-                List.of(new Step.WaitFor(produce(1)), new Step.Inject(elsewhere)), List.of(anyTrace("anything")));
+                List.of(new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.Inject(elsewhere)), List.of(anyTrace("anything")));
 
         ScenarioOutcome outcome = run(scenario, StepScenarioRunner.withWorkload(produces(1)));
 
@@ -343,7 +343,7 @@ class FaultLifecycleRunnerTest {
     @Test
     void cancellingARunRestoresItsRulesEvenThoughTheThreadIsInterrupted() throws Exception {
         Scenario scenario = scenario(
-                List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))), List.of(anyTrace("anything")));
+                List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(anyTrace("anything")));
         AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
         Thread run = new Thread(() -> outcome.set(run(scenario, StepScenarioRunner.withWorkload(produces(1)))));
         run.start();
@@ -363,7 +363,7 @@ class FaultLifecycleRunnerTest {
             StepScenarioRunner runner = new StepScenarioRunner(
                     produces(1), StepScenarioRunner.DEFAULT_DRAIN_TIMEOUT, Duration.ofMillis(300)).withTimeSource(time);
             Scenario scenario = scenario(
-                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.WaitFor(produce(99))), List.of(anyTrace("anything")));
+                    List.of(new Step.Inject(tooLargeOn("armed", 1)), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(99)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), List.of(anyTrace("anything")));
             AtomicReference<ScenarioOutcome> outcome = new AtomicReference<>();
             Thread run = new Thread(() -> outcome.set(run(scenario, runner)));
             run.start();

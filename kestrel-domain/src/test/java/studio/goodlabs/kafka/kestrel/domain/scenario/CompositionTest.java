@@ -154,38 +154,42 @@ class CompositionTest {
 
     @Test
     void aLateRuleCannotHideInsideOrAfterComposition() {
-        Step.WaitFor wait = new Step.WaitFor(produce("t", 1));
+        Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
+        Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
         Step.Inject late = new Step.Inject(errorOn("late", "t"));
         Step.Witness w = offsets("w", "t");
         Condition condition = new Condition.WitnessAnswered("w");
-        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait, late), List.of())))
-                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of()), late))
-                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        assertThat(problem(new Step.Repeat("r", 2, List.of(wait), Optional.empty()), late))
-                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait), branch("b", offsets("v", "u"))), late))
-                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        assertThat(problem(wait, w, new Step.Conditional("c", condition, List.of(late), List.of())))
-                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("already awaited"));
-        // Mutually exclusive alternatives are not flattened into a false sequential dependency.
-        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of(late)))).isEmpty();
-        assertThat(problem(w, new Step.Conditional("c", condition, List.of(wait), List.of()),
+        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await, late), List.of())))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
+        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of()), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
+        assertThat(problem(prepare, new Step.Repeat("r", 2, List.of(await), Optional.empty()), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
+        Step.Barrier ready = new Step.Barrier("ready");
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", await, ready), branch("b", ready)), late))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
+        assertThat(problem(prepare, await, w, new Step.Conditional("c", condition, List.of(late), List.of())))
+                .hasValueSatisfying(t -> assertThat(t).contains("late").contains("workload start"));
+        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of(late)))).isEmpty();
+        assertThat(problem(prepare, w, new Step.Conditional("c", condition, List.of(await), List.of()),
                 new Step.Inject(errorOn("elsewhere", "u")))).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(late, wait)).isEmpty();
+        assertThat(problem(late, prepare, await)).isEmpty();
     }
 
     @Test
     void workloadStartAndSharedEffectsRequireCausalOrdering() {
         Step.Inject arm = new Step.Inject(errorOn("r", "u"));
-        Step.WaitFor wait = new Step.WaitFor(produce("t", 1));
+        Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
+        Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
         Step.Barrier barrier = new Step.Barrier("armed");
         assertThat(problem(new Step.AwaitSignal("ready"), arm)).hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(wait, wait)).hasValueSatisfying(t -> assertThat(t).contains("WaitFor"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm, barrier), branch("b", barrier, wait)))).isEmpty();
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", wait, barrier), branch("b", barrier, arm))))
+        assertThat(problem(prepare, await, await)).isEmpty();
+        assertThat(problem(prepare, await, new Step.PrepareObservation(new RuleId("late"), produce("t", 2))))
                 .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
-        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", wait))))
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm, barrier), branch("b", barrier, await)))).isEmpty();
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", await, barrier), branch("b", barrier, arm))))
+                .hasValueSatisfying(t -> assertThat(t).contains("workload start"));
+        assertThat(problem(prepare, parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", arm), branch("b", await))))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
         assertThat(problem(parallel("p", Step.JoinPolicy.FAIL_FAST, branch("a", offsets("a", "t")), branch("b", offsets("b", "t")))))
                 .hasValueSatisfying(t -> assertThat(t).contains("FAIL_FAST"));
@@ -193,6 +197,22 @@ class CompositionTest {
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation), branch("b", offsets("b", "t")))))
                 .hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
         assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", mutation, barrier), branch("b", barrier, offsets("b", "t"))))).isEmpty();
+    }
+
+    @Test
+    void aNamedObservationMustBePreparedOnEveryPathBeforeItCanBeAwaited() {
+        Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
+        Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
+        Step.Barrier ready = new Step.Barrier("ready");
+        assertThat(problem(await, prepare)).hasValueSatisfying(t -> assertThat(t).contains("no causal predecessor"));
+        assertThat(problem(prepare, prepare, await)).hasValueSatisfying(t -> assertThat(t).contains("twice"));
+        assertThat(problem(new Step.Repeat("again", 2, List.of(prepare), Optional.empty())))
+                .hasValueSatisfying(t -> assertThat(t).contains("repetition"));
+        assertThat(problem(offsets("w", "t"), new Step.Conditional("c", new Condition.WitnessAnswered("w"), List.of(prepare), List.of()), await))
+                .hasValueSatisfying(t -> assertThat(t).contains("no causal predecessor"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", prepare), branch("b", await))))
+                .hasValueSatisfying(t -> assertThat(t).contains("no causal predecessor"));
+        assertThat(problem(parallel("p", Step.JoinPolicy.WAIT_ALL, branch("a", ready, await), branch("b", prepare, ready)))).isEmpty();
     }
 
     @Test
@@ -230,12 +250,14 @@ class CompositionTest {
 
     @Test
     void aRuleAndAnAwaitedRequestInSiblingBranchesAreARace() {
+        Step.PrepareObservation prepare = new Step.PrepareObservation(new RuleId("obs"), produce("t", 1));
+        Step.AwaitObservation await = new Step.AwaitObservation(prepare.id());
         Step.Parallel racing = parallel("p", Step.JoinPolicy.WAIT_ALL,
-                branch("a", new Step.WaitFor(produce("t", 1))), branch("b", new Step.Inject(errorOn("r", "t"))));
-        assertThat(problem(racing)).hasValueSatisfying(t -> assertThat(t).contains("conflicting effects").contains("race"));
+                branch("a", await), branch("b", new Step.Inject(errorOn("r", "t"))));
+        assertThat(problem(prepare, racing)).hasValueSatisfying(t -> assertThat(t).contains("conflicting effects").contains("race"));
         Step.Parallel elsewhere = parallel("p", Step.JoinPolicy.WAIT_ALL,
-                branch("a", new Step.WaitFor(produce("t", 1))), branch("b", new Step.Inject(errorOn("r", "u"))));
-        assertThat(problem(elsewhere)).as("traffic can include another topic").hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
+                branch("a", await), branch("b", new Step.Inject(errorOn("r", "u"))));
+        assertThat(problem(prepare, elsewhere)).as("traffic can include another topic").hasValueSatisfying(t -> assertThat(t).contains("conflicting effects"));
     }
 
     @Test
@@ -314,16 +336,19 @@ class CompositionTest {
                         Fragment.Parameter.string("tag", "[a-z0-9]+", Optional.of("x"))),
                 List.of(new Step.Inject(new FaultRule(new RuleId("fail-${tag}"), produce("${topic}", 1), RequestPhase.BEFORE_APPLY,
                                 new RuleAction.ReturnError(new KafkaErrorCode((short) 10)))),
-                        new Step.WaitFor(produce("${topic}", 3)),
+                        new Step.PrepareObservation(new RuleId("observe-${tag}"), produce("${topic}", 3)),
+                        new Step.AwaitObservation(new RuleId("observe-${tag}")),
                         offsets("seen-${tag}-${nth}", "${topic}")));
 
         List<Step> steps = fragment.expand(Map.of("topic", "orders"));
 
-        assertThat(steps).hasSize(3);
+        assertThat(steps).hasSize(4);
         assertThat(((Step.Inject) steps.get(0)).rule().id().value()).isEqualTo("fail-x");
         assertThat(((Step.Inject) steps.get(0)).rule().selector().topic()).contains("orders");
-        assertThat(((Step.Witness) steps.get(2)).name()).isEqualTo("seen-x-2");
-        assertThat(((StateQuery.PartitionOffsets) ((Step.Witness) steps.get(2)).request().query()).partitions())
+        assertThat(((Step.PrepareObservation) steps.get(1)).id()).isEqualTo(new RuleId("observe-x"));
+        assertThat(((Step.AwaitObservation) steps.get(2)).id()).isEqualTo(new RuleId("observe-x"));
+        assertThat(((Step.Witness) steps.get(3)).name()).isEqualTo("seen-x-2");
+        assertThat(((StateQuery.PartitionOffsets) ((Step.Witness) steps.get(3)).request().query()).partitions())
                 .containsExactly(new TopicPartition("orders", 0));
         // Two invocations of one fragment stay apart by their own argument.
         List<Step> other = fragment.expand(Map.of("topic", "orders", "tag", "b", "nth", "7"));

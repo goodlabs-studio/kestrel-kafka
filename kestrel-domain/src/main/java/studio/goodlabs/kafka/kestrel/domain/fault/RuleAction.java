@@ -66,7 +66,7 @@ public sealed interface RuleAction {
     /**
      * Do nothing but be counted. The rule still matches (ADR-0005) and the backend still records
      * {@code RuleMatched}; no fault is applied, so there is no {@code FaultApplied}. This is the
-     * backend-side trigger behind {@code WaitFor}: its {@code RuleMatched} event is the barrier,
+     * backend-side trigger behind {@code PrepareObservation} and {@code AwaitObservation}: its {@code RuleMatched} event is the barrier,
      * so the engine never counts occurrences itself.
      */
     record Observe() implements RuleAction {}

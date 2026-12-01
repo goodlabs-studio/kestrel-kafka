@@ -153,6 +153,8 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	releaseR1 := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_ReleaseHold{ReleaseHold: &remotev1.ReleaseHoldStep{RuleId: "r1"}}}
 	armError := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: returnsError("r1")}}}
 	armHold := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{Rule: holdsRequest("r1")}}}
+	prepare := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_PrepareObservation{PrepareObservation: &remotev1.PrepareObservationStep{RuleId: "observed", Selector: produceOfT0()}}}
+	await := &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_AwaitObservation{AwaitObservation: &remotev1.AwaitObservationStep{RuleId: "observed"}}}
 	invalid := map[string]*remotev1.ScenarioDefinition{
 		"no name":            with(func(d *remotev1.ScenarioDefinition) { d.Name = " " }),
 		"no schema version":  with(func(d *remotev1.ScenarioDefinition) { d.SchemaVersion = 0 }),
@@ -174,7 +176,16 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		"no deadline": with(func(d *remotev1.ScenarioDefinition) { d.DeadlineMillis = 0 }),
 		"a wait with no workload": with(func(d *remotev1.ScenarioDefinition) {
 			d.ExternalWorkload = false
-			d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_WaitFor{WaitFor: &remotev1.WaitForStep{Selector: produceOfT0()}}}}
+			d.Steps = []*remotev1.ScenarioStep{prepare, await}
+		}),
+		"await without preparation": with(func(d *remotev1.ScenarioDefinition) { d.Steps = []*remotev1.ScenarioStep{await} }),
+		"await before preparation":  with(func(d *remotev1.ScenarioDefinition) { d.Steps = []*remotev1.ScenarioStep{await, prepare} }),
+		"duplicate preparation":     with(func(d *remotev1.ScenarioDefinition) { d.Steps = []*remotev1.ScenarioStep{prepare, prepare, await} }),
+		"prepare after traffic starts": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("go"), prepare}
+		}),
+		"prepare with no selector": with(func(d *remotev1.ScenarioDefinition) {
+			d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_PrepareObservation{PrepareObservation: &remotev1.PrepareObservationStep{RuleId: "observed"}}}}
 		}),
 		"an arm step with an unset rule": with(func(d *remotev1.ScenarioDefinition) {
 			d.Steps = []*remotev1.ScenarioStep{{Kind: &remotev1.ScenarioStep_Arm{Arm: &remotev1.ArmStep{}}}}
@@ -222,7 +233,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	withSteps := with(func(d *remotev1.ScenarioDefinition) {
 		d.Steps = []*remotev1.ScenarioStep{
 			armError,
-			{Kind: &remotev1.ScenarioStep_WaitFor{WaitFor: &remotev1.WaitForStep{Selector: produceOfT0()}}},
+			prepare, await, await,
 		}
 		d.Assertions = append(d.Assertions, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultApplied{
 			FaultApplied: &remotev1.FaultAppliedAssertion{RuleId: "r1", Exactly: u32(1)}}})
@@ -290,6 +301,47 @@ func TestC75_aRunWithAnExternalWorkloadPublishesItsBootstrapServersIsSignalledAn
 	}
 	if !proto.Equal(f.getRun(t, id), done) {
 		t.Fatalf("a terminal run is immutable")
+	}
+}
+
+// The two matches must be recorded before the first await; a rearm-on-await implementation cannot pass.
+func TestPreparedObservationsSurvivePastMatches(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("prepared-observations")
+	prepare := func(id string, nth uint32) *remotev1.ScenarioStep {
+		selector := produceOfT0()
+		selector.Occurrence = nth
+		return &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_PrepareObservation{PrepareObservation: &remotev1.PrepareObservationStep{RuleId: id, Selector: selector}}}
+	}
+	await := func(id string) *remotev1.ScenarioStep {
+		return &remotev1.ScenarioStep{Kind: &remotev1.ScenarioStep_AwaitObservation{AwaitObservation: &remotev1.AwaitObservationStep{RuleId: id}}}
+	}
+	d.Steps = []*remotev1.ScenarioStep{prepare("first", 1), prepare("second", 2), awaitSignalStep("recorded"), await("second"), await("first"), await("second")}
+	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "prepared", Definition: d, Target: kfakeTarget(), RequiredFeatures: []string{"scenario.prepared-observation.v1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := runIDOf(t, op)
+	running := f.awaitPublished(t, id)
+	for _, path := range []string{"1", "2"} {
+		if stepStates(running)[path] != remotev1.StepState_STEP_STATE_COMPLETED {
+			t.Fatalf("traffic published before preparation: %v", running.GetSteps())
+		}
+	}
+	produce(t, running.GetBootstrapServers()[0])
+	produce(t, running.GetBootstrapServers()[0])
+	if _, err := f.signalBarrier(t, id, "recorded"); err != nil {
+		t.Fatal(err)
+	}
+	f.signalWorkload(t, id)
+	done := f.awaitTerminal(t, id)
+	if !isRunPass(done) {
+		t.Fatalf("prepared observations did not pass: %v", done)
+	}
+	for _, path := range []string{"1", "2", "3", "4", "5", "6"} {
+		if stepStates(done)[path] != remotev1.StepState_STEP_STATE_COMPLETED {
+			t.Fatalf("step %s did not complete: %v", path, done.GetSteps())
+		}
 	}
 }
 
@@ -526,7 +578,7 @@ func TestC83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutS
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(caps.GetSupportedFeatures(), "scenario.v1") || caps.GetLimits().GetMaxRunsPerPrincipal() == 0 ||
+	if !contains(caps.GetSupportedFeatures(), "scenario.v1") || !contains(caps.GetSupportedFeatures(), "scenario.prepared-observation.v1") || caps.GetLimits().GetMaxRunsPerPrincipal() == 0 ||
 		caps.GetLimits().GetMaxConcurrentRuns() == 0 || caps.GetLimits().GetMaxDefinitionBytes() == 0 {
 		t.Fatalf("a host with scenarios advertises the feature and its limits: %v", caps)
 	}

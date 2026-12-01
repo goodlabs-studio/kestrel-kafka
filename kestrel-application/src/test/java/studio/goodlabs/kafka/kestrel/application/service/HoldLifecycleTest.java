@@ -383,7 +383,7 @@ class HoldLifecycleTest {
         ScenarioOutcome outcome = run(
                 List.of(
                         new Step.Inject(hold),
-                        new Step.WaitFor(produce(1)),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")),
                         new Step.ReleaseHold(hold.id())),
                 Duration.ofSeconds(20),
                 oneProduce());
@@ -409,7 +409,7 @@ class HoldLifecycleTest {
     @Test
     void aReleaseStepForARuleNoEarlierStepArmedAsAHoldIsInvalid() {
         ScenarioOutcome outcome = run(
-                List.of(new Step.ReleaseHold(new RuleId("ghost")), new Step.WaitFor(produce(1))),
+                List.of(new Step.ReleaseHold(new RuleId("ghost")), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))),
                 Duration.ofSeconds(20),
                 oneProduce());
 
@@ -435,7 +435,7 @@ class HoldLifecycleTest {
         long start = time.nanoTime();
 
         java.util.concurrent.Future<ScenarioOutcome> running = VirtualWaits.start(
-                () -> run(List.of(new Step.Inject(hold), new Step.WaitFor(produce(1))), Duration.ofMillis(800), blocked));
+                () -> run(List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1"))), Duration.ofMillis(800), blocked));
         assertThat(requested.await(30, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
         time.awaitWaiterWithDeadline(start + Duration.ofMillis(800).toNanos()); // the run waits for its own deadline
         time.advance(Duration.ofMillis(800));
@@ -461,7 +461,7 @@ class HoldLifecycleTest {
         FaultRule hold = hold("h");
 
         ScenarioOutcome outcome = run(
-                List.of(new Step.Inject(hold), new Step.WaitFor(produce(1)), new Step.ReleaseHold(hold.id())),
+                List.of(new Step.Inject(hold), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(1)), new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.ReleaseHold(hold.id())),
                 Duration.ofSeconds(20),
                 oneProduce());
 

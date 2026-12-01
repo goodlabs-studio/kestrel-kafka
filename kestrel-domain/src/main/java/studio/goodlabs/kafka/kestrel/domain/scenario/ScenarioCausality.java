@@ -14,7 +14,7 @@ import java.util.Set;
 
 /** Conservative causal validation shared by Java and remote definitions. No inferred workload schedule. */
 final class ScenarioCausality {
-    private enum Effect { ARM, MUTATE, RELEASE, READ, START, WAIT, SIGNAL }
+    private enum Effect { ARM, MUTATE, RELEASE, READ, START, SIGNAL }
 
     private ScenarioCausality() {}
 
@@ -33,8 +33,8 @@ final class ScenarioCausality {
             if (step instanceof Step.Inject inject && started) {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
             }
-            if (step instanceof Step.WaitFor && started) {
-                throw new Invalid("WaitFor may arm after workload start: use an external signal for an explicitly ordered later transition");
+            if (step instanceof Step.PrepareObservation prepare && started) {
+                throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
             }
             if (step instanceof Step.Conditional c) {
                 boolean then = sequence(c.then(), started);
@@ -57,17 +57,17 @@ final class ScenarioCausality {
     }
 
     private static boolean starts(Step step) {
-        return step instanceof Step.WaitFor || step instanceof Step.AwaitSignal || step instanceof Step.ReleaseHold;
+        return step instanceof Step.AwaitObservation || step instanceof Step.AwaitSignal || step instanceof Step.ReleaseHold;
     }
 
     private static Set<Effect> effects(Step step, boolean started) {
         Set<Effect> effects = EnumSet.noneOf(Effect.class);
         for (Step leaf : Steps.flatten(List.of(step))) {
-            if (leaf instanceof Step.Inject) effects.add(Effect.ARM);
+            if (leaf instanceof Step.Inject || leaf instanceof Step.PrepareObservation) effects.add(Effect.ARM);
             if (leaf instanceof Step.Mutate) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold) effects.add(Effect.RELEASE);
             if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED) effects.add(Effect.READ);
-            if (leaf instanceof Step.WaitFor) effects.add(Effect.WAIT);
+            if (leaf instanceof Step.AwaitObservation) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (!started && starts(leaf)) effects.add(Effect.START);
         }

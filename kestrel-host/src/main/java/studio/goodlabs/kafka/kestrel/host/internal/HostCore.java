@@ -118,6 +118,7 @@ public final class HostCore {
             "fault.hold.retain.v1", "fault.hold.answer-error.v1");
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_SCENARIO = "scenario.v1";
+    static final String FEATURE_PREPARED_OBSERVATION = "scenario.prepared-observation.v1";
     /** Parallel, conditional and repeated steps, barriers, external signals, fragments, parameters and per-step status (S9b). */
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
     /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10). */
@@ -201,6 +202,7 @@ public final class HostCore {
         }
         if (runs != null) {
             all.add(FEATURE_SCENARIO);
+            all.add(FEATURE_PREPARED_OBSERVATION);
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_VARIANTS);

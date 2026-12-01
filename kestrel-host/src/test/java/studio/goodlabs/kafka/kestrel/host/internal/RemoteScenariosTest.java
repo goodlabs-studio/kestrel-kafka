@@ -107,7 +107,7 @@ class RemoteScenariosTest {
 
     @Test
     void theFingerprintOfADefinitionIsSemanticAndKeepsTheOrderOfStepsAndAssertions() {
-        RemoteProto.ScenarioStep wait = RemoteProto.ScenarioStep.newBuilder().setWaitFor(RemoteProto.WaitForStep.newBuilder()
+        RemoteProto.ScenarioStep wait = RemoteProto.ScenarioStep.newBuilder().setPrepareObservation(RemoteProto.PrepareObservationStep.newBuilder().setRuleId("obs")
                 .setSelector(RemoteProto.FaultSelector.newBuilder().setApiKey(0).setOccurrence(1)
                         .setScope(RemoteProto.OccurrenceScope.OCCURRENCE_SCOPE_CLUSTER))).build();
         RemoteProto.ScenarioStep release = RemoteProto.ScenarioStep.newBuilder()
@@ -123,6 +123,14 @@ class RemoteScenariosTest {
         assertThat(Fingerprint.ofDefinition(definition().setDeadlineMillis(1001).build())).isNotEqualTo(base);
         assertThat(Fingerprint.ofDefinition(definition().setExternalWorkload(true).build())).isNotEqualTo(base);
         assertThat(Fingerprint.ofDefinition(definition().putArguments("a", "1").build())).isNotEqualTo(base);
+        RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder()
+                .setAwaitObservation(RemoteProto.AwaitObservationStep.newBuilder().setRuleId("obs")).build();
+        assertThat(Fingerprint.ofDefinition(definition().addSteps(wait).addSteps(await).build())).isNotEqualTo(
+                Fingerprint.ofDefinition(definition().addSteps(wait).addSteps(await.toBuilder()
+                        .setAwaitObservation(RemoteProto.AwaitObservationStep.newBuilder().setRuleId("different"))).build()));
+        assertThat(Fingerprint.ofDefinition(definition().addSteps(wait).addSteps(await).build())).isNotEqualTo(
+                Fingerprint.ofDefinition(definition().addSteps(wait.toBuilder().setPrepareObservation(
+                        wait.getPrepareObservation().toBuilder().setRuleId("different"))).addSteps(await).build()));
         assertThat(Fingerprint.ofDefinition(definition().addSteps(wait).addSteps(release).build()))
                 .as("the order of steps is meaning").isNotEqualTo(Fingerprint.ofDefinition(definition().addSteps(release).addSteps(wait).build()));
         assertThat(Fingerprint.ofDefinition(definition().addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
