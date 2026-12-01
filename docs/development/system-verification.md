@@ -58,4 +58,6 @@ Treat the README's advertised behaviour as a release review checklist, not a cla
 | Explicit capabilities and backend portability | Unsupported-capability contracts and the same external recipe run with both kfake and the managed real-Kafka target in the campaign. |
 | Flexible API | Packaged Java/JUnit, remote imperative and declarative conformance, and the independently packaged Go consumer. |
 
+For final candidate qualification, run the separate [archive byte-reproducibility gate](pinned-consumption.md#qualify-archive-reproducibility) once at the same committed revision. Its synthetic controls verify the gate, not the product archive. Retain the archive and exact hashes for downstream testing.
+
 For a distribution intended for ORKA adoption, also qualify the ordinary ORKA test identity using the exact matching bindings and pinned distribution, check the retained evidence, proxy cleanup and suite result artifact, then run the applicable normal regression and reproducibility gates on the final committed candidate. An isolated direct/proxy example is not a substitute for ordinary-suite adoption. Do not mark an unresolved defect as resolved by an unrelated green test.

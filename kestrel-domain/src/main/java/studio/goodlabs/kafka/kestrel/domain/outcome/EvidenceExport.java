@@ -19,8 +19,8 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
  * the variant that ran, the definition and execution provenance the caller supplied, and a summary of the evidence with its
  * source. It states what the run did not know as plainly as what it did: a run without a complete trace reports
  * {@code "evidence":null}. It is NOT the evidence: it never contains event bodies or witness values (see {@link EvidenceSummary}),
- * so a witness summary says a witness was taken and what it guaranteed, never what it held. It is a bounded summary, not raw evidence: durable or independently retrievable raw
- * evidence of a remote run is not implemented.
+ * so a witness summary says a witness was taken and what it guaranteed, never what it held. It is a bounded summary, not raw evidence. Opt-in typed terminal evidence is separately retained by the remote host;
+ * this report is not an archive of that evidence and neither surface promises durable storage.
  */
 public final class EvidenceExport {
 

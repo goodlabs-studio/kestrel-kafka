@@ -25,6 +25,18 @@ From a clean checkout of the commit to pin, with Go on the `PATH` (the build cro
 - Output in `build/pinned/`: `kestrel-pinned-<version>.tar.gz`, `kestrel-pinned-<version>.tar.gz.sha256` and `kestrel-pinned-<version>.manifest.properties` (the manifest with the archive name and checksum added, for a person to read without unpacking). The build prints `pin: version=<version> sha256=<hex>`.
 - **Store the verified archive.** The pin is the bytes. The archive task normalizes publication metadata, timestamps and archive order for byte reproducibility, as described in [the release process](../RELEASING.md). Qualify that property by comparing independently built archives of the same committed revision, version and build inputs before publishing a release; a successful single build does not establish reproducibility. Keep the verified archive (a private release asset or an Actions artifact with a retention the consumer can live with, or the consumer's own cache). Recording the revision and the checksum in the consumer's repository is the pin; the archive is how those bytes reach CI. Where the archive is kept is the maintainer's decision, and nothing here uploads it.
 
+### Qualify archive reproducibility
+
+For the committed release candidate, run the explicit byte-reproducibility gate from Bash. The output directory must not exist, its parent must exist, and it must be outside the checkout. Supply a fixed version and, on Windows, the documented Git Bash override if needed:
+
+```bash
+bash verification/release/reproduce-pin.sh 0.1.0-candidate.1 ../pin-reproducibility
+```
+
+The gate builds the same commit and version in two new detached worktrees without the Gradle task-output cache or recorded verification reuse. It checks both archive checksums, consumes each through the supported pin consumer, checks the manifest revision/version/clean state and compares the **archive bytes**, not just extracted files. It records both archives, extracted distributions, checksums and build/consume logs in the output directory and removes the disposable worktrees. On mismatch the extracted-tree diff is diagnostic only: identical payloads with different archive bytes still fail. Use the verified first archive as the downstream candidate. The separate system acceptance campaign remains required; this packaging gate is not that campaign.
+
+The gate's synthetic controls (`bash verification/release/test-reproduce-pin.sh`) test a byte-identical pair, changed payload, different archive metadata with identical payload, wrong revision, wrong checksum and failed second build, plus refusal of dirty source and an existing output directory. They exercise the real pin consumer, but do not establish actual KESTREL archive reproducibility.
+
 ## The remote host in a pin (B1, #54)
 
 A pin also carries the remote host as one **self-contained jar** under `repo/studio/goodlabs/kafka/kestrel/kestrel-host/<version>/kestrel-host-<version>-all.jar` (its own classes and its third-party runtime dependencies, with the KESTREL modules left out). It is **not a published artifact**: it is staged beside the staging repository, not in it, so no release step publishes or verifies it as a release artifact, and the manifest says `unpublished=kestrel-host-all`. A consumer that is not a JVM project starts the host as a child process:
@@ -80,6 +92,6 @@ Permanent pin archives are to be stored as **release assets in a separate privat
 Recorded in the fidelity catalogue (`docs/conformance/fidelity-catalogue.tsv`); none of it is a release condition:
 
 - Real-Kafka conformance (#26): two fault-free baseline scenarios are Reproduced against Apache Kafka 3.9.0, but no fault scenario has been compared against real Kafka. The `real-kafka-conformance` workflow is opt-in, not required.
-- The first alpha has not been released: a pin does not satisfy any release step (the release PR, the draft and its publication, `docs/RELEASING.md`).
+- A development pin does not satisfy any release step (the release PR, the draft and its publication, `docs/RELEASING.md`).
 
 Using a pin in a consumer's CI does not weaken, bypass or satisfy either.

@@ -1,6 +1,6 @@
 # Releasing KESTREL
 
-This is the procedure and the failure handling for [ADR-0008](adr/0008-consumer-api-distribution-release.md)'s release policy. **No release has been made yet.** A release is made by merging a pull request that [Release Please](https://github.com/googleapis/release-please) maintains; nothing else needs a person.
+This is the procedure and the failure handling for [ADR-0008](adr/0008-consumer-api-distribution-release.md)'s release policy. Alpha releases and their version history are recorded in the changelog. A release is made by merging a pull request that [Release Please](https://github.com/googleapis/release-please) maintains; nothing else needs a person.
 
 ## What a release is
 
