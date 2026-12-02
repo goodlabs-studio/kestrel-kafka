@@ -242,6 +242,7 @@ final class RemoteScenarios {
                 if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(steps)))
                     throw invalid("actor workload checkpoints differ from scenario steps");
                 var topic=cluster.topics().stream().filter(t->t.name().equals(actorWorkload.topic())).findFirst().orElseThrow(()->invalid("actor workload topic is not in the cluster specification"));
+                actorWorkload.validateTopics(cluster.topics());
                 actorWorkload.validateAgainst(steps, topic.partitions());
             }
             for (Assertion assertion : assertions) {
@@ -733,6 +734,10 @@ final class RemoteScenarios {
                 }
                 case LOG_VALUES: {
                     var l=wire.getLogValues(); return new LogValuesOracle(binding.apply(l.getWitness()),partitionOf(l.hasPartition(),l.getPartition(),binding),l.getRequiredList().stream().map(binding).toList(),l.getOptionalValuesList().stream().map(binding).collect(java.util.stream.Collectors.toSet()));
+                }
+                case TRANSACTION_PROTOCOL: {
+                    var x=wire.getTransactionProtocol(); if(!x.hasCommit()) throw new IllegalArgumentException("missing transaction protocol intent");
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionProtocolOracle(binding.apply(x.getTransactionalId()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getGroup()),binding.apply(x.getFrom()),binding.apply(x.getTo()),x.getImplicit(),x.getInitial(),x.getCommit(),x.getOffsetCommit());
                 }
                 case GROUP_TRAFFIC: {
                     var g=wire.getGroupTraffic(); var expectations=new java.util.ArrayList<GroupTrafficOracle.Expected>();

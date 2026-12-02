@@ -56,6 +56,17 @@ class ActorEvidenceOraclesTest {
         trace.set(3,request(4,10,0,List.of(),false,RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(OptionalInt.of(0),List.of("g"),false))));
         assertFalse(oracle.evaluate(churnEvidence(trace,group(2,3,member("m1",0,1)),0)).passed());
     }
+    @Test void groupTrafficCountsShortApiKeysAndRejectsWrongRoutesAndMissingTraffic() {
+        var oracle=new GroupTrafficOracle("g","start","end",List.of(
+                new GroupTrafficOracle.Expected(11,1,1,"start",Set.of()),
+                new GroupTrafficOracle.Expected(14,1,1,"start",Set.of())),List.of(11,14),false);
+        var join=request(1,11,0,List.of(),false,RequestDetails.NONE);
+        var sync=request(2,14,0,List.of(),false,RequestDetails.NONE);
+        var witnesses=Map.of("start",topology(0,0),"end",topology(0,2));
+        assertTrue(oracle.evaluate(new Evidence(List.of(join,sync),witnesses,Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(join,request(2,14,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(join),Map.of("start",topology(0,0),"end",topology(0,1)),Optional.empty())).passed());
+    }
     private static Evidence partitionEvidence(List<ScenarioEvent> trace) {
         var query=new StateQuery.PartitionOffsets(Set.of(T0));var value=new StateValue.PartitionOffsetsValue(Map.of(T0,new StateValue.PartitionOffset(0,1,OptionalLong.empty())));
         return new Evidence(trace,Map.of("before",witness(query,value,0),"after",witness(query,value,trace.size())),Optional.empty());
@@ -66,5 +77,26 @@ class ActorEvidenceOraclesTest {
         assertTrue(oracle.evaluate(partitionEvidence(List.of(produce))).passed());
         assertFalse(oracle.evaluate(partitionEvidence(List.of(produce,request(2,0,0,List.of(P0),false,RequestDetails.NONE)))).passed());
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(partitionEvidence(List.of(request(1,0,0,List.of(P0),true,RequestDetails.NONE)))));
+    }
+    private static ScenarioEvent.RequestObserved txnRequest(long sequence,int api,int version,String txn,RequestDetails details) {
+        return new ScenarioEvent.RequestObserved(new EventId("e"+sequence),sequence,Instant.EPOCH,new RequestId("r"+sequence),KafkaApiKey.of(api),(short)version,0,
+                api==0?List.of(P0):List.of(),false,api==10?Optional.empty():Optional.of(new ProducerIdentity(1,(short)0,Optional.of(txn),List.of(),false)),
+                Optional.empty(),Optional.empty(),OptionalInt.empty(),false,Optional.empty(),details,Optional.empty());
+    }
+    @Test void transactionProtocolRequiresActualOrderIntentAndVersions() {
+        var oracle=new TransactionProtocolOracle("txn",T0,"","before","after",true,true,true,false);
+        var trace=new ArrayList<ScenarioEvent>(List.of(
+                txnRequest(1,10,3,"txn",RequestDetails.ofCoordinatorKeys(new CoordinatorKeys(OptionalInt.of(1),List.of("txn"),false))),
+                txnRequest(2,22,5,"txn",RequestDetails.NONE),txnRequest(3,0,12,"txn",RequestDetails.NONE),txnRequest(4,26,5,"txn",RequestDetails.ofEndTxn(true))));
+        assertTrue(oracle.evaluate(partitionEvidence(trace)).passed());
+        trace.set(3,txnRequest(4,26,5,"txn",RequestDetails.ofEndTxn(false)));
+        assertFalse(oracle.evaluate(partitionEvidence(trace)).passed());
+        trace.set(3,txnRequest(4,26,5,"txn",RequestDetails.NONE));
+        assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(partitionEvidence(trace)));
+        trace.set(3,txnRequest(4,26,5,"txn",RequestDetails.ofEndTxn(true)));
+        trace.set(2,txnRequest(3,0,11,"txn",RequestDetails.NONE));
+        assertFalse(oracle.evaluate(partitionEvidence(trace)).passed());
+        trace.set(2,txnRequest(3,24,3,"txn",RequestDetails.NONE));
+        assertFalse(oracle.evaluate(partitionEvidence(trace)).passed());
     }
 }

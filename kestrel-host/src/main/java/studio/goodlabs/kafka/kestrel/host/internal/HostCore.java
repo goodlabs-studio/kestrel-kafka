@@ -228,6 +228,8 @@ public final class HostCore {
             all.add("scenario.transaction-actors.v1");
             all.add("scenario.protocol-actors.v1");
             all.add("scenario.classic-group-wire.v1");
+            all.add("scenario.classic-transaction-wire.v1");
+            all.add("scenario.transaction-protocol.v1");
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
@@ -1511,6 +1513,16 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private static void requireTransactionProtocolFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(features.contains("scenario.transaction-protocol.v1")) return;
+        if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION)
+                || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasSeedRecord() || a.hasProcessOne() || a.hasFinalizedFeature()) || definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionProtocol())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-protocol.v1"));
+    }
+    private static void requireClassicTransactionWireFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(features.contains("scenario.classic-transaction-wire.v1")) return;
+        if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE)
+                || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasTransactionExchange())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.classic-transaction-wire.v1"));
+    }
     private static void requireOutcomesFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(features.contains("scenario.producer-outcomes.v1")) return;
         if(definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProduceAttempt() || a.hasFailedCommit() || a.hasAbandonTransaction() || a.hasReadValuesWindow()) || definition.getAssertionsList().stream().anyMatch(a->a.hasLogValues() || a.hasTransactionRequest() && !a.getTransactionRequest().getAfterWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.producer-outcomes.v1"));
@@ -1548,6 +1560,8 @@ public final class HostCore {
         requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
@@ -1567,6 +1581,8 @@ public final class HostCore {
         requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());

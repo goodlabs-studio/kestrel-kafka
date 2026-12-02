@@ -536,6 +536,21 @@ final class Fingerprint {
                 case GROUP_CHURN:
                     assertions.add("group-churn:" + framed(assertion.getGroupChurn().toString()));
                     break;
+                case TRANSACTION_PROTOCOL:
+                    assertions.add("transaction-protocol:" + framed(assertion.getTransactionProtocol().toString()));
+                    break;
+                case GROUP_TRAFFIC:
+                    assertions.add("group-traffic:" + framed(assertion.getGroupTraffic().toString()));
+                    break;
+                case GROUP_MEMBERSHIP:
+                    assertions.add("group-membership:" + framed(assertion.getGroupMembership().toString()));
+                    break;
+                case LOG_VALUES:
+                    assertions.add("log-values:" + framed(assertion.getLogValues().toString()));
+                    break;
+                case TOPOLOGY_RECOVERY:
+                    assertions.add("topology-recovery:" + framed(assertion.getTopologyRecovery().toString()));
+                    break;
                 case TRANSACTION_REQUEST:
                     assertions.add("transaction-request:" + framed(assertion.getTransactionRequest().toString()));
                     break;

@@ -2257,6 +2257,8 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER = 3; // scenario.transaction-actors.v1
   WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER = 4; // scenario.protocol-actors.v1
   WORKLOAD_ACTOR_ROLE_WIRE = 5; // scenario.protocol-actors.v1
+  WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION = 8; // scenario.transaction-protocol.v1
+  WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE = 7; // scenario.classic-transaction-wire.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
 }
 message WorkloadActor {
@@ -2266,6 +2268,7 @@ message WorkloadActor {
   bool cooperative = 4;
   uint32 max_inflight = 5;
   string transactional_id = 6;
+  string input_topic = 7; // group transaction actor only
 }
 message ActorRef { string actor = 1; }
 message WorkloadPartition {
@@ -2348,6 +2351,34 @@ message ActorProduceAttempt {
 }
 message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
 message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; }
+enum ClassicTransactionOperation {
+  CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
+  CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
+  CLASSIC_TRANSACTION_OPERATION_INIT = 2;
+  CLASSIC_TRANSACTION_OPERATION_ENROL = 3;
+  CLASSIC_TRANSACTION_OPERATION_PRODUCE = 4;
+  CLASSIC_TRANSACTION_OPERATION_END = 5;
+}
+enum WireOutcome {
+  WIRE_OUTCOME_UNSPECIFIED = 0;
+  WIRE_OUTCOME_EXACT = 1;
+  WIRE_OUTCOME_NONZERO = 2;
+  WIRE_OUTCOME_ANY = 3;
+}
+message ActorTransactionExchange {
+  string actor = 1;
+  ClassicTransactionOperation operation = 2;
+  WireOutcome outcome = 3;
+  optional int32 error_code = 4; // EXACT only, including zero
+  string value = 5;
+  optional bool commit = 6; // END only
+  uint32 epoch_delta = 7; // deliberate invalid-epoch probe
+  bool require_new_identity = 8; // successful INIT differs from previous tuple
+  uint32 timeout_millis = 9;
+}
+message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
+message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
+message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2373,6 +2404,10 @@ message ActorAction {
     ActorWait failed_commit = 21;
     ActorAbandonTransaction abandon_transaction = 22;
     ActorReadValuesWindow read_values_window = 23;
+    ActorTransactionExchange transaction_exchange = 24;
+    ActorSeedRecord seed_record = 25;
+    ActorProcessOne process_one = 26;
+    ActorFinalizedFeature finalized_feature = 27;
   }
 }
 
@@ -2852,6 +2887,7 @@ message ScenarioAssertion {
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
     GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
     LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
+    TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
@@ -2901,6 +2937,17 @@ message ExactLogAssertion {
   repeated ExpectedLogRecord records = 5;
 }
 
+message TransactionProtocolAssertion {
+  string transactional_id = 1;
+  TopicPartitionRef partition = 2;
+  string group = 3;
+  string from = 4;
+  string to = 5;
+  bool implicit = 6;
+  bool initial = 7;
+  optional bool commit = 8;
+  bool offset_commit = 9;
+}
 message GroupTrafficExpectation {
   optional int32 api_key = 1;
   optional uint32 minimum = 2;

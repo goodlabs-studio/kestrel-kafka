@@ -18,7 +18,7 @@ final class RemoteActorWorkloads {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic());
         for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()));
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()));
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
@@ -41,6 +41,14 @@ final class RemoteActorWorkloads {
             } else if(action instanceof Checkpoint a) w.setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName(a.name()));
             else if(action instanceof BeginTransaction a) w.setBeginTransaction(ref(a.actor()));
             else if(action instanceof EndTransaction a) w.setEndTransaction(RemoteProto.ActorEndTransaction.newBuilder().setActor(a.actor()).setCommit(a.commit()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
+            else if(action instanceof SeedRecord a) w.setSeedRecord(RemoteProto.ActorSeedRecord.newBuilder().setTopic(a.topic()).setPartition(a.partition()).setValue(a.value()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof ProcessOne a) w.setProcessOne(RemoteProto.ActorProcessOne.newBuilder().setActor(a.actor()).setInput(a.input()).setOutput(a.output()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof FinalizedFeature a) w.setFinalizedFeature(RemoteProto.ActorFinalizedFeature.newBuilder().setFeature(a.feature()).setLevel(a.level()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof TransactionExchange a) {
+                var x=RemoteProto.ActorTransactionExchange.newBuilder().setActor(a.actor()).setOperation(RemoteProto.ClassicTransactionOperation.valueOf("CLASSIC_TRANSACTION_OPERATION_"+a.operation().name())).setOutcome(RemoteProto.WireOutcome.valueOf("WIRE_OUTCOME_"+a.outcome().name())).setValue(a.value()).setEpochDelta(a.epochDelta()).setRequireNewIdentity(a.requireNewIdentity()).setTimeoutMillis(a.timeoutMillis());
+                if(a.outcome()==WireOutcome.EXACT) x.setErrorCode(a.errorCode()); a.commit().ifPresent(x::setCommit);
+                w.setTransactionExchange(x);
+            }
             else if(action instanceof ProduceAttempt a) {
                 w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(a.record().partition())).setValue(a.record().value())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
             } else if(action instanceof FailedCommit a) w.setFailedCommit(waitFor(a.actor(),a.timeoutMillis()));
@@ -74,8 +82,10 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER -> Role.IDEMPOTENT_PRODUCER;
             case WORKLOAD_ACTOR_ROLE_WIRE -> Role.WIRE;
             case WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE -> Role.CLASSIC_GROUP_WIRE;
+            case WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE -> Role.CLASSIC_TRANSACTION_WIRE;
+            case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
     }
     private static Action action(RemoteProto.ActorAction w) {
@@ -101,6 +111,14 @@ final class RemoteActorWorkloads {
                 var end=w.getEndTransaction();
                 if(!end.hasCommit()) throw new IllegalArgumentException("transaction outcome must be explicit");
                 yield new EndTransaction(end.getActor(),end.getCommit(),end.getTimeoutMillis(),end.getRetryMillis());
+            }
+            case SEED_RECORD -> new SeedRecord(w.getSeedRecord().getTopic(),w.getSeedRecord().getPartition(),w.getSeedRecord().getValue(),w.getSeedRecord().getTimeoutMillis());
+            case PROCESS_ONE -> new ProcessOne(w.getProcessOne().getActor(),w.getProcessOne().getInput(),w.getProcessOne().getOutput(),w.getProcessOne().getTimeoutMillis());
+            case FINALIZED_FEATURE -> { var a=w.getFinalizedFeature(); if(!a.hasLevel()) throw new IllegalArgumentException("feature level missing"); yield new FinalizedFeature(a.getFeature(),a.getLevel(),a.getTimeoutMillis()); }
+            case TRANSACTION_EXCHANGE -> {
+                var a=w.getTransactionExchange();
+                if(a.getOperation()==RemoteProto.ClassicTransactionOperation.CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED || a.getOperation()==RemoteProto.ClassicTransactionOperation.UNRECOGNIZED || a.getOutcome()==RemoteProto.WireOutcome.WIRE_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.WireOutcome.UNRECOGNIZED || (a.getOutcome()==RemoteProto.WireOutcome.WIRE_OUTCOME_EXACT)!=a.hasErrorCode()) throw new IllegalArgumentException("missing transaction exchange operation or outcome");
+                yield new TransactionExchange(a.getActor(),TransactionOperation.valueOf(a.getOperation().name().substring("CLASSIC_TRANSACTION_OPERATION_".length())),WireOutcome.valueOf(a.getOutcome().name().substring("WIRE_OUTCOME_".length())),a.getErrorCode(),a.getValue(),a.hasCommit()?java.util.Optional.of(a.getCommit()):java.util.Optional.empty(),a.getEpochDelta(),a.getRequireNewIdentity(),a.getTimeoutMillis());
             }
             case PRODUCE_ATTEMPT -> {
                 var a=w.getProduceAttempt(); if(!a.hasRecord() || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.UNRECOGNIZED) throw new IllegalArgumentException("missing Produce outcome");
