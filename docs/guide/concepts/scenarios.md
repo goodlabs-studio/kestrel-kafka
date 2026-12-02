@@ -1,6 +1,6 @@
 # Scenarios and steps: what one resilience test is
 
-A KESTREL test is a **scenario**: a description of one failure-and-recovery story, run against a Kafka cluster that KESTREL starts for it. A scenario names:
+A scenario-based KESTREL test uses a **scenario**: a description of one failure-and-recovery story, run against a Kafka cluster that KESTREL starts for it. A scenario names:
 
 - the **cluster** your application will talk to (brokers, topics, Kafka release): see [Cluster and topics](cluster.md);
 - an ordered list of **steps** that shape the cluster and the traffic;
@@ -57,3 +57,5 @@ From JUnit 5, a scenario is run through the `Scenarios` parameter and its result
 
 - [ADR-0012: the scenario runner](../../adr/0012-scenario-runner.md) states the step semantics, ordering and outcomes.
 - [ADR-0017: the remote control API](../../adr/0017-remote-control-api.md) states how a scenario is expressed and run remotely (experimental).
+
+For independent test-harness orchestration see [imperative control](../using/imperative.md). For step composition, see [write and execute scenarios](../using/scenarios.md) and [synchronization](synchronization.md). For shared definitions see [catalogue](../using/catalogue.md).

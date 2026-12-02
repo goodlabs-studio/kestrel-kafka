@@ -72,7 +72,7 @@ The Go implementation of this lifecycle is the first excerpt of the quickstart t
 The schema is one file,
 [`remote.proto`](../../../kestrel-protocol/src/main/proto/kestrel/remote/v1/remote.proto) (package
 `kestrel.remote.v1`; reference: [remote consumer API schema](../../generated/proto/remote-v1/remote-v1.md)). It defines
-the services `Host`, `Operations`, `Sessions`, `Events`, `State`, `Faults` and `Scenarios`.
+the services `Host`, `Operations`, `Sessions`, `Events`, `State`, `Faults`, `Cluster`, `Catalogue` and `Scenarios`. See the [service map](../../reference/remote-api.md).
 
 **In this repository** the Go stubs are committed in
 [`kestrel-tests/remote-go/remotev1`](../../../kestrel-tests/remote-go/remotev1), so a Go consumer builds with `go build`
@@ -234,3 +234,5 @@ is read as a non-pass. See the [recipe](../recipes/remote-scenario.md) for how t
   [generated schema reference](../../generated/proto/remote-v1/remote-v1.md)
 - [Design: external harness integration](../../design/external-harness-integration.md), which maps a harness's needs
   onto this surface
+
+For caller-owned orchestration see [external harness integration](../using/external-harness.md). For a reusable definition see [catalogue consumption](../using/catalogue.md).

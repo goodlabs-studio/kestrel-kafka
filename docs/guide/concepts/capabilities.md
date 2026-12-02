@@ -49,3 +49,16 @@ The test fails with a message that names the stage (`unsupported at PREFLIGHT`) 
 
 - [ADR-0004: capability negotiation and the outcome taxonomy](../../adr/0004-capability-negotiation-and-no-silent-pass.md)
 - [ADR-0003: the backend portability contract](../../adr/0003-backend-portability-contract.md)
+
+## Separate support from fidelity
+
+| Dimension | How to check |
+|---|---|
+| API vocabulary | Java/remote API references |
+| Backend advertisement | [Generated capability matrix](../../generated/inventory/capabilities.md) and session capabilities |
+| Applicability | Target Kafka release and compatibility requirements |
+| Acceptance | Contract implementation status in the ADR index |
+| Real-Kafka fidelity | Fidelity catalogue, including variant, release and client |
+| Example coverage | [Testing recipes](../recipes/index.md) |
+
+Static advertisements are upper bounds: a configured session may expose fewer capabilities. A matching capability set is not enough to establish that a target version or runtime configuration is applicable. Remote host features are also negotiated separately. Never infer one dimension from another.

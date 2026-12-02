@@ -1,11 +1,12 @@
 # Assertions and outcomes: what a pass means
 
-## Two kinds of assertion
+## Three kinds of assertion
 
-A scenario's assertions decide the verdict. There are two kinds, and a complete resilience test uses both:
+A scenario's assertions decide the verdict. There are three kinds; choose according to the behavioral claim:
 
 - A **protocol assertion** reads the recorded trace: "the fault was applied exactly once, caused by its match, and the client sent a Produce again".
-- An **application assertion** reads what your workload returned: "every record was acknowledged despite the injected error".
+- An **application assertion** reads the trace and what your workload returned: "every record was acknowledged despite the injected error".
+- An **evidence assertion** also reads named state witnesses: "the partition contains exactly the expected records".
 
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:assertion-application"
@@ -54,3 +55,5 @@ When more than one thing applies, a cancelled run is reported as cancelled, then
 - [ADR-0012: the scenario runner](../../adr/0012-scenario-runner.md) holds the complete outcome table.
 - [ADR-0004: capability negotiation and the outcome taxonomy](../../adr/0004-capability-negotiation-and-no-silent-pass.md).
 - Recipes: [producer recovers](../recipes/producer-recovers.md), [producer does not recover](../recipes/producer-does-not-recover.md).
+
+A remote run can retain typed evidence after termination; the run report is a summary, not the evidence archive. When an outer harness drives an external workload, its business/readback checks remain part of the final test verdict even if the engine passes. See [terminal run evidence](../../design/terminal-run-evidence.md).

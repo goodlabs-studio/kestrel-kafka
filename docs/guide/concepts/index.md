@@ -1,21 +1,60 @@
-# Core concepts for testing a Kafka application with KESTREL
+# The KESTREL programming model
 
-These pages explain the few ideas you need to write a resilience test, from the point of view of someone testing a Kafka producer, consumer or application. They use Kafka terms first (producer, retry, partition, offset commit, rebalance, transaction, connection) and introduce KESTREL's words only where a test needs them.
+KESTREL is a framework for controlled Kafka resilience experiments. It separates **what the application does**, **what happens to its Kafka environment**, and **what the test can establish from evidence**. Learn this model once; it applies to Java, the remote API and the reusable scenario catalogue.
 
-They are explanations, not contracts. Where a rule matters in detail, the page links the accepted architecture decision record (ADR) that states it. Nothing here redefines a public API: signatures come from the [Java reference](../../reference/java-api.md) and the [remote schema reference](../../generated/proto/remote-v1/remote-v1.md), and every code excerpt is a named region of a source file that CI compiles and runs.
+## Two planes, one experiment
 
-| Page | The question it answers |
-| --- | --- |
-| [Scenarios and steps](scenarios.md) | What is one test, and what does it consist of? |
-| [Cluster and topics](cluster.md) | What Kafka cluster does my application talk to? |
-| [Fault rules](faults.md) | How do I make a specific request fail, and when? |
-| [Capabilities and unsupported operations](capabilities.md) | What if the backend cannot do what my test needs? |
-| [Observations and evidence](evidence.md) | How do I know what the client really sent and what the broker answered? |
-| [Assertions and outcomes](outcomes.md) | What does a pass mean, and what are the other results? |
-| [Lifecycle, cleanup and concurrency](lifecycle.md) | What starts, what stops, and can tests run at once? |
+```text
+ Test harness / scenario runner
+   | controls and judges                    | drives
+   v                                        v
+ KESTREL control plane                 System under test
+   | faults, mutations, witnesses           | ordinary Kafka protocol
+   v                                        v
+               Isolated Kafka environment
+               (kfake or real Apache Kafka)
+```
 
-If you have not run a test yet, start with the [Java quickstart](../getting-started/java.md) or the [remote-control quickstart](../getting-started/remote.md), then come back.
+Your application uses an ordinary Kafka client and the returned bootstrap endpoints. KESTREL controls the environment, not the application's implementation or its operating-system scheduler. A proxy can itself be the system under test; your harness is responsible for starting it, wiring its upstream and exercising its client-facing endpoint.
 
-## A note on status
+## Design an experiment before choosing methods
 
-The Java consumer API and the JUnit 5 adapter are implemented and verified by the packaged-consumer acceptance tests. The remote consumer API, `kestrel.remote.v1`, is accepted as an experimental, pre-1.0 contract, implemented except for what ADR-0017 lists under "What is not built", and its host is not published ([ADR-0017](../../adr/0017-remote-control-api.md)). The [ADR index](../../adr/README.md) is the only place that states how far each decision is implemented.
+| Question | KESTREL concept | Example |
+|---|---|---|
+| What must be true initially? | Cluster specification and initial workload | Empty one-partition topic, one idempotent producer |
+| What do I want to change? | Fault rule or cluster mutation | Lose the response to a Produce after it applies |
+| When must the change happen? | Request phase, occurrence, observation, checkpoint or barrier | Arm before the first selected request |
+| What must the application do? | Workload | Retry using the same producer identity |
+| What facts establish the result? | Trace, state witness, workload report | Applied fault, correlated retry, exact records and acknowledged send |
+| What makes the test pass? | Assertions and verdict | Every required fact holds on adequate evidence |
+
+For example, a Given/When/Then test of a lost acknowledgement needs more than a successful send: it must establish that the fault happened *after* apply and that recovery did not create duplicate records. Start with the behavioral claim, select a stimulus, choose evidence that can distinguish recovery from a false pass, and then encode the test. See [lost acknowledgements](../recipes/lost-acknowledgement.md) and [evidence](evidence.md).
+
+## Choose who owns orchestration
+
+| | Imperative control | Scenario execution |
+|---|---|---|
+| Entry point | Java `OpenCluster` / remote `Sessions` | Java `ExecuteScenario` or JUnit `Scenarios` / remote `Scenarios` |
+| Cluster lifetime | Caller owns an open handle/session | Runner owns the cluster |
+| Stimulus and sequencing | Caller invokes operations | Definition declares steps |
+| Workload | Caller drives and synchronizes it | Runner coordinates a supplied or external workload |
+| Evidence and verdict | Caller collects and judges | Runner evaluates declared assertions; caller checks external obligations |
+| Best for | Existing harness, application-specific coordination | Repeatable, validated, reusable experiments |
+
+The [catalogue](../using/catalogue.md) is a source of versioned scenario definitions, not a third execution engine. You may also author portable definitions yourself. The control transport does not dictate the orchestration model: both Java and the remote API support imperative and scenario workflows.
+
+## Learn the abstractions
+
+| Concept | Question it answers |
+|---|---|
+| [Clusters and resources](cluster.md) | What is provisioned, and what is a session? |
+| [Scenarios and workloads](scenarios.md) | How do I describe and compose a test? |
+| [Fault rules](faults.md) | Which request is affected, and what does the intervention mean? |
+| [Cluster mutations](mutations.md) | How do I change topology or configuration? |
+| [Synchronization](synchronization.md) | How do I establish causal order without sleeps? |
+| [Observations and evidence](evidence.md) | What does KESTREL know about the execution? |
+| [Assertions and outcomes](outcomes.md) | What does a pass establish? |
+| [Capabilities and fidelity](capabilities.md) | Can this experiment run on my target? |
+| [Lifecycle and ownership](lifecycle.md) | Who is responsible for resources and cleanup? |
+
+These explanations do not redefine the public contracts. Use the [API maps](../../reference/index.md) for signatures, and the [ADR index](../../adr/README.md) for accepted decisions and implementation status. KESTREL and the remote API remain experimental; a backend capability is not a claim of production Kafka fidelity.

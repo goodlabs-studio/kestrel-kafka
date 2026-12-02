@@ -1,0 +1,46 @@
+# Imperative cluster control
+
+Choose this mode if your existing test framework owns the system under test, its workload, the sequence of interventions and the verdict. KESTREL supplies an isolated cluster, fault control, cluster changes and evidence. You do not create a `Scenario`.
+
+## Java: open a handle and exercise a real client
+
+Start with the [Java setup](../getting-started/java.md). The first method of the standalone `FirstClusterTest` from the Java quickstart is the smallest learning example: open an isolated cluster, use an ordinary Kafka producer and check the returned metadata. It does not yet test a fault or prove record contents.
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java:first-cluster"
+```
+
+Copy the complete file from the quickstart into your consumer test project and run the first test. The caller owns both the registry and handle; try-with-resources releases them even when an assertion fails. `ClusterOpening` is a typed result: a missing handle is not a pass. Use `ClusterRequest.requiring(...)` to declare required capabilities before opening.
+
+## Add a fault and prove it fired
+
+The second method in the same file adds a before-apply error, a retrying client, a bounded wait for the actual fault and a complete trace. Only the rule and its phase are KESTREL-specific: the producer is an ordinary Kafka client.
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java:first-fault"
+```
+
+Run it from the same consumer project:
+
+```sh
+gradle test --tests example.consumer.FirstClusterTest.recoversFromOneBeforeApplyError -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+```
+
+This checks the acknowledged send, the recorded applied phase, one fault application and release of the tracked rule. It does not claim exact record contents or identical retry identity; choose the stronger lost-acknowledgement experiment when those are the claim. `waitFired` can replay an event recorded before the wait; a timeout is not a negative assertion.
+
+## Map the control operations
+
+| Task | Java handle | Remote service |
+|---|---|---|
+| Open | `KestrelBootstrap.openCluster`, `OpenCluster.open` | `Sessions.CreateSession` |
+| Connect workload | `bootstrapEndpoints()` | `Opened.bootstrap_servers` |
+| Install and manage tracked faults | `faultLifecycle()` | `Faults.ArmFault`, `WaitFault`, `DisarmAllFaults` |
+| Apply a cluster change | `mutations()` | `Cluster.ExecuteMutation` |
+| Wait for evidence | `events()` | `Events.Await` / `Subscribe` |
+| Inspect state | `state().snapshot(...)` | `State.ReadState` |
+| Finish evidence and release | `finish()` | `Sessions.FinishSession` |
+| Release without finishing evidence | `close()` | `Sessions.CloseSession` |
+
+Prefer the tracked fault lifecycle to the raw `faults()` port: raw rules are not included in the lifecycle ledger or its disarm-all report. For negative evidence claims, finish instead of just closing, and require a complete trace. Capture state witnesses before ending the session. If an operation has an uncertain effect, resolve or fail the experiment; do not treat a timeout as proof of non-application.
+
+For a full fault experiment, see [lost acknowledgements](../recipes/lost-acknowledgement.md). For an external harness, including network reachability, idempotency and cleanup, see [external integration](external-harness.md).

@@ -20,6 +20,7 @@ import (
 //	declare what it needs, learn the address, arm, run its own workload, wait for the fault, read evidence, release.
 //
 // Every step is also a row of the catalogue; this test is the whole order in one place, as a consumer meets it.
+// --8<-- [start:external-lifecycle]
 func TestExternalHarness_aProviderCanBeUsedForAScenarioItOwnsFromDeclarationToRelease(t *testing.T) {
 	f := newFixture(t)
 
@@ -81,3 +82,4 @@ func TestExternalHarness_aProviderCanBeUsedForAScenarioItOwnsFromDeclarationToRe
 		t.Fatalf("a call on an ended session must be refused")
 	}
 }
+// --8<-- [end:external-lifecycle]

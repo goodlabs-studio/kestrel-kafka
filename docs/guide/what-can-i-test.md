@@ -1,6 +1,6 @@
 # What can I test with KESTREL?
 
-KESTREL lets you check how a Kafka client or application behaves when the Kafka cluster misbehaves in a controlled, repeatable way: a request fails with a given error, a connection is dropped at a chosen moment, a coordinator moves, a response is held back. Your application runs unmodified against a simulated cluster, KESTREL injects the failure, and recorded evidence plus your own assertions decide whether the application recovered.
+KESTREL lets you check how a Kafka client or application behaves when the Kafka cluster misbehaves in a controlled, repeatable way: a request fails with a given error, a connection is dropped at a chosen moment, a coordinator moves, a response is held back. Your application runs unmodified against a controlled Kafka backend, KESTREL injects the failure, and recorded evidence plus your own assertions decide whether the application recovered.
 
 This page is organised by what a Kafka developer wants to verify. It is a **nonexhaustive guide to what is demonstrated today**, not a feature list and not a promise that Kafka protocol behaviour in general is supported. Support is stated by the backend and checked by contract tests, and anything not advertised is unsupported ([capabilities](concepts/capabilities.md)).
 
@@ -17,17 +17,17 @@ Only `Passed` is a pass. Unsupported, invalid or inconclusive results are never 
 
 ## Reusable scenario library
 
-The built-in [catalogue](../design/remote-catalogue.md) exposes versioned producer response-loss, final transaction visibility, ambiguous OffsetCommit and quiescent topology recovery recipes. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
+The built-in [catalogue](using/catalogue.md) exposes versioned producer response-loss, final transaction visibility, ambiguous OffsetCommit and quiescent topology recovery recipes. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
 
 ## Producer errors and retries
 
-What you can verify: that a producer recovers from a retriable broker error, and that a producer configured not to retry is reported as not recovering, with the record that was lost.
+What you can verify: that a producer recovers from a retriable broker error, and that a producer configured not to retry is reported as not recovering, with the failed send identified.
 
 | Need | Status |
 | --- | --- |
 | Return a Kafka error code (the examples use NOT_LEADER_OR_FOLLOWER) for the nth Produce to a topic partition, before the broker applies it | **Verified, with example**: [producer recovers from a retriable error](recipes/producer-recovers.md) and [detecting a producer that does not recover](recipes/producer-does-not-recover.md). Requires the fault arming and observation capabilities. |
-| Lose the acknowledgment of a Produce the broker did apply, so a retrying producer must cope with a possible duplicate (disconnect or reset after apply) | **Implemented, no developer-facing example yet.** Declared in `capability.go` (after-apply Produce disconnect and reset); its fidelity-catalogue row `produce.lost-ack-retry` has two variants: `withhold-before-send` (the response is withheld before it is written, by the interposer of the [real Kafka backend](real-kafka-backend.md)) is `Reproduced` against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0, and `disconnect-after-apply` (the variant this row's capability names) is `Unverified`, because the interposer has no after-apply phase. |
-| Close the connection before the broker applies a Produce | **Implemented, no developer-facing example yet.** Catalogue row `produce.before-apply-disconnect`, `Reproduced` against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 through the interposer of the [real Kafka backend](real-kafka-backend.md); no other release or client is claimed. |
+| Lose the acknowledgment of a Produce the broker did apply, so a retrying producer must cope with a possible duplicate (disconnect or reset after apply) | **With example:** [lost acknowledgement](recipes/lost-acknowledgement.md) (disconnect; reset is separately advertised). its fidelity-catalogue row `produce.lost-ack-retry` has two variants: `withhold-before-send` (the response is withheld before it is written, by the interposer of the [real Kafka backend](real-kafka-backend.md)) is `Reproduced` against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0, and `disconnect-after-apply` (the variant this row's capability names) is `Unverified`, because the interposer has no after-apply phase. |
+| Close the connection before the broker applies a Produce | **With example:** [portable scenario](recipes/portable-scenarios.md). Fidelity row `produce.before-apply-disconnect`, `Reproduced` against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 through the interposer of the [real Kafka backend](real-kafka-backend.md); no other release or client is claimed. |
 | Produce acknowledgment level (`acks`) and compression visible in the evidence | **Implemented, no developer-facing example yet.** Declared as observation fields in `capability.go`. |
 
 ## Request and response failures and connection disruption
@@ -38,7 +38,7 @@ What you can verify: that a client reconnects, retries and times out sensibly wh
 | --- | --- |
 | Refuse new connections for a bounded time, then accept | **Implemented, no developer-facing example yet.** Catalogue row `connection.refuse`, `Unverified` against real Kafka. |
 | Stall, black-hole, fragment or throttle the bytes of a connection; reset instead of an orderly close | **Implemented, no developer-facing example yet.** Declared in `capability.go`; the kfake transport is documented as experimental until a second Kafka client passes the same contracts ([ADR-0013](../adr/0013-kfake-transport-view.md)). |
-| Hold a request or its response until the test releases it | **Implemented, no developer-facing example yet.** Held APIs are listed in `capability.go`; contract `HoldContract` ([ADR-0011](../adr/0011-kfake-backend.md)). |
+| Hold a request or its response until the test releases it | **With example:** [holds](recipes/holds.md). Held APIs are listed in `capability.go`; contract `HoldContract` ([ADR-0011](../adr/0011-kfake-backend.md)). |
 | Alter the answer to a request at the before-send phase with a typed response patch (for example a rewritten broker list, a garbage or truncated body, a wrong correlation id) | **Implemented, no developer-facing example yet.** `PatchOps` in `capability.go`; see [ADR-0015](../adr/0015-fault-model.md). |
 | Return an error answer at the before-send phase | **Unsupported** on the packaged kfake backend, and used as the worked example of an unsupported scenario: [unsupported capabilities](recipes/unsupported-capabilities.md). |
 
@@ -49,8 +49,8 @@ What you can verify: how a consumer or group member reacts when a group coordina
 | Need | Status |
 | --- | --- |
 | Move a partition leader, move one group's or one transactional id's coordinator, make a broker unavailable or restore it, add or remove a broker, lower an advertised API version | **Implemented, no developer-facing example yet.** Cluster mutation capabilities in `capability.go`; contracts `BrokerLifecycleContract` and `ClientRecoveryTest` ([ADR-0011](../adr/0011-kfake-backend.md)). |
-| Observe group membership and protocol evidence | **Implemented, no developer-facing example yet.** State witnesses and request fields (group member, coordinator keys, group state) in `capability.go`. |
-| A rebalance triggered and judged end to end | **Not claimed.** This guide has no scenario that asserts a rebalance, and the catalogue has none. |
+| Observe group membership and protocol evidence | **With example:** [group recovery](recipes/group-recovery.md). State witnesses and request fields (group member, coordinator keys, group state) in `capability.go`. |
+| A rebalance triggered and judged end to end | **With example:** [group rebalance](recipes/group-recovery.md), including a negative control. Simulator contract only; no general real-Kafka fidelity claim. |
 
 ## Offsets and metadata
 
@@ -59,7 +59,7 @@ What you can verify: that an application handles a failed offset commit, and tha
 | Need | Status |
 | --- | --- |
 | Return a typed error to an OffsetCommit for a given consumer group before it is applied | **Implemented, no developer-facing example yet.** `OffsetCommitFaultContract` ([ADR-0011](../adr/0011-kfake-backend.md), [ADR-0015](../adr/0015-fault-model.md)). |
-| Read committed offsets and partition offsets as evidence | **Implemented, no developer-facing example yet.** State-witness capabilities in `capability.go` ([ADR-0012](../adr/0012-scenario-runner.md), witness step). |
+| Read committed offsets and partition offsets as evidence | **With examples:** [transaction witnesses](recipes/transaction-witness.md), [lost acknowledgement](recipes/lost-acknowledgement.md), and [catalogue](using/catalogue.md). State-witness capabilities in `capability.go` ([ADR-0012](../adr/0012-scenario-runner.md), witness step). |
 | Metadata and API-version behaviour | **Implemented, no developer-facing example yet.** Advertised-version ceiling and advertised-host mutations in `capability.go`. |
 
 ## Idempotent and transactional operations
@@ -68,7 +68,7 @@ What you can verify: that an application using a transactional producer, or an i
 
 | Need | Status |
 | --- | --- |
-| Committed transactional records are visible to a `read_committed` consumer and aborted ones are not | **Reproduced against real Apache Kafka as a baseline** (catalogue row `txn.commit-abort-visibility`: one partition, one producer, three transactions; no coordinator failure or fencing). **No developer-facing example yet.** |
+| Committed transactional records are visible to a `read_committed` consumer and aborted ones are not | **Reproduced against real Apache Kafka as a baseline** (catalogue row `txn.commit-abort-visibility`: one partition, one producer, three transactions; no coordinator failure or fencing). See the [exact-log catalogue entry](using/catalogue.md); the [transaction witness recipe](recipes/transaction-witness.md) illustrates the weaker offset-only claim. |
 | Lose the acknowledgment of an EndTxn that was applied (an ambiguous commit or abort) | **Implemented, no developer-facing example yet.** Declared in `capability.go`. |
 | Fencing, coordinator failure during a transaction | **Not claimed.** The catalogue row states it excludes both. |
 
@@ -104,3 +104,5 @@ What you can verify: that a scenario the backend cannot honour does not pass, na
 - [Quickstart: remote control](getting-started/remote.md)
 - [Testing recipes](recipes/index.md)
 - [Core concepts](concepts/index.md)
+
+For a generated comparison of static advertisements, see the [capability matrix](../generated/inventory/capabilities.md).

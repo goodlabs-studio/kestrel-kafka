@@ -555,6 +555,7 @@ func TestC66_aHostStartedWithoutHoldsIsTheFaultSurfaceBeforeThemAndRefusesEveryH
 	}
 }
 
+// --8<-- [start:request-hold]
 func TestC68_aRequestHoldIsHeldNotAppliedUntilReleasedThenAppliedOnceAndTheTraceShowsItsWholeLife(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
@@ -595,6 +596,7 @@ func TestC68_aRequestHoldIsHeldNotAppliedUntilReleasedThenAppliedOnceAndTheTrace
 		t.Fatalf("the trace shows the rule armed, matched and applied once each: %+v", life)
 	}
 }
+// --8<-- [end:request-hold]
 
 func TestC69_theLossOfTheConnectionOfAHeldRequestDiscardsItItIsNeverAppliedAndALaterReleaseReturnsTheDiscard(t *testing.T) {
 	f := newFixture(t)
@@ -626,6 +628,7 @@ func TestC69_theLossOfTheConnectionOfAHeldRequestDiscardsItItIsNeverAppliedAndAL
 	}
 }
 
+// --8<-- [start:response-hold]
 func TestC70_aWithheldResponseHasItsEffectAlreadyAppliedAndIsNotSeenUntilItIsReleased(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
@@ -662,3 +665,4 @@ func TestC70_aWithheldResponseHasItsEffectAlreadyAppliedAndIsNotSeenUntilItIsRel
 		t.Fatalf("a release never applies the effect a second time: the end offset is %d", afterwards)
 	}
 }
+// --8<-- [end:response-hold]

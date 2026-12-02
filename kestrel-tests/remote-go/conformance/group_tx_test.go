@@ -233,6 +233,7 @@ func TestC109_aRunJudgesGroupRecoveryOnTheGroupWitnessesPassesWhenTheGroupSettle
 	}
 }
 
+// --8<-- [start:group-rebalance]
 func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNotRebalanceFailsAndTheWitnessesNeedAFrontier(t *testing.T) {
 	f := newFixture(t)
 	tp := tpRef("t", 0)
@@ -296,7 +297,9 @@ func TestC109_aSecondMemberJoiningAdvancesTheEpochAndTheRunPassesAGroupThatDidNo
 		t.Fatalf("a group that never rebalanced did not recover from anything: FAILED: %v", still)
 	}
 }
+// --8<-- [end:group-rebalance]
 
+// --8<-- [start:transaction-witness]
 func TestC110_aRunJudgesTransactionVisibilityOnOffsetsAndCountsOnlyWithATransactionalProducerAndAnAssertionNamingNothingIsNeverAPass(t *testing.T) {
 	f := newFixture(t)
 	offsets := offsetsQuery(tpRef("t", 0))
@@ -358,6 +361,7 @@ func TestC110_aRunJudgesTransactionVisibilityOnOffsetsAndCountsOnlyWithATransact
 		t.Fatalf("witnesses in the wrong order are never a pass: %v", swapped)
 	}
 }
+// --8<-- [end:transaction-witness]
 
 func TestC111_aGroupRecoveryOrTransactionVisibilityThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClusterAndAValidOneAnswersWhatItNeeds(t *testing.T) {
 	f := newFixture(t)

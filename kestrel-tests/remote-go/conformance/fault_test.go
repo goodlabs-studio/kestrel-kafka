@@ -438,6 +438,7 @@ func TestC42_aBeforeApplyFaultIsArmedFiresIsWitnessedAsNotAppliedAndTheFinishedT
 	}
 }
 
+// --8<-- [start:after-apply-recovery]
 func TestC43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinishedTraceShowsTheAfterApplyPhase(t *testing.T) {
 	f := newFixture(t)
 	opened := f.create(t, "k1")
@@ -483,3 +484,4 @@ func TestC43_anAfterApplyLossOfTheAcknowledgmentIsWitnessedAsAppliedAndTheFinish
 		t.Fatalf("the connection the fault closed is in the trace")
 	}
 }
+// --8<-- [end:after-apply-recovery]

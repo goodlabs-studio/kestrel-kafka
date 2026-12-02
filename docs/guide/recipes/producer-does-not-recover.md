@@ -1,14 +1,13 @@
 # Recipe: detect a producer that does not recover from a retriable error
 
-**Problem:** A producer configured without retries (or with retries that do not cover the error) silently loses
-records when a broker answers with a retriable error. How do I make my test fail, and say which record was lost?
+**Problem:** A producer configured without retries (or with retries that do not cover the error) can receive failed sends when a broker answers with a retriable error. How do I make my test fail, and say which send failed?
 
 ## Scenario
 
 * **Given** the same cluster and fault as in [the recovery recipe](producer-recovers.md);
 * **When** a producer with `retries` = 0 sends three records;
 * **Then** the first send fails, the application assertion does not hold, the outcome is `Failed`, and the JUnit
-  adapter fails the test with a message naming the lost record.
+  adapter fails the test with a message naming the failed send.
 
 ## Prerequisites
 
@@ -39,7 +38,7 @@ failing test; wrapping it in `assertThrows`, as this example does, is how KESTRE
 
 | Outcome | Meaning |
 |---|---|
-| `Failed` (this recipe) | the producer did not recover; the test fails with the lost record named |
+| `Failed` (this recipe) | the producer did not recover; the test fails with the failed send named |
 | `Passed` | would mean the producer recovered; with `retries` = 0 it should not |
 | `Unsupported` | the backend cannot run the scenario; not a failure of your producer, and not a pass |
 
@@ -54,3 +53,5 @@ failing test; wrapping it in `assertThrows`, as this example does, is how KESTRE
 * [Java consumer API reference](../../reference/java-api.md): `ScenarioFailedError`, `ScenarioOutcome.Failed`,
   `AssertionResult`.
 * Concepts: [assertions and outcomes](../concepts/outcomes.md).
+
+This test checks the application result and protocol trace, not a durable log witness. A failed acknowledgement is not generally proof that a record was absent from Kafka.
