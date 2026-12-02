@@ -81,6 +81,19 @@ class RetryIdentityOracleTest {
         require(plain.evaluate(nonIdempotent).passed(),"plain retry must pass with plain wire identity");
         require(!before.evaluate(nonIdempotent).passed(),"idempotent oracle must reject plain wire identity");
     }
+    @Test void plainProducerWithBaseSequenceZeroIsAcceptedAsFranzGoWritesIt() {
+        // franz-go sends producer id/epoch -1 but a zero base sequence for a non-idempotent batch.
+        var applied=evidence(42,1,-1,false,false,true,false);
+        var plain=new RetryIdentityOracle(RULE,TP,"retry",OptionalInt.empty(),true,true);
+        var trace=new java.util.ArrayList<ScenarioEvent>(applied.trace());
+        trace.set(2,new ScenarioEvent.FaultApplied(event(3),3,NOW,RULE,request("one"),RequestPhase.BEFORE_APPLY,"disconnect",Optional.of(event(2))));
+        trace.set(1,produce(2,"one",-1,0,-1,false));trace.set(3,produce(4,"two",-1,0,-1,false));
+        require(plain.evaluate(new Evidence(trace,Map.of("retry",applied.witness("retry")),Optional.empty())).passed(),
+                "plain retry with base sequence 0 must pass");
+        trace.set(3,produce(4,"two",-1,1,-1,false));
+        require(!plain.evaluate(new Evidence(trace,Map.of("retry",applied.witness("retry")),Optional.empty())).passed(),
+                "a retry that changes the batch tuple must still fail");
+    }
     @Test void deliberateIdentityAndAckFlawsFail() {
         for (var e : List.of(evidence(43, 1, -1, false, false, true, false),
                 evidence(42, 2, -1, false, false, true, false), evidence(42, 1, 1, false, false, true, false),

@@ -130,7 +130,9 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
                     : identity.declared() && identity.producerEpoch() >= 0;
             if (!profile || identity.transactionalId().isPresent() || batches.size() != 1
                     || !batches.get(0).partition().equals(target)
-                    || (nonIdempotent ? batches.get(0).baseSequence() != -1 : batches.get(0).baseSequence() < 0)
+                    // A batch without a producer identity has no meaningful base sequence: the protocol says -1, but
+                    // franz-go writes 0. Retry identity for it is the full batch tuple, compared below.
+                    || (!nonIdempotent && batches.get(0).baseSequence() < 0)
                     || request.produceAcks().getAsInt() != -1) {
                 return AssertionResult.fail(name(), "expected one nontransactional batch with declared producer profile and acks=all");
             }
