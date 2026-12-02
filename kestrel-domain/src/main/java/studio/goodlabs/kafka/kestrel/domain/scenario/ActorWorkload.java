@@ -12,7 +12,7 @@ import java.util.*;
  * No backend connection is an actor. A checkpoint stops the control lane, not background polling
  * or outstanding Produce operations. */
 public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions) {
-    public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE }
+    public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE }
     public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId) {
         public Actor {
             name(id); Objects.requireNonNull(role); Objects.requireNonNull(group);
@@ -20,6 +20,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             boolean valid = switch(role) {
                 case PRODUCER, IDEMPOTENT_PRODUCER -> group.isEmpty() && !cooperative && maxInflight >= 1 && maxInflight <= 5 && transactionalId.isEmpty();
                 case CONSUMER -> !group.isBlank() && maxInflight == 0 && transactionalId.isEmpty();
+                case CLASSIC_GROUP_WIRE -> !group.isBlank() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
                 case WIRE -> group.isEmpty() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
                 case TRANSACTIONAL_PRODUCER -> group.isEmpty() && !cooperative && maxInflight == 0 && !transactionalId.isBlank();
             };
@@ -33,6 +34,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
         public static Actor producer(String id, int maxInflight) { return new Actor(id,Role.PRODUCER,"",false,maxInflight); }
         public static Actor idempotentProducer(String id) { return new Actor(id,Role.IDEMPOTENT_PRODUCER,"",false,1); }
+        public static Actor classicGroupWire(String id,String group) { return new Actor(id,Role.CLASSIC_GROUP_WIRE,group,false,0); }
         public static Actor wire(String id) { return new Actor(id,Role.WIRE,"",false,0); }
         public static Actor consumer(String id, String group, boolean cooperative) { return new Actor(id,Role.CONSUMER,group,cooperative,0); }
     }
@@ -42,7 +44,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Record(Partition partition, String value) {
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow {}
     public record Open(String actor) implements Action {}
     public record Close(String actor) implements Action {}
     public record Metadata(String actor) implements Action {}
@@ -65,8 +67,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
     }
     public record BindPartition(String actor, String name) implements Action { public BindPartition { ActorWorkload.name(name); } }
-    public record AwaitValues(String actor, List<String> values, int timeoutMillis) implements Action {
+    public record AwaitValues(String actor, List<String> values, int timeoutMillis, boolean exact) implements Action {
         public AwaitValues { values=nonempty(values); timeout(timeoutMillis); }
+        public AwaitValues(String actor,List<String> values,int timeoutMillis) { this(actor,values,timeoutMillis,false); }
     }
     /** Exact nonempty revocation callbacks in observation order; empty callbacks are ignored. */
     public record CheckRevocations(String actor, List<List<Partition>> events) implements Action {
@@ -99,6 +102,41 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 throw new IllegalArgumentException("invalid exact Produce exchange");
         }
     }
+    /** Exact classic protocol requests. The member identity belongs to the actor, not its socket.
+     * DISCOVER reconnects via the advertised coordinator; all other operations use that socket.
+     * JOIN_STABLE and SYNC_OR_REJOIN are explicitly bounded client recovery algorithms. */
+    public enum GroupOperation { DISCOVER, JOIN_PHASE_ONE, JOIN, JOIN_STABLE, SYNC, SYNC_OR_REJOIN, HEARTBEAT, LEAVE, COMMIT, FETCH }
+    public record GroupExchange(String actor, GroupOperation operation, int expectedError, OptionalLong offset, boolean memberless, int timeoutMillis, String coordinatorWitness) implements Action {
+        public GroupExchange {
+            name(actor); Objects.requireNonNull(operation); Objects.requireNonNull(offset); Objects.requireNonNull(coordinatorWitness); timeout(timeoutMillis);
+            if ((operation==GroupOperation.DISCOVER)==coordinatorWitness.isBlank()) throw new IllegalArgumentException("discovery must name a topology witness");
+            if(expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid group error");
+            boolean needsOffset=operation==GroupOperation.COMMIT || operation==GroupOperation.FETCH && expectedError==0;
+            if(needsOffset!=offset.isPresent() || offset.isPresent() && offset.getAsLong()<0 || memberless && operation!=GroupOperation.COMMIT)
+                throw new IllegalArgumentException("invalid group offset/memberless fields");
+            if((operation==GroupOperation.DISCOVER || operation==GroupOperation.JOIN_STABLE || operation==GroupOperation.SYNC_OR_REJOIN) && expectedError!=0
+                    || operation==GroupOperation.JOIN_PHASE_ONE && expectedError!=79)
+                throw new IllegalArgumentException("invalid group recovery expectation");
+        }
+    }
+    /** A deliberately non-success-only application observation. Retry is allowed only when the final outcome must succeed. */
+    public enum AttemptOutcome { EITHER, FAILURE, ERROR_CODES, SUCCESS }
+    public record ProduceAttempt(String actor,Record record,AttemptOutcome outcome,Set<Integer> errorCodes,int timeoutMillis,int retryMillis) implements Action {
+        public ProduceAttempt {
+            name(actor); Objects.requireNonNull(record); Objects.requireNonNull(outcome); errorCodes=Set.copyOf(errorCodes); timeout(timeoutMillis);
+            if((outcome==AttemptOutcome.ERROR_CODES)!=!errorCodes.isEmpty() || errorCodes.stream().anyMatch(e->e<=0||e>Short.MAX_VALUE) || retryMillis!=0 && outcome!=AttemptOutcome.SUCCESS) throw new IllegalArgumentException("invalid Produce outcome");
+            if(retryMillis!=0) timeout(retryMillis);
+        }
+    }
+    /** Commit must return an error; the transaction is unresolved until explicit cleanup. */
+    public record FailedCommit(String actor,int timeoutMillis) implements Action { public FailedCommit { name(actor); timeout(timeoutMillis); } }
+    /** Dispose of a failed or fenced producer. Optional abort is an attempt, not proof that the transaction ended. */
+    public record AbandonTransaction(String actor,boolean attemptAbort,int timeoutMillis) implements Action { public AbandonTransaction { name(actor); timeout(timeoutMillis); } }
+    /** Read for the whole declared interval, not merely until an expected prefix is seen. */
+    public record ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<String> values,int durationMillis,Set<String> optionalValues,String logWitness) implements Action {
+        public ReadValuesWindow(int partition,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<String> values,int durationMillis) { this(partition,isolation,values,durationMillis,Set.of(),""); }
+        public ReadValuesWindow { if(partition<0) throw new IllegalArgumentException("invalid partition"); Objects.requireNonNull(isolation); values=List.copyOf(values); optionalValues=Set.copyOf(optionalValues); Objects.requireNonNull(logWitness); if(!Collections.disjoint(values,optionalValues)||!optionalValues.isEmpty() && logWitness.isBlank()) throw new IllegalArgumentException("ambiguous read values"); timeout(durationMillis); }
+    }
     public record Checkpoint(String name) implements Action { public Checkpoint { ActorWorkload.name(name); } }
 
     public ActorWorkload {
@@ -109,15 +147,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         for(var actor:actors) if(declarations.put(actor.id(),actor)!=null) throw new IllegalArgumentException("duplicate actor " + actor.id());
         Set<String> opened=new HashSet<>(), closed=new HashSet<>(), bound=new HashSet<>(), checkpoints=new HashSet<>();
         Map<String,Integer> pending=new HashMap<>();
-        Set<String> transactions=new HashSet<>();
+        Set<String> transactions=new HashSet<>(), failedTransactions=new HashSet<>();
         Map<String,Integer> wireRoutes=new HashMap<>();
+        Set<String> groupConnections=new HashSet<>(), groupMembers=new HashSet<>(), joinedMembers=new HashSet<>();
         for(var action:actions) {
             if(action instanceof Open a) {
                 if(!declarations.containsKey(a.actor()) || !opened.add(a.actor())) throw new IllegalArgumentException("invalid open " + a.actor());
             } else if(action instanceof Close a) {
                 active(declarations,opened,closed,a.actor(),null);
                 if(pending.getOrDefault(a.actor(),0)!=0) throw new IllegalArgumentException("closing actor with pending Produce");
-                if(transactions.contains(a.actor())) throw new IllegalArgumentException("closing actor with open transaction");
+                if(transactions.contains(a.actor()) || failedTransactions.contains(a.actor())) throw new IllegalArgumentException("closing actor with open or unresolved transaction");
                 closed.add(a.actor());
             } else if(action instanceof Metadata a) {
                 producer(declarations,opened,closed,a.actor());
@@ -150,16 +189,49 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 a.events().forEach(event->event.forEach(p->partition(p,bound)));
             } else if(action instanceof BeginTransaction a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
-                if(!transactions.add(a.actor())) throw new IllegalArgumentException("nested transaction");
+                if(failedTransactions.contains(a.actor()) || !transactions.add(a.actor())) throw new IllegalArgumentException("nested or unresolved transaction");
             } else if(action instanceof EndTransaction a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
-                if(!transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without BeginTransaction");
+                if(failedTransactions.contains(a.actor()) || !transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without active transaction");
+            } else if(action instanceof ProduceAttempt a) {
+                producer(declarations,opened,closed,a.actor());
+                if(pending.containsKey(a.actor()) || failedTransactions.contains(a.actor()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("Produce attempt without active actor transaction or with outstanding work");
+                partition(a.record().partition(),bound);
+            } else if(action instanceof FailedCommit a) {
+                active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
+                if(!transactions.remove(a.actor()) || !failedTransactions.add(a.actor())) throw new IllegalArgumentException("failed commit without active transaction");
+            } else if(action instanceof AbandonTransaction a) {
+                active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
+                if(!transactions.remove(a.actor()) && !failedTransactions.remove(a.actor())) throw new IllegalArgumentException("abandonment without active or failed transaction");
+                closed.add(a.actor());
+            } else if(action instanceof ReadValuesWindow) {
+                // independent client, bounded observation window
             } else if(action instanceof WireConnect a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(wireRoutes.putIfAbsent(a.actor(),a.partition())!=null) throw new IllegalArgumentException("wire connection already established");
             } else if(action instanceof WireProduce a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(!Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("wire Produce requires a connection to the declared partition leader");
+            } else if(action instanceof GroupExchange a) {
+                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
+                if(a.operation()==GroupOperation.DISCOVER) groupConnections.add(a.actor());
+                else {
+                    if(!groupConnections.contains(a.actor())) throw new IllegalArgumentException("group operation before discovery");
+                    switch(a.operation()) {
+                        case JOIN_PHASE_ONE -> { if(!groupMembers.add(a.actor())) throw new IllegalArgumentException("member already issued"); }
+                        case JOIN, JOIN_STABLE -> {
+                            if(!groupMembers.contains(a.actor())) throw new IllegalArgumentException("join before member identity");
+                            if(a.expectedError()==0) joinedMembers.add(a.actor());
+                        }
+                        case SYNC, SYNC_OR_REJOIN, HEARTBEAT, LEAVE -> {
+                            if(!joinedMembers.contains(a.actor())) throw new IllegalArgumentException("group operation before successful join");
+                            if(a.operation()==GroupOperation.LEAVE && a.expectedError()==0) { joinedMembers.remove(a.actor()); groupMembers.remove(a.actor()); }
+                        }
+                        case COMMIT -> { if(!a.memberless() && !joinedMembers.contains(a.actor())) throw new IllegalArgumentException("member commit before successful join"); }
+                        case FETCH -> { }
+                        default -> throw new IllegalArgumentException("unknown group operation");
+                    }
+                }
             } else if(action instanceof NoCommittedRecords) {
                 // bounded observation by an independent reader
             } else if(action instanceof Readback) {
@@ -168,7 +240,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(!checkpoints.add(a.name())) throw new IllegalArgumentException("duplicate checkpoint " + a.name());
             } else throw new IllegalArgumentException("unknown actor action");
         }
-        if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !transactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
+        if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
     }
     public List<String> checkpoints() { return actions.stream().filter(Checkpoint.class::isInstance).map(Checkpoint.class::cast).map(Checkpoint::name).toList(); }
     /** A live actor checkpoint is not proof of globally quiescent Kafka traffic. */
@@ -181,6 +253,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             else if(action instanceof QueueProduce a) outstanding.add(a.actor());
             else if(action instanceof AwaitAcks a) outstanding.remove(a.actor());
             else if(action instanceof Checkpoint a) quiet.put(a.name(), consumers.isEmpty() && outstanding.isEmpty());
+            if(action instanceof ProduceAttempt a) checkPartition(a.record().partition(),partitionCount);
+            if(action instanceof ReadValuesWindow a && a.partition()>=partitionCount) throw new IllegalArgumentException("read partition outside topic");
             if(action instanceof Produce a) a.records().forEach(r->checkPartition(r.partition(),partitionCount));
             if(action instanceof QueueProduce a) a.records().forEach(r->checkPartition(r.partition(),partitionCount));
             if(action instanceof CheckRevocations a) a.events().forEach(e->e.forEach(p->checkPartition(p,partitionCount)));
@@ -203,6 +277,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     private static void checkPartition(Partition p,int count) {
         if(p instanceof Fixed f && f.partition()>=count) throw new IllegalArgumentException("partition outside topic");
     }
+    public boolean requiresOutcomes() { return actions.stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof FailedCommit || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
+    public boolean requiresGroupWire() {
+        return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_GROUP_WIRE) || actions.stream().anyMatch(a->a instanceof GroupExchange || a instanceof AwaitValues v && v.exact());
+    }
     public boolean requiresProtocolActors() {
         return actors.stream().anyMatch(a->a.role()==Role.IDEMPOTENT_PRODUCER || a.role()==Role.WIRE)
                 || actions.stream().anyMatch(a->a instanceof WireProduce || a instanceof WireConnect);
@@ -213,7 +291,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     private static void producer(Map<String,Actor> declarations,Set<String> opened,Set<String> closed,String id) {
         active(declarations,opened,closed,id,null);
-        if(declarations.get(id).role()==Role.CONSUMER || declarations.get(id).role()==Role.WIRE) throw new IllegalArgumentException("actor is not a producer " + id);
+        if(declarations.get(id).role()==Role.CONSUMER || declarations.get(id).role()==Role.WIRE || declarations.get(id).role()==Role.CLASSIC_GROUP_WIRE) throw new IllegalArgumentException("actor is not a producer " + id);
     }
     private static void active(Map<String,Actor> declarations,Set<String> opened,Set<String> closed,String id,Role role) {
         Actor actor=declarations.get(id);

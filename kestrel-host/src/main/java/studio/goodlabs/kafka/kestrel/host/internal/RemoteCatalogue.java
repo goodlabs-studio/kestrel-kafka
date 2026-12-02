@@ -21,7 +21,7 @@ import com.google.protobuf.ByteString;
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).map(entry -> encode(core, entry)).toList();
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).map(entry -> encode(core, entry)).toList();
     }
     static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
         return instantiate(core, id, revision, Map.of(), features);
@@ -34,11 +34,17 @@ final class RemoteCatalogue {
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
             if(entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) && !features.contains("scenario.transaction-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
+            if(requiresOutcomes(entry) && !features.contains("scenario.producer-outcomes.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.producer-outcomes.v1"));
+            if(requiresGroupWire(entry) && !features.contains("scenario.classic-group-wire.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.classic-group-wire.v1"));
             if(requiresProtocolActors(entry) && !features.contains("scenario.protocol-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.protocol-actors.v1"));
             return encode(core, entry);
         }
         catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
+    }
+    private static boolean requiresOutcomes(Catalogue.Entry entry) { return entry.actorWorkload().map(p->p.requiresOutcomes()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof LogValuesOracle || a instanceof TransactionRequestOracle t && !t.afterWitness().isEmpty()); }
+    private static boolean requiresGroupWire(Catalogue.Entry entry) {
+        return entry.actorWorkload().map(p->p.requiresGroupWire()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof GroupTrafficOracle || a instanceof GroupMembershipOracle);
     }
     private static boolean requiresProtocolActors(Catalogue.Entry entry) {
         return entry.actorWorkload().map(p->p.requiresProtocolActors()).orElse(false)
@@ -46,7 +52,7 @@ final class RemoteCatalogue {
     }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -165,9 +171,15 @@ final class RemoteCatalogue {
         } else if(a instanceof GroupChurnOracle churn) b.setGroupChurn(GroupChurnAssertion.newBuilder().setGroup(churn.group()).setTopic(churn.topic())
                 .setPartitions(churn.partitions()).setRoutingStart(churn.routingStart()).setBefore(churn.before()).setAfter(churn.after())
                 .setTopologyAfter(churn.topologyAfter()).setRequireRejoin(churn.requireRejoin()));
+        else if(a instanceof LogValuesOracle log) b.setLogValues(LogValuesAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).addAllRequired(log.required()).addAllOptionalValues(log.optionalValues().stream().sorted().toList()));
+        else if(a instanceof GroupTrafficOracle traffic) {
+            var g=GroupTrafficAssertion.newBuilder().setGroup(traffic.group()).setFrom(traffic.from()).setTo(traffic.to()).addAllOrder(traffic.order()).setCoordinatorChanged(traffic.coordinatorChanged());
+            for(var e:traffic.expectations()) g.addExpectations(GroupTrafficExpectation.newBuilder().setApiKey(e.api()).setMinimum(e.minimum()).setMaximum(e.maximum()).setCoordinatorWitness(e.coordinatorWitness()).addAllErrors(e.errors().stream().sorted().toList()));
+            b.setGroupTraffic(g);
+        } else if(a instanceof GroupMembershipOracle membership) b.setGroupMembership(GroupMembershipAssertion.newBuilder().setGroup(membership.group()).setWitness(membership.witness()).setCount(membership.count()).setPrevious(membership.previous()).setRelation(MembershipRelation.valueOf("MEMBERSHIP_RELATION_"+membership.relation().name())).setHeartbeatAfter(membership.heartbeatAfter()));
         else if(a instanceof TransactionRequestOracle count) {
             var c=TransactionRequestAssertion.newBuilder().setApiKey(count.api().value()).setTransactionalId(count.transactionalId())
-                    .setBeforeWitness(count.beforeWitness()).setMinimum(count.minimum()).setMaximum(count.maximum()).setFaultCount(count.faultCount());
+                    .setBeforeWitness(count.beforeWitness()).setMinimum(count.minimum()).setMaximum(count.maximum()).setFaultCount(count.faultCount()).setAfterWitness(count.afterWitness());
             count.commit().ifPresent(c::setCommit); count.rule().ifPresent(r->c.setRuleId(r.value())); b.setTransactionRequest(c);
         }
         else if(a instanceof PartitionRequestWindowOracle count) b.setPartitionRequestWindow(PartitionRequestWindowAssertion.newBuilder()

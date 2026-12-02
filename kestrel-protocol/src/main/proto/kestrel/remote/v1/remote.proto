@@ -2257,6 +2257,7 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER = 3; // scenario.transaction-actors.v1
   WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER = 4; // scenario.protocol-actors.v1
   WORKLOAD_ACTOR_ROLE_WIRE = 5; // scenario.protocol-actors.v1
+  WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
 }
 message WorkloadActor {
   string id = 1;
@@ -2286,7 +2287,7 @@ message ActorAssignments {
   uint32 timeout_millis = 3;
 }
 message ActorPartitionBinding { string actor = 1; string name = 2; }
-message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool exact = 4; }
 message ActorRevocation { repeated WorkloadPartition partitions = 1; }
 message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
 message ActorEndTransaction {
@@ -2305,6 +2306,48 @@ message ActorWireProduce {
   optional int32 expected_error = 5;
   uint32 timeout_millis = 6;
 }
+// Classic group operations use explicit wire versions: FindCoordinator 3,
+// JoinGroup 5, SyncGroup 3, Heartbeat 3, LeaveGroup 2, OffsetCommit/Fetch 7.
+// No automatic retries except the explicitly named bounded recovery operations.
+enum ClassicGroupOperation {
+  CLASSIC_GROUP_OPERATION_UNSPECIFIED = 0;
+  CLASSIC_GROUP_OPERATION_DISCOVER = 1;
+  CLASSIC_GROUP_OPERATION_JOIN_PHASE_ONE = 2;
+  CLASSIC_GROUP_OPERATION_JOIN = 3;
+  CLASSIC_GROUP_OPERATION_JOIN_STABLE = 4;
+  CLASSIC_GROUP_OPERATION_SYNC = 5;
+  CLASSIC_GROUP_OPERATION_SYNC_OR_REJOIN = 6;
+  CLASSIC_GROUP_OPERATION_HEARTBEAT = 7;
+  CLASSIC_GROUP_OPERATION_LEAVE = 8;
+  CLASSIC_GROUP_OPERATION_COMMIT = 9;
+  CLASSIC_GROUP_OPERATION_FETCH = 10;
+}
+message ActorGroupExchange {
+  string actor = 1;
+  ClassicGroupOperation operation = 2;
+  optional int32 expected_error = 3;
+  optional int64 offset = 4;
+  bool memberless = 5;
+  uint32 timeout_millis = 6;
+  string coordinator_witness = 7; // DISCOVER: compare returned node with this independent topology witness
+}
+enum ProducerAttemptOutcome {
+  PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED = 0;
+  PRODUCER_ATTEMPT_OUTCOME_EITHER = 1;
+  PRODUCER_ATTEMPT_OUTCOME_FAILURE = 2;
+  PRODUCER_ATTEMPT_OUTCOME_ERROR_CODES = 3;
+  PRODUCER_ATTEMPT_OUTCOME_SUCCESS = 4;
+}
+message ActorProduceAttempt {
+  string actor = 1;
+  ActorRecordInput record = 2;
+  ProducerAttemptOutcome outcome = 3;
+  repeated int32 error_codes = 4;
+  uint32 timeout_millis = 5;
+  uint32 retry_millis = 6;
+}
+message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; }
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2325,6 +2368,11 @@ message ActorAction {
     ActorNoCommittedRecords no_committed_records = 16;
     ActorWireProduce wire_produce = 17;
     ActorWireConnect wire_connect = 18;
+    ActorGroupExchange group_exchange = 19;
+    ActorProduceAttempt produce_attempt = 20;
+    ActorWait failed_commit = 21;
+    ActorAbandonTransaction abandon_transaction = 22;
+    ActorReadValuesWindow read_values_window = 23;
   }
 }
 
@@ -2802,6 +2850,9 @@ message ScenarioAssertion {
     GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
     PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
+    GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
+    LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
+    GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
 
@@ -2850,6 +2901,42 @@ message ExactLogAssertion {
   repeated ExpectedLogRecord records = 5;
 }
 
+message GroupTrafficExpectation {
+  optional int32 api_key = 1;
+  optional uint32 minimum = 2;
+  optional uint32 maximum = 3;
+  string coordinator_witness = 4;
+  repeated int32 errors = 5;
+}
+// Exact visible contents, or explicitly optional records, without assuming a fixed number of transaction markers.
+message LogValuesAssertion {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  repeated string required = 3;
+  repeated string optional_values = 4;
+}
+message GroupTrafficAssertion {
+  string group = 1;
+  string from = 2;
+  string to = 3;
+  repeated GroupTrafficExpectation expectations = 4;
+  repeated int32 order = 5;
+  bool coordinator_changed = 6;
+}
+enum MembershipRelation {
+  MEMBERSHIP_RELATION_UNSPECIFIED = 0;
+  MEMBERSHIP_RELATION_ANY = 1;
+  MEMBERSHIP_RELATION_SAME = 2;
+  MEMBERSHIP_RELATION_DISJOINT = 3;
+}
+message GroupMembershipAssertion {
+  string group = 1;
+  string witness = 2;
+  optional uint32 count = 3;
+  string previous = 4;
+  MembershipRelation relation = 5;
+  string heartbeat_after = 6;
+}
 message GroupChurnAssertion {
   string group = 1;
   string topic = 2;
@@ -2880,6 +2967,7 @@ message TransactionRequestAssertion {
   optional uint32 maximum = 6;
   string rule_id = 7;
   uint32 fault_count = 8;
+  string after_witness = 9; // optional bounded window; scenario.producer-outcomes.v1
 }
 message GroupRecoveryAssertion {
   string after = 1;

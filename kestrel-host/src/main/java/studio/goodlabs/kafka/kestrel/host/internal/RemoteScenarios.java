@@ -33,6 +33,9 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupChurnOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.LogValuesOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupMembershipOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionRequestOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
@@ -728,12 +731,28 @@ final class RemoteScenarios {
                     return new GroupChurnOracle(binding.apply(c.getGroup()),binding.apply(c.getTopic()),c.getPartitions(),
                             binding.apply(c.getRoutingStart()),binding.apply(c.getBefore()),binding.apply(c.getAfter()),binding.apply(c.getTopologyAfter()),c.getRequireRejoin());
                 }
+                case LOG_VALUES: {
+                    var l=wire.getLogValues(); return new LogValuesOracle(binding.apply(l.getWitness()),partitionOf(l.hasPartition(),l.getPartition(),binding),l.getRequiredList().stream().map(binding).toList(),l.getOptionalValuesList().stream().map(binding).collect(java.util.stream.Collectors.toSet()));
+                }
+                case GROUP_TRAFFIC: {
+                    var g=wire.getGroupTraffic(); var expectations=new java.util.ArrayList<GroupTrafficOracle.Expected>();
+                    for(var e:g.getExpectationsList()) {
+                        if(!e.hasApiKey() || !e.hasMinimum() || !e.hasMaximum()) throw new IllegalArgumentException("missing group traffic bounds");
+                        expectations.add(new GroupTrafficOracle.Expected(e.getApiKey(),e.getMinimum(),e.getMaximum(),binding.apply(e.getCoordinatorWitness()),Set.copyOf(e.getErrorsList())));
+                    }
+                    return new GroupTrafficOracle(binding.apply(g.getGroup()),binding.apply(g.getFrom()),binding.apply(g.getTo()),expectations,g.getOrderList(),g.getCoordinatorChanged());
+                }
+                case GROUP_MEMBERSHIP: {
+                    var g=wire.getGroupMembership();
+                    if(!g.hasCount() || g.getRelation()==RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_UNSPECIFIED || g.getRelation()==RemoteProto.MembershipRelation.UNRECOGNIZED) throw new IllegalArgumentException("missing membership expectation");
+                    return new GroupMembershipOracle(binding.apply(g.getGroup()),binding.apply(g.getWitness()),g.getCount(),binding.apply(g.getPrevious()),GroupMembershipOracle.Relation.valueOf(g.getRelation().name().substring("MEMBERSHIP_RELATION_".length())),binding.apply(g.getHeartbeatAfter()));
+                }
                 case TRANSACTION_REQUEST: {
                     var c=wire.getTransactionRequest();
                     if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("transaction request needs both bounds");
                     return new TransactionRequestOracle(requiredApi(c.hasApiKey(),c.getApiKey()),binding.apply(c.getTransactionalId()),
                             c.hasCommit()?Optional.of(c.getCommit()):Optional.empty(), binding.apply(c.getBeforeWitness()),c.getMinimum(),c.getMaximum(),
-                            c.getRuleId().isEmpty()?Optional.empty():Optional.of(new RuleId(binding.apply(c.getRuleId()))),c.getFaultCount());
+                            c.getRuleId().isEmpty()?Optional.empty():Optional.of(new RuleId(binding.apply(c.getRuleId()))),c.getFaultCount(),binding.apply(c.getAfterWitness()));
                 }
                 case PARTITION_REQUEST_WINDOW: {
                     var c=wire.getPartitionRequestWindow();

@@ -14,16 +14,20 @@ import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 
 /** Count requests for a transaction identity and optionally prove every named fault hit that selection. */
 public record TransactionRequestOracle(KafkaApiKey api, String transactionalId, Optional<Boolean> commit,
-        String beforeWitness, int minimum, int maximum, Optional<RuleId> rule, int faultCount) implements EvidenceAssertion {
+        String beforeWitness, int minimum, int maximum, Optional<RuleId> rule, int faultCount, String afterWitness) implements EvidenceAssertion {
     public TransactionRequestOracle {
-        Objects.requireNonNull(api); Objects.requireNonNull(commit); Objects.requireNonNull(rule); Objects.requireNonNull(beforeWitness);
+        Objects.requireNonNull(api); Objects.requireNonNull(commit); Objects.requireNonNull(rule); Objects.requireNonNull(beforeWitness); Objects.requireNonNull(afterWitness);
         if(transactionalId.isBlank() || minimum<0 || maximum<minimum || faultCount<0 || faultCount>maximum
                 || rule.isPresent()!=(faultCount>0) || (commit.isPresent() && api.value()!=26))
             throw new IllegalArgumentException("invalid transactional request assertion");
     }
+    public TransactionRequestOracle(KafkaApiKey api,String transactionalId,Optional<Boolean> commit,String beforeWitness,int minimum,int maximum,Optional<RuleId> rule,int faultCount) { this(api,transactionalId,commit,beforeWitness,minimum,maximum,rule,faultCount,""); }
     @Override public String name() { return "transaction " + transactionalId + " API " + api.value() + " commit=" + commit + " count ["+minimum+","+maximum+"]"; }
     @Override public List<WitnessRequirement> witnesses() {
-        return beforeWitness.isEmpty()?List.of():List.of(new WitnessRequirement(beforeWitness,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER));
+        var requirements=new ArrayList<WitnessRequirement>();
+        if(!beforeWitness.isEmpty()) requirements.add(new WitnessRequirement(beforeWitness,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER));
+        if(!afterWitness.isEmpty()) requirements.add(new WitnessRequirement(afterWitness,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER));
+        return List.copyOf(requirements);
     }
     @Override public Set<CapabilityRequirement> requires() {
         var required=new LinkedHashSet<>(EvidenceAssertion.super.requires());
@@ -35,9 +39,10 @@ public record TransactionRequestOracle(KafkaApiKey api, String transactionalId, 
     }
     @Override public AssertionResult evaluate(Evidence evidence) {
         long lo=beforeWitness.isEmpty()?0:evidence.witness(beforeWitness).frontier().orElseThrow(()->new AssertionEvidenceException("missing transaction window frontier"));
-        if(lo<0 || lo>evidence.trace().size()) throw new AssertionEvidenceException("invalid transaction window");
+        long hi=afterWitness.isEmpty()?evidence.trace().size():evidence.witness(afterWitness).frontier().orElseThrow(()->new AssertionEvidenceException("missing end frontier"));
+        if(lo<0 || lo>hi || hi>evidence.trace().size()) throw new AssertionEvidenceException("invalid transaction window");
         Set<RequestId> selected=new HashSet<>();
-        for(var event:evidence.trace()) if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>lo && r.api().equals(api)) {
+        for(var event:evidence.trace()) if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>lo && r.sequence()<=hi && r.api().equals(api)) {
             var identity=r.producer().flatMap(ProducerIdentity::transactionalId).orElseThrow(()->new AssertionEvidenceException("transaction identity not reported for API " + api.value()));
             if(!transactionalId.equals(identity)) continue;
             if(commit.isPresent() && !commit.get().equals(r.details().endTxnCommit().orElseThrow(()->new AssertionEvidenceException("EndTxn intent not reported")))) continue;

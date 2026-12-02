@@ -80,4 +80,16 @@ class RemoteActorWorkloadsTest {
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(definition.toBuilder().setActorWorkload(actor).build(),true));
     }
+    @Test void groupWireErrorExpectationAndDiscoveryWitnessAreRequired() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.coordinator-move-join","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasGroupExchange()) {
+            var a=actor.getActionsBuilder(i).getGroupExchangeBuilder();
+            a.clearCoordinatorWitness();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));
+            a.setCoordinatorWitness("start").clearExpectedError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));return;
+        }
+        fail("missing group exchange");
+    }
 }

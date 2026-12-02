@@ -124,7 +124,7 @@ public final class Catalogue {
     }
     /** Defaults are complete executable instances, not unbound templates. */
     public static List<Entry> list() {
-        return List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
+        var entries=new java.util.ArrayList<>(List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
                 instantiate(TRANSACTION,"1",Map.of()), instantiate(PRODUCE,"3",Map.of()),
                 instantiate(TRANSACTION,"2",Map.of()), instantiate(OFFSET,"1",Map.of()),
                 instantiate(LEADER,"1",Map.of()), instantiate(OFFSET,"2",Map.of()),
@@ -137,18 +137,23 @@ public final class Catalogue {
                 instantiate(ActorCatalogue.ABORT_FINALITY,"1",Map.of()), instantiate(ActorCatalogue.LOST_COMMIT,"1",Map.of()),
                 instantiate(ActorCatalogue.LOST_ABORT,"1",Map.of()), instantiate(ActorCatalogue.CONCURRENT,"1",Map.of()),
                 instantiate(ActorCatalogue.UNAPPLIED_IDEMPOTENT,"1",Map.of()), instantiate(ActorCatalogue.UNAPPLIED_PLAIN,"1",Map.of()),
-                instantiate(ActorCatalogue.SHORTFALL,"1",Map.of()), instantiate(ActorCatalogue.DUPLICATE,"1",Map.of()));
+                instantiate(ActorCatalogue.SHORTFALL,"1",Map.of()), instantiate(ActorCatalogue.DUPLICATE,"1",Map.of())));
+        OutcomeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        GroupWireCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        return List.copyOf(entries);
     }
     public static boolean contains(String id, String revision) {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision);
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (ActorCatalogue.contains(id,revision)) return ActorCatalogue.instantiate(id,arguments);
+        if (OutcomeCatalogue.IDS.contains(id)) return OutcomeCatalogue.instantiate(id,arguments);
+        if (GroupWireCatalogue.IDS.contains(id)) return GroupWireCatalogue.instantiate(id,arguments);
         var params = (DISCOVERY.equals(id) || PARTIAL_COMMIT.equals(id)) ? DISCOVERY_PARAMETERS : METADATA_ISOLATION.equals(id) ? ISOLATION_PARAMETERS :
                 BASELINES.contains(id) ? RECORD_PARAMETERS : OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)
                 || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
