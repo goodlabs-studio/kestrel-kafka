@@ -38,6 +38,17 @@ class RemoteActorWorkloadsTest {
         }
         fail("missing transaction end action");
     }
+    @Test void countedFaultLifetimeSurvivesCatalogueEncoding() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","1",Map.of()));
+        int armed=0;
+        for(var step:definition.getStepsList()) if(step.hasArm()) {
+            armed++;
+            var selector=step.getArm().getRule().getSelector();
+            assertTrue(selector.hasOccurrenceTimes(),"a counted rule must carry its lifetime");
+            assertEquals(3,selector.getOccurrenceTimes());
+        }
+        assertEquals(1,armed);
+    }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
         var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
         assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));

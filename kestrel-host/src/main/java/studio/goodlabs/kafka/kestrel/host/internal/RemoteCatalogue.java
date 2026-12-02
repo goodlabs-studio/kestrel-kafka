@@ -119,6 +119,7 @@ final class RemoteCatalogue {
             var r=inject.rule(); var s=r.selector(); var sel=FaultSelector.newBuilder().setApiKey(s.api().value()).setOccurrence(s.occurrence().nth())
                     .setScope(OccurrenceScope.valueOf("OCCURRENCE_SCOPE_"+s.occurrence().scope().name()));
             s.topic().ifPresent(sel::setTopic); s.partition().ifPresent(sel::setPartition); s.group().ifPresent(sel::setGroup);
+            if (s.occurrence().times() != 1) sel.setOccurrenceTimes(s.occurrence().times());
             var action=FaultAction.newBuilder();
             if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
             else if(r.action() instanceof RuleAction.WithholdResponse hold && hold.releaseAfter().isEmpty() && hold.replaceWithSnapshot().isEmpty() && hold.retainOnPeerClose().isEmpty()) action.setWithholdResponse(WithholdResponseAction.getDefaultInstance());
