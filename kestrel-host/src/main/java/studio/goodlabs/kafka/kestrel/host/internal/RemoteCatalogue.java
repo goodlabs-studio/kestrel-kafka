@@ -21,7 +21,7 @@ import com.google.protobuf.ByteString;
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).map(entry -> encode(core, entry)).toList();
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).map(entry -> encode(core, entry)).toList();
     }
     static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
         return instantiate(core, id, revision, Map.of(), features);
@@ -34,13 +34,19 @@ final class RemoteCatalogue {
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
             if(entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) && !features.contains("scenario.transaction-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
+            if(requiresProtocolActors(entry) && !features.contains("scenario.protocol-actors.v1"))
+                throw RemoteErrors.unsupportedFeatures(List.of("scenario.protocol-actors.v1"));
             return encode(core, entry);
         }
         catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
     }
+    private static boolean requiresProtocolActors(Catalogue.Entry entry) {
+        return entry.actorWorkload().map(p->p.requiresProtocolActors()).orElse(false)
+                || entry.scenario().assertions().stream().anyMatch(a->a instanceof RetryIdentityOracle r && (r.beforeApply() || r.nonIdempotent()));
+    }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -92,7 +98,7 @@ final class RemoteCatalogue {
         return d.build();
     }
     private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
-    private static ScenarioStep step(Step step) {
+    static ScenarioStep step(Step step) {
         var b=ScenarioStep.newBuilder();
         if(step instanceof Step.StartWorkload) b.setStartWorkload(StartWorkloadStep.getDefaultInstance());
         else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
@@ -175,7 +181,8 @@ final class RemoteCatalogue {
         else if(a instanceof OffsetCommitRetryOracle retry) b.setOffsetCommitRetry(OffsetCommitRetryAssertion.newBuilder().setRuleId(retry.rule().value()).setGroup(retry.group()).setPartition(partition(retry.partition())).setIntermediateWitness(retry.intermediate()).setAfterWitness(retry.after()));
         else if(a instanceof RetryIdentityOracle retry) {
             var r=RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after());
-            retry.appliedErrorCode().ifPresent(r::setAppliedErrorCode); b.setRetryIdentity(r);
+            retry.appliedErrorCode().ifPresent(r::setAppliedErrorCode);
+            r.setBeforeApply(retry.beforeApply()).setNonIdempotent(retry.nonIdempotent()); b.setRetryIdentity(r);
         }
         else if(a instanceof StateInvariantOracle state) {
             var s=StateInvariantAssertion.newBuilder().setName(state.name());

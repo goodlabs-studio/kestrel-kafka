@@ -135,7 +135,9 @@ public final class Catalogue {
                 instantiate(ActorCatalogue.COOPERATIVE,"1",Map.of()), instantiate(ActorCatalogue.LEAVE,"1",Map.of()),
                 instantiate(ActorCatalogue.PIPELINE,"1",Map.of()),
                 instantiate(ActorCatalogue.ABORT_FINALITY,"1",Map.of()), instantiate(ActorCatalogue.LOST_COMMIT,"1",Map.of()),
-                instantiate(ActorCatalogue.LOST_ABORT,"1",Map.of()), instantiate(ActorCatalogue.CONCURRENT,"1",Map.of()));
+                instantiate(ActorCatalogue.LOST_ABORT,"1",Map.of()), instantiate(ActorCatalogue.CONCURRENT,"1",Map.of()),
+                instantiate(ActorCatalogue.UNAPPLIED_IDEMPOTENT,"1",Map.of()), instantiate(ActorCatalogue.UNAPPLIED_PLAIN,"1",Map.of()),
+                instantiate(ActorCatalogue.SHORTFALL,"1",Map.of()), instantiate(ActorCatalogue.DUPLICATE,"1",Map.of()));
     }
     public static boolean contains(String id, String revision) {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))

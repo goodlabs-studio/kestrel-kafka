@@ -31,7 +31,7 @@ class RetryIdentityOracleTest {
     private static ScenarioEvent.RequestObserved produce(int seq, String id, long pid, int base, int acks, boolean truncated) {
         return new ScenarioEvent.RequestObserved(event(seq), seq, NOW, request(id), KnownKafkaIds.PRODUCE,
                 (short) 9, 0, List.of(P), false,
-                Optional.of(new ProducerIdentity(pid, (short) 0, Optional.empty(),
+                Optional.of(new ProducerIdentity(pid, (short) (pid == -1 ? -1 : 0), Optional.empty(),
                         List.of(new ProducerIdentity.ProducedBatch(P, base)), truncated)),
                 Optional.empty(), Optional.empty(), OptionalInt.empty(), false, Optional.empty(), OptionalInt.of(acks), Optional.empty());
     }
@@ -64,6 +64,22 @@ class RetryIdentityOracleTest {
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }
     @Test void sameBatchAndCleanRetryPass() {
         require(ORACLE.evaluate(evidence(42, 1, -1, false, false, true, false)).passed(), "same batch must pass");
+    }
+    @Test void beforeApplyAndPlainProfileCannotBeSubstitutedForAppliedIdempotence() {
+        var applied=evidence(42,1,-1,false,false,true,false);
+        var before=new RetryIdentityOracle(RULE,TP,"retry",OptionalInt.empty(),true,false);
+        var plain=new RetryIdentityOracle(RULE,TP,"retry",OptionalInt.empty(),true,true);
+        var trace=new java.util.ArrayList<ScenarioEvent>(applied.trace());
+        trace.set(2,new ScenarioEvent.FaultApplied(event(3),3,NOW,RULE,request("one"),RequestPhase.BEFORE_APPLY,"disconnect",Optional.of(event(2))));
+        var unapplied=new Evidence(trace,Map.of("retry",applied.witness("retry")),Optional.empty());
+        require(before.evaluate(unapplied).passed(),"before-apply retry must pass");
+        require(!ORACLE.evaluate(unapplied).passed(),"applied oracle must reject before-apply");
+        require(!before.evaluate(applied).passed(),"unapplied oracle must reject after-apply");
+        require(!plain.evaluate(unapplied).passed(),"plain producer cannot use idempotent identity");
+        trace.set(1,produce(2,"one",-1,-1,-1,false));trace.set(3,produce(4,"two",-1,-1,-1,false));
+        var nonIdempotent=new Evidence(trace,Map.of("retry",applied.witness("retry")),Optional.empty());
+        require(plain.evaluate(nonIdempotent).passed(),"plain retry must pass with plain wire identity");
+        require(!before.evaluate(nonIdempotent).passed(),"idempotent oracle must reject plain wire identity");
     }
     @Test void deliberateIdentityAndAckFlawsFail() {
         for (var e : List.of(evidence(43, 1, -1, false, false, true, false),

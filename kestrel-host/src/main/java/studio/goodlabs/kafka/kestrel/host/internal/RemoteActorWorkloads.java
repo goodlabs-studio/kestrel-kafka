@@ -41,6 +41,8 @@ final class RemoteActorWorkloads {
             } else if(action instanceof Checkpoint a) w.setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName(a.name()));
             else if(action instanceof BeginTransaction a) w.setBeginTransaction(ref(a.actor()));
             else if(action instanceof EndTransaction a) w.setEndTransaction(RemoteProto.ActorEndTransaction.newBuilder().setActor(a.actor()).setCommit(a.commit()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
+            else if(action instanceof WireConnect a) w.setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof WireProduce a) w.setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setValue(a.value()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof NoCommittedRecords a) w.setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(a.partition()).setDurationMillis(a.durationMillis()));
             else if(action instanceof Readback a) {
                 var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name()));
@@ -60,6 +62,8 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_PRODUCER -> Role.PRODUCER;
             case WORKLOAD_ACTOR_ROLE_CONSUMER -> Role.CONSUMER;
             case WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER -> Role.TRANSACTIONAL_PRODUCER;
+            case WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER -> Role.IDEMPOTENT_PRODUCER;
+            case WORKLOAD_ACTOR_ROLE_WIRE -> Role.WIRE;
             default -> throw new IllegalArgumentException("unknown actor role");
         },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
@@ -87,6 +91,12 @@ final class RemoteActorWorkloads {
                 var end=w.getEndTransaction();
                 if(!end.hasCommit()) throw new IllegalArgumentException("transaction outcome must be explicit");
                 yield new EndTransaction(end.getActor(),end.getCommit(),end.getTimeoutMillis(),end.getRetryMillis());
+            }
+            case WIRE_CONNECT -> new WireConnect(w.getWireConnect().getActor(),w.getWireConnect().getPartition(),w.getWireConnect().getTimeoutMillis());
+            case WIRE_PRODUCE -> {
+                var p=w.getWireProduce();
+                if(!p.hasExpectedError()) throw new IllegalArgumentException("wire Produce expected error must be explicit");
+                yield new WireProduce(p.getActor(),p.getPartition(),p.getVersion(),p.getValue(),p.getExpectedError(),p.getTimeoutMillis());
             }
             case NO_COMMITTED_RECORDS -> new NoCommittedRecords(w.getNoCommittedRecords().getPartition(),w.getNoCommittedRecords().getDurationMillis());
             case READBACK -> {

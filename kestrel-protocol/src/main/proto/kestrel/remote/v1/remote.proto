@@ -2255,6 +2255,8 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_PRODUCER = 1; // non-idempotent, acks=all, manual partitions, linger=0
   WORKLOAD_ACTOR_ROLE_CONSUMER = 2; // classic group, manual commit, earliest reset
   WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER = 3; // scenario.transaction-actors.v1
+  WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER = 4; // scenario.protocol-actors.v1
+  WORKLOAD_ACTOR_ROLE_WIRE = 5; // scenario.protocol-actors.v1
 }
 message WorkloadActor {
   string id = 1;
@@ -2294,6 +2296,15 @@ message ActorEndTransaction {
   uint32 retry_millis = 4;
 }
 message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
+message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; }
+message ActorWireProduce {
+  string actor = 1;
+  uint32 partition = 2;
+  uint32 version = 3;
+  string value = 4;
+  optional int32 expected_error = 5;
+  uint32 timeout_millis = 6;
+}
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2312,6 +2323,8 @@ message ActorAction {
     ActorRef begin_transaction = 14;
     ActorEndTransaction end_transaction = 15;
     ActorNoCommittedRecords no_committed_records = 16;
+    ActorWireProduce wire_produce = 17;
+    ActorWireConnect wire_connect = 18;
   }
 }
 
@@ -2819,6 +2832,8 @@ message RetryIdentityAssertion {
   // A partition-offsets witness taken at the cooperative recovery checkpoint.
   string after_witness = 3;
   optional int32 applied_error_code = 4; // retry-identity.v2: require typed after-apply error instead of disconnect
+  bool before_apply = 5; // scenario.protocol-actors.v1: disconnect before apply
+  bool non_idempotent = 6; // only valid with before_apply disconnect
 }
 
 // The expected ordered visible records and isolation-specific log boundaries.

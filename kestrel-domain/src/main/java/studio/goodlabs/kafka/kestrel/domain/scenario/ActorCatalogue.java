@@ -25,12 +25,19 @@ final class ActorCatalogue {
     static final String LOST_COMMIT="transaction.end-commit-response-loss";
     static final String LOST_ABORT="transaction.end-abort-response-loss";
     static final String CONCURRENT="transaction.concurrent-transactions-retry";
+    static final String UNAPPLIED_IDEMPOTENT="produce.before-apply-disconnect-idempotent";
+    static final String UNAPPLIED_PLAIN="produce.before-apply-disconnect-plain";
+    static final String SHORTFALL="produce.after-append-replica-shortfall";
+    static final String DUPLICATE="produce.duplicate-sequence-relay";
+    private static final Set<String> PRODUCE_RECOVERY=Set.of(UNAPPLIED_IDEMPOTENT,UNAPPLIED_PLAIN,SHORTFALL,DUPLICATE);
     private static final Set<String> TRANSACTIONS=Set.of(ABORT_FINALITY,LOST_COMMIT,LOST_ABORT,CONCURRENT);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
     private ActorCatalogue() {}
-    static boolean contains(String id,String revision) { return "1".equals(revision) && (Set.of(COOPERATIVE,LEAVE,PIPELINE).contains(id) || TRANSACTIONS.contains(id)); }
+    static boolean contains(String id,String revision) { return "1".equals(revision) && (Set.of(COOPERATIVE,LEAVE,PIPELINE).contains(id) || TRANSACTIONS.contains(id) || PRODUCE_RECOVERY.contains(id)); }
     static Catalogue.Entry instantiate(String id,Map<String,String> arguments) {
+        if(id.equals(DUPLICATE)) return duplicateSequence(List.of(TOPIC),bind(List.of(TOPIC),arguments));
+        if(PRODUCE_RECOVERY.contains(id)) return produceRecovery(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
         if(TRANSACTIONS.contains(id)) return transaction(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
         var parameters=id.equals(PIPELINE)?List.of(TOPIC):List.of(TOPIC,GROUP);
         // Use the same typed parameter binder as the preceding catalogue revisions.
@@ -113,6 +120,73 @@ final class ActorCatalogue {
         return entry(PIPELINE,"A non-idempotent producer pipelines five records behind an applied held response, receives no early callback, then completes in send order.",parameters,args,topic,"",1,steps,assertions,
                 new ActorWorkload(topic,List.of(Actor.producer("writer",5)),actions));
     }
+    private static Catalogue.Entry produceRecovery(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
+        String topic=args.get("topic"); var p=new TopicPartition(topic,0);
+        boolean shortfall=id.equals(SHORTFALL), plain=id.equals(UNAPPLIED_PLAIN);
+        var retry=new RuleId("retry-fault"); var raw=new RuleId("raw-fault");
+        List<Actor> actors=new ArrayList<>(List.of(plain?Actor.producer("writer",1):Actor.idempotentProducer("writer")));
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        steps.add(new Step.StartWorkload()); actions.add(new Open("writer"));
+        actions.add(one("writer","before"));
+        at(actions,steps,"baseline",List.of(offsets("before",p),new Step.Inject(new FaultRule(retry,
+                RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
+                shortfall?RequestPhase.AFTER_APPLY_BEFORE_RESPONSE:RequestPhase.BEFORE_APPLY,
+                shortfall?new RuleAction.ReturnError(KafkaErrorCode.of(20)):new RuleAction.DisconnectConnection()))));
+        String second=shortfall?"shortfall":"retried";
+        actions.add(one("writer",second));
+        at(actions,steps,"retried",List.of(offsets("retry",p)));
+        assertions.add(new RetryIdentityOracle(retry,p,"retry",shortfall?OptionalInt.of(20):OptionalInt.empty(),!shortfall,plain));
+        assertions.add(new StateInvariantOracle("one append per acknowledged operation",List.of(
+                new StateInvariant.EndOffset("before",p,Comparison.EXACTLY,1),new StateInvariant.EndOffset("retry",p,Comparison.EXACTLY,2))));
+        List<Catalogue.ExpectedRecord> expected=new ArrayList<>(List.of(expected(0,"before"),expected(1,second)));
+        if(shortfall) {
+            actions.add(one("writer","next")); expected.add(expected(2,"next"));
+        }
+        actions.add(new Readback(expected)); actions.add(new Close("writer"));
+        if(shortfall) {
+            actors.add(Actor.wire("raw")); actions.add(new Open("raw")); actions.add(new WireConnect("raw",0,20000));
+            at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(new FaultRule(raw,
+                    RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),
+                    RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.ReturnError(KafkaErrorCode.of(20))))));
+            actions.add(new WireProduce("raw",0,7,"raw-ambiguous",20,20000)); actions.add(new Close("raw"));
+            at(actions,steps,"raw-done",List.of(offsets("after-raw",p)));
+            assertions.add(new FaultAppliedAssertion(raw,1));
+            assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
+            assertions.add(new StateInvariantOracle("raw error accompanies a durable append",List.of(
+                    new StateInvariant.EndOffset("before-raw",p,Comparison.EXACTLY,3),new StateInvariant.EndOffset("after-raw",p,Comparison.EXACTLY,4))));
+            expected.add(expected(3,"raw-ambiguous"));
+        }
+        steps.add(new Step.AwaitWorkload()); steps.add(txLog("records",p,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
+        assertions.add(new ExactLogOracle("records",p,0,expected.size(),logRecords(expected)));
+        String description=shortfall?"Applied replica shortfall: identical retry and continued native producer, followed by one exact Produce v7 receiving the actual error despite a durable append.":"Before-apply disconnect with native retry and one durable copy, using the declared producer profile.";
+        return entry(id,description,parameters,args,topic,"",1,steps,assertions,new ActorWorkload(topic,actors,actions));
+    }
+    private static Catalogue.Entry duplicateSequence(List<Fragment.Parameter> parameters, Map<String,String> args) {
+        String topic=args.get("topic"); var p=new TopicPartition(topic,0);
+        var raw=new RuleId("raw-duplicate"); var nativeRule=new RuleId("native-duplicate");
+        var actors=List.of(Actor.idempotentProducer("seed"),Actor.wire("raw"),Actor.idempotentProducer("writer"));
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        steps.add(new Step.StartWorkload()); actions.add(new Open("seed")); actions.add(new Metadata("seed"));
+        actions.add(one("seed","seed")); actions.add(new Close("seed"));
+        actions.add(new Open("raw")); actions.add(new WireConnect("raw",0,20000));
+        at(actions,steps,"raw-ready",List.of(offsets("before-raw",p),new Step.Inject(duplicateRule(raw,p))));
+        actions.add(new WireProduce("raw",0,7,"dup",46,20000)); actions.add(new Close("raw"));
+        at(actions,steps,"raw-done",List.of(offsets("after-raw",p),new Step.Inject(duplicateRule(nativeRule,p))));
+        actions.add(new Open("writer")); actions.add(one("writer","kgo-dup")); actions.add(new Close("writer"));
+        at(actions,steps,"native-done",List.of(offsets("after-native",p)));
+        steps.add(new Step.AwaitWorkload()); steps.add(txLog("records",p,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
+        assertions.add(new FaultAppliedAssertion(raw,1)); assertions.add(new FaultAppliedAssertion(nativeRule,1));
+        assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
+        assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"after-raw","after-native",1,1));
+        // These are synthetic before-apply errors: the native client's success is not evidence of a durable append.
+        assertions.add(new ExactLogOracle("records",p,0,1,logRecords(List.of(expected(0,"seed")))));
+        return entry(DUPLICATE,"Exact Produce v7 relays DUPLICATE_SEQUENCE_NUMBER once; a fresh native idempotent client completes on that error without resending.",parameters,args,topic,"",1,steps,assertions,new ActorWorkload(topic,actors,actions));
+    }
+    private static FaultRule duplicateRule(RuleId rule,TopicPartition p) {
+        return new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),p.topic(),p.partition(),new Occurrence(1,OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(46)));
+    }
+    private static Produce one(String actor,String value) { return new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value))); }
     private static Catalogue.Entry transaction(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), txn=topic+"-txn";
         var partition=new TopicPartition(topic,0);

@@ -49,6 +49,30 @@ class RemoteActorWorkloadsTest {
         }
         assertEquals(1,armed);
     }
+    @Test void occurrenceScopeStartAndLifetimeSurviveEverySupportedEncoding() {
+        for(var scope:studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.values()) for(int times:new int[]{1,3,-1}) {
+            var occurrence=new studio.goodlabs.kafka.kestrel.domain.fault.Occurrence(2,scope,times);
+            var rule=new studio.goodlabs.kafka.kestrel.domain.fault.FaultRule(new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("lifetime"),
+                    studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),"t",0,occurrence),
+                    studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY,
+                    new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.DisconnectConnection());
+            var selector=RemoteCatalogue.step(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject(rule)).getArm().getRule().getSelector();
+            assertEquals(2,selector.getOccurrence());
+            assertEquals("OCCURRENCE_SCOPE_"+scope.name(),selector.getScope().name());
+            assertEquals(times,times==1&&!selector.hasOccurrenceTimes()?1:selector.getOccurrenceTimes());
+        }
+    }
+    @Test void exactWireErrorExpectationIsMandatoryAndFingerprintBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasWireProduce()) {
+            actor.getActionsBuilder(i).getWireProduceBuilder().setExpectedError(0);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(actor).build()));
+            actor.getActionsBuilder(i).getWireProduceBuilder().clearExpectedError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));return;
+        }
+        fail("missing exact wire operation");
+    }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
         var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
         assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));

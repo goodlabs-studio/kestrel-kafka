@@ -226,6 +226,7 @@ public final class HostCore {
             all.add("scenario.catalogue.workload.v3");
             all.add("scenario.actor-workload.v1");
             all.add("scenario.transaction-actors.v1");
+            all.add("scenario.protocol-actors.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
             all.add("scenario.assert.partition-window.v1");
@@ -1508,6 +1509,16 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private static void requireProtocolActorsFeature(RemoteProto.ScenarioDefinition definition, List<String> features) {
+        if(features.contains("scenario.protocol-actors.v1")) return;
+        var workload=definition.getActorWorkload();
+        if(workload.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER
+                || a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE)
+                || workload.getActionsList().stream().anyMatch(a->a.hasWireProduce() || a.hasWireConnect())
+                || definition.getAssertionsList().stream().anyMatch(a->a.hasRetryIdentity() && (a.getRetryIdentity().getBeforeApply() || a.getRetryIdentity().getNonIdempotent())))
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.protocol-actors.v1"));
+    }
+
     private static void requireTransactionActorsFeature(RemoteProto.ScenarioDefinition definition, List<String> features) {
         if(features.contains("scenario.transaction-actors.v1")) return;
         var workload=definition.getActorWorkload();
@@ -1523,6 +1534,7 @@ public final class HostCore {
         if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
             throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
         requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
@@ -1539,6 +1551,7 @@ public final class HostCore {
         if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
             throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
         requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));

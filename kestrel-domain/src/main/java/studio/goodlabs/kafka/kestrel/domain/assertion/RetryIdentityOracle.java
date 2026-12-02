@@ -26,8 +26,9 @@ import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 
 /**
- * One isolated nontransactional Produce batch, retried after an applied disconnect or explicitly specified applied error, before a
- * cooperative checkpoint. Compares wire identity, not payload; a log offset is not a record witness.
+ * One isolated nontransactional Produce batch, retried after a disconnect before or after apply, or an explicitly
+ * specified applied error, before a cooperative checkpoint. An unapplied disconnect also permits the plain producer profile.
+ * Compares wire identity, not payload; a log offset is not a record witness.
  * The workload must quiesce the selected partition before the named witness is taken.
  */
 public final class RetryIdentityOracle implements EvidenceAssertion {
@@ -37,12 +38,23 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
     private final TopicPartition partition;
     private final String after;
     private final OptionalInt appliedErrorCode;
+    private final boolean beforeApply;
+    private final boolean nonIdempotent;
 
     public RetryIdentityOracle(RuleId rule, TopicPartition partition, String after) {
         this(rule, partition, after, OptionalInt.empty());
     }
 
     public RetryIdentityOracle(RuleId rule, TopicPartition partition, String after, OptionalInt appliedErrorCode) {
+        this(rule, partition, after, appliedErrorCode, false, false);
+    }
+
+    /** Before-apply disconnect: no append was made by the first request. Non-idempotent retries are safe only for this case. */
+    public RetryIdentityOracle(RuleId rule, TopicPartition partition, String after, OptionalInt appliedErrorCode, boolean beforeApply, boolean nonIdempotent) {
+        this.beforeApply = beforeApply;
+        this.nonIdempotent = nonIdempotent;
+        if (beforeApply && appliedErrorCode.isPresent() || nonIdempotent && !beforeApply)
+            throw new IllegalArgumentException("non-idempotent retry requires a before-apply disconnect");
         this.rule = Objects.requireNonNull(rule);
         this.partition = Objects.requireNonNull(partition);
         this.after = Objects.requireNonNull(after);
@@ -57,7 +69,10 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
     public String after() { return after; }
     public OptionalInt appliedErrorCode() { return appliedErrorCode; }
 
-    @Override public String name() { return "idempotent retry identity for " + rule.value(); }
+    public boolean beforeApply() { return beforeApply; }
+    public boolean nonIdempotent() { return nonIdempotent; }
+
+    @Override public String name() { return (nonIdempotent ? "non-idempotent retry for " : "idempotent retry identity for ") + rule.value(); }
 
     @Override public List<WitnessRequirement> witnesses() {
         return List.of(new WitnessRequirement(after, "partition-offsets", ConsistencyGuarantee.AT_LEAST_FRONTIER));
@@ -89,9 +104,9 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         var fault = applied.get(0);
         long start = armed.get(0).sequence();
         if (fault.sequence() <= start || fault.sequence() > end
-                || fault.phase() != RequestPhase.AFTER_APPLY_BEFORE_RESPONSE
+                || fault.phase() != (beforeApply ? RequestPhase.BEFORE_APPLY : RequestPhase.AFTER_APPLY_BEFORE_RESPONSE)
                 || !fault.actionKind().equals(appliedErrorCode.isPresent() ? "return-error" : DISCONNECT)) {
-            return AssertionResult.fail(name(), "expected declared after-apply fault in the retry window");
+            return AssertionResult.fail(name(), "expected declared fault phase and action in the retry window");
         }
         var target = new PartitionReference(new TopicReference.Resolved(partition.topic()), partition.partition());
         ProducerIdentity first = null;
@@ -111,10 +126,13 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
             var identity = request.producer().orElseThrow(() -> new AssertionEvidenceException("missing producer identity"));
             var batches = identity.completeBatches().orElseThrow(() -> new AssertionEvidenceException("truncated batch identities"));
             if (request.produceAcks().isEmpty()) throw new AssertionEvidenceException("missing Produce acks");
-            if (!identity.declared() || identity.producerEpoch() < 0 || identity.transactionalId().isPresent()
-                    || batches.size() != 1 || !batches.get(0).partition().equals(target) || batches.get(0).baseSequence() < 0
+            boolean profile = nonIdempotent ? identity.producerId() == -1 && identity.producerEpoch() == -1
+                    : identity.declared() && identity.producerEpoch() >= 0;
+            if (!profile || identity.transactionalId().isPresent() || batches.size() != 1
+                    || !batches.get(0).partition().equals(target)
+                    || (nonIdempotent ? batches.get(0).baseSequence() != -1 : batches.get(0).baseSequence() < 0)
                     || request.produceAcks().getAsInt() != -1) {
-                return AssertionResult.fail(name(), "expected one nontransactional idempotent batch with acks=all");
+                return AssertionResult.fail(name(), "expected one nontransactional batch with declared producer profile and acks=all");
             }
             if (first == null) {
                 if (!request.requestId().equals(fault.requestId()) || request.sequence() >= fault.sequence())

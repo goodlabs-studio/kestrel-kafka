@@ -15,11 +15,18 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(7,entries.size());
+        assertEquals(11,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.scenario().cluster().topics().get(0).partitions());
         }
+    }
+    @Test void exactWireOperationsRequireAnOpenedMatchingRoute() {
+        var raw=Actor.wire("raw"); var send=new WireProduce("raw",0,7,"x",20,1000);
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),send,new Close("raw"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",1,1000),send,new Close("raw"))));
+        assertThrows(IllegalArgumentException.class,()->new WireProduce("raw",0,9,"x",20,1000));
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),send,new Close("raw"))));
     }
     @Test void transactionalActorLifecycleIsChecked() {
         var writer=Actor.transactionalProducer("writer","id");
