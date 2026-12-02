@@ -104,6 +104,8 @@ public final class Steps {
             return "await-observation";
         } else if (step instanceof Step.Inject) {
             return "inject";
+        } else if (step instanceof Step.AwaitHold) {
+            return "await-hold";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
@@ -263,6 +265,9 @@ public final class Steps {
                 boolean hold = inject.rule().action() instanceof RuleAction.HoldRequest
                         || inject.rule().action() instanceof RuleAction.WithholdResponse;
                 return hold ? path.with(Set.of(), Set.of(id)) : path;
+            } else if (step instanceof Step.AwaitHold await) {
+                if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
+                return path;
             } else if (step instanceof Step.ReleaseHold release) {
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
@@ -377,6 +382,8 @@ public final class Steps {
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
+        } else if (step instanceof Step.AwaitHold await) {
+            return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())));
         } else if (step instanceof Step.ReleaseHold release) {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
         } else if (step instanceof Step.Mutate mutate) {

@@ -78,6 +78,14 @@ public sealed interface Step {
         }
     }
 
+    /** Wait until an already armed hold has actually been applied, without releasing it. */
+    record AwaitHold(RuleId rule) implements Step {
+        public AwaitHold { Objects.requireNonNull(rule, "rule"); }
+        @Override public Set<CapabilityId> requiredCapabilities() {
+            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
+        }
+    }
+
     /** Arm a fault rule. The rule is installed and acknowledged before the step completes. */
     record Inject(FaultRule rule) implements Step {
         public Inject {

@@ -102,11 +102,19 @@ public final class Catalogue {
     }
     public record Entry(String id, String revision, String description, Scenario scenario,
                         List<Fragment.Parameter> parameters, Map<String,String> arguments,
-                        String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
+                        String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
+        public Entry(String id, String revision, String description, Scenario scenario,
+                     List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
+                     List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
+            this(id,revision,description,scenario,parameters,arguments,topic,group,phases,instructions,nonIdempotentProducer,maxClientTarget,Optional.empty());
+        }
         public Entry {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
             phases = List.copyOf(phases); instructions = List.copyOf(instructions);
-            Objects.requireNonNull(maxClientTarget);
+            Objects.requireNonNull(maxClientTarget); Objects.requireNonNull(actorWorkload);
+            if (actorWorkload.isPresent() && (!phases.isEmpty() || !actorWorkload.get().topic().equals(topic)
+                    || !actorWorkload.get().checkpoints().equals(Steps.workloadCheckpoints(scenario.steps()))))
+                throw new IllegalArgumentException("actor workload must match the scenario checkpoints and replace linear phases");
             if (nonIdempotentProducer && phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION))
                 throw new IllegalArgumentException("transactional producer must be idempotent");
         }
@@ -123,17 +131,20 @@ public final class Catalogue {
                 instantiate(PRODUCE,"4",Map.of()), instantiate(DURABILITY,"1",Map.of()),
                 instantiate(ROUNDTRIP,"1",Map.of()), instantiate(DISCOVERY,"1",Map.of()),
                 instantiate(METADATA_ISOLATION,"1",Map.of()), instantiate(TRIGGERED_LEADER,"1",Map.of()),
-                instantiate(PARTIAL_COMMIT,"1",Map.of()), instantiate(APPLIED_TIMEOUT,"1",Map.of()));
+                instantiate(PARTIAL_COMMIT,"1",Map.of()), instantiate(APPLIED_TIMEOUT,"1",Map.of()),
+                instantiate(ActorCatalogue.COOPERATIVE,"1",Map.of()), instantiate(ActorCatalogue.LEAVE,"1",Map.of()),
+                instantiate(ActorCatalogue.PIPELINE,"1",Map.of()));
     }
     public static boolean contains(String id, String revision) {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision);
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
+        if (ActorCatalogue.contains(id,revision)) return ActorCatalogue.instantiate(id,arguments);
         var params = (DISCOVERY.equals(id) || PARTIAL_COMMIT.equals(id)) ? DISCOVERY_PARAMETERS : METADATA_ISOLATION.equals(id) ? ISOLATION_PARAMETERS :
                 BASELINES.contains(id) ? RECORD_PARAMETERS : OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)
                 || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();

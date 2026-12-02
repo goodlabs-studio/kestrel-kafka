@@ -533,6 +533,12 @@ final class Fingerprint {
                 case FAULT_EFFECTIVENESS:
                     assertions.add("fault-effectiveness:" + framed(assertion.getFaultEffectiveness().toString()));
                     break;
+                case GROUP_CHURN:
+                    assertions.add("group-churn:" + framed(assertion.getGroupChurn().toString()));
+                    break;
+                case PARTITION_REQUEST_WINDOW:
+                    assertions.add("partition-request-window:" + framed(assertion.getPartitionRequestWindow().toString()));
+                    break;
                 case GROUP_RECOVERY:
                     assertions.add("group-recovery:" + framed(assertion.getGroupRecovery().toString()));
                     break;
@@ -545,6 +551,8 @@ final class Fingerprint {
             }
         }
         field(canonical, "assertions", framedAll(assertions));
+        // No maps or unknown fields in the actor-plan vocabulary; preserve action order and oneof presence.
+        if (definition.hasActorWorkload()) field(canonical,"actor-workload/v1",RemoteActorWorkloads.encode(RemoteActorWorkloads.decode(definition.getActorWorkload())).toString());
         List<String> parameters = new ArrayList<>();
         for (RemoteProto.ParameterDecl parameter : definition.getParametersList()) {
             parameters.add(canonicalParameter(parameter));
@@ -684,6 +692,10 @@ final class Fingerprint {
                 selector(one, rule.getSelector());
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
+                break;
+            case AWAIT_HOLD:
+                one.append("await-hold\n");
+                field(one,"rule",step.getAwaitHold().getRuleId());
                 break;
             case RELEASE_HOLD:
                 one.append("release-hold\n");

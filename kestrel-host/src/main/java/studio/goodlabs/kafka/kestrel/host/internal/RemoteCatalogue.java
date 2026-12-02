@@ -20,20 +20,25 @@ import com.google.protobuf.ByteString;
 /** Representation adapter for built-in catalogue recipes. The domain owns every step and assertion. */
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
-    static List<CatalogueScenario> list(HostCore core) {
-        return Catalogue.list().stream().map(entry -> encode(core, entry)).toList();
+    static List<CatalogueScenario> list(HostCore core, List<String> features) {
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).map(entry -> encode(core, entry)).toList();
     }
-    static CatalogueScenario describe(HostCore core, String id, String revision) {
-        return instantiate(core, id, revision, Map.of());
+    static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
+        return instantiate(core, id, revision, Map.of(), features);
     }
-    static CatalogueScenario instantiate(HostCore core, String id, String revision, Map<String,String> args) {
+    static CatalogueScenario instantiate(HostCore core, String id, String revision, Map<String,String> args, List<String> features) {
         if (!Catalogue.contains(id, revision)) throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
-        try { return encode(core, Catalogue.instantiate(id, revision, args)); }
+        try {
+            var entry=Catalogue.instantiate(id, revision, args);
+            if (entry.actorWorkload().isPresent() && !features.contains("scenario.actor-workload.v1"))
+                throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
+            return encode(core, entry);
+        }
         catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
     }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -57,10 +62,12 @@ final class RemoteCatalogue {
             for (var offset : phase.offsets()) w.addOffsets(CatalogueOffsetCheck.newBuilder().setPartition(offset.partition()).setOffset(offset.offset()).setErrorCode(offset.errorCode()).setAbsent(offset.absent()));
             workload.addPhases(w);
         }
-        return CatalogueScenario.newBuilder().setId(entry.id()).setRevision(entry.revision()).setDescription(entry.description())
+        var result = CatalogueScenario.newBuilder().setId(entry.id()).setRevision(entry.revision()).setDescription(entry.description())
                 .setDefinition(definition).setDefinitionDigest(validation.getDefinitionDigest())
                 .addAllRequiredCapabilityIds(validation.getRequiredCapabilityIdsList()).addAllWorkloadInstructions(entry.instructions())
-                .setWorkload(workload).build();
+                ;
+        if (entry.actorWorkload().isEmpty()) result.setWorkload(workload);
+        return result.build();
     }
     /** A closed projection of the supported catalogue vocabulary, not a general serializer of arbitrary Java scenarios. */
     static ScenarioDefinition definition(Catalogue.Entry entry) {
@@ -79,6 +86,7 @@ final class RemoteCatalogue {
         d.putAllArguments(entry.arguments());
         for(var step:s.steps()) d.addSteps(step(step));
         for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
+        entry.actorWorkload().ifPresent(plan->d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
         return d.build();
     }
     private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
@@ -88,6 +96,8 @@ final class RemoteCatalogue {
         else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
         else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()));
         else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.AwaitHold hold) b.setAwaitHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
+        else if(step instanceof Step.ReleaseHold hold) b.setReleaseHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
         else if(step instanceof Step.Mutate m) {
             if(m.timing()!=Step.MutationTiming.QUIESCENT) throw new IllegalStateException("unsupported catalogue mutation timing "+m.timing());
             var mutation=MutateStep.newBuilder();
@@ -109,6 +119,7 @@ final class RemoteCatalogue {
             s.topic().ifPresent(sel::setTopic); s.partition().ifPresent(sel::setPartition); s.group().ifPresent(sel::setGroup);
             var action=FaultAction.newBuilder();
             if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
+            else if(r.action() instanceof RuleAction.WithholdResponse hold && hold.releaseAfter().isEmpty() && hold.replaceWithSnapshot().isEmpty() && hold.retainOnPeerClose().isEmpty()) action.setWithholdResponse(WithholdResponseAction.getDefaultInstance());
             else if(r.action() instanceof RuleAction.ReturnError error) action.setReturnError(ReturnErrorAction.newBuilder().setErrorCode(error.error().value()));
             else if(r.action() instanceof RuleAction.ReturnPartitionError error) action.setReturnPartitionError(ReturnPartitionErrorAction.newBuilder().setErrorCode(error.error().value()));
             else if(r.action() instanceof RuleAction.ApplyMutation apply && apply.mutation() instanceof ClusterMutation.MoveLeader leader)
@@ -123,6 +134,8 @@ final class RemoteCatalogue {
                 var x=PartitionOffsetsQuery.newBuilder(); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setPartitionOffsets(x);
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.CommittedOffsets offsets) {
                 var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setCommittedOffsets(x);
+            } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.GroupState group) {
+                q.setGroupState(GroupStateQuery.newBuilder().setGroup(group.group()));
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology topology) {
                 q.setTopology(TopologyQuery.newBuilder().addAllTopics(topology.topics().stream().sorted().toList()).addAllGroups(topology.groups().stream().sorted().toList()));
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead log) {
@@ -140,7 +153,13 @@ final class RemoteCatalogue {
         else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion observed) {
             var request = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.RequestObservedAssertion.newBuilder().setAtLeast(observed.atLeast());
             observed.api().ifPresent(api->request.setApiKey(api.value())); b.setRequestObserved(request);
-        } else if(a instanceof TopologyRecoveryOracle recovery) {
+        } else if(a instanceof GroupChurnOracle churn) b.setGroupChurn(GroupChurnAssertion.newBuilder().setGroup(churn.group()).setTopic(churn.topic())
+                .setPartitions(churn.partitions()).setRoutingStart(churn.routingStart()).setBefore(churn.before()).setAfter(churn.after())
+                .setTopologyAfter(churn.topologyAfter()).setRequireRejoin(churn.requireRejoin()));
+        else if(a instanceof PartitionRequestWindowOracle count) b.setPartitionRequestWindow(PartitionRequestWindowAssertion.newBuilder()
+                .setApiKey(count.api().value()).setPartition(partition(count.partition())).setBefore(count.before()).setAfter(count.after())
+                .setMinimum(count.minimum()).setMaximum(count.maximum()));
+        else if(a instanceof TopologyRecoveryOracle recovery) {
             var r=TopologyRecoveryAssertion.newBuilder().setPartition(partition(recovery.partition()))
                     .setBeforeWitness(recovery.before()).setAfterWitness(recovery.after()).setTerminalWitness(recovery.terminal());
             recovery.group().ifPresent(r::setGroup); b.setTopologyRecovery(r);

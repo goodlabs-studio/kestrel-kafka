@@ -2237,6 +2237,70 @@ message ScenarioDefinition {
   // Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
   // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
   string revision = 16;
+  // scenario.actor-workload.v1: a concrete finite operation plan, part of the definition identity.
+  // The external binding executes it. This is not a backend-side Kafka client or proof of client observations.
+  ActorWorkload actor_workload = 17;
+}
+
+// A finite ordered control lane with concurrently active native client actors. All actors are
+// opened and closed explicitly. Checkpoints pause this lane, not actor polling or queued operations.
+// Feature scenario.actor-workload.v1. The binding must reject unsupported actions before allocation.
+message ActorWorkload {
+  string topic = 1;
+  repeated WorkloadActor actors = 2;
+  repeated ActorAction actions = 3;
+}
+enum WorkloadActorRole {
+  WORKLOAD_ACTOR_ROLE_UNSPECIFIED = 0;
+  WORKLOAD_ACTOR_ROLE_PRODUCER = 1; // non-idempotent, acks=all, manual partitions, linger=0
+  WORKLOAD_ACTOR_ROLE_CONSUMER = 2; // classic group, manual commit, earliest reset
+}
+message WorkloadActor {
+  string id = 1;
+  WorkloadActorRole role = 2;
+  string group = 3;
+  bool cooperative = 4;
+  uint32 max_inflight = 5;
+}
+message ActorRef { string actor = 1; }
+message WorkloadPartition {
+  oneof selector {
+    uint32 fixed = 1;
+    string binding = 2;
+  }
+}
+message ActorRecordInput {
+  WorkloadPartition partition = 1;
+  string value = 2; // null key, UTF-8 value
+}
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; }
+message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
+message ActorAssignment { string actor = 1; uint32 count = 2; }
+message ActorAssignments {
+  repeated ActorAssignment assignments = 1;
+  repeated uint32 partitions = 2;
+  uint32 timeout_millis = 3;
+}
+message ActorPartitionBinding { string actor = 1; string name = 2; }
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+message ActorRevocation { repeated WorkloadPartition partitions = 1; }
+message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+message ActorAction {
+  oneof kind {
+    ActorRef open = 1;
+    ActorRef close = 2;
+    ActorRef metadata = 3;
+    ActorProduce produce = 4;
+    ActorProduce queue_produce = 5;
+    ActorWait await_acks = 6;
+    ActorWait no_acks = 7; // observation interval; no completion, including errors, permitted
+    ActorAssignments await_assignment = 8;
+    ActorPartitionBinding bind_partition = 9;
+    ActorValues await_values = 10;
+    ActorRevocations check_revocations = 11;
+    AwaitWorkloadCheckpointStep checkpoint = 12;
+    CatalogueReadback readback = 13; // fresh read-uncommitted client
+  }
 }
 
 message VariantSpec {
@@ -2355,6 +2419,8 @@ message ScenarioStep {
     // Explicitly overlap the active workload lifecycle. No request-relative ordering or liveness is implied.
     // Feature `scenario.mutate-during-workload.v1`; same mutation capabilities as mutate.
     MutateStep mutate_during_workload = 18;
+    // Wait for application of an armed hold without releasing it (scenario.await-hold.v1).
+    ReleaseHoldStep await_hold = 19;
   }
 }
 
@@ -2708,6 +2774,8 @@ message ScenarioAssertion {
     OffsetCommitRetryAssertion offset_commit_retry = 15;
     // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
     TopologyRecoveryAssertion topology_recovery = 16;
+    GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
+    PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
   }
 }
 
@@ -2752,6 +2820,25 @@ message ExactLogAssertion {
   optional int64 expected_start = 3;
   optional int64 expected_end = 4;
   repeated ExpectedLogRecord records = 5;
+}
+
+message GroupChurnAssertion {
+  string group = 1;
+  string topic = 2;
+  uint32 partitions = 3;
+  string routing_start = 4;
+  string before = 5;
+  string after = 6;
+  string topology_after = 7;
+  bool require_rejoin = 8;
+}
+message PartitionRequestWindowAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
 }
 
 message GroupRecoveryAssertion {

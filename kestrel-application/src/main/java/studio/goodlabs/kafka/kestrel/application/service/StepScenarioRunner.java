@@ -241,7 +241,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 }
             }
             for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) {
+                if (step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) {
                     return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
                             + "could never be satisfied");
                 }
@@ -861,6 +861,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitHold hold) {
+                await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
             } else if (step instanceof Step.Mutate mutate) {

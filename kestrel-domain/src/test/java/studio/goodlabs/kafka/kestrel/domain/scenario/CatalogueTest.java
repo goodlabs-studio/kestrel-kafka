@@ -17,8 +17,8 @@ class CatalogueTest {
             var scenario = entry.scenario();
             assertTrue(Steps.problem(scenario.steps()).isEmpty(), entry.id());
             assertTrue(Steps.workloadProblem(scenario.steps(), true).isEmpty(), entry.id());
-            assertEquals(Steps.workloadCheckpoints(scenario.steps()), entry.phases().stream()
-                    .map(Catalogue.Phase::checkpoint).filter(s -> !s.isEmpty()).toList());
+            assertEquals(Steps.workloadCheckpoints(scenario.steps()), entry.actorWorkload().map(ActorWorkload::checkpoints).orElseGet(() -> entry.phases().stream()
+                    .map(Catalogue.Phase::checkpoint).filter(s -> !s.isEmpty()).toList()));
             assertFalse(scenario.assertions().isEmpty());
         }
     }

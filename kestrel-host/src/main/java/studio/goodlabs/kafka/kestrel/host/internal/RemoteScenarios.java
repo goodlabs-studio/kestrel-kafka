@@ -32,6 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
 import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupChurnOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
@@ -228,6 +230,15 @@ final class RemoteScenarios {
             }
             if (definition.getVariantsCount() == 0) {
                 Steps.workloadProblem(steps, definition.getExternalWorkload()).ifPresent(detail -> { throw invalid(detail); });
+            }
+            if (definition.hasActorWorkload()) {
+                if (!definition.getExternalWorkload() || definition.getVariantsCount()!=0 || definition.getFragmentsCount()!=0)
+                    throw invalid("actor workload v1 requires a concrete external scenario without variants or fragments");
+                var actorWorkload=RemoteActorWorkloads.decode(definition.getActorWorkload());
+                if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(steps)))
+                    throw invalid("actor workload checkpoints differ from scenario steps");
+                var topic=cluster.topics().stream().filter(t->t.name().equals(actorWorkload.topic())).findFirst().orElseThrow(()->invalid("actor workload topic is not in the cluster specification"));
+                actorWorkload.validateAgainst(steps, topic.partitions());
             }
             for (Assertion assertion : assertions) {
                 if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !definition.getExternalWorkload()) {
@@ -474,6 +485,9 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case AWAIT_HOLD:
+                    if (wire.getAwaitHold().getRuleId().isBlank()) throw invalid(label + " must name the armed hold");
+                    return List.of(new Step.AwaitHold(new RuleId(wire.getAwaitHold().getRuleId())));
                 case RELEASE_HOLD:
                     if (wire.getReleaseHold().getRuleId().isBlank()) {
                         throw invalid(label + " must name the rule whose hold it releases");
@@ -707,6 +721,17 @@ final class RemoteScenarios {
                     return new NoUnjustifiedDuplicatesOracle(names(wire.getNoUnjustifiedDuplicates().getLogWitnessesList(), binding));
                 case FAULT_EFFECTIVENESS:
                     return new FaultEffectivenessOracle(names(wire.getFaultEffectiveness().getRulesList(), binding));
+                case GROUP_CHURN: {
+                    var c=wire.getGroupChurn();
+                    return new GroupChurnOracle(binding.apply(c.getGroup()),binding.apply(c.getTopic()),c.getPartitions(),
+                            binding.apply(c.getRoutingStart()),binding.apply(c.getBefore()),binding.apply(c.getAfter()),binding.apply(c.getTopologyAfter()),c.getRequireRejoin());
+                }
+                case PARTITION_REQUEST_WINDOW: {
+                    var c=wire.getPartitionRequestWindow();
+                    if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("request window needs both bounds");
+                    return new PartitionRequestWindowOracle(requiredApi(c.hasApiKey(),c.getApiKey()),partitionOf(c.hasPartition(),c.getPartition(),binding),
+                            binding.apply(c.getBefore()),binding.apply(c.getAfter()),c.getMinimum(),c.getMaximum());
+                }
                 case GROUP_RECOVERY: {
                     RemoteProto.GroupRecoveryAssertion group = wire.getGroupRecovery();
                     if (group.getAfter().isBlank()) {

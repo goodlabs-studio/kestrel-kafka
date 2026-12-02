@@ -224,6 +224,10 @@ public final class HostCore {
             all.add("scenario.catalogue.v1");
             all.add("scenario.catalogue.workload.v2");
             all.add("scenario.catalogue.workload.v3");
+            all.add("scenario.actor-workload.v1");
+            all.add("scenario.await-hold.v1");
+            all.add("scenario.assert.group-churn.v1");
+            all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");
@@ -1504,6 +1508,8 @@ public final class HostCore {
     }
 
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
+        if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
@@ -1517,6 +1523,8 @@ public final class HostCore {
         }
         // The definition and the target are both validated before anything exists; the capabilities and the compatibility are
         // negotiated when the run starts, so a backend that cannot run the definition is an UNSUPPORTED run, never an invalid one.
+        if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
         RemoteScenarios.Plan plan = plan(request.getDefinition());
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));

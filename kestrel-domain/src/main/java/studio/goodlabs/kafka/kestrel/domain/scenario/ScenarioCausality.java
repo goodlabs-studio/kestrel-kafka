@@ -84,9 +84,9 @@ final class ScenarioCausality {
                 if (phase != Phase.RUNNING && mutate.timing() == Step.MutationTiming.DURING_WORKLOAD) {
                     throw new Invalid("DURING_WORKLOAD mutation requires the active workload lifecycle outside a checkpoint");
                 }
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
                 throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
                 throw new Invalid(Steps.kind(step) + " requires a causal predecessor StartWorkload; awaiting traffic never starts a workload");
             } else if (step instanceof Step.Conditional c) {
                 sequence(c.then(), phase, true);
@@ -107,7 +107,7 @@ final class ScenarioCausality {
             if (leaf instanceof Step.Mutate) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold) effects.add(Effect.RELEASE);
             if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED) effects.add(Effect.READ);
-            if (leaf instanceof Step.AwaitObservation) effects.add(Effect.READ);
+            if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (leaf instanceof Step.StartWorkload) effects.add(Effect.START);
             if (leaf instanceof Step.AwaitWorkload) effects.add(Effect.FINISH);

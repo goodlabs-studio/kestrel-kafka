@@ -1,0 +1,36 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import org.junit.jupiter.api.Test;
+import java.util.Map;
+import static org.junit.jupiter.api.Assertions.*;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+class RemoteActorWorkloadsTest {
+    @Test void actorCatalogueDefinitionsRoundTripAndValidate() {
+        for(var entry:Catalogue.list()) if(entry.actorWorkload().isPresent()) {
+            var definition=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+        }
+    }
+    @Test void changedClientObservationObligationChangesDefinitionDigest() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
+            actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
+        }
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
+    }
+    @Test void unknownActionAndWrongCheckpointFailClosed() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}
+        assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(definition.toBuilder().setActorWorkload(actor).build(),true));
+    }
+}

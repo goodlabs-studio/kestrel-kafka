@@ -1,0 +1,115 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import java.util.List;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+
+/** Representation adapter for the concrete actor-plan vocabulary (not an execution engine). */
+final class RemoteActorWorkloads {
+    private RemoteActorWorkloads() {}
+    static RemoteProto.ActorWorkload encode(ActorWorkload plan) {
+        var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic());
+        for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
+                .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()));
+        for(var action:plan.actions()) {
+            var w=RemoteProto.ActorAction.newBuilder();
+            if(action instanceof Open a) w.setOpen(ref(a.actor()));
+            else if(action instanceof Close a) w.setClose(ref(a.actor()));
+            else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
+            else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()));
+            else if(action instanceof QueueProduce a) w.setQueueProduce(produce(a.actor(),a.records()));
+            else if(action instanceof AwaitAcks a) w.setAwaitAcks(waitFor(a.actor(),a.timeoutMillis()));
+            else if(action instanceof NoAcks a) w.setNoAcks(waitFor(a.actor(),a.durationMillis()));
+            else if(action instanceof AwaitAssignment a) {
+                var assignments=RemoteProto.ActorAssignments.newBuilder().addAllPartitions(a.partitions()).setTimeoutMillis(a.timeoutMillis());
+                a.assignments().forEach(x->assignments.addAssignments(RemoteProto.ActorAssignment.newBuilder().setActor(x.actor()).setCount(x.count())));
+                w.setAwaitAssignment(assignments);
+            } else if(action instanceof BindPartition a) w.setBindPartition(RemoteProto.ActorPartitionBinding.newBuilder().setActor(a.actor()).setName(a.name()));
+            else if(action instanceof AwaitValues a) w.setAwaitValues(RemoteProto.ActorValues.newBuilder().setActor(a.actor()).addAllValues(a.values()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof CheckRevocations a) {
+                var revocations=RemoteProto.ActorRevocations.newBuilder().setActor(a.actor());
+                a.events().forEach(e->revocations.addEvents(RemoteProto.ActorRevocation.newBuilder().addAllPartitions(e.stream().map(RemoteActorWorkloads::partition).toList())));
+                w.setCheckRevocations(revocations);
+            } else if(action instanceof Checkpoint a) w.setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName(a.name()));
+            else if(action instanceof Readback a) {
+                var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
+                for(var record:a.records()) {
+                    var r=RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(record.partition()).setOffset(record.offset()).setValue(record.value());
+                    if(record.key()!=null) r.setKey(record.key()); read.addRecords(r);
+                }
+                w.setReadback(read);
+            } else throw new IllegalArgumentException("unknown actor action");
+            b.addActions(w);
+        }
+        return b.build();
+    }
+    static ActorWorkload decode(RemoteProto.ActorWorkload wire) {
+        rejectUnknown(wire);
+        var actors=wire.getActorsList().stream().map(a->new Actor(a.getId(),switch(a.getRole()) {
+            case WORKLOAD_ACTOR_ROLE_PRODUCER -> Role.PRODUCER;
+            case WORKLOAD_ACTOR_ROLE_CONSUMER -> Role.CONSUMER;
+            default -> throw new IllegalArgumentException("unknown actor role");
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight())).toList();
+        return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
+    }
+    private static Action action(RemoteProto.ActorAction w) {
+        return switch(w.getKindCase()) {
+            case OPEN -> new Open(w.getOpen().getActor());
+            case CLOSE -> new Close(w.getClose().getActor());
+            case METADATA -> new Metadata(w.getMetadata().getActor());
+            case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()));
+            case QUEUE_PRODUCE -> new QueueProduce(w.getQueueProduce().getActor(),records(w.getQueueProduce()));
+            case AWAIT_ACKS -> new AwaitAcks(w.getAwaitAcks().getActor(),w.getAwaitAcks().getTimeoutMillis());
+            case NO_ACKS -> new NoAcks(w.getNoAcks().getActor(),w.getNoAcks().getTimeoutMillis());
+            case AWAIT_ASSIGNMENT -> new AwaitAssignment(w.getAwaitAssignment().getAssignmentsList().stream().map(a->new Assignment(a.getActor(),a.getCount())).toList(),
+                    w.getAwaitAssignment().getPartitionsList(),w.getAwaitAssignment().getTimeoutMillis());
+            case BIND_PARTITION -> new BindPartition(w.getBindPartition().getActor(),w.getBindPartition().getName());
+            case AWAIT_VALUES -> new AwaitValues(w.getAwaitValues().getActor(),w.getAwaitValues().getValuesList(),w.getAwaitValues().getTimeoutMillis());
+            case CHECK_REVOCATIONS -> new CheckRevocations(w.getCheckRevocations().getActor(),w.getCheckRevocations().getEventsList().stream().map(e->e.getPartitionsList().stream().map(RemoteActorWorkloads::partition).toList()).toList());
+            case CHECKPOINT -> new Checkpoint(w.getCheckpoint().getName());
+            case READBACK -> {
+                var r=w.getReadback();
+                if(r.getIsolation()!=RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED || r.getUseWorkloadClient()) throw new IllegalArgumentException("actor readback requires a fresh read-uncommitted client");
+                yield new Readback(r.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList());
+            }
+            default -> throw new IllegalArgumentException("unknown actor action");
+        };
+    }
+    private static List<ActorWorkload.Record> records(RemoteProto.ActorProduce p) {
+        return p.getRecordsList().stream().map(r->new ActorWorkload.Record(partition(r.getPartition()),r.getValue())).toList();
+    }
+    private static RemoteProto.ActorProduce produce(String actor,List<ActorWorkload.Record> records) {
+        var b=RemoteProto.ActorProduce.newBuilder().setActor(actor);
+        records.forEach(r->b.addRecords(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(r.partition())).setValue(r.value()))); return b.build();
+    }
+    private static RemoteProto.ActorRef ref(String actor) { return RemoteProto.ActorRef.newBuilder().setActor(actor).build(); }
+    private static RemoteProto.ActorWait waitFor(String actor,int millis) { return RemoteProto.ActorWait.newBuilder().setActor(actor).setTimeoutMillis(millis).build(); }
+    private static RemoteProto.WorkloadPartition partition(Partition p) {
+        var b=RemoteProto.WorkloadPartition.newBuilder();
+        if(p instanceof Fixed f) b.setFixed(f.partition()); else if(p instanceof Bound bound) b.setBinding(bound.name()); else throw new IllegalArgumentException("unknown partition selector");
+        return b.build();
+    }
+    private static Partition partition(RemoteProto.WorkloadPartition p) {
+        return switch(p.getSelectorCase()) {
+            case FIXED -> new Fixed(p.getFixed());
+            case BINDING -> new Bound(p.getBinding());
+            default -> throw new IllegalArgumentException("missing partition selector");
+        };
+    }
+    /** New semantic fields cannot be silently ignored, including nested unknowns. */
+    private static void rejectUnknown(com.google.protobuf.Message message) {
+        if(!message.getUnknownFields().asMap().isEmpty()) throw new IllegalArgumentException("unknown actor workload fields");
+        for(var entry:message.getAllFields().entrySet()) if(entry.getKey().getJavaType()==com.google.protobuf.Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+            if(entry.getKey().isRepeated()) for(var value:(List<?>)entry.getValue()) rejectUnknown((com.google.protobuf.Message)value);
+            else rejectUnknown((com.google.protobuf.Message)entry.getValue());
+        }
+    }
+}
