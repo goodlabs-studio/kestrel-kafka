@@ -2254,6 +2254,7 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_UNSPECIFIED = 0;
   WORKLOAD_ACTOR_ROLE_PRODUCER = 1; // non-idempotent, acks=all, manual partitions, linger=0
   WORKLOAD_ACTOR_ROLE_CONSUMER = 2; // classic group, manual commit, earliest reset
+  WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER = 3; // scenario.transaction-actors.v1
 }
 message WorkloadActor {
   string id = 1;
@@ -2261,6 +2262,7 @@ message WorkloadActor {
   string group = 3;
   bool cooperative = 4;
   uint32 max_inflight = 5;
+  string transactional_id = 6;
 }
 message ActorRef { string actor = 1; }
 message WorkloadPartition {
@@ -2273,7 +2275,7 @@ message ActorRecordInput {
   WorkloadPartition partition = 1;
   string value = 2; // null key, UTF-8 value
 }
-message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; }
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
 message ActorAssignment { string actor = 1; uint32 count = 2; }
 message ActorAssignments {
@@ -2285,6 +2287,13 @@ message ActorPartitionBinding { string actor = 1; string name = 2; }
 message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
 message ActorRevocation { repeated WorkloadPartition partitions = 1; }
 message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+message ActorEndTransaction {
+  string actor = 1;
+  optional bool commit = 2;
+  uint32 timeout_millis = 3;
+  uint32 retry_millis = 4;
+}
+message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2299,7 +2308,10 @@ message ActorAction {
     ActorValues await_values = 10;
     ActorRevocations check_revocations = 11;
     AwaitWorkloadCheckpointStep checkpoint = 12;
-    CatalogueReadback readback = 13; // fresh read-uncommitted client
+    CatalogueReadback readback = 13; // fresh client, explicit isolation
+    ActorRef begin_transaction = 14;
+    ActorEndTransaction end_transaction = 15;
+    ActorNoCommittedRecords no_committed_records = 16;
   }
 }
 
@@ -2776,6 +2788,7 @@ message ScenarioAssertion {
     TopologyRecoveryAssertion topology_recovery = 16;
     GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
     PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
+    TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
   }
 }
 
@@ -2841,6 +2854,18 @@ message PartitionRequestWindowAssertion {
   optional uint32 maximum = 6;
 }
 
+// Count attributed transactional requests, optionally from a witness frontier and
+// require every application of a named fault to belong to that request selection.
+message TransactionRequestAssertion {
+  optional int32 api_key = 1;
+  string transactional_id = 2;
+  optional bool commit = 3;
+  string before_witness = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
+  string rule_id = 7;
+  uint32 fault_count = 8;
+}
 message GroupRecoveryAssertion {
   string after = 1;
   optional string before = 2;

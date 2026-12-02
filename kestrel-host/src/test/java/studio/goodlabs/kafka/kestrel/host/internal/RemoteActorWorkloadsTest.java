@@ -26,6 +26,18 @@ class RemoteActorWorkloadsTest {
         }
         assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
     }
+    @Test void transactionalEndIntentMustBeExplicitAndDigestBound() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.end-abort-response-loss","1",Map.of()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasEndTransaction()) {
+            actor.getActionsBuilder(i).getEndTransactionBuilder().setCommit(true);
+            assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
+            actor.getActionsBuilder(i).getEndTransactionBuilder().clearCommit();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));
+            return;
+        }
+        fail("missing transaction end action");
+    }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
         var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
         assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));

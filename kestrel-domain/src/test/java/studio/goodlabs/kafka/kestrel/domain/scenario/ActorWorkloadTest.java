@@ -15,11 +15,19 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(3,entries.size());
+        assertEquals(7,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.scenario().cluster().topics().get(0).partitions());
         }
+    }
+    @Test void transactionalActorLifecycleIsChecked() {
+        var writer=Actor.transactionalProducer("writer","id");
+        var record=new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),record,new Close("writer"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new BeginTransaction("writer"),new Close("writer"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new EndTransaction("writer",true,1000,0),new Close("writer"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new BeginTransaction("writer"),new BeginTransaction("writer"),new Close("writer"))));
     }
     @Test void outstandingProducerCannotCloseOrBeForgotten() {
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(WRITER),List.of(new Open("writer"),QUEUE,new Close("writer"))));

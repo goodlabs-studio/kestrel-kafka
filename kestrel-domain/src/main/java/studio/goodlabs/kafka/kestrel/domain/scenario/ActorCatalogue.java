@@ -21,11 +21,17 @@ final class ActorCatalogue {
     static final String COOPERATIVE="consumer.cooperative-member-churn";
     static final String LEAVE="consumer.explicit-member-leave";
     static final String PIPELINE="produce.held-head-pipeline";
+    static final String ABORT_FINALITY="transaction.acknowledged-abort-finality";
+    static final String LOST_COMMIT="transaction.end-commit-response-loss";
+    static final String LOST_ABORT="transaction.end-abort-response-loss";
+    static final String CONCURRENT="transaction.concurrent-transactions-retry";
+    private static final Set<String> TRANSACTIONS=Set.of(ABORT_FINALITY,LOST_COMMIT,LOST_ABORT,CONCURRENT);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
     private ActorCatalogue() {}
-    static boolean contains(String id,String revision) { return "1".equals(revision) && Set.of(COOPERATIVE,LEAVE,PIPELINE).contains(id); }
+    static boolean contains(String id,String revision) { return "1".equals(revision) && (Set.of(COOPERATIVE,LEAVE,PIPELINE).contains(id) || TRANSACTIONS.contains(id)); }
     static Catalogue.Entry instantiate(String id,Map<String,String> arguments) {
+        if(TRANSACTIONS.contains(id)) return transaction(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
         var parameters=id.equals(PIPELINE)?List.of(TOPIC):List.of(TOPIC,GROUP);
         // Use the same typed parameter binder as the preceding catalogue revisions.
         var bound=bind(parameters,arguments);
@@ -106,6 +112,76 @@ final class ActorCatalogue {
         assertions.add(new ExactLogOracle("records",partition,0,6,records));
         return entry(PIPELINE,"A non-idempotent producer pipelines five records behind an applied held response, receives no early callback, then completes in send order.",parameters,args,topic,"",1,steps,assertions,
                 new ActorWorkload(topic,List.of(Actor.producer("writer",5)),actions));
+    }
+    private static Catalogue.Entry transaction(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
+        String topic=args.get("topic"), txn=topic+"-txn";
+        var partition=new TopicPartition(topic,0);
+        List<Actor> actors=new ArrayList<>(List.of(Actor.transactionalProducer("writer",txn)));
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>(); List<Assertion> assertions=new ArrayList<>();
+        steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new Metadata("writer"));
+        List<Catalogue.ExpectedRecord> physical=new ArrayList<>(), visible=new ArrayList<>();
+        String description;
+        if(id.equals(ABORT_FINALITY)) {
+            txWrite(actions,"writer","aborted"); actions.add(new EndTransaction("writer",false,60000,0)); actions.add(new Close("writer"));
+            actors.add(Actor.transactionalProducer("committer",topic+"-commit")); actions.add(new Open("committer"));
+            txWrite(actions,"committer","committed"); actions.add(new EndTransaction("committer",true,60000,0)); actions.add(new Close("committer"));
+            physical.add(expected(0,"aborted")); physical.add(expected(2,"committed")); visible.add(expected(2,"committed"));
+            assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(true),"",0,0,Optional.empty(),0));
+            description="Acknowledged abort releases the last stable offset; aborted data exists physically, a later independent committed record is visible, and no commit was sent for the aborting ID.";
+        } else if(id.equals(CONCURRENT)) {
+            txWrite(actions,"writer","warm"); actions.add(new EndTransaction("writer",true,60000,0));
+            var rule=new RuleId("concurrent-transactions");
+            at(actions,steps,"warm",List.of(offsets("warm",partition),new Step.Inject(new FaultRule(rule,
+                    new RequestSelector(KafkaApiKey.of(24),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER,3)),
+                    RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(51))))));
+            txWrite(actions,"writer","after"); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
+            assertions.add(new TransactionRequestOracle(KafkaApiKey.of(24),txn,Optional.empty(),"warm",3,10,Optional.of(rule),3));
+            physical.add(expected(0,"warm")); physical.add(expected(2,"after")); visible.addAll(physical);
+            description="Three CONCURRENT_TRANSACTIONS errors on AddPartitionsToTxn are attributed to the active transaction ID; at most ten attempts and exactly one committed record per transaction.";
+        } else {
+            boolean commit=id.equals(LOST_COMMIT); String first=commit?"committed-once":"doomed";
+            txWrite(actions,"writer",first);
+            var rule=new RuleId("lost-end-txn");
+            at(actions,steps,"written",List.of(offsets("written",partition),new Step.Inject(new FaultRule(rule,
+                    new RequestSelector(KafkaApiKey.of(26),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),
+                    RequestPhase.AFTER_APPLY_BEFORE_RESPONSE,new RuleAction.DisconnectConnection()))));
+            actions.add(new EndTransaction("writer",commit,60000,60000));
+            assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(commit),"written",1,Integer.MAX_VALUE,Optional.of(rule),1));
+            physical.add(expected(0,first));
+            if(commit) {
+                visible.add(expected(0,first));
+                assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(false),"written",0,0,Optional.empty(),0));
+                description="Applied commit response lost; only retriable errors may be returned before successful commit, with one visible record and no abort.";
+            } else {
+                actions.add(new NoCommittedRecords(0,4000));
+                at(actions,steps,"aborted",List.of(txLog("aborted",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.WHEN_REACHED)));
+                assertions.add(new ExactLogOracle("aborted",partition,0,2,List.of()));
+                txWrite(actions,"writer","kept"); actions.add(new EndTransaction("writer",true,60000,0));
+                physical.add(expected(2,"kept")); visible.add(expected(2,"kept"));
+                description="Applied abort response lost; abort completes, nothing is read_committed before the same producer's next transaction, then only the new committed record is visible.";
+            }
+            actions.add(new Close("writer"));
+        }
+        actions.add(new Readback(ReadIsolation.READ_UNCOMMITTED,physical));
+        actions.add(new Readback(ReadIsolation.READ_COMMITTED,visible));
+        steps.add(new Step.AwaitWorkload());
+        steps.add(txLog("physical",partition,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
+        steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
+        long end=physical.size()*2L;
+        assertions.add(new ExactLogOracle("physical",partition,0,end,logRecords(physical)));
+        assertions.add(new ExactLogOracle("visible",partition,0,end,logRecords(visible)));
+        var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+    }
+    private static void txWrite(List<Action> actions,String actor,String value) {
+        actions.add(new BeginTransaction(actor)); actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value)),60000));
+    }
+    private static Catalogue.ExpectedRecord expected(long offset,String value) { return new Catalogue.ExpectedRecord(0,offset,null,value); }
+    private static List<StateValue.LogRecord> logRecords(List<Catalogue.ExpectedRecord> records) {
+        return records.stream().map(r->new StateValue.LogRecord(r.offset(),null,r.value().getBytes(StandardCharsets.UTF_8))).toList();
+    }
+    private static Step.Witness txLog(String name,TopicPartition p,ReadIsolation isolation,Step.WitnessTiming timing) {
+        return new Step.Witness(name,new StateRequest(new StateQuery.LogRead(p,32,isolation),ConsistencyGuarantee.UNORDERED),timing);
     }
     private static Catalogue.Entry entry(String id,String description,List<Fragment.Parameter> parameters,Map<String,String> args,String topic,String group,int partitions,
             List<Step> steps,List<Assertion> assertions,ActorWorkload workload) {

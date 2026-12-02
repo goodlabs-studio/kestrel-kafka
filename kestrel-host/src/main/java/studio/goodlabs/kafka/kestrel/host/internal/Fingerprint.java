@@ -536,6 +536,9 @@ final class Fingerprint {
                 case GROUP_CHURN:
                     assertions.add("group-churn:" + framed(assertion.getGroupChurn().toString()));
                     break;
+                case TRANSACTION_REQUEST:
+                    assertions.add("transaction-request:" + framed(assertion.getTransactionRequest().toString()));
+                    break;
                 case PARTITION_REQUEST_WINDOW:
                     assertions.add("partition-request-window:" + framed(assertion.getPartitionRequestWindow().toString()));
                     break;

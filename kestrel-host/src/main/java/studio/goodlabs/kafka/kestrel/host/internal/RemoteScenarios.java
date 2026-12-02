@@ -33,6 +33,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionVisibilityOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupRecoveryOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupChurnOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionRequestOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
@@ -725,6 +726,13 @@ final class RemoteScenarios {
                     var c=wire.getGroupChurn();
                     return new GroupChurnOracle(binding.apply(c.getGroup()),binding.apply(c.getTopic()),c.getPartitions(),
                             binding.apply(c.getRoutingStart()),binding.apply(c.getBefore()),binding.apply(c.getAfter()),binding.apply(c.getTopologyAfter()),c.getRequireRejoin());
+                }
+                case TRANSACTION_REQUEST: {
+                    var c=wire.getTransactionRequest();
+                    if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("transaction request needs both bounds");
+                    return new TransactionRequestOracle(requiredApi(c.hasApiKey(),c.getApiKey()),binding.apply(c.getTransactionalId()),
+                            c.hasCommit()?Optional.of(c.getCommit()):Optional.empty(), binding.apply(c.getBeforeWitness()),c.getMinimum(),c.getMaximum(),
+                            c.getRuleId().isEmpty()?Optional.empty():Optional.of(new RuleId(binding.apply(c.getRuleId()))),c.getFaultCount());
                 }
                 case PARTITION_REQUEST_WINDOW: {
                     var c=wire.getPartitionRequestWindow();

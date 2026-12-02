@@ -4549,6 +4549,21 @@ class HostContractTest {
     }
 
     @Test
+    void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("transaction.end-abort-response-loss").setRevision("1")
+                .addRequiredFeatures("scenario.actor-workload.v1");
+        assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.transaction-actors.v1").build());
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1");
+        assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.transaction-actors.v1").build());
+        assertThat(result.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
                 .setId("produce.after-apply-response-loss-retry").setRevision("3")

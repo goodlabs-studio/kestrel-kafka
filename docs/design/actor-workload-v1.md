@@ -53,3 +53,32 @@ Until then, the existing imperative tests remain authoritative for those cases.
 
 The candidate is not runtime-qualified by source inspection. Native direct and
 proxy runs and the host/binding tests are required before adoption.
+
+## Transaction actor extension (candidate)
+
+`scenario.transaction-actors.v1` adds an independent native transactional
+producer role, explicit begin and end (commit/abort, not a Boolean default), a
+bounded initial end and optional bounded retriable-error recovery, bounded
+synchronous Produce, fresh committed/uncommitted readbacks, and bounded negative
+committed reads. The same actor may run successive transactions; nesting,
+transactional Produce outside an open transaction, and closing with an open
+transaction are invalid. No asynchronous transaction-end or transaction-offset
+operation is claimed by this increment. The new fields and oracles are part of
+the definition fingerprint; old actor definitions retain their encoding.
+
+TransactionRequestOracle selects observed requests by API and actual wire
+transactional ID, optionally EndTxn intent and a starting witness frontier.
+Every application of a named fault must match a selected request and exact
+fault count. Missing transaction identity/intent is undecidable, not absence.
+The oracle is independent of any client report. ExactLogOracle establishes
+physical records and committed visibility, including the empty committed log
+before a subsequent transaction. Client readback and EndTransaction outcomes
+are still enforced by the workload binding, not a host-retained actor report.
+
+Acceptance drivers: acknowledged abort finality, lost EndTxn(commit) response,
+lost EndTxn(abort) response followed by same-producer recovery, and three
+CONCURRENT_TRANSACTIONS errors with at most ten AddPartitionsToTxn attempts.
+Qualification must exercise direct and proxied native clients; no ORKA-specific
+scenario logic is introduced in the framework. All are classic transaction
+protocol (Kafka 3.7 target). Exact-wire, concurrent transactional end, EOS
+consume-process-produce, product interventions and Java facade remain open.

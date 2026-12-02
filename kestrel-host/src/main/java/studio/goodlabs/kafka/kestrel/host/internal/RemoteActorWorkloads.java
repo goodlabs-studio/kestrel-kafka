@@ -18,13 +18,13 @@ final class RemoteActorWorkloads {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic());
         for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()));
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()));
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
-            else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()));
+            else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()).toBuilder().setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof QueueProduce a) w.setQueueProduce(produce(a.actor(),a.records()));
             else if(action instanceof AwaitAcks a) w.setAwaitAcks(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof NoAcks a) w.setNoAcks(waitFor(a.actor(),a.durationMillis()));
@@ -39,8 +39,11 @@ final class RemoteActorWorkloads {
                 a.events().forEach(e->revocations.addEvents(RemoteProto.ActorRevocation.newBuilder().addAllPartitions(e.stream().map(RemoteActorWorkloads::partition).toList())));
                 w.setCheckRevocations(revocations);
             } else if(action instanceof Checkpoint a) w.setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName(a.name()));
+            else if(action instanceof BeginTransaction a) w.setBeginTransaction(ref(a.actor()));
+            else if(action instanceof EndTransaction a) w.setEndTransaction(RemoteProto.ActorEndTransaction.newBuilder().setActor(a.actor()).setCommit(a.commit()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
+            else if(action instanceof NoCommittedRecords a) w.setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(a.partition()).setDurationMillis(a.durationMillis()));
             else if(action instanceof Readback a) {
-                var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
+                var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name()));
                 for(var record:a.records()) {
                     var r=RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(record.partition()).setOffset(record.offset()).setValue(record.value());
                     if(record.key()!=null) r.setKey(record.key()); read.addRecords(r);
@@ -56,8 +59,9 @@ final class RemoteActorWorkloads {
         var actors=wire.getActorsList().stream().map(a->new Actor(a.getId(),switch(a.getRole()) {
             case WORKLOAD_ACTOR_ROLE_PRODUCER -> Role.PRODUCER;
             case WORKLOAD_ACTOR_ROLE_CONSUMER -> Role.CONSUMER;
+            case WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER -> Role.TRANSACTIONAL_PRODUCER;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
     }
     private static Action action(RemoteProto.ActorAction w) {
@@ -65,8 +69,11 @@ final class RemoteActorWorkloads {
             case OPEN -> new Open(w.getOpen().getActor());
             case CLOSE -> new Close(w.getClose().getActor());
             case METADATA -> new Metadata(w.getMetadata().getActor());
-            case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()));
-            case QUEUE_PRODUCE -> new QueueProduce(w.getQueueProduce().getActor(),records(w.getQueueProduce()));
+            case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()),w.getProduce().getTimeoutMillis());
+            case QUEUE_PRODUCE -> {
+                if(w.getQueueProduce().getTimeoutMillis()!=0) throw new IllegalArgumentException("queue timeout belongs to AwaitAcks");
+                yield new QueueProduce(w.getQueueProduce().getActor(),records(w.getQueueProduce()));
+            }
             case AWAIT_ACKS -> new AwaitAcks(w.getAwaitAcks().getActor(),w.getAwaitAcks().getTimeoutMillis());
             case NO_ACKS -> new NoAcks(w.getNoAcks().getActor(),w.getNoAcks().getTimeoutMillis());
             case AWAIT_ASSIGNMENT -> new AwaitAssignment(w.getAwaitAssignment().getAssignmentsList().stream().map(a->new Assignment(a.getActor(),a.getCount())).toList(),
@@ -75,10 +82,22 @@ final class RemoteActorWorkloads {
             case AWAIT_VALUES -> new AwaitValues(w.getAwaitValues().getActor(),w.getAwaitValues().getValuesList(),w.getAwaitValues().getTimeoutMillis());
             case CHECK_REVOCATIONS -> new CheckRevocations(w.getCheckRevocations().getActor(),w.getCheckRevocations().getEventsList().stream().map(e->e.getPartitionsList().stream().map(RemoteActorWorkloads::partition).toList()).toList());
             case CHECKPOINT -> new Checkpoint(w.getCheckpoint().getName());
+            case BEGIN_TRANSACTION -> new BeginTransaction(w.getBeginTransaction().getActor());
+            case END_TRANSACTION -> {
+                var end=w.getEndTransaction();
+                if(!end.hasCommit()) throw new IllegalArgumentException("transaction outcome must be explicit");
+                yield new EndTransaction(end.getActor(),end.getCommit(),end.getTimeoutMillis(),end.getRetryMillis());
+            }
+            case NO_COMMITTED_RECORDS -> new NoCommittedRecords(w.getNoCommittedRecords().getPartition(),w.getNoCommittedRecords().getDurationMillis());
             case READBACK -> {
                 var r=w.getReadback();
-                if(r.getIsolation()!=RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED || r.getUseWorkloadClient()) throw new IllegalArgumentException("actor readback requires a fresh read-uncommitted client");
-                yield new Readback(r.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList());
+                if(r.getUseWorkloadClient()) throw new IllegalArgumentException("actor readback requires a fresh client");
+                var isolation=switch(r.getIsolation()) {
+                    case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
+                    case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
+                    default -> throw new IllegalArgumentException("missing read isolation");
+                };
+                yield new Readback(isolation,r.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList());
             }
             default -> throw new IllegalArgumentException("unknown actor action");
         };
