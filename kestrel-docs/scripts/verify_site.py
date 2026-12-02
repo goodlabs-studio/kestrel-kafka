@@ -37,6 +37,11 @@ ENTRY_POINTS = [
     "guide/getting-started/remote.html",
     "guide/recipes/index.html",
     "guide/concepts/index.html",
+    "guide/concepts/synchronization.html",
+    "guide/using/imperative.html",
+    "guide/using/catalogue.html",
+    "generated/inventory/capabilities.html",
+    "generated/inventory/catalogue.html",
     "search/search_index.json",
 ]
 

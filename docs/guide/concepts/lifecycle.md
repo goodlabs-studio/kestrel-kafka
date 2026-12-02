@@ -44,3 +44,11 @@ See [Assertions and outcomes](outcomes.md). The first row is verified by the pac
 
 - [ADR-0016: the resource model](../../adr/0016-resource-model.md) (accepted as the foundation; sections beyond it remain proposed).
 - [ADR-0014: the cluster handle](../../adr/0014-cluster-handle.md).
+
+## Caller-owned resources
+
+For imperative Java, own the `BackendRegistry` and the `ClusterHandle` separately. A handle closes its cluster; the registry can own several handles. The tracked fault lifecycle knows only rules armed through it. On an exception, stop the workload, attempt disarm, check residuals and release the handle. An uncertain arm or release is not a successful cleanup. If close fails, the handle remains open and release may be retried. If the caller needs negative claims, finish the trace instead of closing first; take witnesses while the session is open.
+
+For remote control, the host instance identifies the lifetime in which operation records and session/run IDs are meaningful. Use the same idempotency key and request for a retried mutation; inspect the result, not just the RPC status. A host restart is not reconciliation of an old operation. Host shutdown, session release, stream completion and retained evidence are separate facts. The host cannot guarantee cleanup after hard process termination.
+
+See [imperative control](../using/imperative.md) and [external integration](../using/external-harness.md) for examples.

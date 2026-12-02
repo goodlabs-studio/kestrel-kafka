@@ -1,6 +1,6 @@
 # Cluster and topic configuration for a test
 
-Every scenario declares the Kafka cluster it needs. KESTREL starts that cluster on a **backend** (today the kfake simulator, packaged with KESTREL) and gives your workload its bootstrap address. The cluster belongs to that one scenario: no other test can see its faults or its traffic, which is what allows tests to run at the same time ([lifecycle](lifecycle.md)).
+A `ClusterSpecification` describes the Kafka environment; it is an immutable value, not an open cluster. KESTREL provisions an isolated **session** on a backend when a scenario runs or an imperative caller opens a cluster. The backend is selected separately: the packaged kfake simulator, or the [real Apache Kafka backend](../real-kafka-backend.md). Each session has its own faults, state and bootstrap endpoints.
 
 ## What you declare
 
@@ -34,3 +34,14 @@ The kfake backend is a simulator, not Apache Kafka. Its behaviour is compared wi
 
 - [ADR-0011: the kfake backend](../../adr/0011-kfake-backend.md) and [ADR-0003: the backend portability contract](../../adr/0003-backend-portability-contract.md).
 - [ADR-0014: the cluster handle](../../adr/0014-cluster-handle.md), for opening a cluster without running a scenario.
+
+## Resources and values
+
+| Kind | Examples | What to remember |
+|---|---|---|
+| Values | Specification, scenario definition, rule definition | Describing an object does not install or provision it |
+| Resources | Registry/host, session, rule installation, hold, subscription, run | Identity, ownership and lifetime matter |
+| Evidence | Recorded events, completed traces, state witnesses | Each has a scope and completeness or consistency guarantee |
+| Views | Fault status, run status, operation record | A status is not a substitute for the evidence required by an assertion |
+
+A registry or host owns sessions; a caller or runner has responsibility for the sessions it opens. Rules, holds and subscriptions are scoped to a session. Runs own their sessions: a catalogue or ordinary scenario run does not grant the caller an imperative handle to that session. Evidence retained after execution follows separate retention rules. See [ownership](lifecycle.md) and [imperative control](../using/imperative.md).

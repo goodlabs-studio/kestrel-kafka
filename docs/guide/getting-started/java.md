@@ -73,7 +73,21 @@ The complete file the acceptance project uses also sets up its isolation checks,
     --8<-- "kestrel-consumer-acceptance/build.gradle.kts"
     ```
 
-## 3. The test
+## 3. First, send a record to an isolated cluster
+
+Before introducing scenarios, verify that you can open a cluster and use a normal Kafka producer. The file also contains the next imperative fault experiment. Save this complete file as `src/test/java/example/consumer/FirstClusterTest.java`.
+
+```java title="FirstClusterTest.java"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java"
+```
+
+```sh
+gradle test --tests example.consumer.FirstClusterTest.sendsToAnIsolatedCluster -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+```
+
+You have now used KESTREL's imperative model: the registry opens a cluster, you connect to it and you judge the result. No fault or scenario has run. See [imperative control](../using/imperative.md) for the next steps in this mode.
+
+## 4. Now run a resilience scenario
 
 Save the following as `src/test/java/example/consumer/PackagedScenarioTest.java`. It is a **complete file**: it
 compiles against the dependencies above with no other class.
@@ -104,8 +118,7 @@ would at any Kafka cluster.
 ```
 
 The rule matches the **first** Produce request for `orders` partition 0 and answers it with
-`NOT_LEADER_OR_FOLLOWER` *before the broker applies it*, so no record is written by that attempt. The second step
-waits until the client has sent a Produce again.
+`NOT_LEADER_OR_FOLLOWER` *before the broker applies it*, so no record is written by that attempt. A separate observation is prepared before workload activation and awaited afterwards. The observation matches a subsequent Produce, not a proof of identical retry identity.
 
 ### What to assert
 
@@ -130,10 +143,10 @@ the application saw:
 injected into the test method. The extension starts the sidecar the first time it is needed and stops it, with
 every cluster still open, when the test run ends. You do not start or stop anything yourself.
 
-## 4. Run it
+## 5. Run the scenario tests
 
 ```sh
-gradle test -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
+gradle test --tests example.consumer.PackagedScenarioTest -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
 ```
 
 (Use `./gradlew` if your project has the wrapper.) The test report is under `build/reports/tests/test/index.html`.
@@ -154,8 +167,7 @@ Only **`Passed`** is success. The JUnit adapter maps every other outcome to a te
 
 The next two tests of the same file show the first two failure paths.
 
-A producer that does **not** retry loses the first record, so the application assertion fails and the test fails
-with the record that was lost:
+A producer that does **not** retry receives a failure on the first send, so the application assertion fails and the test reports the unsuccessful send. This test does not independently inspect the durable log:
 
 ```java title="PackagedScenarioTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:test-fails"
@@ -188,6 +200,7 @@ an explicit JUnit *abort*, which is reported as skipped and is never a pass:
 ## How these examples are kept true
 
 The code above is not written in this page. Each block is extracted verbatim from
+[`FirstClusterTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java),
 [`PackagedScenarioTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java)
 and [`build.gradle.kts`](../../../kestrel-consumer-acceptance/build.gradle.kts), which KESTREL's CI compiles and runs
 against the packaged artifacts (`./gradlew :kestrel-dist:acceptConsumer`). If the public API changes incompatibly, the
@@ -195,6 +208,7 @@ file stops compiling and CI fails; the page cannot drift from it.
 
 ## Next
 
-* [Recipes](../recipes/index.md): the same test as problem-oriented recipes.
+* [Recipes](../recipes/index.md): experiments for different kinds of failure.
+* [Write and execute scenarios](../using/scenarios.md): compose your own test.
 * [Core concepts](../concepts/index.md): scenarios, faults, evidence, outcomes.
 * [Java consumer API reference](../../reference/java-api.md).

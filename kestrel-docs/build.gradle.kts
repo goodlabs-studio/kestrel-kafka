@@ -14,6 +14,8 @@
 // Buf and protoc-gen-doc are Go programs built from the versions pinned in tools/go.mod (checked by go.sum);
 // MkDocs and its dependencies are installed into build/docs/venv from the hash-pinned requirements.txt. Only
 // Go, Python 3 and a JDK are needed; nothing is installed globally. Everything lands under build/docs.
+import java.io.ByteArrayOutputStream
+
 plugins {
     base
     `java-base`
@@ -411,12 +413,58 @@ val snippetSourcesList = layout.projectDirectory.file("snippet-sources.txt")
 fun snippetSources(): List<String> =
     snippetSourcesList.asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
 
+// Inventory generators execute the canonical declarations, without provisioning a backend or parsing source text.
+val inventoryTool = layout.projectDirectory.dir("inventory")
+val inventoryClasses = docsBuild.map { it.dir("inventory-classes") }
+val kfakeIds = docsBuild.map { it.file("kfake-capabilities.txt") }
+val inventoryOutput = generated.map { it.dir("inventory") }
+val kfakeModule = repoRoot.dir("kestrel-backends/kfake")
+val generateKfakeCapabilityIds by tasks.registering(Exec::class) {
+    group = "documentation"
+    workingDir(kfakeModule.asFile)
+    inputs.file(inventoryTool.file("capabilities.go"))
+    inputs.files(kfakeModule.file("go.mod"), kfakeModule.file("go.sum"))
+    inputs.dir(kfakeModule.dir("adapter/capability"))
+    outputs.file(kfakeIds)
+    commandLine("go", "run", inventoryTool.file("capabilities.go").asFile.absolutePath)
+    val captured = ByteArrayOutputStream()
+    standardOutput = captured
+    doFirst { captured.reset() }
+    doLast {
+        val output = kfakeIds.get().asFile
+        output.parentFile.mkdirs()
+        output.writeBytes(captured.toByteArray())
+    }
+}
+val compileInventory by tasks.registering(JavaCompile::class) {
+    group = "documentation"
+    source(repoRoot.dir("kestrel-domain/src/main/java"))
+    source(repoRoot.file("kestrel-backends/kafka-real/src/main/java/studio/goodlabs/kafka/kestrel/backends/kafka/RealKafkaCapabilities.java"))
+    source(inventoryTool.file("GenerateInventory.java"))
+    classpath = files()
+    destinationDirectory.set(inventoryClasses)
+    javaCompiler.set(javaToolchains.compilerFor { languageVersion.set(JavaLanguageVersion.of(javaRelease)) })
+    options.release.set(javaRelease)
+    options.encoding = "UTF-8"
+}
+val generateInventory by tasks.registering(JavaExec::class) {
+    group = "documentation"
+    dependsOn(compileInventory, generateKfakeCapabilityIds)
+    classpath = files(inventoryClasses)
+    mainClass.set("studio.goodlabs.kafka.kestrel.backends.kafka.GenerateInventory")
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(javaRelease)) })
+    inputs.file(kfakeIds)
+    outputs.dir(inventoryOutput)
+    doFirst { args(kfakeIds.get().asFile.absolutePath, inventoryOutput.get().asFile.absolutePath) }
+}
+
 val docsStage by tasks.registering(Sync::class) {
     group = "documentation"
     description = "Assembles the MkDocs source tree: the repository's own docs and the generated references."
     // The authoritative documents are used where they are (docs/), never copied into the repository twice.
     from(repoRoot.dir("docs"))
     from(generated.map { it.dir("proto") }) { into("generated/proto") }
+    from(inventoryOutput) { into("generated/inventory") }
     javadocTasks.forEach { task ->
         from(task.map { it.destinationDir!! }) { into("generated/java/${task.name.removePrefix("javadoc-")}") }
     }
@@ -433,7 +481,7 @@ val docsStage by tasks.registering(Sync::class) {
             throw GradleException("kestrel-docs: snippet-sources.txt lists files that do not exist: $missing")
         }
     }
-    dependsOn(protoGenerationTasks, javadocGaps)
+    dependsOn(protoGenerationTasks, javadocGaps, generateInventory)
     dependsOn(javadocTasks)
     into(stageDir)
 }

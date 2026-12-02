@@ -7,13 +7,14 @@
 KESTREL lets you test how a **Kafka client or application** behaves under *controlled* Kafka protocol failures and
 recovery conditions, and judge the result from recorded evidence. You run your unmodified producer or consumer against
 a cluster whose behaviour you script: answer the first Produce request with a retriable error, then check that your
-producer retried, that no record was lost, and that the cluster saw the requests you expected.
+producer retried, that the sends were acknowledged, and that the cluster saw the requests you expected. Add exact log witnesses
+when your claim is about durable record contents.
 
 !!! warning "Experimental"
     KESTREL is pre-1.0 and experimental. It is not published to Maven Central; you consume it as a pinned archive.
     The remote API (`kestrel.remote.v1`) is an accepted experimental contract: its wire may still change by a
     reviewed decision, and its host is not published. The backend implements a broad set of faults, holds, witnesses
-    and cluster changes, but only a few have runnable guide examples. [What can I test?](guide/what-can-i-test.md)
+    and cluster changes, with guide examples at several levels of complexity. [What can I test?](guide/what-can-i-test.md)
     says exactly which. See [system verification](development/system-verification.md) for determinism guarantees and verification boundaries.
 
 ## Start here
@@ -24,7 +25,9 @@ producer retried, that no record was lost, and that the cluster saw the requests
 | run my first resilience test from Java and JUnit | [Quickstart: Java and JUnit](guide/getting-started/java.md) |
 | drive KESTREL from another language, out of process | [Quickstart: remote control](guide/getting-started/remote.md) |
 | copy a tested scenario for a problem I have | [Testing recipes](guide/recipes/index.md) |
-| understand scenarios, faults, evidence and outcomes | [Core concepts](guide/concepts/index.md) |
+| understand how KESTREL works and choose an execution model | [The programming model](guide/concepts/index.md) |
+| drive my own harness | [Imperative cluster control](guide/using/imperative.md) |
+| reuse an existing scenario | [Use the scenario catalogue](guide/using/catalogue.md) |
 | look up a class, method or message | [API reference](reference/index.md) |
 
 ## Why use it, and how it differs from a real cluster
@@ -50,14 +53,14 @@ they matter.
 
 ## What kinds of tests it enables
 
-* A producer must recover from a retriable error without losing a record, and a producer that does not must fail the
+* A producer must recover from a retriable error and obtain acknowledgements for its sends; a producer that does not must fail the
   test. ([Recipe](guide/recipes/producer-recovers.md), [negative recipe](guide/recipes/producer-does-not-recover.md))
 * A fault must be proven to have fired, and the client's follow-up requests proven to have happened.
   ([Recipe](guide/recipes/verify-fault-applied.md))
 * A scenario the backend cannot run must say so. ([Recipe](guide/recipes/unsupported-capabilities.md))
 * The same scenario must be runnable from a non-JVM test harness. ([Recipe](guide/recipes/remote-scenario.md))
 
-More categories (consumer groups, offsets, transactions, connection disruption) are listed, with their honest status,
+More categories (consumer groups, offsets, transactions, connection disruption) have worked examples or are listed with their coverage limits
 in [What can I test?](guide/what-can-i-test.md).
 
 ## How this site is organised
@@ -65,7 +68,7 @@ in [What can I test?](guide/what-can-i-test.md).
 The guide above is written for people testing an application. Behind it:
 
 * the [API reference](reference/index.md) is generated from the Java source and the `.proto` schemas on every build;
-* the [Advanced and internal](ARCHITECTURE.md) section holds the architecture, the accepted decisions
+* the [Contributing and internal](ARCHITECTURE.md) section holds the architecture, the accepted decisions
   ([ADR index](adr/README.md)), the backend SPI, the remote host, the internal sidecar protocol and the maintainers'
   documents.
 

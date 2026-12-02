@@ -12,3 +12,12 @@ kestrel-consumer-acceptance/settings.gradle.kts
 kestrel-tests/remote-go/quickstart/quickstart_test.go
 kestrel-tests/remote-go/contracts/portable-record-recovery.textproto
 kestrel-tests/remote-go/quickstart/portable_recipe_test.go
+
+kestrel-tests/remote-go/conformance/harness_lifecycle_test.go
+
+kestrel-tests/remote-go/conformance/fault_test.go
+
+kestrel-tests/remote-go/conformance/hold_test.go
+
+kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java
+kestrel-tests/remote-go/quickstart/imperative_test.go

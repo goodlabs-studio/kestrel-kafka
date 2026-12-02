@@ -51,3 +51,20 @@ A complete test combines the two: protocol evidence says what happened on the wi
 
 - [ADR-0006: the observation contract](../../adr/0006-observation-contract.md)
 - [The verification recipe](../recipes/verify-fault-applied.md)
+
+## Match the evidence to the behavioral claim
+
+| Claim | Insufficient | Stronger evidence |
+|---|---|---|
+| The intended fault occurred | Successful arm | Correlated `RuleMatched` and `FaultApplied` for the intended phase |
+| The client retried the same batch | Another Produce appeared | Known identity and fields on a subsequent correlated request |
+| No duplicate exists | Successful client send | Complete exact log witness over the declared scope and isolation |
+| The coordinator moved and the client recovered | Mutation succeeded | Before/after topology witnesses and attributable clean traffic on the new route |
+| No response was sent | Nothing observed yet | Complete trace and adequate response attribution |
+| Business behavior recovered | No exception | Application-specific acknowledgment/readback or other invariant |
+
+Recorder sequence is observation order, not proof of causal order between independent requests. Use request identity and `causedBy` for correlation; use workload boundaries or explicit barriers to order interventions. A live prefix can prove that a recorded event happened, but cannot establish a negative claim about the whole run. An intact trace is not necessarily complete. Completeness does not remove truncation, unknown attribution or unsupported fields.
+
+A state witness is distinct from a trace event. Its guarantee may be unordered, at-least-frontier or atomic-at-frontier where supported. A frontier places the observation relative to recorded events; at-least does not mean the read was atomic at that event. Quiescence can bound what changes between witnesses, but it is a workload obligation. A high watermark is an offset boundary, not a record count in general (transactions, compaction and gaps matter). For record truth use an exact log witness with scope, isolation and completeness checked.
+
+In imperative tests, `finish()` / `FinishSession` can obtain a complete trace if retention and completion allow; plain close is not equivalent. A negative assertion requires complete relevant evidence; missing or partial witnesses cannot satisfy a claim that needs them. See [holds](../recipes/holds.md), [transaction witnesses](../recipes/transaction-witness.md) and [catalogue](../using/catalogue.md) for distinct evidence patterns.

@@ -1,6 +1,6 @@
 # Reference overview
 
-Every reference on this site is generated from source on each build. Nothing in it is written or maintained by hand, and no generated output is committed to the repository.
+The [Java API map](java-api.md) and [remote service map](remote-api.md) guide you to the appropriate types and methods. Detailed references are generated from source on each build; no generated output is committed.
 
 | Reference | Generator | Source of truth | Output |
 | --- | --- | --- | --- |
@@ -23,3 +23,8 @@ The site does not need JavaScript to read a reference. For tools and agents:
 The Java and protobuf references describe this revision of the repository. Whether a contract is Accepted or Proposed, and how far it is implemented, is stated by the [ADR index](../adr/README.md) alone.
 
 Building and previewing the site locally: [`kestrel-docs/README.md`](../../kestrel-docs/README.md).
+
+## Runtime vocabulary inventories
+
+- [Backend capability matrix](../generated/inventory/capabilities.md): static advertisements from both backends.
+- [Scenario catalogue reference](../generated/inventory/catalogue.md): concrete default revisions, parameters, phases, assertions and derived requirements.
