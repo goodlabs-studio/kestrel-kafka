@@ -52,7 +52,7 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
         var byApi=new HashMap<Integer,Expected>(); expectations.forEach(e->byApi.put(e.api(),e));
         var counts=new HashMap<Integer,Integer>(); var seen=new ArrayList<Integer>();
         for(var event:evidence.trace()) {
-            if(!(event instanceof ScenarioEvent.RequestObserved r) || r.sequence()<=lo || r.sequence()>hi || !Set.of(8,9,10,11,12,13,14).contains(r.api().value()) || !names(r,group)) continue;
+            if(!(event instanceof ScenarioEvent.RequestObserved r) || r.sequence()<=lo || r.sequence()>hi || !Set.of(8,9,10,11,12,13,14).contains((int) r.api().value()) || !names(r,group)) continue;
             int api=r.api().value(); seen.add(api); var e=byApi.get(api);
             if(e==null) return fail("unexpected group API "+api);
             counts.merge(api,1,Integer::sum);
