@@ -25,7 +25,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
-/** Recovery across an explicitly quiescent topology move. Before and after are witnesses at the
+/** Recovery across a topology move bracketed by quiescent workload checkpoints. Before and after are witnesses at the
  * paused boundary; terminal is taken after workload completion. An absent group selects the
  * partition leader and Produce, a present group selects the coordinator and OffsetCommit.
  * Requires a fully attributable successful selected response on the original broker before the

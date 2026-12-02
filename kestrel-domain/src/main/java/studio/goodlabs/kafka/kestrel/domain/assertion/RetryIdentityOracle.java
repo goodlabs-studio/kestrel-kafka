@@ -8,6 +8,7 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
@@ -25,7 +26,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 
 /**
- * One isolated nontransactional Produce batch, retried after an applied disconnect, before a
+ * One isolated nontransactional Produce batch, retried after an applied disconnect or explicitly specified applied error, before a
  * cooperative checkpoint. Compares wire identity, not payload; a log offset is not a record witness.
  * The workload must quiesce the selected partition before the named witness is taken.
  */
@@ -35,17 +36,26 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
     private final RuleId rule;
     private final TopicPartition partition;
     private final String after;
+    private final OptionalInt appliedErrorCode;
 
     public RetryIdentityOracle(RuleId rule, TopicPartition partition, String after) {
+        this(rule, partition, after, OptionalInt.empty());
+    }
+
+    public RetryIdentityOracle(RuleId rule, TopicPartition partition, String after, OptionalInt appliedErrorCode) {
         this.rule = Objects.requireNonNull(rule);
         this.partition = Objects.requireNonNull(partition);
         this.after = Objects.requireNonNull(after);
         if (after.isBlank()) throw new IllegalArgumentException("a recovery witness is required");
+        this.appliedErrorCode = Objects.requireNonNull(appliedErrorCode);
+        if (appliedErrorCode.isPresent() && (appliedErrorCode.getAsInt() == 0 || appliedErrorCode.getAsInt() < Short.MIN_VALUE || appliedErrorCode.getAsInt() > Short.MAX_VALUE))
+            throw new IllegalArgumentException("applied error must be a nonzero Kafka error code");
     }
 
     public RuleId rule() { return rule; }
     public TopicPartition partition() { return partition; }
     public String after() { return after; }
+    public OptionalInt appliedErrorCode() { return appliedErrorCode; }
 
     @Override public String name() { return "idempotent retry identity for " + rule.value(); }
 
@@ -80,12 +90,13 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         long start = armed.get(0).sequence();
         if (fault.sequence() <= start || fault.sequence() > end
                 || fault.phase() != RequestPhase.AFTER_APPLY_BEFORE_RESPONSE
-                || !fault.actionKind().equals(DISCONNECT)) {
-            return AssertionResult.fail(name(), "expected after-apply disconnect in the retry window");
+                || !fault.actionKind().equals(appliedErrorCode.isPresent() ? "return-error" : DISCONNECT)) {
+            return AssertionResult.fail(name(), "expected declared after-apply fault in the retry window");
         }
         var target = new PartitionReference(new TopicReference.Resolved(partition.topic()), partition.partition());
         ProducerIdentity first = null;
         int attempts = 0;
+        long firstRetrySequence = Long.MAX_VALUE;
         Set<RequestId> retries = new LinkedHashSet<>();
         for (var event : evidence.trace()) {
             if (!(event instanceof ScenarioEvent.RequestObserved request) || request.sequence() <= start
@@ -110,6 +121,7 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
                     return AssertionResult.fail(name(), "first attempt was not the faulted request");
                 first = identity;
             } else {
+                firstRetrySequence = Math.min(firstRetrySequence, request.sequence());
                 if (request.sequence() <= fault.sequence() || !identity.equals(first) || !retries.add(request.requestId())
                         || request.requestId().equals(fault.requestId())) {
                     return AssertionResult.fail(name(), "retry did not preserve the original batch identity");
@@ -119,10 +131,22 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         }
         if (attempts < 2) return AssertionResult.fail(name(), "no retry observed");
         boolean clean = false;
+        int faultedResponses = 0;
         boolean unknown = false;
         for (var event : evidence.trace()) {
             if (!(event instanceof ScenarioEvent.ResponseWritten response)) continue;
-            if (response.requestId().equals(fault.requestId())) return AssertionResult.fail(name(), "faulted response was written");
+            if (response.requestId().equals(fault.requestId())) {
+                if (appliedErrorCode.isEmpty()) return AssertionResult.fail(name(), "faulted response was written");
+                faultedResponses++;
+                if (response.sequence() <= fault.sequence() || response.sequence() >= firstRetrySequence || response.sequence() > end)
+                    return AssertionResult.fail(name(), "faulted error was not written before retry");
+                var errors = response.errors().orElseThrow(() -> new AssertionEvidenceException("missing faulted Produce response errors"));
+                if (errors.entitiesTruncated() || errors.entities().size() != 1 || !errors.entities().get(0).entity().equals(new ResponseErrors.Entity.Partition(target)))
+                    throw new AssertionEvidenceException("incomplete faulted Produce partition identity");
+                if (!errors.errorFor(target).map(e -> e.value() == appliedErrorCode.getAsInt()).orElse(false)
+                        || !errors.topLevel().map(e -> e.value() == 0).orElse(true))
+                    return AssertionResult.fail(name(), "faulted Produce did not report declared error");
+            }
             if (response.sequence() <= end && retries.contains(response.requestId())) {
                 switch (ResponseReading.reading(response)) {
                     case CLEAN -> {
@@ -140,6 +164,7 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
                 }
             }
         }
+        if (appliedErrorCode.isPresent() && faultedResponses != 1) return AssertionResult.fail(name(), "expected exactly one faulted error response");
         if (!clean && unknown) throw new AssertionEvidenceException("retry response errors are incomplete");
         return clean ? AssertionResult.pass(name()) : AssertionResult.fail(name(), "no clean retry response before checkpoint");
     }

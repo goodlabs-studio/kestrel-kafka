@@ -685,7 +685,8 @@ final class RemoteScenarios {
                 case RETRY_IDENTITY: {
                     var retry = wire.getRetryIdentity();
                     return new RetryIdentityOracle(new RuleId(binding.apply(retry.getRuleId())),
-                            partitionOf(retry.hasPartition(), retry.getPartition(), binding), binding.apply(retry.getAfterWitness()));
+                            partitionOf(retry.hasPartition(), retry.getPartition(), binding), binding.apply(retry.getAfterWitness()),
+                            retry.hasAppliedErrorCode() ? java.util.OptionalInt.of(retry.getAppliedErrorCode()) : java.util.OptionalInt.empty());
                 }
                 case EXACT_LOG: {
                     var exact = wire.getExactLog();

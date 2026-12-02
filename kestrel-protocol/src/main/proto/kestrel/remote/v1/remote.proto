@@ -1976,7 +1976,9 @@ message CatalogueWorkload {
   string topic = 1;
   string group = 2; // empty for workloads that do not commit group offsets
   repeated CataloguePhase phases = 3;
-  bool transactional_producer = 4; // otherwise one idempotent producer; acks=all, uncompressed, explicit partition
+  bool transactional_producer = 4; // otherwise one idempotent producer unless non_idempotent_producer
+  bool non_idempotent_producer = 5; // workload v3; incompatible with transactional_producer
+  KafkaRelease max_client_release = 6; // optional client ceiling, e.g. name-addressed offsets
 }
 enum CatalogueOperation {
   CATALOGUE_OPERATION_UNSPECIFIED = 0;
@@ -1987,6 +1989,12 @@ enum CatalogueOperation {
   CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
   CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
   CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
+  CATALOGUE_OPERATION_METADATA = 8; // explicit named-topic Metadata exchange
+  CATALOGUE_OPERATION_METADATA_EXPECT_TOPIC = 9; // also require named topic and no topic error
+  CATALOGUE_OPERATION_FIND_GROUP_COORDINATOR = 10; // retry COORDINATOR_LOAD_IN_PROGRESS only
+  CATALOGUE_OPERATION_PRODUCE_RECOVER = 11; // bounded retry with Metadata refresh after a failed send
+  CATALOGUE_OPERATION_COMMIT_PARTITIONS = 12; // single batched OffsetCommit
+  CATALOGUE_OPERATION_FETCH_COMMITTED_OFFSETS = 13; // single batched OffsetFetch
 }
 message CatalogueRecordInput {
   uint32 partition = 1;
@@ -2004,6 +2012,15 @@ message CatalogueExpectedRecord {
 message CatalogueReadback {
   ReadIsolation isolation = 1;
   repeated CatalogueExpectedRecord records = 2;
+  bool use_workload_client = 3; // workload v3: same native client, read-uncommitted, topic subscription
+}
+// A requested next offset and expected partition error for a commit, or the
+// expected committed offset for a fetch. For fetch, absent means missing or -1.
+message CatalogueOffsetCheck {
+  uint32 partition = 1;
+  int64 offset = 2;
+  int32 error_code = 3;
+  bool absent = 4;
 }
 message CataloguePhase {
   CatalogueOperation operation = 1;
@@ -2012,6 +2029,8 @@ message CataloguePhase {
   reserved 4; // pre-release workload v1 boolean readback
   optional uint64 offset = 5; // next offset for group commit operations only
   CatalogueReadback readback = 6; // absent means no readback required
+  string topic = 7; // workload v3: optional topic override, only for Metadata operations
+  repeated CatalogueOffsetCheck offsets = 8; // workload v3: batched commit/fetch only
 }
 message CatalogueScenario {
   string id = 1;
@@ -2718,6 +2737,7 @@ message RetryIdentityAssertion {
   TopicPartitionRef partition = 2;
   // A partition-offsets witness taken at the cooperative recovery checkpoint.
   string after_witness = 3;
+  optional int32 applied_error_code = 4; // retry-identity.v2: require typed after-apply error instead of disconnect
 }
 
 // The expected ordered visible records and isolation-specific log boundaries.

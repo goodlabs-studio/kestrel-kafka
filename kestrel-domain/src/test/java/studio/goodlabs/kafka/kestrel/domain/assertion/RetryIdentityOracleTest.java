@@ -83,4 +83,25 @@ class RetryIdentityOracleTest {
             catch (AssertionEvidenceException expected) { /* fail closed */ }
         }
     }
+    @Test void appliedErrorRequiresTheDeclaredResponseBeforeTheIdenticalRetry() {
+        var oracle = new RetryIdentityOracle(RULE, TP, "retry", OptionalInt.of(7));
+        var base = evidence(42, 1, -1, false, false, true, false, "return-error");
+        // A synthetic timeline with a faulted response before the retry.
+        var trace = new java.util.ArrayList<ScenarioEvent>(base.trace().subList(0,3));
+        trace.add(new ScenarioEvent.ResponseWritten(event(4), 4, NOW, request("one"), Optional.empty(),
+                Optional.of(new ResponseErrors(Optional.empty(), List.of(new ResponseErrors.EntityError(
+                        new ResponseErrors.Entity.Partition(P), KnownKafkaIds.REQUEST_TIMED_OUT)), false)), Optional.of(event(2))));
+        trace.add(produce(5,"two",42,1,-1,false));
+        trace.add(new ScenarioEvent.ResponseWritten(event(6), 6, NOW, request("two"), Optional.empty(),
+                Optional.of(new ResponseErrors(Optional.empty(), List.of(new ResponseErrors.EntityError(
+                        new ResponseErrors.Entity.Partition(P), KnownKafkaIds.NONE)), false)), Optional.of(event(5))));
+        var state = new StateSnapshot(new StateQuery.PartitionOffsets(Set.of(TP)),
+                new StateAnswer.Present(new StateValue.PartitionOffsetsValue(Map.of(TP, new StateValue.PartitionOffset(0, 2, OptionalLong.empty())))),
+                OptionalLong.of(6), ConsistencyGuarantee.AT_LEAST_FRONTIER, "test witness");
+        var good = new Evidence(trace, Map.of("retry",state), Optional.empty());
+        require(oracle.evaluate(good).passed(), "declared error and identical retry must pass");
+        require(!new RetryIdentityOracle(RULE, TP, "retry", OptionalInt.of(6)).evaluate(good).passed(), "wrong error must fail");
+        require(!ORACLE.evaluate(good).passed(), "error response must not satisfy disconnect oracle");
+        require(!oracle.evaluate(base).passed(), "no faulted response must fail");
+    }
 }

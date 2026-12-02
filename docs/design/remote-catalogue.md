@@ -72,3 +72,25 @@ Given two live brokers and an isolated single-partition topic, use one idempoten
 ## Consumer-authored scenarios
 
 The built-in catalogue is one source of definitions, not a registration boundary. Consumers can author a portable definition with typed parameters, fragments and assertions and submit it directly to `ValidateScenario` and `CreateRun`. A backend target is supplied separately. The host derives exact capabilities and provenance from the definition. See the [portable scenario recipe](../guide/recipes/portable-scenarios.md) for the executable consumer workflow.
+
+
+## Workload v3: portable baseline contracts (candidate)
+
+`scenario.catalogue.workload.v3` extends the typed workload with named Metadata,
+Metadata topic checks, group coordinator discovery, bounded Produce recovery,
+batched OffsetCommit/OffsetFetch checks, explicit client idempotence and version
+ceiling, and readback on the same workload client. Native consumers execute the
+operation and compare the declared expectations; they do not infer a workload
+from a catalogue ID. Unsupported operation/ceiling values must fail closed.
+
+`scenario.assert.retry-identity.v2` adds an optional applied Kafka error code to
+the existing retry-identity assertion. Without it the existing disconnect
+semantics remain unchanged. With it the oracle requires the declared applied
+error response, subsequent matching producer identity/sequence and a clean retry.
+This is deliberately distinct from response loss by disconnection.
+
+The seven additional catalogue definitions are candidates until qualified with
+native clients directly and through a consuming system. The request-triggered
+leader move is deliberately distinct from the quiescent move with a synthetic
+error. The partial commit declares its name-addressed client ceiling, partition
+responses and independent committed-state obligations.

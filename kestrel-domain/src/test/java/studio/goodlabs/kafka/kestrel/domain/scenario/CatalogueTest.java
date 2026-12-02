@@ -115,4 +115,21 @@ class CatalogueTest {
         assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.OFFSET, "1", Map.of("offset", "abc")));
         assertEquals("2", Catalogue.instantiate(Catalogue.OFFSET, "1", Map.of("offset", "02")).arguments().get("offset"));
     }
+    @Test void portableBaselinesPreserveDistinctFaultAndClientContracts() {
+        var roundtrip = Catalogue.instantiate(Catalogue.ROUNDTRIP, "1", Map.of("topic", "roundtrip"));
+        assertTrue(roundtrip.nonIdempotentProducer());
+        assertTrue(roundtrip.phases().stream().anyMatch(p -> p.readback().map(Catalogue.Readback::useWorkloadClient).orElse(false)));
+        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(Catalogue.METADATA_ISOLATION, "1", Map.of("topic", "same", "late", "same")));
+        var leader = Catalogue.instantiate(Catalogue.TRIGGERED_LEADER, "1", Map.of());
+        assertTrue(leader.scenario().steps().stream().anyMatch(s -> s instanceof Step.Inject i
+                && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ApplyMutation));
+        var partial = Catalogue.instantiate(Catalogue.PARTIAL_COMMIT, "1", Map.of());
+        assertEquals(2, partial.scenario().cluster().topics().get(0).partitions());
+        assertEquals(8, partial.maxClientTarget().orElseThrow().release().minor());
+        assertTrue(partial.phases().stream().anyMatch(p -> p.operation() == Catalogue.Operation.COMMIT_PARTITIONS && p.offsets().size() == 2));
+        var timeout = Catalogue.instantiate(Catalogue.APPLIED_TIMEOUT, "1", Map.of());
+        var retry = timeout.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::isInstance)
+                .map(studio.goodlabs.kafka.kestrel.domain.assertion.RetryIdentityOracle.class::cast).findFirst().orElseThrow();
+        assertEquals(7, retry.appliedErrorCode().orElseThrow());
+    }
 }

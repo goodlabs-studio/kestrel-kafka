@@ -34,17 +34,18 @@ final class RemoteCatalogue {
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
         var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
-        var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer());
+        var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
+        entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
             var w = CataloguePhase.newBuilder().setOperation(CatalogueOperation.valueOf("CATALOGUE_OPERATION_"+phase.operation().name()))
-                    .setCheckpoint(phase.checkpoint());
+                    .setCheckpoint(phase.checkpoint()).setTopic(phase.topic());
             for (var r : phase.records()) {
                 var record = CatalogueRecordInput.newBuilder().setPartition(r.partition()).setValue(r.value());
                 if (r.key()!=null) record.setKey(r.key());
                 w.addRecords(record);
             }
             phase.readback().ifPresent(readback -> {
-                var checks = CatalogueReadback.newBuilder().setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+readback.isolation().name()));
+                var checks = CatalogueReadback.newBuilder().setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+readback.isolation().name())).setUseWorkloadClient(readback.useWorkloadClient());
                 for (var r : readback.records()) {
                     var record = CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value());
                     if (r.key()!=null) record.setKey(r.key());
@@ -53,6 +54,7 @@ final class RemoteCatalogue {
                 w.setReadback(checks);
             });
             if (phase.operation()==Catalogue.Operation.COMMIT_OFFSET || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_RETRY || phase.operation()==Catalogue.Operation.COMMIT_OFFSET_EXPECT_TIMEOUT) w.setOffset(phase.offset());
+            for (var offset : phase.offsets()) w.addOffsets(CatalogueOffsetCheck.newBuilder().setPartition(offset.partition()).setOffset(offset.offset()).setErrorCode(offset.errorCode()).setAbsent(offset.absent()));
             workload.addPhases(w);
         }
         return CatalogueScenario.newBuilder().setId(entry.id()).setRevision(entry.revision()).setDescription(entry.description())
@@ -95,6 +97,9 @@ final class RemoteCatalogue {
                 var move=MoveGroupCoordinatorMutation.newBuilder().setGroup(group.group());
                 group.destination().ifPresent(broker->move.setBrokerId(broker.value()));
                 mutation.setMoveGroupCoordinator(move);
+            } else if(m.mutation() instanceof ClusterMutation.CreateTopic create) {
+                var topic = create.topic();
+                mutation.setCreateTopic(CreateTopicMutation.newBuilder().setTopic(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs())));
             } else throw new IllegalStateException("unsupported catalogue mutation "+m.mutation());
             b.setMutate(mutation);
         }
@@ -105,6 +110,10 @@ final class RemoteCatalogue {
             var action=FaultAction.newBuilder();
             if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
             else if(r.action() instanceof RuleAction.ReturnError error) action.setReturnError(ReturnErrorAction.newBuilder().setErrorCode(error.error().value()));
+            else if(r.action() instanceof RuleAction.ReturnPartitionError error) action.setReturnPartitionError(ReturnPartitionErrorAction.newBuilder().setErrorCode(error.error().value()));
+            else if(r.action() instanceof RuleAction.ApplyMutation apply && apply.mutation() instanceof ClusterMutation.MoveLeader leader)
+                action.setApplyMutation(ApplyMutationAction.newBuilder().setMutation(MutateStep.newBuilder().setMoveLeader(
+                        MoveLeaderMutation.newBuilder().setPartition(partition(leader.partition())).setNewLeader(leader.newLeader().value()))));
             else throw new IllegalStateException("unsupported catalogue action "+r.action());
             b.setArm(ArmStep.newBuilder().setRule(FaultRuleSpec.newBuilder().setRuleId(r.id().value()).setSelector(sel)
                     .setPhase(RequestPhase.valueOf("REQUEST_PHASE_"+r.phase().name())).setAction(action)));
@@ -128,19 +137,26 @@ final class RemoteCatalogue {
     private static ScenarioAssertion assertion(Assertion a) {
         var b=ScenarioAssertion.newBuilder();
         if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
-        else if(a instanceof TopologyRecoveryOracle recovery) {
+        else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion observed) {
+            var request = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.RequestObservedAssertion.newBuilder().setAtLeast(observed.atLeast());
+            observed.api().ifPresent(api->request.setApiKey(api.value())); b.setRequestObserved(request);
+        } else if(a instanceof TopologyRecoveryOracle recovery) {
             var r=TopologyRecoveryAssertion.newBuilder().setPartition(partition(recovery.partition()))
                     .setBeforeWitness(recovery.before()).setAfterWitness(recovery.after()).setTerminalWitness(recovery.terminal());
             recovery.group().ifPresent(r::setGroup); b.setTopologyRecovery(r);
         }
         else if(a instanceof OffsetCommitRetryOracle retry) b.setOffsetCommitRetry(OffsetCommitRetryAssertion.newBuilder().setRuleId(retry.rule().value()).setGroup(retry.group()).setPartition(partition(retry.partition())).setIntermediateWitness(retry.intermediate()).setAfterWitness(retry.after()));
-        else if(a instanceof RetryIdentityOracle retry) b.setRetryIdentity(RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after()));
+        else if(a instanceof RetryIdentityOracle retry) {
+            var r=RetryIdentityAssertion.newBuilder().setRuleId(retry.rule().value()).setPartition(partition(retry.partition())).setAfterWitness(retry.after());
+            retry.appliedErrorCode().ifPresent(r::setAppliedErrorCode); b.setRetryIdentity(r);
+        }
         else if(a instanceof StateInvariantOracle state) {
             var s=StateInvariantAssertion.newBuilder().setName(state.name());
             for(var invariant:state.invariants()) {
                 var i=StateInvariantSpec.newBuilder();
                 if(invariant instanceof StateInvariant.EndOffset offset) i.setEndOffset(EndOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
                 else if(invariant instanceof StateInvariant.CommittedOffset offset) i.setCommittedOffset(CommittedOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                else if(invariant instanceof StateInvariant.CommittedAbsent absent) i.setCommittedAbsent(CommittedAbsentInvariant.newBuilder().setWitness(absent.witness()).setPartition(partition(absent.partition())));
                 else throw new IllegalStateException("unsupported catalogue invariant "+invariant);
                 s.addInvariants(i);
             } b.setStateInvariant(s);
