@@ -28,7 +28,15 @@ final class RemoteActorWorkloads {
             } else if(action instanceof PollRecords a) {
                 var p=RemoteProto.ActorPollRecords.newBuilder().setActor(a.actor()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis());
                 a.records().forEach(x->p.addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(x.partition()).setOffset(x.offset()).setValue(x.value()))); w.setPollRecords(p);
-            } else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
+            } else if(action instanceof EstablishRouting a) w.setEstablishRouting(RemoteProto.ActorEstablishRouting.newBuilder().setActor(a.actor()).setGroup(a.group()).setTransactionalId(a.transactionalId()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof TopicAdmin a) {
+                var c=RemoteProto.ActorTopicAdmin.newBuilder().setActor(a.actor()).setOperation(RemoteProto.TopicAdminKind.valueOf("TOPIC_ADMIN_KIND_"+a.kind().name())).setTimeoutMillis(a.timeoutMillis());
+                a.resources().forEach(t->c.addResources(RemoteProto.ActorTopicAdminResource.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setConfigKey(t.configKey()).setConfigValue(t.configValue()).setExpectedError(t.expectedError()))); w.setTopicAdmin(c);
+            } else if(action instanceof CreateTopics a) {
+                var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
+                a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
+            } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
             else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()).toBuilder().setTimeoutMillis(a.timeoutMillis()));
@@ -109,6 +117,13 @@ final class RemoteActorWorkloads {
             case POLL_RECORDS -> {
                 var a=w.getPollRecords(); if(!a.hasExpectedError() || a.getRecordsList().stream().anyMatch(r->!r.hasOffset())) throw new IllegalArgumentException("poll expectation missing");
                 yield new PollRecords(a.getActor(),a.getRecordsList().stream().map(r->new OffsetValue(r.getPartition(),r.getOffset(),r.getValue())).toList(),a.getExpectedError(),a.getTimeoutMillis());
+            }
+            case ESTABLISH_ROUTING -> { var a=w.getEstablishRouting(); yield new EstablishRouting(a.getActor(),a.getGroup(),a.getTransactionalId(),a.getTimeoutMillis()); }
+            case TOPIC_ADMIN -> { var a=w.getTopicAdmin(); if(a.getResourcesList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new TopicAdmin(a.getActor(),TopicAdminKind.valueOf(a.getOperation().name().substring("TOPIC_ADMIN_KIND_".length())),a.getResourcesList().stream().map(t->new TopicAdminResource(t.getTopic(),t.getPartitions(),t.getConfigKey(),t.getConfigValue(),t.getExpectedError())).toList(),a.getTimeoutMillis()); }
+            case CREATE_TOPICS -> { var a=w.getCreateTopics(); if(a.getTopicsList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new CreateTopics(a.getActor(),a.getTopicsList().stream().map(t->new TopicCreation(t.getTopic(),t.getPartitions(),t.getExpectedError())).toList(),a.getValidateOnly(),a.getTimeoutMillis()); }
+            case WIRE_INIT_PRODUCER_ID -> {
+                var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
+                yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp() || !a.hasExpectedOffset()) throw new IllegalArgumentException("ListOffsets expectation missing");

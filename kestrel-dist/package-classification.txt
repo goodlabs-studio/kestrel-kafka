@@ -16,6 +16,7 @@
 public studio.goodlabs.kafka.kestrel.domain..
 public studio.goodlabs.kafka.kestrel.application.port..
 public studio.goodlabs.kafka.kestrel.bootstrap
+public studio.goodlabs.kafka.kestrel.api
 public studio.goodlabs.kafka.kestrel.adapters.compatibility
 public studio.goodlabs.kafka.kestrel.adapters.grpc
 public studio.goodlabs.kafka.kestrel.adapters.junit5

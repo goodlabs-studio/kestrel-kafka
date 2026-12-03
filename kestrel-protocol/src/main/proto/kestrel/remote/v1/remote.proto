@@ -2096,6 +2096,10 @@ message RunReportExport {
   string schema = 1;
   // UTF-8 JSON. Bounded by construction (a count per event type, the steps of the definition, the witnesses it took), never shortened.
   bytes document = 2;
+  ActorBinding actor_binding = 3;
+  repeated InterventionReceipt intervention_receipts = 4;
+  ActorCompletionReport actor_report = 5;
+  string binding_digest = 6;
 }
 
 message StreamRunEventsRequest {
@@ -2422,6 +2426,13 @@ message ActorPollRecords {
   optional int32 expected_error = 3;
   uint32 timeout_millis = 4;
 }
+message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
+message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
+enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; }
+message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
+message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; }
+message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
+message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
 message ActorWireListOffset {
   string actor = 1;
   uint32 partition = 2;
@@ -2462,6 +2473,10 @@ message ActorAction {
     ActorWirePartitionRead wire_partition_read = 28; // scenario.partition-recovery.v1
     ActorOpenDirectConsumer open_direct_consumer = 29; // scenario.direct-consumer.v1
     ActorPollRecords poll_records = 30; // scenario.direct-consumer.v1
+    ActorEstablishRouting establish_routing = 33; // scenario.native-admin.v1
+    ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
+    ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
+    ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
 }
@@ -2914,6 +2929,7 @@ message ArmStep {
 
 message ReleaseHoldStep {
   string rule_id = 1;
+  optional string sever_coordinator_witness = 2; // scenario.sever-held-response.v1; require exactly one lost hold
 }
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
@@ -3151,6 +3167,7 @@ message CountAssertion {
   CountTarget target = 2;
   CountComparison comparison = 3;
   optional uint64 expected = 4;
+  string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
 }
 
 // No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
@@ -3193,8 +3210,11 @@ message StateInvariantSpec {
     CommittedAbsentInvariant committed_absent = 3;
     CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
     OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+    TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
   }
 }
+
+message TopicLayoutInvariant { string witness = 1; string topic = 2; optional uint32 partitions = 3; } // absent partitions means topic must not exist
 
 message EndOffsetInvariant {
   string witness = 1;
@@ -3308,6 +3328,8 @@ message CreateRunRequest {
   // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
   ExecutionTarget target = 5;
   RunEvidencePolicy evidence_policy = 6;
+  // Opt-in actor binding contract. Required with scenario.actor-report.v1 for actor definitions.
+  ActorBinding actor_binding = 7;
 }
 
 // Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
@@ -3342,6 +3364,60 @@ message GetRunRequest {
   string host_instance_id = 3;
 }
 
+// Claims made by the client binding, not independent Kafka evidence. The binding
+// describes the actual driver; each intervention is explicitly bound or a direct control.
+message ActorBinding {
+  string client_profile = 1;
+  repeated InterventionBinding interventions = 2;
+}
+enum InterventionMode {
+  INTERVENTION_MODE_UNSPECIFIED = 0;
+  INTERVENTION_MODE_DIRECT_CONTROL = 1;
+  INTERVENTION_MODE_EXTERNAL = 2;
+}
+message InterventionBinding {
+  string checkpoint = 1;
+  InterventionMode mode = 2;
+  string action_id = 3;
+}
+message InterventionReceipt {
+  InterventionBinding binding = 1;
+  // Presence of a receipt is a completion claim, not proof the external action occurred.
+}
+message ActorRecordObservation {
+  int32 partition = 1;
+  int64 offset = 2;
+  string value = 3;
+}
+message ActorAckObservation {
+  int32 partition = 1;
+  int64 offset = 2;
+  string value = 3;
+  string error = 4;
+}
+message ActorRevocationObservation { repeated int32 partitions = 1; }
+message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
+message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; }
+message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; }
+message ActorObservation {
+  string actor = 1;
+  repeated string values = 2;
+  repeated ActorRecordObservation records = 3;
+  repeated ActorAckObservation acknowledgements = 4;
+  repeated ActorRevocationObservation revocations = 5;
+  repeated string errors = 6;
+  repeated ActorProducerIdentity producer_identities = 7;
+  repeated ActorTopicAdminObservation topic_admin_observations = 8;
+}
+message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
+message ActorLogObservation { string witness = 1; repeated string values = 2; }
+message ActorCompletionReport {
+  // Actual completed action ordinals (1-based), in the current control-lane order.
+  repeated uint32 completed_actions = 1;
+  repeated ActorObservation actors = 2;
+  repeated ActorCoordinatorObservation coordinators = 3;
+  repeated ActorLogObservation logs = 4;
+}
 message SignalWorkloadRequest {
   string run_id = 1;
   repeated string required_features = 2;
@@ -3356,6 +3432,10 @@ message SignalWorkloadRequest {
   // Mutually exclusive with barrier and report. Claim quiescence at the next selected checkpoint.
   // The caller must wait for its name in resumed_workload_checkpoints before driving further traffic.
   optional string checkpoint = 6;
+  // Required on the bound intervention checkpoint only; exact replay is idempotent.
+  InterventionReceipt intervention_receipt = 7;
+  // Final signal only, required for a run created with an actor binding.
+  ActorCompletionReport actor_report = 8;
 }
 
 message CancelRunRequest {
@@ -3398,6 +3478,11 @@ message Run {
   repeated string workload_checkpoints = 12;
   repeated string arrived_workload_checkpoints = 13;
   repeated string resumed_workload_checkpoints = 14;
+  ActorBinding actor_binding = 15;
+  repeated InterventionReceipt intervention_receipts = 16;
+  // Retained claim, independent of trace availability. Never an independent witness.
+  ActorCompletionReport actor_report = 17;
+  string binding_digest = 18;
 }
 
 enum StepState {

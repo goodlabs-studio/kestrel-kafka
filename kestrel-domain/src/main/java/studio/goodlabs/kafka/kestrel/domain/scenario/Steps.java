@@ -158,6 +158,7 @@ public final class Steps {
             if (step instanceof Step.Inject inject && (inject.rule().action() instanceof RuleAction.HoldRequest
                     || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
                 checker.holdIds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse withhold && withhold.releaseAfter().isEmpty() && withhold.retainOnPeerClose().isEmpty() && withhold.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1) checker.discardableResponseHolds.add(inject.rule().id().value());
             }
         }
         checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of(), Set.of()), 0, null);
@@ -224,6 +225,7 @@ public final class Steps {
         final Set<String> witnessNames = new HashSet<>();
         /** The rules armed as a hold anywhere in the steps. */
         final Set<String> holdIds = new HashSet<>();
+        final Set<String> discardableResponseHolds = new HashSet<>();
 
         void fail(String text) {
             if (problem == null) {
@@ -280,6 +282,9 @@ public final class Steps {
                 if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
                 return path;
             } else if (step instanceof Step.ReleaseHold release) {
+                if (release.severCoordinatorWitness().isPresent() && !discardableResponseHolds.contains(release.rule().value())) fail("broker severance requires one signal-held response without retention or replacement");
+                if (release.severCoordinatorWitness().isPresent() && !path.witnesses().contains(release.severCoordinatorWitness().get()))
+                    fail("broker severance requires a causally preceding coordinator witness");
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
                 }
@@ -401,7 +406,7 @@ public final class Steps {
         } else if (step instanceof Step.AwaitHold await) {
             return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())));
         } else if (step instanceof Step.ReleaseHold release) {
-            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
+            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text));
         } else if (step instanceof Step.Mutate mutate) {
             return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
         } else if (step instanceof Step.Witness witness) {

@@ -56,7 +56,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Record(Partition partition, String value) {
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -89,6 +89,36 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public record Open(String actor) implements Action {}
     public record Close(String actor) implements Action {}
+    /** Exact, non-transactional InitProducerId on the selected system's bootstrap listener. */
+    /** Establish real transaction and memberless group routing via native Kafka requests. */
+    public record EstablishRouting(String actor,String group,String transactionalId,int timeoutMillis) implements Action {
+        public EstablishRouting { name(actor); if(group.isBlank() || transactionalId.isBlank()) throw new IllegalArgumentException("routing keys required"); timeout(timeoutMillis); }
+    }
+    public record TopicCreation(String topic,int partitions,int expectedError) {
+        public TopicCreation { if(topic.isBlank() || partitions<0 || expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid topic creation"); }
+    }
+    /** One native multi-resource request, never split into per-topic operations. */
+    public record CreateTopics(String actor,List<TopicCreation> topics,boolean validateOnly,int timeoutMillis) implements Action {
+        public CreateTopics { name(actor); topics=nonempty(topics); timeout(timeoutMillis); if(topics.size()>32 || topics.stream().map(TopicCreation::topic).distinct().count()!=topics.size()) throw new IllegalArgumentException("duplicate or excessive topic creation resources"); }
+    }
+    public enum TopicAdminKind { DELETE, EXPAND, SET_CONFIG }
+    public record TopicAdminResource(String topic, int partitions, String configKey, String configValue, int expectedError) {
+        public TopicAdminResource { if(topic.isBlank() || partitions<0 || expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid topic administration resource"); Objects.requireNonNull(configKey); Objects.requireNonNull(configValue); }
+    }
+    /** One native multi-resource administration call on the actor's retained client. */
+    public record TopicAdmin(String actor,TopicAdminKind kind,List<TopicAdminResource> resources,int timeoutMillis) implements Action {
+        public TopicAdmin { name(actor); Objects.requireNonNull(kind); resources=nonempty(resources); timeout(timeoutMillis);
+            if(resources.size()>32 || resources.stream().map(TopicAdminResource::topic).distinct().count()!=resources.size()) throw new IllegalArgumentException("duplicate or excessive admin resources");
+            for(var r:resources) if(switch(kind) {
+                case DELETE -> r.partitions()!=0 || !r.configKey().isEmpty() || !r.configValue().isEmpty();
+                case EXPAND -> r.partitions()<1 || !r.configKey().isEmpty() || !r.configValue().isEmpty();
+                case SET_CONFIG -> r.partitions()!=0 || r.configKey().isBlank();
+            }) throw new IllegalArgumentException("invalid resource for admin operation");
+        }
+    }
+    public record WireInitProducerId(String actor, int version, int timeoutMillis) implements Action {
+        public WireInitProducerId { name(actor); timeout(timeoutMillis); if (version<0 || version>5) throw new IllegalArgumentException("invalid InitProducerId version"); }
+    }
     public record Metadata(String actor) implements Action {}
     public record Produce(String actor, List<Record> records, int timeoutMillis) implements Action {
         public Produce { records=nonempty(records); if(timeoutMillis!=0) timeout(timeoutMillis); }
@@ -242,6 +272,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof PollRecords a) {
                 active(declarations,opened,closed,a.actor(),Role.DIRECT_CONSUMER);
                 if(a.records().stream().anyMatch(r->!directPartitions.get(a.actor()).contains(r.partition()))) throw new IllegalArgumentException("poll expects an unassigned partition");
+            } else if(action instanceof EstablishRouting a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+            } else if(action instanceof CreateTopics a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+            } else if(action instanceof TopicAdmin a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+            } else if(action instanceof WireInitProducerId a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof WireListOffset a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(!Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("ListOffsets requires declared route");
@@ -260,17 +298,17 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 a.records().forEach(r->partition(r.partition(),bound));
             } else if(action instanceof QueueProduce a) {
                 active(declarations,opened,closed,a.actor(),null);
-                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER,Role.TRANSACTIONAL_PRODUCER).contains(declarations.get(a.actor()).role()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("asynchronous operation requires a native producer in an active transaction if transactional");
                 a.records().forEach(r->partition(r.partition(),bound));
                 if(pending.merge(a.actor(),a.records().size(),Integer::sum)>256) throw new IllegalArgumentException("too many pending records");
             } else if(action instanceof AwaitAcks a) {
                 active(declarations,opened,closed,a.actor(),null);
-                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER,Role.TRANSACTIONAL_PRODUCER).contains(declarations.get(a.actor()).role()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("asynchronous operation requires a native producer in an active transaction if transactional");
                 if(pending.getOrDefault(a.actor(),0)==0) throw new IllegalArgumentException("await without queued Produce");
                 pending.remove(a.actor());
             } else if(action instanceof NoAcks a) {
                 active(declarations,opened,closed,a.actor(),null);
-                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER,Role.TRANSACTIONAL_PRODUCER).contains(declarations.get(a.actor()).role()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("asynchronous operation requires a native producer in an active transaction if transactional");
                 if(pending.getOrDefault(a.actor(),0)==0) throw new IllegalArgumentException("negative wait without queued Produce");
             } else if(action instanceof AwaitAssignment a) {
                 for(var assignment:a.assignments()) active(declarations,opened,closed,assignment.actor(),Role.CONSUMER);
@@ -288,17 +326,17 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof EndTransaction a) {
                 transactional(declarations,opened,closed,a.actor());
                 if(declarations.get(a.actor()).role()==Role.GROUP_TRANSACTION && a.retryMillis()!=0) throw new IllegalArgumentException("group transaction end has no application retry");
-                if(failedTransactions.contains(a.actor()) || !transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without active transaction");
+                if(pending.containsKey(a.actor()) || failedTransactions.contains(a.actor()) || !transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without active transaction or with pending Produce");
             } else if(action instanceof ProduceAttempt a) {
                 producer(declarations,opened,closed,a.actor());
                 if(pending.containsKey(a.actor()) || failedTransactions.contains(a.actor()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("Produce attempt without active actor transaction or with outstanding work");
                 partition(a.record().partition(),bound);
             } else if(action instanceof FailedCommit a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
-                if(!transactions.remove(a.actor()) || !failedTransactions.add(a.actor())) throw new IllegalArgumentException("failed commit without active transaction");
+                if(pending.containsKey(a.actor()) || !transactions.remove(a.actor()) || !failedTransactions.add(a.actor())) throw new IllegalArgumentException("failed commit without active transaction");
             } else if(action instanceof AbandonTransaction a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
-                if(!transactions.remove(a.actor()) && !failedTransactions.remove(a.actor())) throw new IllegalArgumentException("abandonment without active or failed transaction");
+                if(pending.containsKey(a.actor()) || !transactions.remove(a.actor()) && !failedTransactions.remove(a.actor())) throw new IllegalArgumentException("abandonment without active or failed transaction");
                 closed.add(a.actor());
             } else if(action instanceof ReadValuesWindow) {
                 // independent client, bounded observation window
@@ -417,6 +455,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
         for(var a:actions) if(a instanceof SeedRecord s && s.partition()>=counts.getOrDefault(s.topic(),0)) throw new IllegalArgumentException("seed partition outside declared topics");
     }
+    public boolean requiresNativeAdmin() { return actions.stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
+    public boolean requiresWireIdentity() { return actions.stream().anyMatch(a->a instanceof WireInitProducerId); }
     public boolean requiresDirectConsumer() { return actors.stream().anyMatch(a->a.role()==Role.DIRECT_CONSUMER) || actions.stream().anyMatch(a->a instanceof OpenDirectConsumer || a instanceof PollRecords || a instanceof WireListOffset); }
     public boolean requiresExternalIntervention() { return !interventionCheckpoints.isEmpty() || actors.stream().anyMatch(a->!a.instanceId().isEmpty()); }
     public boolean requiresPartitionRecovery() {

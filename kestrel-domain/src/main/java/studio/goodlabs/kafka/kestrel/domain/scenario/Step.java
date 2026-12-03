@@ -123,19 +123,26 @@ public sealed interface Step {
      * was already discarded (the connection was lost) returns the discard and is not an error: the trace and the
      * assertions say what happened.
      */
-    record ReleaseHold(RuleId rule) implements Step {
+    record ReleaseHold(RuleId rule, Optional<String> severCoordinatorWitness) implements Step {
+        public ReleaseHold(RuleId rule) { this(rule, Optional.empty()); }
         public ReleaseHold {
             Objects.requireNonNull(rule, "rule");
+            Objects.requireNonNull(severCoordinatorWitness, "severCoordinatorWitness");
+            severCoordinatorWitness.ifPresent(name -> Steps.segment("coordinator witness", name));
         }
 
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             // Waiting for the hold to be established reads the trace; the hold cell itself is required by the Inject.
-            return Set.of(
-                    CoreCapabilities.FAULT_ARMING,
-                    CoreCapabilities.OBSERVATION,
-                    ObservationCapabilities.REQUEST_OBSERVED,
-                    ObservationCapabilities.FAULT_APPLIED);
+            var required = new java.util.HashSet<>(Set.of(
+                    CoreCapabilities.FAULT_ARMING, CoreCapabilities.OBSERVATION,
+                    ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FAULT_APPLIED));
+            if (severCoordinatorWitness.isPresent()) {
+                required.addAll(new ClusterMutation.CloseBrokerConnections(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0)).requiredCapabilities());
+                required.add(ObservationCapabilities.RESPONSE_WITHHELD);
+                required.add(ObservationCapabilities.RESPONSE_RELEASED);
+            }
+            return Set.copyOf(required);
         }
     }
 

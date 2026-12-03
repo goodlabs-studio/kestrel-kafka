@@ -24,13 +24,14 @@ final class ActorCatalogue {
     static final String ABORT_FINALITY="transaction.acknowledged-abort-finality";
     static final String LOST_COMMIT="transaction.end-commit-response-loss";
     static final String LOST_ABORT="transaction.end-abort-response-loss";
+    static final String LOST_ENROL="transaction.enrol-response-loss", LOST_INIT="transaction.init-response-loss";
     static final String CONCURRENT="transaction.concurrent-transactions-retry";
     static final String UNAPPLIED_IDEMPOTENT="produce.before-apply-disconnect-idempotent";
     static final String UNAPPLIED_PLAIN="produce.before-apply-disconnect-plain";
     static final String SHORTFALL="produce.after-append-replica-shortfall";
     static final String DUPLICATE="produce.duplicate-sequence-relay";
     private static final Set<String> PRODUCE_RECOVERY=Set.of(UNAPPLIED_IDEMPOTENT,UNAPPLIED_PLAIN,SHORTFALL,DUPLICATE);
-    private static final Set<String> TRANSACTIONS=Set.of(ABORT_FINALITY,LOST_COMMIT,LOST_ABORT,CONCURRENT);
+    private static final Set<String> TRANSACTIONS=Set.of(ABORT_FINALITY,LOST_COMMIT,LOST_ABORT,CONCURRENT,LOST_ENROL,LOST_INIT);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
     private ActorCatalogue() {}
@@ -38,6 +39,7 @@ final class ActorCatalogue {
     static Catalogue.Entry instantiate(String id,Map<String,String> arguments) {
         if(id.equals(DUPLICATE)) return duplicateSequence(List.of(TOPIC),bind(List.of(TOPIC),arguments));
         if(PRODUCE_RECOVERY.contains(id)) return produceRecovery(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
+        if(id.equals(LOST_ENROL) || id.equals(LOST_INIT)) return coordinatorLoss(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
         if(TRANSACTIONS.contains(id)) return transaction(id,List.of(TOPIC),bind(List.of(TOPIC),arguments));
         var parameters=id.equals(PIPELINE)?List.of(TOPIC):List.of(TOPIC,GROUP);
         // Use the same typed parameter binder as the preceding catalogue revisions.
@@ -187,6 +189,30 @@ final class ActorCatalogue {
                 RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(46)));
     }
     private static Produce one(String actor,String value) { return new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value))); }
+    /** A coordinator-side response loss includes broker-wide severance, not only the held socket. */
+    private static Catalogue.Entry coordinatorLoss(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
+        String topic=args.get("topic"), txn=topic+"-txn", value=id.equals(LOST_INIT)?"identified":"once";
+        var partition=new TopicPartition(topic,0); var rule=new RuleId("lost-coordinator-response");
+        var api=KafkaApiKey.of(id.equals(LOST_INIT)?22:24);
+        var hold=new Step.Inject(new FaultRule(rule,new RequestSelector(api,Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse()));
+        List<Action> actions=new ArrayList<>(); List<Step> steps=new ArrayList<>();
+        if(id.equals(LOST_INIT)) steps.add(hold); // arm before client creation
+        steps.add(new Step.StartWorkload()); actions.add(new Open("writer")); actions.add(new BeginTransaction("writer"));
+        if(id.equals(LOST_ENROL)) at(actions,steps,"begun",List.of(hold));
+        actions.add(new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value))));
+        actions.add(new Checkpoint("queued")); steps.add(new Step.AwaitWorkloadCheckpoint("queued",Step.CheckpointMode.LIVE_CONTROL_LANE));
+        steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
+        steps.add(topology("coordinator",txn));
+        steps.add(new Step.ReleaseHold(rule,Optional.of("coordinator")));
+        steps.add(new Step.ResumeWorkload("queued"));
+        actions.add(new AwaitAcks("writer",60000)); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
+        var expected=List.of(expected(0,value)); actions.add(new Readback(ReadIsolation.READ_COMMITTED,expected)); steps.add(new Step.AwaitWorkload());
+        steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
+        List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle("visible",partition,0,2,logRecords(expected)));
+        String description="The coordinator applies the request, all its admitted sockets are severed while the response is held, and the hold is independently proven discarded with the lost connection. Native Produce succeeds, commit succeeds, and the committed record appears exactly once.";
+        var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
+    }
     private static Catalogue.Entry transaction(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), txn=topic+"-txn";
         var partition=new TopicPartition(topic,0);

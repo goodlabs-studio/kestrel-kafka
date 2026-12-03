@@ -112,7 +112,7 @@ final class RemoteScenarios {
             Optional<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity> security) {}
 
     /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
-    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence) {
+    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest) {
 
         RemoteProto.ExecutionProvenance provenance() {
             // The Java ports do not report the backend implementation's version, and the host never invents one.
@@ -167,7 +167,11 @@ final class RemoteScenarios {
         var policy = request.getEvidencePolicy();
         if (policy == RemoteProto.RunEvidencePolicy.UNRECOGNIZED) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "unknown evidence policy");
         boolean retain = policy == RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL;
-        return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain), retain);
+        var binding = ActorReports.binding(request);
+        String baseFingerprint = Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain);
+        String bindingDigest = binding == null ? "" : Fingerprint.ofActorBinding(binding);
+        return new Launch(plan, target, effective, binding == null ? baseFingerprint : baseFingerprint + ":" + bindingDigest,
+                retain, binding, request.getDefinition().getActorWorkload(), bindingDigest);
     }
 
     /**
@@ -499,7 +503,7 @@ final class RemoteScenarios {
                     if (wire.getReleaseHold().getRuleId().isBlank()) {
                         throw invalid(label + " must name the rule whose hold it releases");
                     }
-                    return List.of(new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId())));
+                    return List.of(new Step.ReleaseHold(new RuleId(wire.getReleaseHold().getRuleId()),wire.getReleaseHold().hasSeverCoordinatorWitness()?Optional.of(wire.getReleaseHold().getSeverCoordinatorWitness()):Optional.empty()));
                 case PARALLEL: {
                     RemoteProto.ParallelStep parallel = wire.getParallel();
                     Step.JoinPolicy policy;
@@ -657,7 +661,7 @@ final class RemoteScenarios {
                             comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
-                            count.getExpected());
+                            count.getExpected(),binding.apply(count.getAfterWitness()));
                 }
                 case NEVER_OBSERVED: {
                     RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();
@@ -859,6 +863,7 @@ final class RemoteScenarios {
 
     private static StateInvariant invariant(RemoteProto.StateInvariantSpec spec, UnaryOperator<String> binding) {
         switch (spec.getKindCase()) {
+            case TOPIC_LAYOUT: { var t=spec.getTopicLayout(); return new StateInvariant.TopicLayout(binding.apply(t.getWitness()),binding.apply(t.getTopic()),t.hasPartitions()?java.util.OptionalInt.of(t.getPartitions()):java.util.OptionalInt.empty()); }
             case END_OFFSET: {
                 RemoteProto.EndOffsetInvariant end = spec.getEndOffset();
                 if (!end.hasValue()) {

@@ -85,6 +85,8 @@ final class ScenarioCausality {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
             } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
+            } else if (step instanceof Step.ReleaseHold release && release.severCoordinatorWitness().isPresent() && phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED) {
+                throw new Invalid("broker severance requires an active workload");
             } else if (step instanceof Step.Mutate mutate) {
                 if ((phase == Phase.RUNNING || phase == Phase.LIVE_PAUSED) && mutate.timing() == Step.MutationTiming.QUIESCENT) {
                     throw new Invalid("mutation during active workload has no quiescent boundary: use a cooperative checkpoint, AwaitWorkload or explicit DURING_WORKLOAD timing");
@@ -113,7 +115,10 @@ final class ScenarioCausality {
         for (Step leaf : Steps.flatten(List.of(step))) {
             if (leaf instanceof Step.Inject || leaf instanceof Step.PrepareObservation) effects.add(Effect.ARM);
             if (leaf instanceof Step.Mutate) effects.add(Effect.MUTATE);
-            if (leaf instanceof Step.ReleaseHold) effects.add(Effect.RELEASE);
+            if (leaf instanceof Step.ReleaseHold release) {
+                effects.add(Effect.RELEASE);
+                if (release.severCoordinatorWitness().isPresent()) { effects.add(Effect.MUTATE); effects.add(Effect.READ); }
+            }
             if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);

@@ -29,6 +29,17 @@ public sealed interface StateInvariant {
     /** Why the evidence violates the invariant, or empty if it holds. Throws {@link AssertionEvidenceException} if it cannot decide. */
     Optional<String> violation(Evidence evidence);
 
+    /** Exact topic existence/partition count from independent backend topology. Missing evidence is not absence. */
+    record TopicLayout(String witness,String topic,java.util.OptionalInt partitions) implements StateInvariant {
+        public TopicLayout { Objects.requireNonNull(witness); Objects.requireNonNull(topic); Objects.requireNonNull(partitions); if(topic.isBlank() || (partitions.isPresent() && partitions.getAsInt()<1)) throw new IllegalArgumentException("invalid topic layout"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"topology")); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            var t=topology.topics().stream().filter(x->x.topic().equals(topic)).findFirst().orElseThrow(()->new AssertionEvidenceException("witness does not cover "+topic));
+            if(partitions.isEmpty()) return t.exists()?Optional.of("topic still exists: "+topic):Optional.empty();
+            return t.exists() && t.partitions().stream().map(StateValue.PartitionLeader::partition).collect(java.util.stream.Collectors.toSet()).equals(java.util.stream.IntStream.range(0,partitions.getAsInt()).boxed().collect(java.util.stream.Collectors.toSet())) && t.partitions().size()==partitions.getAsInt()?Optional.empty():Optional.of("unexpected topic layout: "+t);
+        }
+    }
     /** The high watermark of {@code partition} as the witness shows. */
     record EndOffset(String witness, TopicPartition partition, Comparison comparison, long value) implements StateInvariant {
         public EndOffset {

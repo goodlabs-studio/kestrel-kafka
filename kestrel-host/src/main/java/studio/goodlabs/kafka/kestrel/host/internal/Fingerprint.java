@@ -466,6 +466,11 @@ final class Fingerprint {
         return retainEvidence ? sha256("run-creation-retain-terminal/v1\n" + base) : base;
     }
 
+    static String ofActorBinding(RemoteProto.ActorBinding binding) {
+        // No maps, secrets or unknown fields; order is validated against the definition.
+        return sha256("actor-binding/v1\n" + java.util.Base64.getEncoder().encodeToString(binding.toByteArray()));
+    }
+
     private static String definitionBody(RemoteProto.ScenarioDefinition definition) {
         StringBuilder canonical = new StringBuilder();
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
@@ -736,6 +741,7 @@ final class Fingerprint {
             case RELEASE_HOLD:
                 one.append("release-hold\n");
                 field(one, "rule", step.getReleaseHold().getRuleId());
+                if(step.getReleaseHold().hasSeverCoordinatorWitness()) field(one,"sever-coordinator-witness",step.getReleaseHold().getSeverCoordinatorWitness());
                 break;
             case PARALLEL:
                 one.append("parallel\n");

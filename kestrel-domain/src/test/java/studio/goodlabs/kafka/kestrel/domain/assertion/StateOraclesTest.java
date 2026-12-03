@@ -237,4 +237,19 @@ class StateOraclesTest {
     private static AssertionResult run(GroupRecoveryOracle oracle, Map<String, StateSnapshot> witnesses) {
         return oracle.evaluate(evidence(witnesses));
     }
+    @Test void topicLayoutRequiresExplicitAbsenceOrEveryExpectedPartition() {
+        var absent = new StateValue.TopicTopology("t", false, "", 0, List.of());
+        var expanded = new StateValue.TopicTopology("t", true, "id", 1, List.of(
+                new StateValue.PartitionLeader(0,0,java.util.OptionalInt.empty()),new StateValue.PartitionLeader(1,0,java.util.OptionalInt.empty()),new StateValue.PartitionLeader(2,0,java.util.OptionalInt.empty())));
+        var query=new StateQuery.Topology(Set.of("t"),Set.of());
+        var a=new StateSnapshot(query,new StateAnswer.Present(new StateValue.TopologyValue(List.of(0),List.of(absent),List.of())),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test");
+        var b=new StateSnapshot(query,new StateAnswer.Present(new StateValue.TopologyValue(List.of(0),List.of(expanded),List.of())),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test");
+        var missing=new StateInvariant.TopicLayout("topology","t",java.util.OptionalInt.empty());
+        var three=new StateInvariant.TopicLayout("topology","t",java.util.OptionalInt.of(3));
+        assertThat(run(oracle(missing),Map.of("topology",a)).passed()).isTrue();
+        assertThat(run(oracle(missing),Map.of("topology",b)).passed()).isFalse();
+        assertThat(run(oracle(three),Map.of("topology",b)).passed()).isTrue();
+        assertThat(run(oracle(three),Map.of("topology",a)).passed()).isFalse();
+        assertThatThrownBy(()->run(oracle(new StateInvariant.TopicLayout("topology","other",java.util.OptionalInt.empty())),Map.of("topology",a))).isInstanceOf(AssertionEvidenceException.class);
+    }
 }

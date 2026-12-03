@@ -164,14 +164,15 @@ final class HostRuns {
      * is made when the run ends and never changes, so it can never be a view of something half done.
      */
     RemoteProto.RunReportExport export(String runId) {
-        byte[] document = find(runId).exportDocument();
+        Run run = find(runId);
+        byte[] document = run.exportDocument();
         if (document == null) {
             throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
                     .setKind(RemoteProto.ErrorKind.ERROR_KIND_BUSY).setRetryable(true)
                     .setHint("the run is not terminal; its evidence is exported once it has ended").build());
         }
-        return RemoteProto.RunReportExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
-                .setDocument(com.google.protobuf.ByteString.copyFrom(document)).build();
+        return run.exportClaims(RemoteProto.RunReportExport.newBuilder().setSchema(EvidenceExport.SCHEMA)
+                .setDocument(com.google.protobuf.ByteString.copyFrom(document))).build();
     }
 
     /**
@@ -230,19 +231,23 @@ final class HostRuns {
      * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
      * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
      */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
+    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
+            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
         Run run = find(runId);
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
         if (checkpoint != null) {
-            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null) {
+            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null || actorReport != null) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
             }
-            run.arriveCheckpoint(checkpoint);
+            run.arriveCheckpoint(checkpoint, receipt);
             return run.snapshot();
+        }
+        if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report is final only; intervention receipt is checkpoint only");
         }
         KafkaWorkloadReport domainReport = null;
         if (report != null) {
@@ -257,7 +262,7 @@ final class HostRuns {
             domainReport = RemoteScenarios.report(report);
         }
         if (barrier.isEmpty()) {
-            run.signalFinal(report, domainReport);
+            run.signalFinal(report, domainReport, actorReport);
         } else if (run.plan.barriers().contains(barrier)) {
             run.signalBarrier(barrier);
         } else {
@@ -405,6 +410,8 @@ final class HostRuns {
         /** The report given with the final signal, as sent and as the domain reads it: a claim, recorded once. */
         private RemoteProto.WorkloadReport report;
         private KafkaWorkloadReport workloadReport;
+        private RemoteProto.ActorCompletionReport actorReport;
+        private final Map<String, RemoteProto.InterventionReceipt> interventionReceipts = new LinkedHashMap<>();
         private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
         /** The retained window of the run's events, oldest first; the sequence of the last one issued. Guarded by this monitor. */
@@ -536,6 +543,13 @@ final class HostRuns {
             return exportDocument;
         }
 
+        synchronized RemoteProto.RunReportExport.Builder exportClaims(RemoteProto.RunReportExport.Builder export) {
+            if (launch.actorBinding() != null) export.setActorBinding(launch.actorBinding()).setBindingDigest(launch.bindingDigest())
+                    .addAllInterventionReceipts(interventionReceipts.values());
+            if (actorReport != null) export.setActorReport(actorReport);
+            return export;
+        }
+
         synchronized RemoteProto.Run snapshot() {
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
                     .setProvenance(plan.provenance()).setExecution(launch.provenance())
@@ -544,6 +558,9 @@ final class HostRuns {
                     .addAllArrivedWorkloadCheckpoints(arrivedCheckpoints)
                     .addAllResumedWorkloadCheckpoints(resumedCheckpoints)
                     .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
+            if (launch.actorBinding() != null) run.setActorBinding(launch.actorBinding()).setBindingDigest(launch.bindingDigest())
+                    .addAllInterventionReceipts(interventionReceipts.values());
+            if (actorReport != null) run.setActorReport(actorReport);
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
                 run.addAllBootstrapServers(endpoints);
             }
@@ -579,7 +596,8 @@ final class HostRuns {
         }
 
         /** Only the next selected checkpoint can arrive; acknowledged arrivals are idempotent. */
-        synchronized void arriveCheckpoint(String name) {
+        synchronized void arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
+            ActorReports.receipt(launch.actorBinding(), name, receipt);
             if (arrivedCheckpoints.contains(name)) return;
             if (state != RemoteProto.RunState.RUN_STATE_RUNNING || cancellationRequested || endpoints.isEmpty()
                     || resumedCheckpoints.size() >= checkpoints.size()
@@ -587,6 +605,7 @@ final class HostRuns {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "checkpoint is not the next active workload checkpoint: " + name);
             }
+            if (receipt != null) interventionReceipts.put(name, receipt);
             arrivedCheckpoints.add(name);
             append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
                     RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(name).setResumed(false)));
@@ -642,7 +661,19 @@ final class HostRuns {
          * The final signal, with the workload's report if it gave one. A signal and its report are recorded together and once:
          * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
          */
-        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain) {
+        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain, RemoteProto.ActorCompletionReport actors) {
+            if (launch.actorBinding() != null) {
+                ActorReports.report(launch.actorWorkload(), actors);
+                if (given != null) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor and legacy reports cannot be combined");
+                if (signalled && !java.util.Objects.equals(actorReport, actors)) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, "actor report differs from retained final signal");
+                }
+                if (state == RemoteProto.RunState.RUN_STATE_TERMINAL && !signalled) {
+                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "cannot report after terminal outcome");
+                }
+            } else if (actors != null) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report requires bound run");
+            }
             if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && cancellationRequested && !signalled) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "run cancellation was already requested");
             }
@@ -665,6 +696,7 @@ final class HostRuns {
                     workloadReport = domain;
                 }
             }
+            if (actors != null && !signalled && state != RemoteProto.RunState.RUN_STATE_TERMINAL) actorReport = actors;
             signal();
         }
 

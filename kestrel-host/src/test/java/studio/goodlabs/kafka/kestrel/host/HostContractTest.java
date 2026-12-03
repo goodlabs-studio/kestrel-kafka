@@ -4563,6 +4563,116 @@ class HostContractTest {
         assertThat(backend.sessions).isEmpty();
     }
 
+    // The host runs a scripted backend; the client completion report remains a claim, independent of observed Produce.
+    private static final String ACTOR_REPORT_FEATURE = "scenario.actor-report.v1";
+
+    private static RemoteProto.CreateRunRequest.Builder actorRun(String key, boolean intervene) {
+        var actor=RemoteProto.WorkloadActor.newBuilder().setId("writer")
+                .setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1);
+        var workload=RemoteProto.ActorWorkload.newBuilder().setTopic("t").addActors(actor)
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var d=definition("retained-actor-report").addSteps(startWorkloadStep());
+        var binding=RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native");
+        if(intervene) {
+            workload.addActions(RemoteProto.ActorAction.newBuilder().setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName("cut")))
+                    .addInterventionCheckpoints("cut");
+            d.addSteps(checkpointStep("cut")).addSteps(resumeStep("cut"));
+            binding.addInterventions(RemoteProto.InterventionBinding.newBuilder().setCheckpoint("cut")
+                    .setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_EXTERNAL).setActionId("restart-proxy"));
+        }
+        workload.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        d.addSteps(awaitWorkloadStep()).setActorWorkload(workload);
+        var request=RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(d).setTarget(target("scripted"))
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorBinding(binding);
+        if(intervene) request.addRequiredFeatures("scenario.external-intervention.v1");
+        return request;
+    }
+
+    private static RemoteProto.ActorCompletionReport clientReport(boolean intervene) {
+        var report=RemoteProto.ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2)
+                .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
+        if(intervene) report.addCompletedActions(3);
+        return report.build();
+    }
+
+    private RemoteProto.Run reportActorCompletion(String run,RemoteProto.ActorCompletionReport report) {
+        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(run)
+                .addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorReport(report).build());
+    }
+
+    @Test void actorBindingAdmissionAndRetentionAreImmutableAndBackwardCompatible() {
+        var request=actorRun("bound",false);
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().clearActorBinding().build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().clearRequiredFeatures().addRequiredFeatures("scenario.actor-workload.v1").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().setActorBinding(request.getActorBinding().toBuilder().setClientProfile("invalid profile")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+        String id=runIdOf(principal.scenarios.createRun(request.build()));
+        assertThat(runIdOf(principal.scenarios.createRun(request.build()))).isEqualTo(id);
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().setActorBinding(request.getActorBinding().toBuilder().setClientProfile("other")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        awaitPublished(id); backend.last().request();
+        var report=clientReport(false);
+        assertThat(refusedWith(()->signal(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(()->reportActorCompletion(id,report.toBuilder().clearCompletedActions().build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var unknown=UnknownFieldSet.newBuilder().addField(999,UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build();
+        assertThat(refusedWith(()->reportActorCompletion(id,report.toBuilder().setActors(0,report.getActors(0).toBuilder().setUnknownFields(unknown)).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        reportActorCompletion(id,report);
+        var done=awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.getActorReport()).isEqualTo(report);
+        assertThat(done.getActorBinding()).isEqualTo(request.getActorBinding());
+        assertThat(done.getBindingDigest()).isNotBlank();
+        assertThat(reportActorCompletion(id,report)).isEqualTo(done);
+        var changed=report.toBuilder().setActors(0,report.getActors(0).toBuilder().addValues("different")).build();
+        assertThat(refusedWith(()->reportActorCompletion(id,changed))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        assertThat(getRun(id)).isEqualTo(done);
+        assertThat(export(id).getActorReport()).isEqualTo(report);
+        assertThat(export(id).getActorBinding()).isEqualTo(done.getActorBinding());
+        assertThat(export(id).getBindingDigest()).isEqualTo(done.getBindingDigest());
+        assertThat(export(id)).isEqualTo(export(id));
+        String old=runIdOf(principal.scenarios.createRun(actorRun("old-client",false).clearActorBinding().clearRequiredFeatures().addRequiredFeatures("scenario.actor-workload.v1").build()));
+        awaitPublished(old); backend.last().request();
+        assertThat(refusedWith(()->reportActorCompletion(old,report))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        signal(old);
+        var legacy=awaitTerminal(old);
+        assertThat(RUNS.isRunPass(legacy)).isTrue();
+        assertThat(legacy.hasActorReport()).isFalse();
+    }
+
+    @Test void boundInterventionReceiptsAndCancelledReportsCannotChangeRetainedEvidence() {
+        var request=actorRun("intervene",true);
+        var slot=request.getActorBinding().getInterventions(0);
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().setActorBinding(request.getActorBinding().toBuilder().clearInterventions()).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+        String id=runIdOf(principal.scenarios.createRun(request.build()));
+        awaitPublished(id); backend.last().request();
+        var arrival=RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint("cut").addRequiredFeatures(ACTOR_REPORT_FEATURE);
+        assertThat(refusedWith(()->principal.scenarios.signalWorkload(arrival.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var receipt=RemoteProto.InterventionReceipt.newBuilder().setBinding(slot).build();
+        assertThat(refusedWith(()->principal.scenarios.signalWorkload(arrival.clone().setInterventionReceipt(receipt.toBuilder().setBinding(slot.toBuilder().setActionId("other"))).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        principal.scenarios.signalWorkload(arrival.setInterventionReceipt(receipt).build());
+        awaitRun(id,r->r.getResumedWorkloadCheckpointsList().contains("cut"));
+        principal.scenarios.signalWorkload(arrival.build());
+        reportActorCompletion(id,clientReport(true));
+        var done=awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).isTrue();
+        assertThat(done.getInterventionReceiptsList()).containsExactly(receipt);
+        assertThat(export(id).getInterventionReceiptsList()).containsExactly(receipt);
+        String cancelled=runIdOf(principal.scenarios.createRun(actorRun("cancel-actor",false).build()));
+        awaitPublished(cancelled); cancel(cancelled); var terminal=awaitTerminal(cancelled);
+        assertThat(terminal.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(refusedWith(()->reportActorCompletion(cancelled,clientReport(false)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(cancelled)).isEqualTo(terminal);
+        assertThat(export(cancelled).hasActorReport()).isFalse();
+    }
+
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder()

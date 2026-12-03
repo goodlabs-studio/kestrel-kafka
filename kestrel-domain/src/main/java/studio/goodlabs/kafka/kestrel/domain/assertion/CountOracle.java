@@ -36,8 +36,15 @@ public final class CountOracle implements EvidenceAssertion {
     private final Target target;
     private final Comparison comparison;
     private final long expected;
+    private final String afterWitness;
 
     public CountOracle(KafkaApiKey api, Target target, Comparison comparison, long expected) {
+        this(api,target,comparison,expected,"");
+    }
+
+    /** Count events strictly after the independently captured partition-offset frontier. */
+    public CountOracle(KafkaApiKey api, Target target, Comparison comparison, long expected, String afterWitness) {
+        this.afterWitness = Objects.requireNonNull(afterWitness,"afterWitness");
         this.api = Objects.requireNonNull(api, "api");
         this.target = Objects.requireNonNull(target, "target");
         this.comparison = Objects.requireNonNull(comparison, "comparison");
@@ -47,14 +54,20 @@ public final class CountOracle implements EvidenceAssertion {
         this.expected = expected;
     }
 
+    public KafkaApiKey api() { return api; }
+    public Target target() { return target; }
+    public Comparison comparison() { return comparison; }
+    public long expected() { return expected; }
+    public String afterWitness() { return afterWitness; }
+
     @Override
     public String name() {
-        return (target == Target.REQUESTS ? "request" : "response") + " count of API " + api.value() + " is " + comparison.words() + " " + expected;
+        return (target == Target.REQUESTS ? "request" : "response") + " count of API " + api.value() + " is " + comparison.words() + " " + expected + (afterWitness.isEmpty()?"":" after "+afterWitness);
     }
 
     @Override
     public List<WitnessRequirement> witnesses() {
-        return List.of();
+        return afterWitness.isEmpty()?List.of():List.of(new WitnessRequirement(afterWitness,"partition-offsets",studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.AT_LEAST_FRONTIER));
     }
 
     @Override
@@ -72,13 +85,15 @@ public final class CountOracle implements EvidenceAssertion {
     public AssertionResult evaluate(Evidence evidence) {
         List<ScenarioEvent> trace = evidence.trace();
         Map<RequestId, KafkaApiKey> apis = ResponseReading.apis(trace);
+        long frontier = afterWitness.isEmpty()?0:evidence.witness(afterWitness).frontier().orElseThrow(()->new AssertionEvidenceException("missing count frontier"));
+        if(frontier<0 || frontier>trace.size()) throw new AssertionEvidenceException("invalid count frontier");
         long count = 0;
         if (target == Target.REQUESTS) {
-            count = apis.values().stream().filter(api::equals).count();
+            count = trace.stream().filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast).filter(r->r.sequence()>frontier && r.api().equals(api)).map(ScenarioEvent.RequestObserved::requestId).distinct().count();
         } else {
             Set<RequestId> unknown = new HashSet<>();
             for (ScenarioEvent event : trace) {
-                if (event instanceof ScenarioEvent.ResponseWritten response) {
+                if (event instanceof ScenarioEvent.ResponseWritten response && response.sequence()>frontier) {
                     KafkaApiKey of = apis.get(response.requestId());
                     if (of == null) {
                         unknown.add(response.requestId());

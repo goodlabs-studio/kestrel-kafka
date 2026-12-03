@@ -1225,7 +1225,37 @@ public final class StepScenarioRunner implements ScenarioRunner {
          */
         private void releaseHold(String number, Step.ReleaseHold release) {
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
-            session.faults().release(release.rule());
+            if (release.severCoordinatorWitness().isEmpty()) {
+                session.faults().release(release.rule());
+                return;
+            }
+            // The coordinator is independent backend state, not a guessed broker or the client's routing claim.
+            var snapshot = taken().get(release.severCoordinatorWitness().get());
+            if (snapshot == null || !(snapshot.answer() instanceof StateAnswer.Present present)
+                    || !(present.value() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateValue.TopologyValue topology)
+                    || topology.coordinators().size() != 1 || topology.coordinators().get(0).coordinator() < 0)
+                throw new Abort(new ScenarioOutcome.InfrastructureError("broker severance lacks a single established coordinator"));
+            int broker = topology.coordinators().get(0).coordinator();
+            var held = await("step " + number + " (held response)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast)
+                    .filter(h -> h.ruleId().equals(release.rule())).findFirst().orElse(null));
+            var request = await("step " + number + " (held request)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> r.requestId().equals(held.requestId())).findFirst().orElse(null));
+            if (request.broker() != broker || request.responseAttributionUnknown())
+                throw new Abort(new ScenarioOutcome.InfrastructureError("held response cannot be attributed to the independently established coordinator"));
+            session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(broker)));
+            var outcomes = session.faults().release(release.rule());
+            if (outcomes == null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId())
+                    || !outcomes.get(0).request().equals(held.requestId())
+                    || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.DISCARDED
+                    || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.CONNECTION_LOST)
+                throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"withheld response was not discarded with the coordinator connections"));
+            var resolution = await("step " + number + " (discard proof)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.ResponseReleased.class::isInstance).map(ScenarioEvent.ResponseReleased.class::cast)
+                    .filter(r -> r.holdId().equals(held.holdId())).findFirst().orElse(null));
+            if (!resolution.requestId().equals(held.requestId()) || resolution.state()!=outcomes.get(0).state() || resolution.cause()!=outcomes.get(0).cause())
+                throw new Abort(new ScenarioOutcome.InfrastructureError("hold resolution disagrees with the backend trace"));
         }
 
         private void prepareObservation(String number, Step.PrepareObservation prepare) {

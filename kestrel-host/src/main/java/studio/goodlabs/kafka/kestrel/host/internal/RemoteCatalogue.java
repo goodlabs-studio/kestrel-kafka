@@ -11,6 +11,7 @@ import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -22,7 +23,7 @@ import com.google.protobuf.ByteString;
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).filter(entry -> !requiresLiveCheckpoint(entry) || features.contains("scenario.live-checkpoint.v1")).filter(entry -> !entry.actorWorkload().map(ActorWorkload::requiresDirectConsumer).orElse(false) || features.contains("scenario.direct-consumer.v1")).map(entry -> encode(core, entry)).toList();
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).filter(entry -> !requiresLiveCheckpoint(entry) || features.contains("scenario.live-checkpoint.v1")).filter(entry -> !entry.actorWorkload().map(ActorWorkload::requiresDirectConsumer).orElse(false) || features.contains("scenario.direct-consumer.v1")).filter(entry -> !entry.actorWorkload().map(ActorWorkload::requiresWireIdentity).orElse(false) || features.contains("scenario.wire-identity.v1")).filter(entry -> !requiresCountWindow(entry) || features.contains("scenario.assert.count-window.v1")).filter(entry -> !requiresSeverance(entry) || features.contains("scenario.sever-held-response.v1")).filter(entry -> !entry.actorWorkload().map(ActorWorkload::requiresNativeAdmin).orElse(false) || features.contains("scenario.native-admin.v1")).map(entry -> encode(core, entry)).toList();
     }
     static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
         return instantiate(core, id, revision, Map.of(), features);
@@ -35,6 +36,10 @@ final class RemoteCatalogue {
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
             if(entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) && !features.contains("scenario.transaction-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
+            if(requiresCountWindow(entry) && !features.contains("scenario.assert.count-window.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.count-window.v1"));
+            if(requiresSeverance(entry) && !features.contains("scenario.sever-held-response.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.sever-held-response.v1"));
+            if(entry.actorWorkload().map(ActorWorkload::requiresNativeAdmin).orElse(false) && !features.contains("scenario.native-admin.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-admin.v1"));
+            if(entry.actorWorkload().map(ActorWorkload::requiresWireIdentity).orElse(false) && !features.contains("scenario.wire-identity.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-identity.v1"));
             if(entry.actorWorkload().map(ActorWorkload::requiresDirectConsumer).orElse(false) && !features.contains("scenario.direct-consumer.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-consumer.v1"));
             if(requiresLiveCheckpoint(entry) && !features.contains("scenario.live-checkpoint.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.live-checkpoint.v1"));
             if(requiresExternalIntervention(entry) && !features.contains("scenario.external-intervention.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
@@ -48,6 +53,10 @@ final class RemoteCatalogue {
             return encode(core, entry);
         }
         catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
+    }
+    private static boolean requiresCountWindow(Catalogue.Entry entry) { return entry.scenario().assertions().stream().anyMatch(a->a instanceof CountOracle c && !c.afterWitness().isEmpty()); }
+    private static boolean requiresSeverance(Catalogue.Entry entry) {
+        return Steps.flatten(entry.scenario().steps()).stream().anyMatch(s->s instanceof Step.ReleaseHold r && r.severCoordinatorWitness().isPresent());
     }
     private static boolean requiresLiveCheckpoint(Catalogue.Entry entry) {
         return studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(entry.scenario().steps()).stream().anyMatch(step -> step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitWorkloadCheckpoint cp && cp.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE);
@@ -65,7 +74,7 @@ final class RemoteCatalogue {
     }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").addRequiredFeatures("scenario.live-checkpoint.v1").addRequiredFeatures("scenario.direct-consumer.v1").build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").addRequiredFeatures("scenario.live-checkpoint.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.wire-identity.v1").addRequiredFeatures("scenario.native-admin.v1").addRequiredFeatures("scenario.sever-held-response.v1").addRequiredFeatures("scenario.assert.count-window.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -125,7 +134,7 @@ final class RemoteCatalogue {
         else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
         else if(step instanceof Step.AwaitFaultApplied fault) b.setAwaitFaultApplied(AwaitFaultAppliedStep.newBuilder().setRuleId(fault.rule().value()).setTimeoutMillis(Math.toIntExact(fault.timeout().toMillis())));
         else if(step instanceof Step.AwaitHold hold) b.setAwaitHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
-        else if(step instanceof Step.ReleaseHold hold) b.setReleaseHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
+        else if(step instanceof Step.ReleaseHold hold) { var release=ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()); hold.severCoordinatorWitness().ifPresent(release::setSeverCoordinatorWitness); b.setReleaseHold(release); }
         else if(step instanceof Step.Mutate m) {
             var mutation=MutateStep.newBuilder();
             if(m.mutation() instanceof ClusterMutation.MoveLeader leader)
@@ -183,7 +192,8 @@ final class RemoteCatalogue {
         else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion observed) {
             var request = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.RequestObservedAssertion.newBuilder().setAtLeast(observed.atLeast());
             observed.api().ifPresent(api->request.setApiKey(api.value())); b.setRequestObserved(request);
-        } else if(a instanceof GroupChurnOracle churn) b.setGroupChurn(GroupChurnAssertion.newBuilder().setGroup(churn.group()).setTopic(churn.topic())
+        } else if(a instanceof CountOracle count) b.setCount(CountAssertion.newBuilder().setApiKey(count.api().value()).setTarget(CountTarget.valueOf("COUNT_TARGET_"+count.target().name())).setComparison(CountComparison.valueOf("COUNT_COMPARISON_"+count.comparison().name())).setExpected(count.expected()).setAfterWitness(count.afterWitness()));
+        else if(a instanceof GroupChurnOracle churn) b.setGroupChurn(GroupChurnAssertion.newBuilder().setGroup(churn.group()).setTopic(churn.topic())
                 .setPartitions(churn.partitions()).setRoutingStart(churn.routingStart()).setBefore(churn.before()).setAfter(churn.after())
                 .setTopologyAfter(churn.topologyAfter()).setRequireRejoin(churn.requireRejoin()));
         else if(a instanceof LogValuesOracle log) b.setLogValues(LogValuesAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).addAllRequired(log.required()).addAllOptionalValues(log.optionalValues().stream().sorted().toList()));
@@ -223,7 +233,8 @@ final class RemoteCatalogue {
             var s=StateInvariantAssertion.newBuilder().setName(state.name());
             for(var invariant:state.invariants()) {
                 var i=StateInvariantSpec.newBuilder();
-                if(invariant instanceof StateInvariant.EndOffset offset) i.setEndOffset(EndOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
+                if(invariant instanceof StateInvariant.TopicLayout layout) { var l=TopicLayoutInvariant.newBuilder().setWitness(layout.witness()).setTopic(layout.topic()); layout.partitions().ifPresent(l::setPartitions); i.setTopicLayout(l); }
+                else if(invariant instanceof StateInvariant.EndOffset offset) i.setEndOffset(EndOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
                 else if(invariant instanceof StateInvariant.CommittedOffset offset) i.setCommittedOffset(CommittedOffsetInvariant.newBuilder().setWitness(offset.witness()).setPartition(partition(offset.partition())).setComparison(StateComparison.valueOf("STATE_COMPARISON_"+offset.comparison().name())).setValue(offset.value()));
                 else if(invariant instanceof StateInvariant.CommittedAbsent absent) i.setCommittedAbsent(CommittedAbsentInvariant.newBuilder().setWitness(absent.witness()).setPartition(partition(absent.partition())));
                 else throw new IllegalStateException("unsupported catalogue invariant "+invariant);
