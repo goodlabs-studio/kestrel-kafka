@@ -115,6 +115,13 @@ class ActorEvidenceOraclesTest {
         assertFalse(oracle.evaluate(partitionEvidence(List.of(produce(1,0,9,(short)0,1,1),response(2,1,0)))).passed());
         assertFalse(oracle.evaluate(partitionEvidence(List.of(produce(1,0,9,(short)0,1,1)))).passed());
     }
+    @Test void brokerSelectionDoesNotConfuseOldErrorWithNewRoute() {
+        var oracle=new PartitionTrafficOracle(KafkaApiKey.of(0),T0,"before","after",1,1,OptionalInt.of(0),true,Set.of(6),true);
+        var events=List.<ScenarioEvent>of(produce(1,0,9,(short)0,1,1),response(2,1,6),produce(3,1,9,(short)0,1,1),response(4,3,0));
+        assertTrue(oracle.evaluate(partitionEvidence(events)).passed());
+        var wrong=List.<ScenarioEvent>of(produce(1,0,9,(short)0,1,1),response(2,1,0),produce(3,1,9,(short)0,1,1),response(4,3,6));
+        assertFalse(oracle.evaluate(partitionEvidence(wrong)).passed());
+    }
     @Test void compressedRetryRequiresMatchingIdentityCodecAndSuccessfulNewRoute() {
         var oracle=new CompressionRetryOracle(T0,"before","after",1,0);
         var events=new ArrayList<ScenarioEvent>(List.of(produce(1,0,9,(short)0,1,1),response(2,1,6),produce(3,1,9,(short)0,1,1),response(4,3,0)));

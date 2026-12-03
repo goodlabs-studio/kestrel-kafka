@@ -15,10 +15,10 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 final class RemoteActorWorkloads {
     private RemoteActorWorkloads() {}
     static RemoteProto.ActorWorkload encode(ActorWorkload plan) {
-        var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic());
+        var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic()).addAllInterventionCheckpoints(plan.interventionCheckpoints());
         for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()));
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis()));
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
@@ -86,8 +86,8 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE -> Role.CLASSIC_TRANSACTION_WIRE;
             case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression())).toList();
-        return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis())).toList();
+        return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
     }
     private static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {

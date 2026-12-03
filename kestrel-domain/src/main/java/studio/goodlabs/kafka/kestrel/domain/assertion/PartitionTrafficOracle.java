@@ -14,11 +14,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Counts attributable partition requests and requires actual response codes, routes and acks.
  * A required code is existential, not a claim that every request got that code. */
 public record PartitionTrafficOracle(KafkaApiKey api, TopicPartition partition, String before, String after,
-        int minimum, int maximum, OptionalInt broker, boolean allAcks, Set<Integer> requiredCodes) implements EvidenceAssertion {
+        int minimum, int maximum, OptionalInt broker, boolean allAcks, Set<Integer> requiredCodes, boolean selectBroker) implements EvidenceAssertion {
+    public PartitionTrafficOracle(KafkaApiKey api,TopicPartition partition,String before,String after,int minimum,int maximum,OptionalInt broker,boolean allAcks,Set<Integer> requiredCodes) { this(api,partition,before,after,minimum,maximum,broker,allAcks,requiredCodes,false); }
     public PartitionTrafficOracle {
         Objects.requireNonNull(api); Objects.requireNonNull(partition); Objects.requireNonNull(broker);
         requiredCodes=Set.copyOf(requiredCodes);
-        if(before.isBlank() || after.isBlank() || before.equals(after) || minimum<0 || maximum<minimum || broker.orElse(0)<0
+        if(selectBroker && broker.isEmpty() || before.isBlank() || after.isBlank() || before.equals(after) || minimum<0 || maximum<minimum || broker.orElse(0)<0
                 || allAcks && api.value()!=0 || requiredCodes.stream().anyMatch(c->c<0 || c>Short.MAX_VALUE))
             throw new IllegalArgumentException("invalid partition traffic window");
     }
@@ -39,7 +40,10 @@ public record PartitionTrafficOracle(KafkaApiKey api, TopicPartition partition, 
         for(var event:evidence.trace()) if(event instanceof ScenarioEvent.RequestObserved r && r.api().equals(api) && r.sequence()>lo && r.sequence()<=hi) {
             if(r.partitionsTruncated() || r.partitions().stream().anyMatch(p->p.topic() instanceof TopicReference.Unresolved)) throw new AssertionEvidenceException("incomplete partition attribution");
             if(!r.partitions().contains(target)) continue;
-            if(broker.isPresent() && r.broker()!=broker.getAsInt()) return fail("wrong broker "+r.broker());
+            if(broker.isPresent() && r.broker()!=broker.getAsInt()) {
+                if(selectBroker) continue;
+                return fail("wrong broker "+r.broker());
+            }
             if(allAcks && r.produceAcks().orElseThrow(()->new AssertionEvidenceException("missing acks"))!=-1) return fail("acks changed");
             if(requests.put(r.requestId(),r)!=null) throw new AssertionEvidenceException("duplicate request identity");
         }

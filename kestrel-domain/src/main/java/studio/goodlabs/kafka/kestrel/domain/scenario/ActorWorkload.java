@@ -11,12 +11,17 @@ import java.util.*;
  * advances in declaration order. The scenario runner still owns faults, witnesses and verdicts.
  * No backend connection is an actor. A checkpoint stops the control lane, not background polling
  * or outstanding Produce operations. */
-public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions) {
+public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions, List<String> interventionCheckpoints) {
+    public ActorWorkload(String topic,List<Actor> actors,List<Action> actions) { this(topic,actors,actions,List.of()); }
     public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION }
-    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression) {
+    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression, String instanceId, int sessionTimeoutMillis, int heartbeatMillis) {
+        public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,"",0,0); }
         public Actor {
             name(id); Objects.requireNonNull(role); Objects.requireNonNull(group);
-            Objects.requireNonNull(transactionalId); Objects.requireNonNull(inputTopic);
+            Objects.requireNonNull(transactionalId); Objects.requireNonNull(inputTopic); Objects.requireNonNull(instanceId);
+            if(!instanceId.isEmpty() || sessionTimeoutMillis!=0 || heartbeatMillis!=0) {
+                if(role!=Role.CONSUMER || instanceId.isBlank() || sessionTimeoutMillis<1000 || sessionTimeoutMillis>120000 || heartbeatMillis<1 || heartbeatMillis>=sessionTimeoutMillis) throw new IllegalArgumentException("invalid static consumer profile");
+            }
             boolean valid = switch(role) {
                 case PRODUCER, IDEMPOTENT_PRODUCER -> group.isEmpty() && !cooperative && maxInflight >= 1 && maxInflight <= 5 && transactionalId.isEmpty();
                 case CONSUMER -> !group.isBlank() && maxInflight == 0 && transactionalId.isEmpty();
@@ -41,6 +46,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public static Actor classicTransactionWire(String id,String transactionalId) { return new Actor(id,Role.CLASSIC_TRANSACTION_WIRE,"",false,0,transactionalId); }
         public static Actor classicGroupWire(String id,String group) { return new Actor(id,Role.CLASSIC_GROUP_WIRE,group,false,0); }
         public static Actor wire(String id) { return new Actor(id,Role.WIRE,"",false,0); }
+        public static Actor staticConsumer(String id,String group,String instanceId,int sessionTimeoutMillis,int heartbeatMillis) { return new Actor(id,Role.CONSUMER,group,false,0,"","",0,instanceId,sessionTimeoutMillis,heartbeatMillis); }
         public static Actor consumer(String id, String group, boolean cooperative) { return new Actor(id,Role.CONSUMER,group,cooperative,0); }
     }
     public sealed interface Partition permits Fixed, Bound {}
@@ -183,7 +189,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
 
     public ActorWorkload {
         Objects.requireNonNull(topic); if(topic.isBlank()) throw new IllegalArgumentException("workload topic is required");
-        actors=nonempty(actors); actions=nonempty(actions);
+        actors=nonempty(actors); actions=nonempty(actions); interventionCheckpoints=List.copyOf(interventionCheckpoints);
+        interventionCheckpoints.forEach(ActorWorkload::name);
+        if(new HashSet<>(interventionCheckpoints).size()!=interventionCheckpoints.size()) throw new IllegalArgumentException("duplicate intervention checkpoint");
         if(actors.size()>16 || actions.size()>256) throw new IllegalArgumentException("actor plan exceeds bounds");
         Map<String,Actor> declarations=new HashMap<>();
         for(var actor:actors) if(declarations.put(actor.id(),actor)!=null) throw new IllegalArgumentException("duplicate actor " + actor.id());
@@ -310,6 +318,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(!checkpoints.add(a.name())) throw new IllegalArgumentException("duplicate checkpoint " + a.name());
             } else throw new IllegalArgumentException("unknown actor action");
         }
+        if(!checkpoints.containsAll(interventionCheckpoints)) throw new IllegalArgumentException("intervention must name a declared checkpoint");
         if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
     }
     public List<String> checkpoints() { return actions.stream().filter(Checkpoint.class::isInstance).map(Checkpoint.class::cast).map(Checkpoint::name).toList(); }
@@ -354,6 +363,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
         for(var a:actions) if(a instanceof SeedRecord s && s.partition()>=counts.getOrDefault(s.topic(),0)) throw new IllegalArgumentException("seed partition outside declared topics");
     }
+    public boolean requiresExternalIntervention() { return !interventionCheckpoints.isEmpty() || actors.stream().anyMatch(a->!a.instanceId().isEmpty()); }
     public boolean requiresPartitionRecovery() {
         return actors.stream().anyMatch(a->a.compression()!=0) || actions.stream().anyMatch(a->a instanceof WirePartitionRead || a instanceof QueueProduce q && actors.stream().anyMatch(x->x.id().equals(q.actor()) && x.role()==Role.IDEMPOTENT_PRODUCER));
     }

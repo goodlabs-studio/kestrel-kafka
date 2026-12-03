@@ -769,7 +769,7 @@ final class RemoteScenarios {
                 }
                 case PARTITION_TRAFFIC: {
                     var x=wire.getPartitionTraffic(); if(!x.hasMinimum() || !x.hasMaximum()) throw new IllegalArgumentException("missing partition traffic bounds");
-                    return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionTrafficOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMinimum(),x.getMaximum(),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getAllAcks(),Set.copyOf(x.getRequiredCodesList()));
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionTrafficOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMinimum(),x.getMaximum(),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getAllAcks(),Set.copyOf(x.getRequiredCodesList()),x.getSelectBroker());
                 }
                 case PRODUCER_REINITIALIZATION: {
                     var x=wire.getProducerReinitialization();

@@ -2249,6 +2249,9 @@ message ActorWorkload {
   string topic = 1;
   repeated WorkloadActor actors = 2;
   repeated ActorAction actions = 3;
+  // scenario.external-intervention.v1: binding executes a declared external action before signalling this checkpoint.
+  // Direct controls must explicitly choose no intervention. The engine does not certify external effects.
+  repeated string intervention_checkpoints = 4;
 }
 enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_UNSPECIFIED = 0;
@@ -2270,6 +2273,10 @@ message WorkloadActor {
   string transactional_id = 6;
   string input_topic = 7; // group transaction actor only
   uint32 compression = 8; // 0 default, 1 gzip, 2 snappy, 3 lz4, 4 zstd
+  // Explicit static member profile (scenario.external-intervention.v1). All three fields or none.
+  string instance_id = 9;
+  uint32 session_timeout_millis = 10;
+  uint32 heartbeat_millis = 11;
 }
 message ActorRef { string actor = 1; }
 message WorkloadPartition {
@@ -3039,6 +3046,7 @@ message PartitionTrafficAssertion {
   optional int32 broker = 7;
   bool all_acks = 8;
   repeated int32 required_codes = 9;
+  bool select_broker = 10; // scenario.external-intervention.v1: filter selected broker instead of asserting every request route
 }
 message ProducerReinitializationAssertion {
   TopicPartitionRef partition = 1;

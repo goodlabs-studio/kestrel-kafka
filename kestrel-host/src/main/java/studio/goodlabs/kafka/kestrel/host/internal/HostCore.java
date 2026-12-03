@@ -231,6 +231,7 @@ public final class HostCore {
             all.add("scenario.classic-transaction-wire.v1");
             all.add("scenario.transaction-protocol.v1");
             all.add("scenario.partition-recovery.v1");
+            all.add("scenario.external-intervention.v1");
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
@@ -1514,6 +1515,10 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private static void requireExternalInterventionFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if((definition.getActorWorkload().getInterventionCheckpointsCount()!=0 || definition.getActorWorkload().getActorsList().stream().anyMatch(a->!a.getInstanceId().isEmpty() || a.getSessionTimeoutMillis()!=0 || a.getHeartbeatMillis()!=0) || definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionTraffic() && a.getPartitionTraffic().getSelectBroker())) && !features.contains("scenario.external-intervention.v1"))
+            throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
+    }
     private static void requirePartitionRecoveryFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(features.contains("scenario.partition-recovery.v1")) return;
         var workload=definition.getActorWorkload();
@@ -1568,6 +1573,7 @@ public final class HostCore {
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
@@ -1590,6 +1596,7 @@ public final class HostCore {
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());

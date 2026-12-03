@@ -109,4 +109,20 @@ class RemoteActorWorkloadsTest {
         var oversized=RemoteCatalogue.definition(Catalogue.instantiate("produce.oversized-terminal","1",Map.of()));
         assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
     }
+    @Test void externalSlotsAndStaticProfileAreFingerprintBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.static-member-intervention","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        a.clearInterventionCheckpoints();
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+        a.addInterventionCheckpoints("missing");
+        assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+        a.clearInterventionCheckpoints().addInterventionCheckpoints("external");
+        for(int i=0;i<a.getActorsCount();i++) if(!a.getActors(i).getInstanceId().isEmpty()) {
+            a.getActorsBuilder(i).setHeartbeatMillis(1000);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+            a.getActorsBuilder(i).setHeartbeatMillis(15000);
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));return;
+        }
+        fail("missing static actor");
+    }
 }

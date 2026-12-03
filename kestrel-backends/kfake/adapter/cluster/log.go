@@ -14,7 +14,6 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
-	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -158,6 +157,7 @@ func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.Fet
 		}
 	}
 	cursor := start
+	remaining := maxLogFetchBytes
 	raw := fetch.RecordBatches
 	table := crc32.MakeTable(crc32.Castagnoli)
 	for len(raw) != 0 {
@@ -173,18 +173,16 @@ func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.Fet
 			return bad()
 		}
 		raw = raw[n:]
-		// Compressed batches are decoded through the franz-go decompressor and refused when the
-		// decoded body would exceed the witness bound; refusal is not an empty or complete log.
-		if codec := batch.Attributes & 7; codec != 0 {
-			if codec > 4 || batch.Attributes&0x20 != 0 || len(batch.Records) > maxLogFetchBytes {
-				return bad()
-			}
-			decoded, err := kgo.DefaultDecompressor().Decompress(batch.Records, kgo.CompressionCodecType(codec))
-			if err != nil || len(decoded) > maxLogFetchBytes {
-				return bad()
-			}
-			batch.Records = decoded
+		codec := batch.Attributes & 7
+		if codec != 0 && batch.Attributes&0x20 != 0 {
+			return bad()
 		}
+		decoded, err := decodeLogBody(codec, batch.Records, remaining)
+		if err != nil {
+			return bad()
+		}
+		remaining -= len(decoded)
+		batch.Records = decoded
 		if batch.NumRecords < 1 || batch.NumRecords > maxLogRecords || int(batch.NumRecords) > len(batch.Records) || batch.LastOffsetDelta != batch.NumRecords-1 || batch.FirstOffset < 0 || batch.FirstOffset > end || int64(batch.NumRecords) > end-batch.FirstOffset {
 			return bad()
 		}
