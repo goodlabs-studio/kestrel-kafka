@@ -66,6 +66,7 @@ public interface HeartbeatFaultContract extends ObservationFixture {
 
     Pattern HEARTBEAT_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-12\\.code-(neg)?(\\d+)");
     Pattern HEARTBEAT_MATCH = Pattern.compile("fault\\.match\\.api-12\\.[a-z-]+");
+    Pattern HEARTBEAT_OBSERVE = Pattern.compile("fault\\.observe\\.api-12");
 
     /** A group member whose assignments are counted, so a rejoin is visible without a sleep. */
     interface RebalancingMember extends AutoCloseable {
@@ -93,7 +94,9 @@ public interface HeartbeatFaultContract extends ObservationFixture {
 
     static boolean isHeartbeatId(CapabilityId capability) {
         String id = capability.value();
-        return HEARTBEAT_ERROR.matcher(id).matches() || HEARTBEAT_MATCH.matcher(id).matches();
+        return HEARTBEAT_ERROR.matcher(id).matches()
+                || HEARTBEAT_MATCH.matcher(id).matches()
+                || HEARTBEAT_OBSERVE.matcher(id).matches();
     }
 
     private HeartbeatTraffic requireHeartbeatTraffic() {
@@ -197,6 +200,47 @@ public interface HeartbeatFaultContract extends ObservationFixture {
                         .isLessThan(matched.get(0).sequence());
                 assertThat(matched.get(0).sequence()).isLessThan(applied.get(0).sequence());
             }
+        }
+    }
+
+    @Test
+    default void aHeartbeatOfOneGroupIsObservedWithoutDisturbingAnyMember() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(new CapabilityId("fault.observe.api-12")),
+                "Heartbeat observation is not advertised");
+        requireObservation();
+        requireArming();
+        HeartbeatTraffic traffic = requireHeartbeatTraffic();
+        FaultRule rule = new FaultRule(
+                new RuleId("heartbeat-observe"),
+                RequestSelector.ofGroup(HEARTBEAT_API, HEARTBEAT_GROUP, new Occurrence(1, OccurrenceScope.CLUSTER)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe());
+        assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                .as("the rule must need the observation capability and the group predicate")
+                .contains("fault.observe.api-12", "fault.match.api-12.group");
+        try (ClusterSession session = createBackend().start(sampleSpec());
+                RebalancingMember bystander = traffic.join(session, HEARTBEAT_OTHER_GROUP);
+                RebalancingMember member = traffic.join(session, HEARTBEAT_GROUP)) {
+            ArmedRule armed = session.faults().arm(rule);
+            ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armed.replayCursor().getAsLong()));
+
+            // Event-driven: the match is the evidence that a heartbeat of the group arrived, so nothing sleeps for it.
+            ScenarioEvent.RuleMatched matched = probe.awaitFirst(
+                            ScenarioEvent.RuleMatched.class, m -> m.ruleId().equals(rule.id()), HEARTBEAT_RECOVERY_BOUND)
+                    .orElseThrow(() -> new AssertionError("the heartbeat of the group was never matched"));
+            long boundary = traffic.lastRecordedSequence(session);
+            assertThat(probe.awaitSequence(boundary, observationTimeout())).isTrue();
+            List<ScenarioEvent> trace = probe.events();
+            assertThat(trace)
+                    .as("the matched request is a Heartbeat, and the rule applied nothing")
+                    .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                            && r.requestId().equals(matched.requestId())
+                            && r.api().equals(HEARTBEAT_API))
+                    .noneMatch(e -> e instanceof ScenarioEvent.FaultApplied);
+            assertThat(trace.stream().filter(e -> e instanceof ScenarioEvent.RuleMatched).count())
+                    .as("the rule matches once").isEqualTo(1);
+            assertThat(member.assignments()).as("observing disturbs no member").isEqualTo(1);
+            assertThat(bystander.assignments()).as("nor the other group's member").isEqualTo(1);
         }
     }
 
