@@ -18,6 +18,25 @@ class RemoteActorWorkloadsTest {
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
         }
     }
+    @Test void nativeProducerSettingsTargetsAndClosedWindowAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.delivery-timeout-outage","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        actor.getActorsBuilder(0).getProducerProfileBuilder().setDeliveryMillis(5000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(actor).build()));
+        var multi=RemoteCatalogue.definition(Catalogue.instantiate("produce.two-topic-leader-move","1",Map.of()));
+        var plan=multi.getActorWorkload().toBuilder();
+        for(int i=0;i<plan.getActionsCount();i++) if(plan.getActions(i).hasProduceAttempt()) {
+            plan.getActionsBuilder(i).getProduceAttemptBuilder().setTopic("another-topic"); break;
+        }
+        assertNotEquals(Fingerprint.ofDefinition(multi),Fingerprint.ofDefinition(multi.toBuilder().setActorWorkload(plan).build()));
+        var unknown=RemoteCatalogue.definition(Catalogue.instantiate("produce.spurious-unknown-topic","1",Map.of()));
+        var changed=unknown.toBuilder();
+        for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasCount()) {
+            changed.getAssertionsBuilder(i).getCountBuilder().clearThroughWitness(); break;
+        }
+        assertNotEquals(Fingerprint.ofDefinition(unknown),Fingerprint.ofDefinition(changed.build()));
+    }
+
     @Test void changedClientObservationObligationChangesDefinitionDigest() {
         var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
         var actor=definition.getActorWorkload().toBuilder();

@@ -18,9 +18,11 @@ final class ActorReports {
 
     private ActorReports() {}
 
+    private static boolean typedAttempt(RemoteProto.ActorProduceAttempt attempt) { return !attempt.getTopic().isEmpty() || attempt.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE; }
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
@@ -70,6 +72,25 @@ final class ActorReports {
         workload.getActorsList().forEach(a -> actors.add(a.getId()));
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
+            var expectedAttempts=new java.util.LinkedHashMap<Integer,RemoteProto.ActorProduceAttempt>();
+            for(int i=0;i<workload.getActionsCount();i++) {
+                var a=workload.getActions(i);
+                if(a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()) && a.getProduceAttempt().getActor().equals(observation.getActor())) expectedAttempts.put(i+1,a.getProduceAttempt());
+            }
+            for(var actual:observation.getProduceAttemptsList()) {
+                var wanted=expectedAttempts.remove(actual.getActionOrdinal());
+                if(wanted==null || !actual.hasSucceeded() || !actual.getTopic().equals(wanted.getTopic().isEmpty()?workload.getTopic():wanted.getTopic()) || actual.getPartition()!=wanted.getRecord().getPartition().getFixed() || actual.getSucceeded()!=actual.getError().isEmpty() || actual.hasKafkaErrorCode() && (actual.getSucceeded() || actual.getKafkaErrorCode()<=0 || actual.getKafkaErrorCode()>Short.MAX_VALUE)) throw invalid("invalid native Produce attempt observation");
+                boolean valid=switch(wanted.getOutcome()) {
+                    case PRODUCER_ATTEMPT_OUTCOME_SUCCESS -> actual.getSucceeded() && !actual.getNativeCallback();
+                    case PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE -> !actual.getSucceeded() && actual.getNativeCallback();
+                    case PRODUCER_ATTEMPT_OUTCOME_FAILURE -> !actual.getSucceeded() && !actual.getNativeCallback();
+                    case PRODUCER_ATTEMPT_OUTCOME_EITHER -> !actual.getNativeCallback();
+                    case PRODUCER_ATTEMPT_OUTCOME_ERROR_CODES -> !actual.getSucceeded() && !actual.getNativeCallback() && actual.hasKafkaErrorCode() && wanted.getErrorCodesList().contains(actual.getKafkaErrorCode());
+                    default -> false;
+                };
+                if(!valid) throw invalid("native Produce attempt outcome differs");
+            }
+            if(!expectedAttempts.isEmpty()) throw invalid("missing native Produce attempt observations");
             var expectedIdentities = workload.getActionsList().stream().filter(a->a.hasWireInitProducerId() && a.getWireInitProducerId().getActor().equals(observation.getActor())).map(a->a.getWireInitProducerId().getVersion()).toList();
             if (expectedIdentities.size()!=observation.getProducerIdentitiesCount()) throw invalid("missing or extra producer identity observation");
             for (int i=0;i<expectedIdentities.size();i++) {

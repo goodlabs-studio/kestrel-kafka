@@ -2283,6 +2283,13 @@ message WorkloadActor {
   string instance_id = 9;
   uint32 session_timeout_millis = 10;
   uint32 heartbeat_millis = 11;
+  ProducerProfile producer_profile = 12; // scenario.native-producer.v1
+}
+message ProducerProfile {
+  uint32 delivery_millis = 1;
+  uint32 request_millis = 2;
+  uint32 overhead_millis = 3;
+  uint32 record_retries = 4;
 }
 message ActorRef { string actor = 1; }
 message WorkloadPartition {
@@ -2354,6 +2361,7 @@ enum ProducerAttemptOutcome {
   PRODUCER_ATTEMPT_OUTCOME_FAILURE = 2;
   PRODUCER_ATTEMPT_OUTCOME_ERROR_CODES = 3;
   PRODUCER_ATTEMPT_OUTCOME_SUCCESS = 4;
+  PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE = 5; // callback failure before observation deadline
 }
 message ActorProduceAttempt {
   string actor = 1;
@@ -2362,9 +2370,10 @@ message ActorProduceAttempt {
   repeated int32 error_codes = 4;
   uint32 timeout_millis = 5;
   uint32 retry_millis = 6;
+  string topic = 7; // empty means workload topic
 }
 message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
-message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; string topic = 7; }
 enum ClassicTransactionOperation {
   CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
   CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
@@ -3178,6 +3187,7 @@ message CountAssertion {
   CountComparison comparison = 3;
   optional uint64 expected = 4;
   string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
+  string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
 }
 
 // No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
@@ -3220,10 +3230,12 @@ message StateInvariantSpec {
     CommittedAbsentInvariant committed_absent = 3;
     CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
     OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+    TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
     TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
   }
 }
 
+message TopicIdentityUnchangedInvariant { string before = 1; string after = 2; string topic = 3; }
 message TopicLayoutInvariant { string witness = 1; string topic = 2; optional uint32 partitions = 3; } // absent partitions means topic must not exist
 
 message EndOffsetInvariant {
@@ -3411,6 +3423,15 @@ message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; }
 message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; }
 message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; }
 message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
+message ActorProduceAttemptObservation {
+  uint32 action_ordinal = 1;
+  string topic = 2;
+  uint32 partition = 3;
+  optional bool succeeded = 4;
+  string error = 5;
+  optional int32 kafka_error_code = 6;
+  bool native_callback = 7;
+}
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3423,6 +3444,7 @@ message ActorObservation {
   repeated ActorPollWindowObservation poll_windows = 9;
   repeated uint32 completed_native_commits = 10;
   repeated ActorNativePollObservation native_polls = 11;
+  repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
 message ActorLogObservation { string witness = 1; repeated string values = 2; }

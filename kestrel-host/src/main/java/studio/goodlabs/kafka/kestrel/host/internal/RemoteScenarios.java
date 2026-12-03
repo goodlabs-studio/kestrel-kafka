@@ -661,7 +661,7 @@ final class RemoteScenarios {
                             comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
-                            count.getExpected(),binding.apply(count.getAfterWitness()));
+                            count.getExpected(),binding.apply(count.getAfterWitness()),binding.apply(count.getThroughWitness()));
                 }
                 case NEVER_OBSERVED: {
                     RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();
@@ -863,6 +863,7 @@ final class RemoteScenarios {
 
     private static StateInvariant invariant(RemoteProto.StateInvariantSpec spec, UnaryOperator<String> binding) {
         switch (spec.getKindCase()) {
+            case TOPIC_IDENTITY_UNCHANGED: { var t=spec.getTopicIdentityUnchanged(); return new StateInvariant.TopicIdentityUnchanged(binding.apply(t.getBefore()),binding.apply(t.getAfter()),binding.apply(t.getTopic())); }
             case TOPIC_LAYOUT: { var t=spec.getTopicLayout(); return new StateInvariant.TopicLayout(binding.apply(t.getWitness()),binding.apply(t.getTopic()),t.hasPartitions()?java.util.OptionalInt.of(t.getPartitions()):java.util.OptionalInt.empty()); }
             case END_OFFSET: {
                 RemoteProto.EndOffsetInvariant end = spec.getEndOffset();

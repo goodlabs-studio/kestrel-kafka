@@ -53,6 +53,21 @@ class StateOraclesTest {
         return oracle.evaluate(evidence(witnesses));
     }
 
+    private static StateSnapshot topology(String id, long frontier) {
+        return new StateSnapshot(new StateQuery.Topology(Set.of("t"),Set.of()),
+                new StateAnswer.Present(new StateValue.TopologyValue(List.of(0), List.of(new StateValue.TopicTopology("t",true,id,1,List.of(new StateValue.PartitionLeader(0,0,java.util.OptionalInt.empty())))),List.of())),
+                OptionalLong.of(frontier),ConsistencyGuarantee.AT_LEAST_FRONTIER,"test");
+    }
+
+    @Test void topicIdentityRequiresTheSameIncarnationAndOrderedWitnesses() {
+        var invariant=oracle(new StateInvariant.TopicIdentityUnchanged("before","after","t"));
+        var before=topology("one",1);
+        assertThat(run(invariant,Map.of("before",before,"after",topology("one",2))).passed()).isTrue();
+        assertThat(run(invariant,Map.of("before",before,"after",topology("two",2))).passed()).isFalse();
+        assertThatThrownBy(()->run(invariant,Map.of("before",topology("one",3),"after",before))).isInstanceOf(AssertionEvidenceException.class);
+        assertThatThrownBy(()->run(invariant,Map.of("before",before))).isInstanceOf(AssertionEvidenceException.class);
+    }
+
     // --- D7-13: counts and offsets ---
 
     @Test

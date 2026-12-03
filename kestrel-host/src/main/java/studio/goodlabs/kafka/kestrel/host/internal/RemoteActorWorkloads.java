@@ -16,9 +16,12 @@ final class RemoteActorWorkloads {
     private RemoteActorWorkloads() {}
     static RemoteProto.ActorWorkload encode(ActorWorkload plan) {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic()).addAllInterventionCheckpoints(plan.interventionCheckpoints());
-        for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
+        for(var actor:plan.actors()) { var actorBuilder=RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis()));
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis());
+            actor.producerProfile().ifPresent(p->actorBuilder.setProducerProfile(RemoteProto.ProducerProfile.newBuilder().setDeliveryMillis(p.deliveryMillis()).setRequestMillis(p.requestMillis()).setOverheadMillis(p.overheadMillis()).setRecordRetries(p.recordRetries())));
+            b.addActors(actorBuilder);
+        }
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
@@ -69,10 +72,10 @@ final class RemoteActorWorkloads {
                 w.setTransactionExchange(x);
             }
             else if(action instanceof ProduceAttempt a) {
-                w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(a.record().partition())).setValue(a.record().value())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()));
+                w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(a.record().partition())).setValue(a.record().value())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()).setTopic(a.topic()));
             } else if(action instanceof FailedCommit a) w.setFailedCommit(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof AbandonTransaction a) w.setAbandonTransaction(RemoteProto.ActorAbandonTransaction.newBuilder().setActor(a.actor()).setAttemptAbort(a.attemptAbort()).setTimeoutMillis(a.timeoutMillis()));
-            else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()));
+            else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()).setTopic(a.topic()));
             else if(action instanceof GroupExchange a) {
                 var g=RemoteProto.ActorGroupExchange.newBuilder().setActor(a.actor()).setOperation(RemoteProto.ClassicGroupOperation.valueOf("CLASSIC_GROUP_OPERATION_"+a.operation().name())).setExpectedError(a.expectedError()).setMemberless(a.memberless()).setTimeoutMillis(a.timeoutMillis()).setCoordinatorWitness(a.coordinatorWitness());
                 a.offset().ifPresent(g::setOffset); w.setGroupExchange(g);
@@ -107,7 +110,7 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER -> Role.DIRECT_CONSUMER;
             case WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER -> Role.SUBSCRIBED_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
     }
     private static Action action(RemoteProto.ActorAction w) {
@@ -169,7 +172,7 @@ final class RemoteActorWorkloads {
             }
             case PRODUCE_ATTEMPT -> {
                 var a=w.getProduceAttempt(); if(!a.hasRecord() || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.UNRECOGNIZED) throw new IllegalArgumentException("missing Produce outcome");
-                yield new ProduceAttempt(a.getActor(),new ActorWorkload.Record(partition(a.getRecord().getPartition()),a.getRecord().getValue()),AttemptOutcome.valueOf(a.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())),java.util.Set.copyOf(a.getErrorCodesList()),a.getTimeoutMillis(),a.getRetryMillis());
+                yield new ProduceAttempt(a.getActor(),new ActorWorkload.Record(partition(a.getRecord().getPartition()),a.getRecord().getValue()),AttemptOutcome.valueOf(a.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())),java.util.Set.copyOf(a.getErrorCodesList()),a.getTimeoutMillis(),a.getRetryMillis(),a.getTopic());
             }
             case FAILED_COMMIT -> new FailedCommit(w.getFailedCommit().getActor(),w.getFailedCommit().getTimeoutMillis());
             case ABANDON_TRANSACTION -> {
@@ -177,7 +180,7 @@ final class RemoteActorWorkloads {
             }
             case READ_VALUES_WINDOW -> {
                 var a=w.getReadValuesWindow(); var isolation=switch(a.getIsolation()) { case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED; case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED; default -> throw new IllegalArgumentException("missing read isolation"); };
-                yield new ReadValuesWindow(a.getPartition(),isolation,a.getValuesList(),a.getDurationMillis(),java.util.Set.copyOf(a.getOptionalValuesList()),a.getLogWitness());
+                yield new ReadValuesWindow(a.getPartition(),isolation,a.getValuesList(),a.getDurationMillis(),java.util.Set.copyOf(a.getOptionalValuesList()),a.getLogWitness(),a.getTopic());
             }
             case GROUP_EXCHANGE -> {
                 var g=w.getGroupExchange(); if(!g.hasExpectedError() || g.getOperation()==RemoteProto.ClassicGroupOperation.CLASSIC_GROUP_OPERATION_UNSPECIFIED || g.getOperation()==RemoteProto.ClassicGroupOperation.UNRECOGNIZED) throw new IllegalArgumentException("missing group exchange expectation");

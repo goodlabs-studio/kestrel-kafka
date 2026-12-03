@@ -73,6 +73,21 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().clearRecords())).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().setActionOrdinal(2))).build()));
     }
+    @Test void nativeDeliveryFailureRequiresAnAttributedCallbackClaim() {
+        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("lost"))
+                .setOutcome(ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE).setTimeoutMillis(30000);
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
+                .addActions(ActorAction.newBuilder().setProduceAttempt(attempt)).build();
+        var result=ActorProduceAttemptObservation.newBuilder().setActionOrdinal(1).setTopic("orders").setPartition(0).setSucceeded(false).setError("delivery failed").setNativeCallback(true);
+        var observation=ActorObservation.newBuilder().setActor("writer").addProduceAttempts(result);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(observation).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().clearProduceAttempts()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setNativeCallback(false))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setTopic("other"))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setSucceeded(true).clearError())).build()));
+    }
+
     @Test void nativeCommitMustReportItsOwnOrdinal() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER))
                 .addActions(ActorAction.newBuilder().setCommitConsumed(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(1000))).build();

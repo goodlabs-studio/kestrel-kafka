@@ -66,6 +66,24 @@ class CountOracleTest {
     }
 
     @Test
+    void closedWindowCountsOnlyEventsStrictlyAfterStartThroughEndAndRejectsUnorderedEvidence() {
+        var oracle = new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 2, "start", "end");
+        var events = trace(4, 0, 0);
+        var start = frontier(1); var end = frontier(3);
+        assertThat(oracle.evaluate(new Evidence(events, java.util.Map.of("start",start,"end",end), Optional.empty())).passed()).isTrue();
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",end,"end",start), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",start), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",start,"end",frontier(5)), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot frontier(long sequence) {
+        return new studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot(
+                new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets(java.util.Set.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t",0))),
+                new studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present(new studio.goodlabs.kafka.kestrel.domain.state.StateValue.PartitionOffsetsValue(java.util.Map.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t",0),new studio.goodlabs.kafka.kestrel.domain.state.StateValue.PartitionOffset(0,0,java.util.OptionalLong.empty())))),
+                java.util.OptionalLong.of(sequence), studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.AT_LEAST_FRONTIER, "test");
+    }
+
+    @Test
     void noneIsARealCountOverACompleteTrace() {
         assertThat(run(new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 0), trace(2, 0, 0)).passed()).isTrue();
     }

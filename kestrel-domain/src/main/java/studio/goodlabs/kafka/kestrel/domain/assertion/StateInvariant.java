@@ -40,6 +40,20 @@ public sealed interface StateInvariant {
             return t.exists() && t.partitions().stream().map(StateValue.PartitionLeader::partition).collect(java.util.stream.Collectors.toSet()).equals(java.util.stream.IntStream.range(0,partitions.getAsInt()).boxed().collect(java.util.stream.Collectors.toSet())) && t.partitions().size()==partitions.getAsInt()?Optional.empty():Optional.of("unexpected topic layout: "+t);
         }
     }
+    /** The same existing topic incarnation at two ordered independent frontiers. */
+    record TopicIdentityUnchanged(String before,String after,String topic) implements StateInvariant {
+        public TopicIdentityUnchanged { Objects.requireNonNull(before); Objects.requireNonNull(after); Objects.requireNonNull(topic); if(before.equals(after) || topic.isBlank()) throw new IllegalArgumentException("invalid identity comparison"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(new EvidenceAssertion.WitnessRequirement(before,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER),new EvidenceAssertion.WitnessRequirement(after,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            requireOrder(evidence,before,after);
+            var a=identity(evidence,before); var b=identity(evidence,after);
+            return a.exists() && b.exists() && a.topicId().equals(b.topicId())?Optional.empty():Optional.of("topic identity changed or absent: "+topic);
+        }
+        private StateValue.TopicTopology identity(Evidence evidence,String witness) {
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            return topology.topics().stream().filter(t->t.topic().equals(topic)).findFirst().orElseThrow(()->new AssertionEvidenceException("witness does not cover "+topic));
+        }
+    }
     /** The high watermark of {@code partition} as the witness shows. */
     record EndOffset(String witness, TopicPartition partition, Comparison comparison, long value) implements StateInvariant {
         public EndOffset {

@@ -15,12 +15,23 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(76,entries.size());
+        assertEquals(79,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
             e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.scenario().cluster().topics().get(0).partitions());
         }
+    }
+    @Test void nativeProducerProfilesAndCrossTopicActionsAreValidated() {
+        var profile=new ProducerProfile(4000,2000,2000,1000);
+        var actor=Actor.profiledProducer("writer",profile);
+        var rec=new ActorWorkload.Record(new Fixed(0),"v");
+        assertThrows(IllegalArgumentException.class,()->new ProducerProfile(4000,0,2000,1000));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(WRITER),List.of(new Open("writer"),new ProduceAttempt("writer",rec,AttemptOutcome.CLIENT_FAILURE,java.util.Set.of(),30000,0),new Close("writer"))));
+        var plan=new ActorWorkload("t",List.of(actor),List.of(new Open("writer"),new ProduceAttempt("writer",rec,AttemptOutcome.SUCCESS,java.util.Set.of(),10000,0,"other"),new Close("writer")));
+        assertTrue(plan.requiresNativeProducer());
+        assertThrows(IllegalArgumentException.class,()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1))));
+        assertDoesNotThrow(()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1),new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("other",1))));
     }
     @Test void exactWireOperationsRequireAnOpenedMatchingRoute() {
         var raw=Actor.wire("raw"); var send=new WireProduce("raw",0,7,"x",20,1000);
