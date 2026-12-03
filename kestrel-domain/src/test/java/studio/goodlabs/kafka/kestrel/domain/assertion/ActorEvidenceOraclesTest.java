@@ -133,6 +133,17 @@ class ActorEvidenceOraclesTest {
         events.set(5,produce(6,0,10,(short)0,1,1));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
         events.set(5,produce(6,0,9,(short)0,1,1));events.set(4,response(5,3,0));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
     }
+    @Test void unknownProducerRetryAcceptsClientSideEpochBumpAtSequenceZeroOnly() {
+        var rule=new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("unknown");
+        var oracle=new ProducerReinitializationOracle(T0,rule,"before","after",4);
+        var events=new ArrayList<ScenarioEvent>(List.of(produce(1,0,9,(short)0,0,1),response(2,1,0),produce(3,0,9,(short)0,1,1),
+            new ScenarioEvent.FaultApplied(new EventId("e4"),4,Instant.EPOCH,rule,new RequestId("r3"),studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY,"return-error",Optional.of(new EventId("e3"))),response(5,3,59),produce(6,0,9,(short)1,0,1),response(7,6,0)));
+        var base=partitionEvidence(events);var old=base.witness("before");var witnesses=Map.of("before",witness(old.query(),((StateAnswer.Present)old.answer()).value(),2),"after",base.witness("after"));
+        assertTrue(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+        events.set(5,produce(6,0,9,(short)1,1,1));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+        events.set(5,produce(6,0,9,(short)0,0,1));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+        events.set(5,produce(6,0,10,(short)1,0,1));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+    }
     @Test void coordinatorRouteRejectsIncorrectBrokerAndMissingApi() {
         var oracle=new CoordinatorRouteOracle("g",false,"routes","before","after",Set.of(11,14));
         var trace=List.<ScenarioEvent>of(request(1,11,0,List.of(),false,RequestDetails.NONE),request(2,14,0,List.of(),false,RequestDetails.NONE));

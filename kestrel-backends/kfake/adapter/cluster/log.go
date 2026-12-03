@@ -14,12 +14,13 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
 // A small, stable partition witness, through the backend's own unobserved Fetch.
 // The first implementation refuses logs whose physical coverage cannot be proved
-// within one bounded exchange (including compressed batches and compaction gaps).
+// within one bounded exchange (including compaction gaps; compressed batches are decoded within a size bound).
 const maxLogFetchBytes = 1 << 20
 const maxLogRecords = 16384
 
@@ -172,8 +173,19 @@ func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.Fet
 			return bad()
 		}
 		raw = raw[n:]
-		// No unbounded decompression; refusal is not an empty or complete log.
-		if batch.Attributes&7 != 0 || batch.NumRecords < 1 || batch.NumRecords > maxLogRecords || int(batch.NumRecords) > len(batch.Records) || batch.LastOffsetDelta != batch.NumRecords-1 || batch.FirstOffset < 0 || batch.FirstOffset > end || int64(batch.NumRecords) > end-batch.FirstOffset {
+		// Compressed batches are decoded through the franz-go decompressor and refused when the
+		// decoded body would exceed the witness bound; refusal is not an empty or complete log.
+		if codec := batch.Attributes & 7; codec != 0 {
+			if codec > 4 || batch.Attributes&0x20 != 0 || len(batch.Records) > maxLogFetchBytes {
+				return bad()
+			}
+			decoded, err := kgo.DefaultDecompressor().Decompress(batch.Records, kgo.CompressionCodecType(codec))
+			if err != nil || len(decoded) > maxLogFetchBytes {
+				return bad()
+			}
+			batch.Records = decoded
+		}
+		if batch.NumRecords < 1 || batch.NumRecords > maxLogRecords || int(batch.NumRecords) > len(batch.Records) || batch.LastOffsetDelta != batch.NumRecords-1 || batch.FirstOffset < 0 || batch.FirstOffset > end || int64(batch.NumRecords) > end-batch.FirstOffset {
 			return bad()
 		}
 		records := make([]kmsg.Record, 0, batch.NumRecords)

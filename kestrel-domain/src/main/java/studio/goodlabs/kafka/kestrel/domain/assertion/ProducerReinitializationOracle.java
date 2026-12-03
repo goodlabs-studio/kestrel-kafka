@@ -12,7 +12,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
-/** A warm idempotent producer must either retain its batch identity or initialize a new identity
+/** A warm idempotent producer must either retain its batch identity, bump its epoch at sequence zero, or initialize a new identity
  * after a before-apply UNKNOWN_PRODUCER_ID. A successful retry must actually be observed. */
 public record ProducerReinitializationOracle(TopicPartition partition, RuleId rule, String before, String after, int maxAttempts) implements EvidenceAssertion {
     public ProducerReinitializationOracle { Objects.requireNonNull(partition); Objects.requireNonNull(rule); if(before.isBlank() || after.isBlank() || before.equals(after) || maxAttempts<2) throw new IllegalArgumentException("invalid identity recovery window"); }
@@ -47,7 +47,11 @@ public record ProducerReinitializationOracle(TopicPartition partition, RuleId ru
         boolean reinit=inits.stream().anyMatch(r->r.sequence()>fault.sequence() && r.sequence()<last.sequence());
         if(reinit) {
             if(recovered.producerId()==old.producerId() && recovered.producerEpoch()==old.producerEpoch() || recovered.baseSequencesOf(target).get(0)!=0) return fail("reinitialization did not reset identity and sequence");
-        } else if(!initial.equals(recovered)) return fail("retry changed batch identity without reinitialization");
+        } else if(!initial.equals(recovered)) {
+            // KIP-360: a client may keep the producer id, bump the epoch itself and restart at sequence zero; no InitProducerID is sent.
+            boolean bumped=recovered.producerId()==old.producerId() && recovered.producerEpoch()>old.producerEpoch() && recovered.baseSequencesOf(target).equals(List.of(0));
+            if(!bumped) return fail("retry changed batch identity without reinitialization or an epoch bump");
+        }
         var expected=Map.of(first.requestId(),59,last.requestId(),0); var seen=new HashSet<RequestId>();
         for(var event:evidence.trace()) if(event instanceof ScenarioEvent.ResponseWritten r && expected.containsKey(r.requestId()) && r.sequence()<=hi) {
             var err=r.errors().orElseThrow(()->new AssertionEvidenceException("missing Produce response"));
