@@ -23,6 +23,7 @@ import (
 type closeLog struct {
 	mu      sync.Mutex
 	entries []closeEntry
+	wake    chan struct{} // closed, and replaced, by every recorded close: awaitClosed sleeps on it
 }
 
 type closeEntry struct {
@@ -36,7 +37,29 @@ func (*closeLog) Defect(error)                                                  
 func (l *closeLog) ConnectionClosed(_, connection string, r CloseReason, _ uint64) {
 	l.mu.Lock()
 	l.entries = append(l.entries, closeEntry{connection, r})
+	if l.wake != nil {
+		close(l.wake)
+	}
+	l.wake = make(chan struct{})
 	l.mu.Unlock()
+}
+
+// awaitClosed returns once at least n closes are recorded. It is woken by the closes themselves, and has no deadline of its own:
+// the test binary's is the bound, so a close that never comes fails the run instead of being guessed at with a duration.
+func (l *closeLog) awaitClosed(n int) {
+	for {
+		l.mu.Lock()
+		have := len(l.entries)
+		if l.wake == nil {
+			l.wake = make(chan struct{})
+		}
+		wake := l.wake
+		l.mu.Unlock()
+		if have >= n {
+			return
+		}
+		<-wake
+	}
 }
 
 func (l *closeLog) snapshot() []closeEntry {
@@ -202,6 +225,9 @@ func TestAHoldOnAConnectionTheMutationClosedIsLost(t *testing.T) {
 // Whatever the interleaving of accepts and the mutation, no connection admitted before the call began survives it: each is
 // closed by the call, and a connection that is open when it returns was admitted after it started. Run under -race.
 //
+// After each round the test waits, on the closes themselves, for every connection of the round to be closed, so each round starts with
+// no close in progress.
+//
 // dial opens a connection to addr; the sleeps are the pace of the load that the calls are interleaved with, not a wait for anything:
 // the loops are started, and the first connection of each attempted, before the first call is made (signalled, not slept for).
 // Over real TCP they stay real because the interleaving of the accepts with the calls is the operating system's, which is what that
@@ -222,6 +248,31 @@ func noConnectionAdmittedBeforeTheCallEscapes(t *testing.T, c *Cluster, dial fun
 		return n
 	}
 
+	// dialed counts the connections that were opened, over every round: each is admitted, and closes exactly once.
+	var dialed atomic.Int64
+	// quiesce waits until every connection opened so far is closed, so that no close that began in an earlier round (the clients of
+	// that round closing theirs, which the broker notices when it reads the end of the stream) is still in progress when the next
+	// round's calls take their snapshots. It is woken by the closes and by connections leaving the live set, never by a duration.
+	quiesce := func() {
+		closes.awaitClosed(int(dialed.Load()))
+		for {
+			tr.mu.Lock()
+			live := false
+			for conn := range tr.conns {
+				if conn.port == port {
+					live = true
+					break
+				}
+			}
+			wake := tr.goneWake
+			tr.mu.Unlock()
+			if !live {
+				return
+			}
+			<-wake
+		}
+	}
+
 	for round := 0; round < 8; round++ {
 		var stop atomic.Bool
 		var wg sync.WaitGroup
@@ -240,6 +291,7 @@ func noConnectionAdmittedBeforeTheCallEscapes(t *testing.T, c *Cluster, dial fun
 				for !stop.Load() {
 					if conn, err := dial(addr); err == nil {
 						held = append(held, conn)
+						dialed.Add(1)
 					}
 					if first {
 						first = false
@@ -271,6 +323,7 @@ func noConnectionAdmittedBeforeTheCallEscapes(t *testing.T, c *Cluster, dial fun
 		}
 		stop.Store(true)
 		wg.Wait()
+		quiesce()
 	}
 	closedByTheCalls := 0
 	for _, e := range closes.snapshot() {
