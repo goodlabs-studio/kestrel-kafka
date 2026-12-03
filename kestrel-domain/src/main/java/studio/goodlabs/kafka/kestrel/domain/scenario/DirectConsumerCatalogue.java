@@ -59,12 +59,16 @@ final class DirectConsumerCatalogue {
         } else {
             int error=switch(id) { case FENCED->74; case UNKNOWN->100; case INCONSISTENT->103; default->throw new IllegalArgumentException("unknown direct-consumer recipe"); };
             open("reader",ResetPolicy.EARLIEST,0); poll("reader",0,1,30000);
-            var rule=new RuleId("fetch-error");
-            boundary("primed",true,offset("before"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER,2)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)))));
+            // Two single-occurrence rules rather than one with two occurrences: the client keeps fetching while the workload is parked, and the second application must be awaited before the consumer closes (an idle incremental Fetch names no partition and cannot match, so a Fetch already in flight can deliver offset 1 unfaulted; the faults then hit the following Fetches).
+            var first=new RuleId("fetch-error"); var second=new RuleId("fetch-error-2");
+            boundary("primed",true,offset("before"),
+                    new Step.Inject(new FaultRule(first,RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER,1)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)))),
+                    new Step.Inject(new FaultRule(second,RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(2,OccurrenceScope.CLUSTER,1)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(error)))));
             write(1); poll("reader",1,2,60000);
-            boundary("recovered",true,new Step.AwaitFaultApplied(rule,Duration.ofSeconds(5)),offset("after"));
+            boundary("recovered",true,new Step.AwaitFaultApplied(first,Duration.ofSeconds(10)),new Step.AwaitFaultApplied(second,Duration.ofSeconds(20)),offset("after"));
             actions.add(new Close("reader"));
-            assertions.add(new FaultAppliedAssertion(rule,2));
+            assertions.add(new FaultAppliedAssertion(first,1));
+            assertions.add(new FaultAppliedAssertion(second,1));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(1),p,"before","after",2,40,OptionalInt.empty(),false,Set.of()));
             if(id.equals(FENCED)) {
                 actors.add(Actor.wire("wire")); actions.add(new Open("wire")); actions.add(new WireConnect("wire",0,20000));
