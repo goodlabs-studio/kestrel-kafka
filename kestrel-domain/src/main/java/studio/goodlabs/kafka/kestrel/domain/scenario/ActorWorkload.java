@@ -278,7 +278,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                     switch(a.operation()) {
                         case JOIN_PHASE_ONE -> { if(!groupMembers.add(a.actor())) throw new IllegalArgumentException("member already issued"); }
                         case JOIN, JOIN_STABLE -> {
-                            if(!groupMembers.contains(a.actor())) throw new IllegalArgumentException("join before member identity");
+                            if(!groupMembers.contains(a.actor()) && (a.operation()!=GroupOperation.JOIN || a.expectedError()==0)) throw new IllegalArgumentException("successful join before member identity");
                             if(a.expectedError()==0) joinedMembers.add(a.actor());
                         }
                         case SYNC, SYNC_OR_REJOIN, HEARTBEAT, LEAVE -> {
@@ -344,14 +344,24 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(action instanceof NoCommittedRecords a && a.partition()>=partitionCount) throw new IllegalArgumentException("negative read partition outside topic");
             if(action instanceof Readback a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("readback partition outside topic");
         }
-        boolean running=false, quiescent=false;
+        boolean running=false, quiescent=false, live=false;
         for(Step step:steps) {
             if(step instanceof Step.Parallel || step instanceof Step.Conditional || step instanceof Step.Repeat) throw new IllegalArgumentException("actor v1 uses linear scenario steps");
             if(step instanceof Step.StartWorkload) running=true;
             else if(step instanceof Step.AwaitWorkload) running=false;
-            else if(step instanceof Step.AwaitWorkloadCheckpoint c) quiescent=Boolean.TRUE.equals(quiet.get(c.name()));
-            else if(step instanceof Step.ResumeWorkload) quiescent=false;
-            else if(running && !quiescent && (step instanceof Step.Mutate || step instanceof Step.Inject || step instanceof Step.PrepareObservation)) throw new IllegalArgumentException("cannot mutate or arm at a live actor boundary");
+            else if(step instanceof Step.AwaitWorkloadCheckpoint c) {
+                quiescent=Boolean.TRUE.equals(quiet.get(c.name())); live=c.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE;
+                if(live && (quiescent || !quiet.containsKey(c.name()))) throw new IllegalArgumentException("live checkpoint needs an active background actor or outstanding operation");
+            } else if(step instanceof Step.ResumeWorkload) { quiescent=false; live=false; }
+            else if(running && !quiescent) {
+                if(step instanceof Step.Inject inject) {
+                    var selector=inject.rule().selector();
+                    if(!live || selector.group().isEmpty() && selector.topic().isEmpty() || selector.includePending()) throw new IllegalArgumentException("live arming requires an explicit live checkpoint and a scoped future-request selector");
+                } else if(step instanceof Step.PrepareObservation prepare) {
+                    var selector=prepare.selector();
+                    if(!live || selector.group().isEmpty() && selector.topic().isEmpty() || selector.includePending()) throw new IllegalArgumentException("live observation requires a scoped future-request selector");
+                } else if(step instanceof Step.Mutate m && (!live || m.timing()!=Step.MutationTiming.DURING_WORKLOAD)) throw new IllegalArgumentException("cannot mutate at a live actor boundary without explicit timing");
+            }
         }
     }
     private static void checkPartition(Partition p,int count) {

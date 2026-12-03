@@ -861,6 +861,11 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitFaultApplied fault) {
+                long now = time.nanoTime();
+                long remaining = Math.max(0L, deadline - now);
+                long limit = now + Math.min(remaining, fault.timeout().toNanos());
+                await("step " + path + " (AwaitFaultApplied " + fault.rule() + ")", () -> trace.appliedOf(fault.rule()).orElse(null), limit);
             } else if (step instanceof Step.AwaitHold hold) {
                 await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
             } else if (step instanceof Step.ReleaseHold release) {
@@ -1410,22 +1415,26 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * and an interrupt is a cancellation.
          */
         private <T> T await(String what, Supplier<T> ready) {
+            return await(what, ready, deadline);
+        }
+
+        private <T> T await(String what, Supplier<T> ready, long limit) {
             signal.lock.lock();
             try {
                 while (true) {
                     failIfUnreliable();
-                    long remaining = deadline - time.nanoTime();
+                    long remaining = limit - time.nanoTime();
                     if (remaining <= 0) {
                         throw new Abort(new ScenarioOutcome.Failed(
                                 FailureReason.DEADLINE_EXCEEDED,
                                 List.of(),
-                                "the deadline of " + scenario.deadline() + " passed while waiting for " + what));
+                                (limit == deadline ? "the deadline of " + scenario.deadline() + " passed" : "the step deadline passed") + " while waiting for " + what));
                     }
                     T value = ready.get();
                     if (value != null) {
                         return value;
                     }
-                    signal.awaitUntil(deadline);
+                    signal.awaitUntil(limit);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -34,9 +35,13 @@ public sealed interface Step {
         @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
     }
 
-    /** Wait for the cooperative workload to reach a named quiescent checkpoint. */
-    record AwaitWorkloadCheckpoint(String name) implements Step {
-        public AwaitWorkloadCheckpoint { Steps.segment("a workload checkpoint", name); }
+    /** Whether the checkpoint stops all Kafka traffic or only the workload's control lane. */
+    enum CheckpointMode { QUIESCENT, LIVE_CONTROL_LANE }
+
+    /** Wait for a named checkpoint. A live control lane explicitly leaves background actors running. */
+    record AwaitWorkloadCheckpoint(String name, CheckpointMode mode) implements Step {
+        public AwaitWorkloadCheckpoint(String name) { this(name, CheckpointMode.QUIESCENT); }
+        public AwaitWorkloadCheckpoint { Steps.segment("a workload checkpoint", name); Objects.requireNonNull(mode); }
         @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(); }
     }
 
@@ -81,6 +86,18 @@ public sealed interface Step {
     /** Wait until an already armed hold has actually been applied, without releasing it. */
     record AwaitHold(RuleId rule) implements Step {
         public AwaitHold { Objects.requireNonNull(rule, "rule"); }
+        @Override public Set<CapabilityId> requiredCapabilities() {
+            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
+        }
+    }
+
+    /** Wait for an applied (not merely matched) fault. The independent step timeout is capped by the run deadline. */
+    record AwaitFaultApplied(RuleId rule, Duration timeout) implements Step {
+        public AwaitFaultApplied {
+            Objects.requireNonNull(rule); Objects.requireNonNull(timeout);
+            if (timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofMinutes(2)) > 0
+                    || !timeout.equals(Duration.ofMillis(timeout.toMillis()))) throw new IllegalArgumentException("fault wait must be 1..120000 whole milliseconds");
+        }
         @Override public Set<CapabilityId> requiredCapabilities() {
             return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
         }

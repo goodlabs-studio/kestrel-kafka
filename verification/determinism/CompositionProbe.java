@@ -69,6 +69,14 @@ public class CompositionProbe {
         check("active mutation without workload rejected", problem(active), "requires the active workload lifecycle");
         check("checkpoint permits quiet mutation", problem(start, new Step.AwaitWorkloadCheckpoint("q"), quiet, new Step.ResumeWorkload("q"), finish), null);
         check("checkpoint rejects active mutation", problem(start, new Step.AwaitWorkloadCheckpoint("q"), active, new Step.ResumeWorkload("q"), finish), "requires the active workload lifecycle");
+        var live = new Step.AwaitWorkloadCheckpoint("live", Step.CheckpointMode.LIVE_CONTROL_LANE);
+        var resumeLive = new Step.ResumeWorkload("live");
+        var waitApplied = new Step.AwaitFaultApplied(late.rule().id(), java.time.Duration.ofSeconds(30));
+        check("live checkpoint permits scoped future arming and applied wait", problem(start, live, late, waitApplied, resumeLive, finish), null);
+        check("unarmed applied wait refused", problem(start, live, waitApplied, resumeLive, finish), "no causal predecessor");
+        check("live checkpoint refuses quiet mutation", problem(start, live, quiet, resumeLive, finish), "no quiescent boundary");
+        var unscoped = new Step.Inject(new FaultRule(new RuleId("unscoped"), new RequestSelector(KnownKafkaIds.PRODUCE, Optional.empty(), Optional.empty(), new Occurrence(1, OccurrenceScope.CLUSTER)), RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(new KafkaErrorCode((short)10))));
+        check("live checkpoint refuses unscoped arming", problem(start, live, unscoped, resumeLive, finish), "scoped future-request selector");
         var inner = new Step.Repeat("inner", 100, List.of(new Step.AwaitSignal("go")), Optional.empty());
         var middle = new Step.Repeat("middle", 100, List.of(inner), Optional.empty());
         check("bounded nested expansion", problem(middle), null);

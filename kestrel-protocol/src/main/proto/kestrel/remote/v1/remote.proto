@@ -2552,13 +2552,20 @@ message ScenarioStep {
     MutateStep mutate_during_workload = 18;
     // Wait for application of an armed hold without releasing it (scenario.await-hold.v1).
     ReleaseHoldStep await_hold = 19;
+    // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
+    AwaitFaultAppliedStep await_fault_applied = 20;
   }
 }
 
 // Explicit lifecycle of the caller-provided workload. No backend capabilities are needed.
 message StartWorkloadStep {}
 message AwaitWorkloadStep {}
-message AwaitWorkloadCheckpointStep { string name = 1; }
+message AwaitWorkloadCheckpointStep {
+  string name = 1;
+  // Explicit opt-in: pause only the control lane; background actors may continue.
+  bool live_control_lane = 2;
+}
+message AwaitFaultAppliedStep { string rule_id = 1; uint32 timeout_millis = 2; }
 message ResumeWorkloadStep { string name = 1; }
 
 enum JoinPolicy {

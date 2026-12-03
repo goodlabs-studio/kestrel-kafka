@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(53,entries.size());
+        assertEquals(58,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -60,5 +60,16 @@ class ActorWorkloadTest {
         assertDoesNotThrow(()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),read,new Close("raw"))));
         assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.WIRE,"",false,0,"","",1));
         assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.IDEMPOTENT_PRODUCER,"",false,1,"","",5));
+    }
+    @Test void liveArmingRequiresAnExplicitScopedFutureBoundary() {
+        var plan=new ActorWorkload("t",List.of(MEMBER),List.of(new Open("member"),new Checkpoint("ready"),new Close("member")));
+        var fault=LiveGroupCatalogue.instantiate(LiveGroupCatalogue.REBALANCE,java.util.Map.of()).scenario().steps().stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).findFirst().orElseThrow();
+        assertThrows(IllegalArgumentException.class,()->plan.validateAgainst(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),fault,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload()),1));
+        assertDoesNotThrow(()->plan.validateAgainst(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready",Step.CheckpointMode.LIVE_CONTROL_LANE),fault,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload()),1));
+        var wait=new Step.AwaitFaultApplied(fault.rule().id(),java.time.Duration.ofSeconds(30));
+        assertTrue(Steps.problem(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready",Step.CheckpointMode.LIVE_CONTROL_LANE),fault,wait,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isEmpty());
+        assertTrue(Steps.problem(List.of(new Step.StartWorkload(),wait,new Step.AwaitWorkload())).isPresent());
+        assertTrue(Steps.problem(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),fault,wait,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());
+        assertThrows(IllegalArgumentException.class,()->new Step.AwaitFaultApplied(fault.rule().id(),java.time.Duration.ZERO));
     }
 }

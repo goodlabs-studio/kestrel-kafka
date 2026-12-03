@@ -106,6 +106,8 @@ public final class Steps {
             return "inject";
         } else if (step instanceof Step.AwaitHold) {
             return "await-hold";
+        } else if (step instanceof Step.AwaitFaultApplied) {
+            return "await-fault-applied";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
@@ -158,7 +160,7 @@ public final class Steps {
                 checker.holdIds.add(inject.rule().id().value());
             }
         }
-        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
+        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of(), Set.of()), 0, null);
         if (checker.problem != null) return Optional.of(checker.problem);
         if (expandedSize(steps) > MAX_EXPANDED_STEPS) {
             return Optional.of("the scenario can expand to more than " + MAX_EXPANDED_STEPS + " step instances");
@@ -195,19 +197,24 @@ public final class Steps {
     }
 
     /** Facts established on every path that reaches this step. */
-    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations) {
+    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations, Set<String> faults) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
             Set<String> w = new HashSet<>(witnesses);
             w.addAll(moreWitnesses);
             Set<String> h = new HashSet<>(holds);
             h.addAll(moreHolds);
-            return new Path(w, h, observations);
+            return new Path(w, h, observations, faults);
+        }
+
+        Path armed(String id) {
+            Set<String> next = new HashSet<>(faults); next.add(id);
+            return new Path(witnesses, holds, observations, next);
         }
 
         Path prepared(String id) {
             Set<String> next = new HashSet<>(observations);
             next.add(id);
-            return new Path(witnesses, holds, next);
+            return new Path(witnesses, holds, next, faults);
         }
     }
 
@@ -264,7 +271,11 @@ public final class Steps {
                 }
                 boolean hold = inject.rule().action() instanceof RuleAction.HoldRequest
                         || inject.rule().action() instanceof RuleAction.WithholdResponse;
-                return hold ? path.with(Set.of(), Set.of(id)) : path;
+                var armed = path.armed(id);
+                return hold ? armed.with(Set.of(), Set.of(id)) : armed;
+            } else if (step instanceof Step.AwaitFaultApplied await) {
+                if (!path.faults().contains(await.rule().value())) fail("awaits fault " + await.rule() + " but no causal predecessor armed it");
+                return path;
             } else if (step instanceof Step.AwaitHold await) {
                 if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
                 return path;
@@ -311,7 +322,8 @@ public final class Steps {
                 holds.retainAll(otherwise.holds());
                 Set<String> observations = new HashSet<>(then.observations());
                 observations.retainAll(otherwise.observations());
-                return new Path(witnesses, holds, observations);
+                Set<String> faults = new HashSet<>(then.faults()); faults.retainAll(otherwise.faults());
+                return new Path(witnesses, holds, observations, faults);
             } else if (step instanceof Step.Repeat repetition) {
                 if (depth + 1 > MAX_DEPTH) {
                     fail("repetition " + repetition.name() + " is nested deeper than " + MAX_DEPTH);
@@ -363,12 +375,14 @@ public final class Steps {
         Set<String> witnesses = new HashSet<>(base.witnesses());
         Set<String> holds = new HashSet<>(base.holds());
         Set<String> observations = new HashSet<>(base.observations());
+        Set<String> faults = new HashSet<>(base.faults());
         for (Path predecessor : predecessors) {
             witnesses.addAll(predecessor.witnesses());
             holds.addAll(predecessor.holds());
             observations.addAll(predecessor.observations());
+            faults.addAll(predecessor.faults());
         }
-        return new Path(witnesses, holds, observations);
+        return new Path(witnesses, holds, observations, faults);
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------
@@ -382,6 +396,8 @@ public final class Steps {
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
+        } else if (step instanceof Step.AwaitFaultApplied await) {
+            return new Step.AwaitFaultApplied(new RuleId(text.apply(await.rule().value())), await.timeout());
         } else if (step instanceof Step.AwaitHold await) {
             return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())));
         } else if (step instanceof Step.ReleaseHold release) {
@@ -404,7 +420,7 @@ public final class Steps {
         } else if (step instanceof Step.Barrier barrier) {
             return new Step.Barrier(text.apply(barrier.name()));
         } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
-            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()));
+            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()),checkpoint.mode());
         } else if (step instanceof Step.ResumeWorkload resume) {
             return new Step.ResumeWorkload(text.apply(resume.name()));
         } else if (step instanceof Step.AwaitSignal signal) {

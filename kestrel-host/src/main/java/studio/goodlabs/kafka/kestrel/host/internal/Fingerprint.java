@@ -701,6 +701,7 @@ final class Fingerprint {
             case AWAIT_WORKLOAD_CHECKPOINT:
                 one.append("await-workload-checkpoint\n");
                 field(one, "name", step.getAwaitWorkloadCheckpoint().getName());
+                if(step.getAwaitWorkloadCheckpoint().getLiveControlLane()) field(one,"live-control-lane","true");
                 break;
             case RESUME_WORKLOAD:
                 one.append("resume-workload\n");
@@ -722,6 +723,11 @@ final class Fingerprint {
                 selector(one, rule.getSelector());
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
+                break;
+            case AWAIT_FAULT_APPLIED:
+                one.append("await-fault-applied\n");
+                field(one,"rule",step.getAwaitFaultApplied().getRuleId());
+                field(one,"timeout-millis",Integer.toString(step.getAwaitFaultApplied().getTimeoutMillis()));
                 break;
             case AWAIT_HOLD:
                 one.append("await-hold\n");

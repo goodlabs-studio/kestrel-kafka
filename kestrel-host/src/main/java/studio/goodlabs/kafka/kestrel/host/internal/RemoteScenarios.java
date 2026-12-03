@@ -471,7 +471,7 @@ final class RemoteScenarios {
                 case AWAIT_WORKLOAD:
                     return List.of(new Step.AwaitWorkload());
                 case AWAIT_WORKLOAD_CHECKPOINT:
-                    return List.of(new Step.AwaitWorkloadCheckpoint(wire.getAwaitWorkloadCheckpoint().getName()));
+                    return List.of(new Step.AwaitWorkloadCheckpoint(wire.getAwaitWorkloadCheckpoint().getName(), wire.getAwaitWorkloadCheckpoint().getLiveControlLane() ? Step.CheckpointMode.LIVE_CONTROL_LANE : Step.CheckpointMode.QUIESCENT));
                 case RESUME_WORKLOAD:
                     return List.of(new Step.ResumeWorkload(wire.getResumeWorkload().getName()));
                 case PREPARE_OBSERVATION:
@@ -490,6 +490,8 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case AWAIT_FAULT_APPLIED:
+                    return List.of(new Step.AwaitFaultApplied(new RuleId(wire.getAwaitFaultApplied().getRuleId()), java.time.Duration.ofMillis(wire.getAwaitFaultApplied().getTimeoutMillis())));
                 case AWAIT_HOLD:
                     if (wire.getAwaitHold().getRuleId().isBlank()) throw invalid(label + " must name the armed hold");
                     return List.of(new Step.AwaitHold(new RuleId(wire.getAwaitHold().getRuleId())));

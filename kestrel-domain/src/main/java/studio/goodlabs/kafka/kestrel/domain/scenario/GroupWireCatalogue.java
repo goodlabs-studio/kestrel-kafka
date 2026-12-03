@@ -23,8 +23,9 @@ final class GroupWireCatalogue {
     static final String JOIN_MOVE="consumer.coordinator-move-join", SYNC_MOVE="consumer.coordinator-move-sync",
             COMMIT_MOVE="consumer.coordinator-move-commit", FETCH_MOVE="consumer.coordinator-move-fetch",
             LEAVE_MOVE="consumer.coordinator-move-leave", LIFECYCLE="consumer.classic-wire-lifecycle",
-            LOADING="consumer.coordinator-loading-retained", UNAVAILABLE="consumer.coordinator-unavailable-rediscovery";
-    static final List<String> IDS=List.of(JOIN_MOVE,SYNC_MOVE,COMMIT_MOVE,FETCH_MOVE,LEAVE_MOVE,LIFECYCLE,LOADING,UNAVAILABLE);
+            LOADING="consumer.coordinator-loading-retained", UNAVAILABLE="consumer.coordinator-unavailable-rediscovery",
+            AUTHORIZATION="consumer.group-authorization-retained", TIMEOUT="consumer.applied-commit-timeout-retained";
+    static final List<String> IDS=List.of(JOIN_MOVE,SYNC_MOVE,COMMIT_MOVE,FETCH_MOVE,LEAVE_MOVE,LIFECYCLE,LOADING,UNAVAILABLE,AUTHORIZATION,TIMEOUT);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
     private final String topic,group;
@@ -74,6 +75,41 @@ final class GroupWireCatalogue {
             assertions.add(new StateInvariantOracle("refused commit was not applied",List.of(new StateInvariant.CommittedAbsent("unapplied",partition))));
             offset("final",target);
             description=loading?"A loading coordinator returns error 14; retry on the same wire connection succeeds without rediscovery and the member remains live.":"A coordinator-unavailable commit is refused without state change; discovery reaches the backend, names the same coordinator, and retry succeeds.";
+        } else if(id.equals(AUTHORIZATION)) {
+            var deniedJoin=new RuleId("denied-join");
+            checkpoint("before-join",topology("before-join"),fault(deniedJoin,11,30,RequestPhase.BEFORE_APPLY));
+            op(JOIN,30); checkpoint("join-denied",topology("join-denied"));
+            traffic("before-join","join-denied",false,List.of(11),e(11,1,"start",30),e(10,0,""));
+            join(); op(SYNC,0);
+            var deniedCommit=new RuleId("denied-commit");
+            checkpoint("before-commit",topology("before-commit"),fault(deniedCommit,8,30,RequestPhase.BEFORE_APPLY));
+            traffic("join-denied","before-commit",false,List.of(11,11,14),e(11,2,"start",0,79),e(14,1,"start",0),e(10,0,""));
+            commit(3,false,30);
+            var deniedFetch=new RuleId("denied-fetch");
+            checkpoint("commit-denied",topology("commit-denied"),committed("unapplied"),fault(deniedFetch,9,30,RequestPhase.BEFORE_APPLY));
+            traffic("before-commit","commit-denied",false,List.of(8),e(8,1,"start",30),e(10,0,""));
+            assertions.add(new StateInvariantOracle("denied commit does not apply",List.of(new StateInvariant.CommittedAbsent("unapplied",partition))));
+            op(FETCH,30); checkpoint("fetch-denied",topology("fetch-denied"));
+            traffic("commit-denied","fetch-denied",false,List.of(9),e(9,1,"start",30),e(10,0,""));
+            commit(3,false,0); op(HEARTBEAT,0); checkpoint("done",topology("done"),committed("final"),membership("stable"));
+            traffic("fetch-denied","done",false,List.of(8,12),e(8,1,"start",0),e(12,1,"start",0),e(10,0,""));
+            for(var rule:List.of(deniedJoin,deniedCommit,deniedFetch)) assertions.add(new FaultAppliedAssertion(rule,1));
+            offset("final",3); stable("stable","fetch-denied");
+            description="Group authorization errors on JoinGroup, OffsetCommit and OffsetFetch are relayed on one retained wire connection; the denied commit is absent and normal membership and commit recover without rediscovery.";
+        } else if(id.equals(TIMEOUT)) {
+            join(); op(SYNC,0);
+            var timedOut=new RuleId("applied-commit-timeout");
+            checkpoint("before",topology("before"),committed("initial"),fault(timedOut,8,7,RequestPhase.AFTER_APPLY_BEFORE_RESPONSE));
+            commit(5,false,7);
+            checkpoint("ambiguous",topology("ambiguous"),committed("applied"));
+            traffic("before","ambiguous",false,List.of(8),e(8,1,"start",7),e(10,0,""));
+            fetch(5); commit(5,false,0); fetch(5); op(HEARTBEAT,0);
+            checkpoint("done",topology("done"),committed("final"),membership("stable"));
+            traffic("ambiguous","done",false,List.of(9,8,9,12),e(9,2,"start",0),e(8,1,"start",0),e(12,1,"start",0),e(10,0,""));
+            assertions.add(new FaultAppliedAssertion(timedOut,1));
+            assertions.add(new StateInvariantOracle("no offset before ambiguous commit",List.of(new StateInvariant.CommittedAbsent("initial",partition))));
+            offset("applied",5); offset("final",5); stable("stable","ambiguous");
+            description="Applied OffsetCommit response is replaced by REQUEST_TIMED_OUT; OffsetFetch reveals the durable outcome on the retained connection, retry is idempotent, and the member remains live without rediscovery.";
         } else {
             int staleApi;
             if(id.equals(JOIN_MOVE)) { op(JOIN_PHASE_ONE,79); staleApi=11; }
@@ -128,6 +164,9 @@ final class GroupWireCatalogue {
         actions.add(new Close("member")); steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
         return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+    }
+    private Step.Inject fault(RuleId id,int api,int error,RequestPhase phase) {
+        return new Step.Inject(new FaultRule(id,RequestSelector.ofGroup(KafkaApiKey.of(api),group,new Occurrence(1,OccurrenceScope.CLUSTER)),phase,new RuleAction.ReturnError(KafkaErrorCode.of(error))));
     }
     private void discover(String witness) { actions.add(new GroupExchange("member",DISCOVER,0,OptionalLong.empty(),false,20000,witness)); }
     private void join() { op(JOIN_PHASE_ONE,79); op(JOIN,0); }

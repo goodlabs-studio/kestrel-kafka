@@ -232,6 +232,7 @@ public final class HostCore {
             all.add("scenario.transaction-protocol.v1");
             all.add("scenario.partition-recovery.v1");
             all.add("scenario.external-intervention.v1");
+            all.add("scenario.live-checkpoint.v1");
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
@@ -1565,6 +1566,14 @@ public final class HostCore {
             throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
     }
 
+    private static void requireLiveCheckpointFeature(RemoteScenarios.Plan plan,List<String> features) {
+        if(features.contains("scenario.live-checkpoint.v1")) return;
+        var scenario=plan.scenario();
+        var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
+        scenario.variants().forEach(v->steps.addAll(v.steps()));
+        if(studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitFaultApplied || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkloadCheckpoint cp && cp.mode()==studio.goodlabs.kafka.kestrel.domain.scenario.Step.CheckpointMode.LIVE_CONTROL_LANE)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.live-checkpoint.v1"));
+    }
+
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
         if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
             throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
@@ -1577,6 +1586,7 @@ public final class HostCore {
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
+        requireLiveCheckpointFeature(plan,request.getRequiredFeaturesList());
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
                 .setDefinitionDigest(plan.provenance().getDigest());
@@ -1600,6 +1610,7 @@ public final class HostCore {
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
+        requireLiveCheckpointFeature(plan,request.getRequiredFeaturesList());
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));
     }

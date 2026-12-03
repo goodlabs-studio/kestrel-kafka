@@ -15,7 +15,7 @@ import java.util.Set;
 /** Causal validation shared by Java and remote definitions. Workload lifecycle is explicit. */
 final class ScenarioCausality {
     private enum Effect { ARM, MUTATE, RELEASE, READ, START, FINISH, SIGNAL }
-    private enum Phase { PREPARING, RUNNING, PAUSED, COMPLETED }
+    private enum Phase { PREPARING, RUNNING, PAUSED, LIVE_PAUSED, COMPLETED }
 
     private ScenarioCausality() {}
 
@@ -69,24 +69,32 @@ final class ScenarioCausality {
                 phase = Phase.COMPLETED;
             } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
                 if (phase != Phase.RUNNING) throw new Invalid("checkpoint " + checkpoint.name() + " requires an active workload");
-                phase = Phase.PAUSED;
+                phase = checkpoint.mode() == Step.CheckpointMode.LIVE_CONTROL_LANE ? Phase.LIVE_PAUSED : Phase.PAUSED;
             } else if (step instanceof Step.ResumeWorkload resume) {
-                if (phase != Phase.PAUSED) throw new Invalid("resume " + resume.name() + " requires a paused workload");
+                if (phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED) throw new Invalid("resume " + resume.name() + " requires a paused workload");
                 phase = Phase.RUNNING;
-            } else if (step instanceof Step.Inject inject && phase != Phase.PREPARING && phase != Phase.PAUSED) {
+            } else if (step instanceof Step.Inject inject && phase == Phase.LIVE_PAUSED) {
+                var selector = inject.rule().selector();
+                if (selector.includePending() || selector.group().isEmpty() && selector.topic().isEmpty())
+                    throw new Invalid("live arming requires a scoped future-request selector");
+            } else if (step instanceof Step.PrepareObservation prepare && phase == Phase.LIVE_PAUSED) {
+                var selector = prepare.selector();
+                if (selector.includePending() || selector.group().isEmpty() && selector.topic().isEmpty())
+                    throw new Invalid("live observation requires a scoped future-request selector");
+            } else if (step instanceof Step.Inject inject && phase != Phase.PREPARING && phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
-            } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED) {
+            } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
             } else if (step instanceof Step.Mutate mutate) {
-                if (phase == Phase.RUNNING && mutate.timing() == Step.MutationTiming.QUIESCENT) {
+                if ((phase == Phase.RUNNING || phase == Phase.LIVE_PAUSED) && mutate.timing() == Step.MutationTiming.QUIESCENT) {
                     throw new Invalid("mutation during active workload has no quiescent boundary: use a cooperative checkpoint, AwaitWorkload or explicit DURING_WORKLOAD timing");
                 }
-                if (phase != Phase.RUNNING && mutate.timing() == Step.MutationTiming.DURING_WORKLOAD) {
+                if (phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED && mutate.timing() == Step.MutationTiming.DURING_WORKLOAD) {
                     throw new Invalid("DURING_WORKLOAD mutation requires the active workload lifecycle outside a checkpoint");
                 }
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
                 throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
                 throw new Invalid(Steps.kind(step) + " requires a causal predecessor StartWorkload; awaiting traffic never starts a workload");
             } else if (step instanceof Step.Conditional c) {
                 sequence(c.then(), phase, true);
@@ -107,7 +115,7 @@ final class ScenarioCausality {
             if (leaf instanceof Step.Mutate) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold) effects.add(Effect.RELEASE);
             if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED) effects.add(Effect.READ);
-            if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold) effects.add(Effect.READ);
+            if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (leaf instanceof Step.StartWorkload) effects.add(Effect.START);
             if (leaf instanceof Step.AwaitWorkload) effects.add(Effect.FINISH);

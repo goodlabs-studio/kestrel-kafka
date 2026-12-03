@@ -21,7 +21,7 @@ import com.google.protobuf.ByteString;
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).map(entry -> encode(core, entry)).toList();
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).filter(entry -> !requiresLiveCheckpoint(entry) || features.contains("scenario.live-checkpoint.v1")).map(entry -> encode(core, entry)).toList();
     }
     static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
         return instantiate(core, id, revision, Map.of(), features);
@@ -34,6 +34,7 @@ final class RemoteCatalogue {
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
             if(entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) && !features.contains("scenario.transaction-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
+            if(requiresLiveCheckpoint(entry) && !features.contains("scenario.live-checkpoint.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.live-checkpoint.v1"));
             if(requiresExternalIntervention(entry) && !features.contains("scenario.external-intervention.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
             if(requiresPartitionRecovery(entry) && !features.contains("scenario.partition-recovery.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.partition-recovery.v1"));
             if(requiresTransactionProtocol(entry) && !features.contains("scenario.transaction-protocol.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-protocol.v1"));
@@ -45,6 +46,9 @@ final class RemoteCatalogue {
             return encode(core, entry);
         }
         catch (IllegalArgumentException bad) { throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage()); }
+    }
+    private static boolean requiresLiveCheckpoint(Catalogue.Entry entry) {
+        return studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(entry.scenario().steps()).stream().anyMatch(step -> step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitWorkloadCheckpoint cp && cp.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE);
     }
     private static boolean requiresExternalIntervention(Catalogue.Entry entry) {return entry.actorWorkload().map(p->p.requiresExternalIntervention()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof PartitionTrafficOracle x && x.selectBroker());}
     private static boolean requiresPartitionRecovery(Catalogue.Entry entry) {return entry.actorWorkload().map(p->p.requiresPartitionRecovery()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof PartitionTrafficOracle || a instanceof ProducerReinitializationOracle || a instanceof CoordinatorRouteOracle || a instanceof CompressionRetryOracle);}
@@ -59,7 +63,7 @@ final class RemoteCatalogue {
     }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").addRequiredFeatures("scenario.live-checkpoint.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -115,8 +119,9 @@ final class RemoteCatalogue {
         var b=ScenarioStep.newBuilder();
         if(step instanceof Step.StartWorkload) b.setStartWorkload(StartWorkloadStep.getDefaultInstance());
         else if(step instanceof Step.AwaitWorkload) b.setAwaitWorkload(AwaitWorkloadStep.getDefaultInstance());
-        else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.AwaitWorkloadCheckpoint cp) b.setAwaitWorkloadCheckpoint(AwaitWorkloadCheckpointStep.newBuilder().setName(cp.name()).setLiveControlLane(cp.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE));
         else if(step instanceof Step.ResumeWorkload cp) b.setResumeWorkload(ResumeWorkloadStep.newBuilder().setName(cp.name()));
+        else if(step instanceof Step.AwaitFaultApplied fault) b.setAwaitFaultApplied(AwaitFaultAppliedStep.newBuilder().setRuleId(fault.rule().value()).setTimeoutMillis(Math.toIntExact(fault.timeout().toMillis())));
         else if(step instanceof Step.AwaitHold hold) b.setAwaitHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
         else if(step instanceof Step.ReleaseHold hold) b.setReleaseHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
         else if(step instanceof Step.Mutate m) {
