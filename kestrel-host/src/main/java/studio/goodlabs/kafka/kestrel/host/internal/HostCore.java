@@ -230,6 +230,7 @@ public final class HostCore {
             all.add("scenario.classic-group-wire.v1");
             all.add("scenario.classic-transaction-wire.v1");
             all.add("scenario.transaction-protocol.v1");
+            all.add("scenario.partition-recovery.v1");
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
@@ -1513,6 +1514,11 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private static void requirePartitionRecoveryFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(features.contains("scenario.partition-recovery.v1")) return;
+        var workload=definition.getActorWorkload();
+        if(workload.getActorsList().stream().anyMatch(a->a.getCompression()!=0) || workload.getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() || a.hasQueueProduce() && workload.getActorsList().stream().anyMatch(x->x.getId().equals(a.getQueueProduce().getActor()) && x.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER)) || definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionTraffic() || a.hasProducerReinitialization() || a.hasCoordinatorRoute() || a.hasCompressionRetry())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.partition-recovery.v1"));
+    }
     private static void requireTransactionProtocolFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(features.contains("scenario.transaction-protocol.v1")) return;
         if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION)
@@ -1561,6 +1567,7 @@ public final class HostCore {
         requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());
@@ -1582,6 +1589,7 @@ public final class HostCore {
         requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
         RemoteScenarios.Plan plan = plan(request.getDefinition());

@@ -99,4 +99,45 @@ class ActorEvidenceOraclesTest {
         trace.set(2,txnRequest(3,24,3,"txn",RequestDetails.NONE));
         assertFalse(oracle.evaluate(partitionEvidence(trace)).passed());
     }
+    private static ScenarioEvent.RequestObserved produce(long seq,int broker,long pid,short epoch,int base,int codec) {
+        var identity=new ProducerIdentity(pid,epoch,Optional.empty(),List.of(new ProducerIdentity.ProducedBatch(P0,base)),false);
+        var detail=RequestDetails.ofProduce(Optional.of(new ProduceCompression(List.of(new ProduceCompression.BatchCodec(P0,codec)),false)));
+        return new ScenarioEvent.RequestObserved(new EventId("e"+seq),seq,Instant.EPOCH,new RequestId("r"+seq),KafkaApiKey.of(0),(short)7,broker,List.of(P0),false,Optional.of(identity),Optional.empty(),Optional.empty(),OptionalInt.empty(),false,Optional.empty(),OptionalInt.of(-1),detail,Optional.empty());
+    }
+    private static ScenarioEvent.ResponseWritten response(long seq,long request,int code) {
+        var errors=new ResponseErrors(Optional.empty(),List.of(new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(P0),KafkaErrorCode.of(code),Optional.empty())),false);
+        return new ScenarioEvent.ResponseWritten(new EventId("e"+seq),seq,Instant.EPOCH,new RequestId("r"+request),Optional.of(KafkaErrorCode.of(code)),Optional.of(errors),OptionalInt.empty(),Optional.of(new EventId("e"+request)));
+    }
+    @Test void partitionTrafficRequiresActualPartitionErrorAndRoute() {
+        var oracle=new PartitionTrafficOracle(KafkaApiKey.of(0),T0,"before","after",1,1,OptionalInt.of(0),true,Set.of(10));
+        assertTrue(oracle.evaluate(partitionEvidence(List.of(produce(1,0,9,(short)0,1,1),response(2,1,10)))).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(produce(1,1,9,(short)0,1,1),response(2,1,10)))).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(produce(1,0,9,(short)0,1,1),response(2,1,0)))).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(produce(1,0,9,(short)0,1,1)))).passed());
+    }
+    @Test void compressedRetryRequiresMatchingIdentityCodecAndSuccessfulNewRoute() {
+        var oracle=new CompressionRetryOracle(T0,"before","after",1,0);
+        var events=new ArrayList<ScenarioEvent>(List.of(produce(1,0,9,(short)0,1,1),response(2,1,6),produce(3,1,9,(short)0,1,1),response(4,3,0)));
+        assertTrue(oracle.evaluate(partitionEvidence(events)).passed());
+        events.set(2,produce(3,1,10,(short)0,1,1));assertFalse(oracle.evaluate(partitionEvidence(events)).passed());
+        events.set(2,produce(3,1,9,(short)0,1,2));assertFalse(oracle.evaluate(partitionEvidence(events)).passed());
+        events.set(2,produce(3,0,9,(short)0,1,1));assertFalse(oracle.evaluate(partitionEvidence(events)).passed());
+    }
+    @Test void unknownProducerRetryRequiresActualErrorAndStableOrRenewedIdentity() {
+        var rule=new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("unknown");
+        var oracle=new ProducerReinitializationOracle(T0,rule,"before","after",4);
+        var events=new ArrayList<ScenarioEvent>(List.of(produce(1,0,9,(short)0,0,1),response(2,1,0),produce(3,0,9,(short)0,1,1),
+            new ScenarioEvent.FaultApplied(new EventId("e4"),4,Instant.EPOCH,rule,new RequestId("r3"),studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY,"return-error",Optional.of(new EventId("e3"))),response(5,3,59),produce(6,0,9,(short)0,1,1),response(7,6,0)));
+        var base=partitionEvidence(events);var old=base.witness("before");var witnesses=Map.of("before",witness(old.query(),((StateAnswer.Present)old.answer()).value(),2),"after",base.witness("after"));
+        assertTrue(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+        events.set(5,produce(6,0,10,(short)0,1,1));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+        events.set(5,produce(6,0,9,(short)0,1,1));events.set(4,response(5,3,0));assertFalse(oracle.evaluate(new Evidence(events,witnesses,Optional.empty())).passed());
+    }
+    @Test void coordinatorRouteRejectsIncorrectBrokerAndMissingApi() {
+        var oracle=new CoordinatorRouteOracle("g",false,"routes","before","after",Set.of(11,14));
+        var trace=List.<ScenarioEvent>of(request(1,11,0,List.of(),false,RequestDetails.NONE),request(2,14,0,List.of(),false,RequestDetails.NONE));
+        var b=partitionEvidence(trace);var witnesses=Map.of("routes",topology(0,0),"before",b.witness("before"),"after",b.witness("after"));
+        assertTrue(oracle.evaluate(new Evidence(trace,witnesses,Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(trace.get(0),request(2,14,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
+    }
 }

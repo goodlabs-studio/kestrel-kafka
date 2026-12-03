@@ -554,6 +554,18 @@ final class Fingerprint {
                 case TRANSACTION_REQUEST:
                     assertions.add("transaction-request:" + framed(assertion.getTransactionRequest().toString()));
                     break;
+                case COMPRESSION_RETRY:
+                    assertions.add("compression-retry:" + framed(assertion.getCompressionRetry().toString()));
+                    break;
+                case COORDINATOR_ROUTE:
+                    assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
+                    break;
+                case PARTITION_TRAFFIC:
+                    assertions.add("partition-traffic:" + framed(assertion.getPartitionTraffic().toString()));
+                    break;
+                case PRODUCER_REINITIALIZATION:
+                    assertions.add("producer-reinitialization:" + framed(assertion.getProducerReinitialization().toString()));
+                    break;
                 case PARTITION_REQUEST_WINDOW:
                     assertions.add("partition-request-window:" + framed(assertion.getPartitionRequestWindow().toString()));
                     break;

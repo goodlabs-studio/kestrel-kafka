@@ -13,7 +13,7 @@ import java.util.*;
  * or outstanding Produce operations. */
 public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions) {
     public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION }
-    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic) {
+    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression) {
         public Actor {
             name(id); Objects.requireNonNull(role); Objects.requireNonNull(group);
             Objects.requireNonNull(transactionalId); Objects.requireNonNull(inputTopic);
@@ -25,8 +25,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 case TRANSACTIONAL_PRODUCER, CLASSIC_TRANSACTION_WIRE -> group.isEmpty() && !cooperative && maxInflight == 0 && !transactionalId.isBlank();
                 case GROUP_TRANSACTION -> !group.isBlank() && !cooperative && maxInflight==0 && !transactionalId.isBlank() && !inputTopic.isBlank();
             };
-            if (!valid || (role==Role.GROUP_TRANSACTION)!=!inputTopic.isEmpty()) throw new IllegalArgumentException("invalid actor settings: " + id);
+            if (!valid || (role==Role.GROUP_TRANSACTION)!=!inputTopic.isEmpty() || compression<0 || compression>4 || compression!=0 && role!=Role.IDEMPOTENT_PRODUCER) throw new IllegalArgumentException("invalid actor settings: " + id);
         }
+        public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,0); }
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId) { this(id,role,group,cooperative,maxInflight,transactionalId,""); }
         public static Actor groupTransaction(String id,String group,String transactionalId,String inputTopic) { return new Actor(id,Role.GROUP_TRANSACTION,group,false,0,transactionalId,inputTopic); }
         public Actor(String id, Role role, String group, boolean cooperative, int maxInflight) {
@@ -48,7 +49,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Record(Partition partition, String value) {
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead {}
     public record Open(String actor) implements Action {}
     public record Close(String actor) implements Action {}
     public record Metadata(String actor) implements Action {}
@@ -104,6 +105,15 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             name(actor); Objects.requireNonNull(value); timeout(timeoutMillis);
             if(partition<0 || version<3 || version>8 || expectedError<Short.MIN_VALUE || expectedError>Short.MAX_VALUE)
                 throw new IllegalArgumentException("invalid exact Produce exchange");
+        }
+    }
+    public enum PartitionReadOperation { FETCH, LIST_OFFSETS }
+    /** Name-addressed partition request, with explicit version and epoch. */
+    public record WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis) implements Action {
+        public WirePartitionRead {
+            name(actor); Objects.requireNonNull(operation); timeout(timeoutMillis);
+            if(partition<0 || currentEpoch< -1 || expectedError<0 || expectedError>Short.MAX_VALUE ||
+                (operation==PartitionReadOperation.FETCH ? version<9 || version>12 : version<4 || version>7)) throw new IllegalArgumentException("invalid exact partition read");
         }
     }
     /** Exact classic protocol requests. The member identity belongs to the actor, not its socket.
@@ -200,15 +210,18 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(pending.getOrDefault(a.actor(),0)!=0) throw new IllegalArgumentException("synchronous Produce with outstanding work");
                 a.records().forEach(r->partition(r.partition(),bound));
             } else if(action instanceof QueueProduce a) {
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
                 a.records().forEach(r->partition(r.partition(),bound));
                 if(pending.merge(a.actor(),a.records().size(),Integer::sum)>256) throw new IllegalArgumentException("too many pending records");
             } else if(action instanceof AwaitAcks a) {
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
                 if(pending.getOrDefault(a.actor(),0)==0) throw new IllegalArgumentException("await without queued Produce");
                 pending.remove(a.actor());
             } else if(action instanceof NoAcks a) {
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("asynchronous operation requires native nontransactional producer");
                 if(pending.getOrDefault(a.actor(),0)==0) throw new IllegalArgumentException("negative wait without queued Produce");
             } else if(action instanceof AwaitAssignment a) {
                 for(var assignment:a.assignments()) active(declarations,opened,closed,assignment.actor(),Role.CONSUMER);
@@ -246,6 +259,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof WireProduce a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(!Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("wire Produce requires a connection to the declared partition leader");
+            } else if(action instanceof WirePartitionRead a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+                if(!Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("wire read requires declared route");
             } else if(action instanceof GroupExchange a) {
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 if(a.operation()==GroupOperation.DISCOVER) groupConnections.add(a.actor());
@@ -314,6 +330,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(action instanceof CheckRevocations a) a.events().forEach(e->e.forEach(p->checkPartition(p,partitionCount)));
             if(action instanceof AwaitAssignment a && a.partitions().stream().anyMatch(p->p>=partitionCount)) throw new IllegalArgumentException("assignment partition outside topic");
             if(action instanceof WireConnect a && a.partition()>=partitionCount) throw new IllegalArgumentException("wire route partition outside topic");
+            if(action instanceof WirePartitionRead a && a.partition()>=partitionCount) throw new IllegalArgumentException("wire read partition outside topic");
             if(action instanceof WireProduce a && a.partition()>=partitionCount) throw new IllegalArgumentException("wire Produce partition outside topic");
             if(action instanceof NoCommittedRecords a && a.partition()>=partitionCount) throw new IllegalArgumentException("negative read partition outside topic");
             if(action instanceof Readback a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("readback partition outside topic");
@@ -336,6 +353,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         if(!counts.containsKey(topic)) throw new IllegalArgumentException("actor output topic missing");
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
         for(var a:actions) if(a instanceof SeedRecord s && s.partition()>=counts.getOrDefault(s.topic(),0)) throw new IllegalArgumentException("seed partition outside declared topics");
+    }
+    public boolean requiresPartitionRecovery() {
+        return actors.stream().anyMatch(a->a.compression()!=0) || actions.stream().anyMatch(a->a instanceof WirePartitionRead || a instanceof QueueProduce q && actors.stream().anyMatch(x->x.id().equals(q.actor()) && x.role()==Role.IDEMPOTENT_PRODUCER));
     }
     public boolean requiresTransactionProtocol() { return actors.stream().anyMatch(a->a.role()==Role.GROUP_TRANSACTION) || actions.stream().anyMatch(a->a instanceof SeedRecord || a instanceof ProcessOne || a instanceof FinalizedFeature); }
     public boolean requiresClassicTransactionWire() { return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_TRANSACTION_WIRE) || actions.stream().anyMatch(TransactionExchange.class::isInstance); }

@@ -18,7 +18,7 @@ final class RemoteActorWorkloads {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic());
         for(var actor:plan.actors()) b.addActors(RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()));
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()));
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
@@ -59,6 +59,7 @@ final class RemoteActorWorkloads {
                 a.offset().ifPresent(g::setOffset); w.setGroupExchange(g);
             }
             else if(action instanceof WireConnect a) w.setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof WirePartitionRead a) w.setWirePartitionRead(RemoteProto.ActorWirePartitionRead.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOperation(RemoteProto.PartitionReadOperation.valueOf("PARTITION_READ_OPERATION_"+a.operation().name())).setVersion(a.version()).setCurrentEpoch(a.currentEpoch()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireProduce a) w.setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setValue(a.value()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof NoCommittedRecords a) w.setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(a.partition()).setDurationMillis(a.durationMillis()));
             else if(action instanceof Readback a) {
@@ -85,7 +86,7 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE -> Role.CLASSIC_TRANSACTION_WIRE;
             case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList());
     }
     private static Action action(RemoteProto.ActorAction w) {
@@ -137,6 +138,14 @@ final class RemoteActorWorkloads {
                 yield new GroupExchange(g.getActor(),GroupOperation.valueOf(g.getOperation().name().substring("CLASSIC_GROUP_OPERATION_".length())),g.getExpectedError(),g.hasOffset()?java.util.OptionalLong.of(g.getOffset()):java.util.OptionalLong.empty(),g.getMemberless(),g.getTimeoutMillis(),g.getCoordinatorWitness());
             }
             case WIRE_CONNECT -> new WireConnect(w.getWireConnect().getActor(),w.getWireConnect().getPartition(),w.getWireConnect().getTimeoutMillis());
+            case WIRE_PARTITION_READ -> {
+                var a=w.getWirePartitionRead(); if(!a.hasCurrentEpoch() || !a.hasExpectedError()) throw new IllegalArgumentException("missing wire epoch/error");
+                yield new WirePartitionRead(a.getActor(),a.getPartition(),switch(a.getOperation()) {
+                    case PARTITION_READ_OPERATION_FETCH -> PartitionReadOperation.FETCH;
+                    case PARTITION_READ_OPERATION_LIST_OFFSETS -> PartitionReadOperation.LIST_OFFSETS;
+                    default -> throw new IllegalArgumentException("unknown partition read operation");
+                },a.getVersion(),a.getCurrentEpoch(),a.getExpectedError(),a.getTimeoutMillis());
+            }
             case WIRE_PRODUCE -> {
                 var p=w.getWireProduce();
                 if(!p.hasExpectedError()) throw new IllegalArgumentException("wire Produce expected error must be explicit");

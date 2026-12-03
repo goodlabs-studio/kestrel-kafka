@@ -142,13 +142,14 @@ public final class Catalogue {
         GroupWireCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         RawTransactionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         TransactionProtocolCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        PartitionRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         return List.copyOf(entries);
     }
     public static boolean contains(String id, String revision) {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
@@ -157,6 +158,7 @@ public final class Catalogue {
         if (OutcomeCatalogue.IDS.contains(id)) return OutcomeCatalogue.instantiate(id,arguments);
         if (GroupWireCatalogue.IDS.contains(id)) return GroupWireCatalogue.instantiate(id,arguments);
         if (RawTransactionCatalogue.IDS.contains(id)) return RawTransactionCatalogue.instantiate(id,arguments);
+        if (PartitionRecoveryCatalogue.IDS.contains(id)) return PartitionRecoveryCatalogue.instantiate(id,arguments);
         if (TransactionProtocolCatalogue.IDS.contains(id)) return TransactionProtocolCatalogue.instantiate(id,arguments);
         var params = (DISCOVERY.equals(id) || PARTIAL_COMMIT.equals(id)) ? DISCOVERY_PARAMETERS : METADATA_ISOLATION.equals(id) ? ISOLATION_PARAMETERS :
                 BASELINES.contains(id) ? RECORD_PARAMETERS : OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)

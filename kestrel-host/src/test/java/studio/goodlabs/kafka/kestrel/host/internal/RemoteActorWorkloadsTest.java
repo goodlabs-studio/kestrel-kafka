@@ -92,4 +92,21 @@ class RemoteActorWorkloadsTest {
         }
         fail("missing group exchange");
     }
+    @Test void partitionReadVersionAndCodecAreDigestBoundAndTopicConfigSurvivesEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        boolean seen=false;
+        for(int i=0;i<a.getActionsCount();i++) if(a.getActions(i).hasWirePartitionRead()) {
+            seen=true;a.getActionsBuilder(i).getWirePartitionReadBuilder().setVersion(11);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+            a.getActionsBuilder(i).getWirePartitionReadBuilder().setVersion(13);
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));break;
+        }
+        assertTrue(seen);
+        var c=RemoteCatalogue.definition(Catalogue.instantiate("produce.compressed-leader-roll-gzip","1",Map.of()));
+        var ca=c.getActorWorkload().toBuilder();ca.getActorsBuilder(0).setCompression(2);
+        assertNotEquals(Fingerprint.ofDefinition(c),Fingerprint.ofDefinition(c.toBuilder().setActorWorkload(ca).build()));
+        var oversized=RemoteCatalogue.definition(Catalogue.instantiate("produce.oversized-terminal","1",Map.of()));
+        assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
+    }
 }

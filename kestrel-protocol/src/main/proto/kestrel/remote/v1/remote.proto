@@ -2269,6 +2269,7 @@ message WorkloadActor {
   uint32 max_inflight = 5;
   string transactional_id = 6;
   string input_topic = 7; // group transaction actor only
+  uint32 compression = 8; // 0 default, 1 gzip, 2 snappy, 3 lz4, 4 zstd
 }
 message ActorRef { string actor = 1; }
 message WorkloadPartition {
@@ -2379,6 +2380,20 @@ message ActorTransactionExchange {
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
 message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
 message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
+enum PartitionReadOperation {
+  PARTITION_READ_OPERATION_UNSPECIFIED = 0;
+  PARTITION_READ_OPERATION_FETCH = 1;
+  PARTITION_READ_OPERATION_LIST_OFFSETS = 2;
+}
+message ActorWirePartitionRead {
+  string actor = 1;
+  uint32 partition = 2;
+  PartitionReadOperation operation = 3;
+  uint32 version = 4;
+  optional int32 current_epoch = 5;
+  optional int32 expected_error = 6;
+  uint32 timeout_millis = 7;
+}
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2408,6 +2423,7 @@ message ActorAction {
     ActorSeedRecord seed_record = 25;
     ActorProcessOne process_one = 26;
     ActorFinalizedFeature finalized_feature = 27;
+    ActorWirePartitionRead wire_partition_read = 28; // scenario.partition-recovery.v1
   }
 }
 
@@ -2887,6 +2903,10 @@ message ScenarioAssertion {
     TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
     GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
     LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
+    PartitionTrafficAssertion partition_traffic = 24; // scenario.partition-recovery.v1
+    CompressionRetryAssertion compression_retry = 27; // scenario.partition-recovery.v1
+    CoordinatorRouteAssertion coordinator_route = 26; // scenario.partition-recovery.v1
+    ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
@@ -2993,6 +3013,39 @@ message GroupChurnAssertion {
   string after = 6;
   string topology_after = 7;
   bool require_rejoin = 8;
+}
+message CompressionRetryAssertion {
+  TopicPartitionRef partition = 1;
+  string before = 2;
+  string after = 3;
+  uint32 codec = 4;
+  optional int32 old_broker = 5;
+}
+message CoordinatorRouteAssertion {
+  string key = 1;
+  bool transactional = 2;
+  string topology = 3;
+  string from = 4;
+  string to = 5;
+  repeated int32 apis = 6;
+}
+message PartitionTrafficAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
+  optional int32 broker = 7;
+  bool all_acks = 8;
+  repeated int32 required_codes = 9;
+}
+message ProducerReinitializationAssertion {
+  TopicPartitionRef partition = 1;
+  string rule_id = 2;
+  string before = 3;
+  string after = 4;
+  uint32 max_attempts = 5;
 }
 message PartitionRequestWindowAssertion {
   optional int32 api_key = 1;

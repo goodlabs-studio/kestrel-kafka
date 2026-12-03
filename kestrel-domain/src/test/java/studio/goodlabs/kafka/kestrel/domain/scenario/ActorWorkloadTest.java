@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(37,entries.size());
+        assertEquals(49,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -50,5 +50,15 @@ class ActorWorkloadTest {
         var plan=new ActorWorkload("t",List.of(MEMBER),List.of(new Open("member"),new Checkpoint("ready"),new Close("member")));
         var mutation=new Step.Mutate(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.MoveLeader(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t",0),new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(1)));
         assertThrows(IllegalArgumentException.class,()->plan.validateAgainst(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),mutation,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload()),1));
+    }
+    @Test void exactPartitionReadsAndCompressionAreExplicitAndBounded() {
+        var raw=Actor.wire("raw");
+        var read=new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,12,7,74,1000);
+        assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.FETCH,13,7,74,1000));
+        assertThrows(IllegalArgumentException.class,()->new WirePartitionRead("raw",0,PartitionReadOperation.LIST_OFFSETS,8,7,75,1000));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),read,new Close("raw"))));
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(raw),List.of(new Open("raw"),new WireConnect("raw",0,1000),read,new Close("raw"))));
+        assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.WIRE,"",false,0,"","",1));
+        assertThrows(IllegalArgumentException.class,()->new Actor("w",Role.IDEMPOTENT_PRODUCER,"",false,1,"","",5));
     }
 }
