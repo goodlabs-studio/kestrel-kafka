@@ -46,13 +46,18 @@ final class NativeConsumerCatalogue {
             assertions.add(new CountOracle(KafkaApiKey.of(1),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"seeded"));
             description="A native ungrouped topic subscription (not a fixed partition assignment) discovers and consumes both partitions; independent Fetch traffic follows seeding.";
         } else if(id.equals(CONCURRENT)) {
-            actions.add(new Open("reader"));actions.add(new StartPollWindow("reader",40000));
-            at("polling",true,offsets("polling",1));
+            // The Fetch is prepared before the worker starts and awaited before the first Produce, so that the Produces are issued after
+            // the reader's Fetch reached the broker, whatever the scheduling of the worker (no sleep, no inferred overlap).
+            var fetch=new RuleId("polling-fetch");
+            actions.add(new Open("reader"));
+            at("ready",true,new Step.PrepareObservation(fetch,RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER))));
+            actions.add(new StartPollWindow("reader",40000));
+            at("polling",true,new Step.AwaitObservation(fetch,Optional.of(Duration.ofSeconds(30))),offsets("polling",1));
             for(int i=0;i<5;i++)write(0,"x-"+i);
             at("produced",true,offsets("produced",1));
             actions.add(new JoinPollWindow("reader"));actions.add(new Close("reader"));
             assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"polling","produced",5,Integer.MAX_VALUE,OptionalInt.empty(),true,Set.of()));
-            description="A distinct ungrouped subscriber starts a bounded 40-second native PollFetches worker, five synchronous native Produces succeed while it is running, then the poll worker joins before cleanup.";
+            description="A distinct ungrouped subscriber starts a bounded 40-second native PollFetches worker, its Fetch is observed at the broker, five synchronous native Produces then succeed while the worker is running, then the poll worker joins before cleanup.";
         } else if(Set.of(PRODUCER_OUTAGE,CONSUMER_OUTAGE,ALL_OUTAGE).contains(id)) {
             boolean consuming=id.equals(CONSUMER_OUTAGE), all=id.equals(ALL_OUTAGE);
             write(0,"before-outage");
