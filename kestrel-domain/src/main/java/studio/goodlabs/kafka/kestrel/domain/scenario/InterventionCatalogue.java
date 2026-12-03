@@ -51,7 +51,8 @@ final class InterventionCatalogue {
                 actors.add(Actor.producer("probe",1)); actions.add(new Open("probe"));actions.add(new Metadata("probe"));actions.add(new Close("probe"));
             }
             write("writer","after-move");
-            actions.add(new Readback(List.of(new Catalogue.ExpectedRecord(0,0,null,"prime"))));
+            var seen=trigger?List.of("prime","triggering","after-move"):List.of("prime","after-move");
+            actions.add(new Readback(java.util.stream.IntStream.range(0,seen.size()).mapToObj(i->new Catalogue.ExpectedRecord(0,i,null,seen.get(i))).toList()));
             at("recovered",offsets("before-external"));
             if(trigger) assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"after-trigger","before-external",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0),true));
             if(trigger) { slots=List.of("external"); at("external"); write("writer","after-proxy-replacement"); }
