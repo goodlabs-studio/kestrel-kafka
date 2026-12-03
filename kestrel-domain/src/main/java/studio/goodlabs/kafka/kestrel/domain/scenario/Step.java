@@ -60,20 +60,21 @@ public sealed interface Step {
 
         @Override
         public Set<CapabilityId> requiredCapabilities() {
-            return Set.of(
-                    CoreCapabilities.FAULT_ARMING,
-                    new CapabilityId("fault.observe.api-" + selector.api().value()),
-                    CoreCapabilities.OBSERVATION,
-                    ObservationCapabilities.RULE_ARMED,
-                    ObservationCapabilities.REQUEST_OBSERVED,
-                    ObservationCapabilities.RULE_MATCHED);
+            var required = new java.util.HashSet<>(new FaultRule(id, selector,
+                    studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY,
+                    new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.Observe()).requiredCapabilities());
+            required.addAll(Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.RULE_ARMED,
+                    ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.RULE_MATCHED));
+            return Set.copyOf(required);
         }
     }
 
     /** Await the recorded match of a definitely prepared observation. Does not arm or consume a rule or match. */
-    record AwaitObservation(RuleId id) implements Step {
+    record AwaitObservation(RuleId id, Optional<Duration> timeout) implements Step {
+        public AwaitObservation(RuleId id) { this(id, Optional.empty()); }
         public AwaitObservation {
-            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(id, "id"); Objects.requireNonNull(timeout);
+            timeout.ifPresent(t -> { if(t.isZero() || t.isNegative() || t.compareTo(Duration.ofMillis(120000))>0 || t.toMillis()==0) throw new IllegalArgumentException("invalid observation timeout"); });
         }
 
         @Override

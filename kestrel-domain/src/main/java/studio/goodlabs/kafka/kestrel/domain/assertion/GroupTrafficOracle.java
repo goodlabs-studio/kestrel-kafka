@@ -14,17 +14,20 @@ import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** A window of group protocol traffic. Bounds, order, routes and response codes are independent
  * obligations over the backend trace, not observations reported by a client. */
 public record GroupTrafficOracle(String group, String from, String to, List<Expected> expectations,
-                                 List<Integer> order, boolean coordinatorChanged) implements EvidenceAssertion {
-    public record Expected(int api, int minimum, int maximum, String coordinatorWitness, Set<Integer> errors) {
+                                 List<Integer> order, boolean coordinatorChanged, boolean joinBeforeSync) implements EvidenceAssertion {
+    public GroupTrafficOracle(String group,String from,String to,List<Expected> expectations,List<Integer> order,boolean coordinatorChanged) { this(group,from,to,expectations,order,coordinatorChanged,false); }
+    public record Expected(int api, int minimum, int maximum, String coordinatorWitness, Set<Integer> errors, boolean selectCoordinator) {
+        public Expected(int api,int minimum,int maximum,String coordinatorWitness,Set<Integer> errors) { this(api,minimum,maximum,coordinatorWitness,errors,false); }
         public Expected {
             if(!Set.of(8,9,10,11,12,13,14).contains(api) || minimum<0 || maximum<minimum || coordinatorWitness==null
-                    || errors.stream().anyMatch(e->e<0 || e>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid group traffic expectation");
+                    || selectCoordinator && coordinatorWitness.isBlank() || errors.stream().anyMatch(e->e<0 || e>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid group traffic expectation");
             errors=Set.copyOf(errors);
         }
     }
     public GroupTrafficOracle {
         if(group.isBlank() || from.isBlank() || to.isBlank()) throw new IllegalArgumentException("missing group window");
         expectations=List.copyOf(expectations); order=List.copyOf(order);
+        if(joinBeforeSync && !expectations.stream().map(Expected::api).collect(java.util.stream.Collectors.toSet()).containsAll(Set.of(11,14))) throw new IllegalArgumentException("join-before-sync needs both APIs");
         if(expectations.isEmpty() || expectations.stream().map(Expected::api).distinct().count()!=expectations.size()
                 || !expectations.stream().map(Expected::api).collect(java.util.stream.Collectors.toSet()).containsAll(order)) throw new IllegalArgumentException("invalid group traffic plan");
     }
@@ -53,10 +56,13 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
         var counts=new HashMap<Integer,Integer>(); var seen=new ArrayList<Integer>();
         for(var event:evidence.trace()) {
             if(!(event instanceof ScenarioEvent.RequestObserved r) || r.sequence()<=lo || r.sequence()>hi || !Set.of(8,9,10,11,12,13,14).contains((int) r.api().value()) || !names(r,group)) continue;
-            int api=r.api().value(); seen.add(api); var e=byApi.get(api);
+            int api=r.api().value(); var e=byApi.get(api);
             if(e==null) return fail("unexpected group API "+api);
-            counts.merge(api,1,Integer::sum);
-            if(!e.coordinatorWitness().isEmpty() && r.broker()!=coordinator(evidence,e.coordinatorWitness(),group)) return fail("wrong coordinator for API "+api);
+            if(!e.coordinatorWitness().isEmpty() && r.broker()!=coordinator(evidence,e.coordinatorWitness(),group)) {
+                if(e.selectCoordinator()) continue;
+                return fail("wrong coordinator for API "+api);
+            }
+            seen.add(api); counts.merge(api,1,Integer::sum);
             if(!e.errors().isEmpty()) {
                 var response=responses.get(r.requestId());
                 if(response==null) throw new AssertionEvidenceException("no completed response within group window for "+api);
@@ -71,6 +77,7 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
             }
         }
         for(var e:expectations) { int n=counts.getOrDefault(e.api(),0); if(n<e.minimum() || n>e.maximum()) return fail("API "+e.api()+" count "+n+" outside ["+e.minimum()+","+e.maximum()+"]"); }
+        if(joinBeforeSync && (seen.indexOf(11)<0 || seen.indexOf(14)<0 || seen.indexOf(11)>seen.indexOf(14))) return fail("SyncGroup must follow JoinGroup");
         if(!order.isEmpty() && !seen.equals(order)) return fail("observed group sequence "+seen+", expected "+order);
         return AssertionResult.pass(name());
     }

@@ -90,6 +90,41 @@ final class ActorReports {
                 if(!wanted.isEmpty()) throw invalid("missing topic admin verdict");
             }
             if(!expectedCreations.isEmpty()) throw invalid("missing topic admin observations");
+            var expectedCommits = new java.util.ArrayList<Integer>();
+            var expectedWindows = new java.util.ArrayList<int[]>(); int start=0,duration=0;
+            for(int i=0;i<workload.getActionsCount();i++) {
+                var action=workload.getActions(i);
+                if(action.hasCommitConsumed() && action.getCommitConsumed().getActor().equals(observation.getActor())) expectedCommits.add(i+1);
+                if(action.hasStartPollWindow() && action.getStartPollWindow().getActor().equals(observation.getActor())) { start=i+1; duration=action.getStartPollWindow().getTimeoutMillis(); }
+                if(action.hasJoinPollWindow() && action.getJoinPollWindow().getActor().equals(observation.getActor())) { expectedWindows.add(new int[]{start,i+1,duration}); start=0; }
+            }
+            if(!expectedCommits.equals(observation.getCompletedNativeCommitsList()) || expectedWindows.size()!=observation.getPollWindowsCount()) throw invalid("missing or extra native operation report");
+            for(int i=0;i<expectedWindows.size();i++) {
+                var window=observation.getPollWindows(i); var expected=expectedWindows.get(i);
+                if(window.getStartAction()!=expected[0] || window.getJoinAction()!=expected[1] || window.getElapsedMillis()<expected[2] || window.getElapsedMillis()>expected[2]+120000L || window.getPolls()<=0) throw invalid("incomplete native polling window");
+            }
+            var expectedPolls=new java.util.LinkedHashMap<Integer,RemoteProto.ActorPollNative>();
+            var exactPolls=new java.util.LinkedHashMap<Integer,RemoteProto.ActorPollRecords>();
+            boolean subscribed=workload.getActorsList().stream().anyMatch(a->a.getId().equals(observation.getActor()) && a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER);
+            for(int i=0;i<workload.getActionsCount();i++) {
+                var action=workload.getActions(i);
+                if(action.hasPollNative() && action.getPollNative().getActor().equals(observation.getActor())) expectedPolls.put(i+1,action.getPollNative());
+                if(subscribed && action.hasPollRecords() && action.getPollRecords().getActor().equals(observation.getActor())) exactPolls.put(i+1,action.getPollRecords());
+            }
+            for(var poll:observation.getNativePollsList()) {
+                var expected=expectedPolls.remove(poll.getActionOrdinal()); var exact=exactPolls.remove(poll.getActionOrdinal());
+                if(poll.getRecordsList().stream().anyMatch(r->r.getPartition()<0 || r.getOffset()<0)) throw invalid("invalid native poll observation");
+                if(exact!=null) {
+                    if(poll.getErrorsCount()!=0 || poll.getRecordsCount()!=exact.getRecordsCount()) throw invalid("subscription poll count or error differs");
+                    var want=exact.getRecordsList().stream().map(r->RemoteProto.ActorRecordObservation.newBuilder().setPartition(r.getPartition()).setOffset(r.getOffset()).setValue(r.getValue()).build()).collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
+                    var got=poll.getRecordsList().stream().collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
+                    if(!got.equals(want)) throw invalid("subscription poll record or per-partition order differs");
+                } else {
+                    if(expected==null || (!expected.getTolerateErrors() && poll.getErrorsCount()!=0)) throw invalid("invalid native poll observation");
+                    if(expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_NONEMPTY && poll.getRecordsCount()==0 || expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE && poll.getRecordsList().stream().noneMatch(r->r.getValue().equals(expected.getValue()))) throw invalid("native poll did not meet its expectation");
+                }
+            }
+            if(!expectedPolls.isEmpty() || !exactPolls.isEmpty()) throw invalid("missing native poll observations");
             for (var record : observation.getRecordsList()) {
                 if (record.getPartition() < 0 || record.getOffset() < 0) throw invalid("invalid record observation");
             }

@@ -57,4 +57,40 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setTopicAdminObservations(0,results.clone().setActionOrdinal(2))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setTopicAdminObservations(0,results.clone().setVerdicts(1,ActorTopicVerdict.newBuilder().setTopic("missing").setErrorCode(0)))).build()));
     }
+    @Test void nativeReportsRequireActionOrdinalsElapsedWindowAndActualPollValues() {
+        var w=ActorWorkload.newBuilder().setTopic("orders")
+                .addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
+                .addActions(ActorAction.newBuilder().setStartPollWindow(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(1000)))
+                .addActions(ActorAction.newBuilder().setJoinPollWindow(ActorRef.newBuilder().setActor("reader")))
+                .addActions(ActorAction.newBuilder().setPollNative(ActorPollNative.newBuilder().setActor("reader").setMode(ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE).setValue("v").setTolerateErrors(true).setTimeoutMillis(1000))).build();
+        var window=ActorPollWindowObservation.newBuilder().setStartAction(1).setJoinAction(2).setElapsedMillis(1000).setPolls(1);
+        var poll=ActorNativePollObservation.newBuilder().setActionOrdinal(3).addRecords(ActorRecordObservation.newBuilder().setValue("v"));
+        var observation=ActorObservation.newBuilder().setActor("reader").addPollWindows(window).addNativePolls(poll);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2).addCompletedActions(3).addActors(observation).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setPollWindows(0,window.clone().setElapsedMillis(999))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setPollWindows(0,window.clone().setPolls(0))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().clearRecords())).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setNativePolls(0,poll.clone().setActionOrdinal(2))).build()));
+    }
+    @Test void nativeCommitMustReportItsOwnOrdinal() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER))
+                .addActions(ActorAction.newBuilder().setCommitConsumed(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(1000))).build();
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(ActorObservation.newBuilder().setActor("reader").addCompletedNativeCommits(1)).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,report.getActors(0).toBuilder().clearCompletedNativeCommits()).build()));
+    }
+    @Test void exactSubscriptionReportsRetainOffsetsAndPartitionOrder() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER))
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000)
+                        .addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(1).setValue("a"))
+                        .addRecords(DirectOffsetValue.newBuilder().setPartition(1).setOffset(2).setValue("b")))).build();
+        var poll=ActorNativePollObservation.newBuilder().setActionOrdinal(1)
+                .addRecords(ActorRecordObservation.newBuilder().setPartition(1).setOffset(2).setValue("b"))
+                .addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(1).setValue("a"));
+        var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(3)))).build()));
+    }
 }

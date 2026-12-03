@@ -4563,6 +4563,23 @@ class HostContractTest {
         assertThat(backend.sessions).isEmpty();
     }
 
+    @Test
+    void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("consumer.subscription-all-partitions").setRevision("1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.direct-consumer.v1")
+                .addRequiredFeatures("scenario.assert.count-window.v1");
+        assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1")
+                .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.assert.count-window.v1");
+        assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-consumer.v1").build());
+        assertThat(result.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+        assertThat(backend.sessions).isEmpty();
+    }
+
     // The host runs a scripted backend; the client completion report remains a claim, independent of observed Produce.
     private static final String ACTOR_REPORT_FEATURE = "scenario.actor-report.v1";
 

@@ -67,6 +67,22 @@ class ActorEvidenceOraclesTest {
         assertFalse(oracle.evaluate(new Evidence(List.of(join,request(2,14,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
         assertFalse(oracle.evaluate(new Evidence(List.of(join),Map.of("start",topology(0,0),"end",topology(0,1)),Optional.empty())).passed());
     }
+    @Test void groupLifecycleRequiresJoinBeforeSyncButAllowsOtherInterleavings() {
+        var oracle=new GroupTrafficOracle("g","start","end",List.of(
+                new GroupTrafficOracle.Expected(11,1,10,"start",Set.of()),new GroupTrafficOracle.Expected(14,1,10,"start",Set.of()),new GroupTrafficOracle.Expected(12,1,10,"start",Set.of())),List.of(),false,true);
+        var witnesses=Map.of("start",topology(0,0),"end",topology(0,3));
+        var valid=List.<ScenarioEvent>of(request(1,11,0,List.of(),false,RequestDetails.NONE),request(2,12,0,List.of(),false,RequestDetails.NONE),request(3,14,0,List.of(),false,RequestDetails.NONE));
+        assertTrue(oracle.evaluate(new Evidence(valid,witnesses,Optional.empty())).passed());
+        var reversed=List.<ScenarioEvent>of(request(1,14,0,List.of(),false,RequestDetails.NONE),request(2,12,0,List.of(),false,RequestDetails.NONE),request(3,11,0,List.of(),false,RequestDetails.NONE));
+        assertFalse(oracle.evaluate(new Evidence(reversed,witnesses,Optional.empty())).passed());
+    }
+    @Test void selectedCoordinatorWindowRequiresTrafficOnTheNewRoute() {
+        var oracle=new GroupTrafficOracle("g","start","end",List.of(new GroupTrafficOracle.Expected(12,1,10,"end",Set.of(),true)),List.of(),true);
+        var witnesses=Map.of("start",topology(0,0),"end",topology(1,2));
+        var old=request(1,12,0,List.of(),false,RequestDetails.NONE);
+        assertTrue(oracle.evaluate(new Evidence(List.of(old,request(2,12,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(old,request(2,12,0,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
+    }
     private static Evidence partitionEvidence(List<ScenarioEvent> trace) {
         var query=new StateQuery.PartitionOffsets(Set.of(T0));var value=new StateValue.PartitionOffsetsValue(Map.of(T0,new StateValue.PartitionOffset(0,1,OptionalLong.empty())));
         return new Evidence(trace,Map.of("before",witness(query,value,0),"after",witness(query,value,trace.size())),Optional.empty());

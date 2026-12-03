@@ -397,7 +397,7 @@ public final class Steps {
         if (step instanceof Step.PrepareObservation prepare) {
             return new Step.PrepareObservation(new RuleId(text.apply(prepare.id().value())), selector(prepare.selector(), text));
         } else if (step instanceof Step.AwaitObservation await) {
-            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())));
+            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())),await.timeout());
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));

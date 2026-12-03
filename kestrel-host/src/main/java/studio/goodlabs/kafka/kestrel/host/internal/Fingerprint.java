@@ -720,6 +720,7 @@ final class Fingerprint {
             case AWAIT_OBSERVATION:
                 one.append("await-observation\n");
                 field(one, "rule", step.getAwaitObservation().getRuleId());
+                if(step.getAwaitObservation().hasTimeoutMillis()) field(one,"timeout",Integer.toString(step.getAwaitObservation().getTimeoutMillis()));
                 break;
             case ARM:
                 RemoteProto.FaultRuleSpec rule = step.getArm().getRule();

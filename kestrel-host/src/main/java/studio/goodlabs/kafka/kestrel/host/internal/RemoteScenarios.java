@@ -488,7 +488,7 @@ final class RemoteScenarios {
                     if (!externalWorkload) {
                         throw invalid(label + " waits for traffic and the run has no external workload to produce it");
                     }
-                    return List.of(new Step.AwaitObservation(new RuleId(wire.getAwaitObservation().getRuleId())));
+                    return List.of(new Step.AwaitObservation(new RuleId(wire.getAwaitObservation().getRuleId()),wire.getAwaitObservation().hasTimeoutMillis()?Optional.of(Duration.ofMillis(wire.getAwaitObservation().getTimeoutMillis())):Optional.empty()));
                 case ARM:
                     if (!wire.getArm().hasRule()) {
                         throw invalid(label + " must state its rule");
@@ -749,9 +749,9 @@ final class RemoteScenarios {
                     var g=wire.getGroupTraffic(); var expectations=new java.util.ArrayList<GroupTrafficOracle.Expected>();
                     for(var e:g.getExpectationsList()) {
                         if(!e.hasApiKey() || !e.hasMinimum() || !e.hasMaximum()) throw new IllegalArgumentException("missing group traffic bounds");
-                        expectations.add(new GroupTrafficOracle.Expected(e.getApiKey(),e.getMinimum(),e.getMaximum(),binding.apply(e.getCoordinatorWitness()),Set.copyOf(e.getErrorsList())));
+                        expectations.add(new GroupTrafficOracle.Expected(e.getApiKey(),e.getMinimum(),e.getMaximum(),binding.apply(e.getCoordinatorWitness()),Set.copyOf(e.getErrorsList()),e.getSelectCoordinator()));
                     }
-                    return new GroupTrafficOracle(binding.apply(g.getGroup()),binding.apply(g.getFrom()),binding.apply(g.getTo()),expectations,g.getOrderList(),g.getCoordinatorChanged());
+                    return new GroupTrafficOracle(binding.apply(g.getGroup()),binding.apply(g.getFrom()),binding.apply(g.getTo()),expectations,g.getOrderList(),g.getCoordinatorChanged(),g.getJoinBeforeSync());
                 }
                 case GROUP_MEMBERSHIP: {
                     var g=wire.getGroupMembership();

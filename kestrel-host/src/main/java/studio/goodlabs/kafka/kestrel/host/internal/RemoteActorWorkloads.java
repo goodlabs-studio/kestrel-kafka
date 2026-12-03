@@ -22,6 +22,10 @@ final class RemoteActorWorkloads {
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
+            else if(action instanceof PollNative a) w.setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor(a.actor()).setMode(RemoteProto.ActorPollMode.valueOf("ACTOR_POLL_MODE_"+a.mode().name())).setValue(a.value()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof CommitConsumed a) w.setCommitConsumed(waitFor(a.actor(),a.timeoutMillis()));
+            else if(action instanceof StartPollWindow a) w.setStartPollWindow(waitFor(a.actor(),a.durationMillis()));
+            else if(action instanceof JoinPollWindow a) w.setJoinPollWindow(ref(a.actor()));
             else if(action instanceof OpenDirectConsumer a) {
                 var p=RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor(a.actor()).setReset(RemoteProto.DirectResetPolicy.valueOf("DIRECT_RESET_POLICY_"+a.reset().name())).setMaxPartitionBytes(a.maxPartitionBytes());
                 a.partitions().forEach(x->p.addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(x.partition()).setOffset(x.offset()))); w.setOpenDirectConsumer(p);
@@ -101,6 +105,7 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE -> Role.CLASSIC_TRANSACTION_WIRE;
             case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
             case WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER -> Role.DIRECT_CONSUMER;
+            case WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER -> Role.SUBSCRIBED_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
         },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
@@ -108,6 +113,10 @@ final class RemoteActorWorkloads {
     private static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {
             case OPEN -> new Open(w.getOpen().getActor());
+            case POLL_NATIVE -> { var a=w.getPollNative(); if(a.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_UNSPECIFIED || a.getMode()==RemoteProto.ActorPollMode.UNRECOGNIZED) throw new IllegalArgumentException("missing native poll mode"); yield new PollNative(a.getActor(),PollMode.valueOf(a.getMode().name().substring("ACTOR_POLL_MODE_".length())),a.getValue(),a.getTolerateErrors(),a.getTimeoutMillis()); }
+            case COMMIT_CONSUMED -> new CommitConsumed(w.getCommitConsumed().getActor(),w.getCommitConsumed().getTimeoutMillis());
+            case START_POLL_WINDOW -> new StartPollWindow(w.getStartPollWindow().getActor(),w.getStartPollWindow().getTimeoutMillis());
+            case JOIN_POLL_WINDOW -> new JoinPollWindow(w.getJoinPollWindow().getActor());
             case OPEN_DIRECT_CONSUMER -> {
                 var a=w.getOpenDirectConsumer();
                 if(a.getPartitionsList().stream().anyMatch(p->!p.hasOffset())) throw new IllegalArgumentException("initial offset missing");

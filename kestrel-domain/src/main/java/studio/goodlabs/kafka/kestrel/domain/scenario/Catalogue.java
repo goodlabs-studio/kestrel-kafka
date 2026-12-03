@@ -145,6 +145,7 @@ public final class Catalogue {
         PartitionRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         InterventionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         LiveGroupCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        NativeConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         AdminCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         WireIdentityCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         DirectConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
@@ -154,7 +155,7 @@ public final class Catalogue {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
@@ -165,6 +166,7 @@ public final class Catalogue {
         if (RawTransactionCatalogue.IDS.contains(id)) return RawTransactionCatalogue.instantiate(id,arguments);
         if (InterventionCatalogue.IDS.contains(id)) return InterventionCatalogue.instantiate(id,arguments);
         if (LiveGroupCatalogue.IDS.contains(id)) return LiveGroupCatalogue.instantiate(id,arguments);
+        if (NativeConsumerCatalogue.IDS.contains(id)) return NativeConsumerCatalogue.instantiate(id,arguments);
         if (AdminCatalogue.IDS.contains(id)) return AdminCatalogue.instantiate(id,arguments);
         if (WireIdentityCatalogue.IDS.contains(id)) return WireIdentityCatalogue.instantiate(id,arguments);
         if (DirectConsumerCatalogue.IDS.contains(id)) return DirectConsumerCatalogue.instantiate(id,arguments);

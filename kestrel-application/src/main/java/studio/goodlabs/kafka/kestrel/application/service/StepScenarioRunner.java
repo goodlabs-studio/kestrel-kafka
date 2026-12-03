@@ -1278,7 +1278,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (AwaitObservation " + id
                         + ") has no acknowledged preparation"));
             }
-            await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null));
+            long now=time.nanoTime(); long limit=observation.timeout().map(t->now+Math.min(Math.max(0L,deadline-now),t.toNanos())).orElse(deadline);
+            await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null),limit);
             // Observation rules are one-arming, non-consuming evidence. Restore them with the other owned rules.
         }
 

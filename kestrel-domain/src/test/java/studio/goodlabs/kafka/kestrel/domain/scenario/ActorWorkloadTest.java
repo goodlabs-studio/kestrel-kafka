@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(69,entries.size());
+        assertEquals(76,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -86,5 +86,17 @@ class ActorWorkloadTest {
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"v")),1,1000));
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,2,"a"),new OffsetValue(0,2,"b")),0,1000));
         assertThrows(IllegalArgumentException.class,()->new WireListOffset("wire",0,8,-2,0,1000));
+    }
+    @Test void nativePollWorkersRequireExclusiveOwnershipAndJoinBeforeClose() {
+        var reader=Actor.subscribedConsumer("reader");
+        var open=new Open("reader"); var start=new StartPollWindow("reader",1000); var join=new JoinPollWindow("reader"); var close=new Close("reader");
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(reader),List.of(open,start,join,close)));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,start,close)));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,join,close)));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,start,start,join,close)));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,start,new PollNative("reader",PollMode.NONEMPTY,"",false,1000),join,close)));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,new CommitConsumed("reader",1000),close)));
+        assertThrows(IllegalArgumentException.class,()->new PollNative("reader",PollMode.ONE_CALL,"",false,1000));
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(MEMBER),List.of(new Open("member"),new CommitConsumed("member",1000),new Close("member"))));
     }
 }

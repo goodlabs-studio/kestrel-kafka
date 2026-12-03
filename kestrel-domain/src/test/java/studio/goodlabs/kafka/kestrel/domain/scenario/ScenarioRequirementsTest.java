@@ -221,6 +221,9 @@ class ScenarioRequirementsTest {
                         id("observation.event.rule-armed"),
                         id("observation.event.request-observed"),
                         id("observation.event.rule-matched"));
+        assertThat(new Step.PrepareObservation(new RuleId("heartbeat"), RequestSelector.ofGroup(
+                studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(12), "group", THIRD)).requiredCapabilities())
+                .contains(id("fault.observe.api-12"), id("fault.match.api-12.group"));
         assertThat(new Step.Mutate(move).requiredCapabilities())
                 .containsExactlyInAnyOrder(CoreCapabilities.CLUSTER_MUTATION, id("cluster.mutation.move-leader"));
     }

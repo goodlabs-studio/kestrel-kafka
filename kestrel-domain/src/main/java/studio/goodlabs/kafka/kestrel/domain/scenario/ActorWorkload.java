@@ -13,7 +13,7 @@ import java.util.*;
  * or outstanding Produce operations. */
 public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions, List<String> interventionCheckpoints) {
     public ActorWorkload(String topic,List<Actor> actors,List<Action> actions) { this(topic,actors,actions,List.of()); }
-    public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION, DIRECT_CONSUMER }
+    public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION, DIRECT_CONSUMER, SUBSCRIBED_CONSUMER }
     public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression, String instanceId, int sessionTimeoutMillis, int heartbeatMillis) {
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,"",0,0); }
         public Actor {
@@ -26,7 +26,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 case PRODUCER, IDEMPOTENT_PRODUCER -> group.isEmpty() && !cooperative && maxInflight >= 1 && maxInflight <= 5 && transactionalId.isEmpty();
                 case CONSUMER -> !group.isBlank() && maxInflight == 0 && transactionalId.isEmpty();
                 case CLASSIC_GROUP_WIRE -> !group.isBlank() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
-                case WIRE, DIRECT_CONSUMER -> group.isEmpty() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
+                case WIRE, DIRECT_CONSUMER, SUBSCRIBED_CONSUMER -> group.isEmpty() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
                 case TRANSACTIONAL_PRODUCER, CLASSIC_TRANSACTION_WIRE -> group.isEmpty() && !cooperative && maxInflight == 0 && !transactionalId.isBlank();
                 case GROUP_TRANSACTION -> !group.isBlank() && !cooperative && maxInflight==0 && !transactionalId.isBlank() && !inputTopic.isBlank();
             };
@@ -46,6 +46,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public static Actor classicTransactionWire(String id,String transactionalId) { return new Actor(id,Role.CLASSIC_TRANSACTION_WIRE,"",false,0,transactionalId); }
         public static Actor classicGroupWire(String id,String group) { return new Actor(id,Role.CLASSIC_GROUP_WIRE,group,false,0); }
         public static Actor directConsumer(String id) { return new Actor(id,Role.DIRECT_CONSUMER,"",false,0); }
+        public static Actor subscribedConsumer(String id) { return new Actor(id,Role.SUBSCRIBED_CONSUMER,"",false,0); }
         public static Actor wire(String id) { return new Actor(id,Role.WIRE,"",false,0); }
         public static Actor staticConsumer(String id,String group,String instanceId,int sessionTimeoutMillis,int heartbeatMillis) { return new Actor(id,Role.CONSUMER,group,false,0,"","",0,instanceId,sessionTimeoutMillis,heartbeatMillis); }
         public static Actor consumer(String id, String group, boolean cooperative) { return new Actor(id,Role.CONSUMER,group,cooperative,0); }
@@ -56,7 +57,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Record(Partition partition, String value) {
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -87,6 +88,17 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(partition<0 || version<4 || version>7 || (timestamp!= -1 && timestamp!= -2) || expectedOffset<0) throw new IllegalArgumentException("invalid ListOffsets query");
         }
     }
+    /** Native polling expectations for recovery and diagnostic attempts. A single-call attempt claims no delivery result. */
+    public enum PollMode { ONE_CALL, NONEMPTY, CONTAINS_VALUE }
+    public record PollNative(String actor,PollMode mode,String value,boolean tolerateErrors,int timeoutMillis) implements Action {
+        public PollNative { name(actor); Objects.requireNonNull(mode); Objects.requireNonNull(value); timeout(timeoutMillis);
+            if((mode==PollMode.CONTAINS_VALUE)!=!value.isEmpty() || mode==PollMode.ONE_CALL && !tolerateErrors) throw new IllegalArgumentException("invalid native poll expectation"); }
+    }
+    /** Commit the current native group consumer's own uncommitted offsets. */
+    public record CommitConsumed(String actor,int timeoutMillis) implements Action { public CommitConsumed { name(actor); timeout(timeoutMillis); } }
+    /** Start a single bounded native polling worker; join before close or another poll. */
+    public record StartPollWindow(String actor,int durationMillis) implements Action { public StartPollWindow { name(actor); timeout(durationMillis); } }
+    public record JoinPollWindow(String actor) implements Action { public JoinPollWindow { name(actor); } }
     public record Open(String actor) implements Action {}
     public record Close(String actor) implements Action {}
     /** Exact, non-transactional InitProducerId on the selected system's bootstrap listener. */
@@ -262,6 +274,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Map<String,Integer> wireRoutes=new HashMap<>();
         Map<String,Set<Integer>> directPartitions=new HashMap<>();
         Set<String> groupConnections=new HashSet<>(), groupMembers=new HashSet<>(), joinedMembers=new HashSet<>();
+        Set<String> polling = new HashSet<>();
         Set<String> txnConnections=new HashSet<>(), txnIdentities=new HashSet<>(), txnEnrolled=new HashSet<>();
         for(var action:actions) {
             if(action instanceof Open a) {
@@ -270,8 +283,21 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(!declarations.containsKey(a.actor()) || declarations.get(a.actor()).role()!=Role.DIRECT_CONSUMER || !opened.add(a.actor())) throw new IllegalArgumentException("invalid direct consumer open");
                 directPartitions.put(a.actor(),Set.copyOf(a.partitions().stream().map(DirectPartition::partition).toList()));
             } else if(action instanceof PollRecords a) {
-                active(declarations,opened,closed,a.actor(),Role.DIRECT_CONSUMER);
-                if(a.records().stream().anyMatch(r->!directPartitions.get(a.actor()).contains(r.partition()))) throw new IllegalArgumentException("poll expects an unassigned partition");
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.DIRECT_CONSUMER,Role.SUBSCRIBED_CONSUMER).contains(declarations.get(a.actor()).role()) || polling.contains(a.actor())) throw new IllegalArgumentException("poll requires an idle native consumer");
+                if(declarations.get(a.actor()).role()==Role.SUBSCRIBED_CONSUMER && a.expectedError()!=0) throw new IllegalArgumentException("subscription exact polls require successful records");
+                if(declarations.get(a.actor()).role()==Role.DIRECT_CONSUMER && a.records().stream().anyMatch(r->!directPartitions.get(a.actor()).contains(r.partition()))) throw new IllegalArgumentException("poll expects an unassigned partition");
+            } else if(action instanceof PollNative a) {
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.SUBSCRIBED_CONSUMER,Role.DIRECT_CONSUMER).contains(declarations.get(a.actor()).role()) || polling.contains(a.actor())) throw new IllegalArgumentException("native poll needs an idle subscription or direct assignment");
+            } else if(action instanceof CommitConsumed a) {
+                active(declarations,opened,closed,a.actor(),Role.CONSUMER);
+            } else if(action instanceof StartPollWindow a) {
+                active(declarations,opened,closed,a.actor(),Role.SUBSCRIBED_CONSUMER);
+                if(!polling.add(a.actor())) throw new IllegalArgumentException("poll worker already running");
+            } else if(action instanceof JoinPollWindow a) {
+                active(declarations,opened,closed,a.actor(),Role.SUBSCRIBED_CONSUMER);
+                if(!polling.remove(a.actor())) throw new IllegalArgumentException("no poll worker to join");
             } else if(action instanceof EstablishRouting a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof CreateTopics a) {
@@ -285,6 +311,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(!Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("ListOffsets requires declared route");
             } else if(action instanceof Close a) {
                 active(declarations,opened,closed,a.actor(),null);
+                if(polling.contains(a.actor())) throw new IllegalArgumentException("closing actor with unjoined poll worker");
                 if(pending.getOrDefault(a.actor(),0)!=0) throw new IllegalArgumentException("closing actor with pending Produce");
                 if(transactions.contains(a.actor()) || failedTransactions.contains(a.actor())) throw new IllegalArgumentException("closing actor with open or unresolved transaction");
                 closed.add(a.actor());
@@ -398,7 +425,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else throw new IllegalArgumentException("unknown actor action");
         }
         if(!checkpoints.containsAll(interventionCheckpoints)) throw new IllegalArgumentException("intervention must name a declared checkpoint");
-        if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
+        if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !polling.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
     }
     public List<String> checkpoints() { return actions.stream().filter(Checkpoint.class::isInstance).map(Checkpoint.class::cast).map(Checkpoint::name).toList(); }
     /** A live actor checkpoint is not proof of globally quiescent Kafka traffic. */
@@ -406,12 +433,15 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Map<String,Boolean> quiet = new HashMap<>();
         Set<String> consumers = new HashSet<>(), outstanding = new HashSet<>();
         for (Action action:actions) {
-            if(action instanceof Open a && actors.stream().anyMatch(x->x.id().equals(a.actor()) && (x.role()==Role.CONSUMER || x.role()==Role.GROUP_TRANSACTION))) consumers.add(a.actor());
+            if(action instanceof Open a && actors.stream().anyMatch(x->x.id().equals(a.actor()) && (x.role()==Role.CONSUMER || x.role()==Role.GROUP_TRANSACTION || x.role()==Role.SUBSCRIBED_CONSUMER))) consumers.add(a.actor());
             else if(action instanceof OpenDirectConsumer a) consumers.add(a.actor());
+            else if(action instanceof StartPollWindow a) consumers.add(a.actor());
+            else if(action instanceof JoinPollWindow a) { /* subscription remains open; native background traffic may continue */ }
             else if(action instanceof Close a) consumers.remove(a.actor());
             else if(action instanceof QueueProduce a) outstanding.add(a.actor());
             else if(action instanceof AwaitAcks a) outstanding.remove(a.actor());
             else if(action instanceof Checkpoint a) quiet.put(a.name(), consumers.isEmpty() && outstanding.isEmpty());
+            if(action instanceof PollRecords a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("poll partition outside topic");
             if(action instanceof OpenDirectConsumer a && a.partitions().stream().anyMatch(p->p.partition()>=partitionCount)) throw new IllegalArgumentException("direct consumer partition outside topic");
             if(action instanceof WireListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof ProduceAttempt a) checkPartition(a.record().partition(),partitionCount);
@@ -455,6 +485,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
         for(var a:actions) if(a instanceof SeedRecord s && s.partition()>=counts.getOrDefault(s.topic(),0)) throw new IllegalArgumentException("seed partition outside declared topics");
     }
+    public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || actions.stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }
     public boolean requiresNativeAdmin() { return actions.stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
     public boolean requiresWireIdentity() { return actions.stream().anyMatch(a->a instanceof WireInitProducerId); }
     public boolean requiresDirectConsumer() { return actors.stream().anyMatch(a->a.role()==Role.DIRECT_CONSUMER) || actions.stream().anyMatch(a->a instanceof OpenDirectConsumer || a instanceof PollRecords || a instanceof WireListOffset); }
@@ -478,7 +509,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     private static void producer(Map<String,Actor> declarations,Set<String> opened,Set<String> closed,String id) {
         active(declarations,opened,closed,id,null);
-        if(declarations.get(id).role()==Role.DIRECT_CONSUMER || declarations.get(id).role()==Role.CONSUMER || declarations.get(id).role()==Role.WIRE || declarations.get(id).role()==Role.CLASSIC_GROUP_WIRE || declarations.get(id).role()==Role.CLASSIC_TRANSACTION_WIRE || declarations.get(id).role()==Role.GROUP_TRANSACTION) throw new IllegalArgumentException("actor is not a producer " + id);
+        if(declarations.get(id).role()==Role.SUBSCRIBED_CONSUMER || declarations.get(id).role()==Role.DIRECT_CONSUMER || declarations.get(id).role()==Role.CONSUMER || declarations.get(id).role()==Role.WIRE || declarations.get(id).role()==Role.CLASSIC_GROUP_WIRE || declarations.get(id).role()==Role.CLASSIC_TRANSACTION_WIRE || declarations.get(id).role()==Role.GROUP_TRANSACTION) throw new IllegalArgumentException("actor is not a producer " + id);
     }
     private static void transactional(Map<String,Actor> declarations,Set<String> opened,Set<String> closed,String id) {
         active(declarations,opened,closed,id,null);

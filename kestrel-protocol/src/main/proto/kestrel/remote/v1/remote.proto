@@ -2267,6 +2267,7 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION = 8; // scenario.transaction-protocol.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE = 7; // scenario.classic-transaction-wire.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
+  WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER = 10; // scenario.native-consumer.v1; no group, native topic subscription
   WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER = 9; // scenario.direct-consumer.v1
 }
 message WorkloadActor {
@@ -2441,6 +2442,8 @@ message ActorWireListOffset {
   optional int64 expected_offset = 5;
   uint32 timeout_millis = 6;
 }
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; }
+message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2474,6 +2477,10 @@ message ActorAction {
     ActorOpenDirectConsumer open_direct_consumer = 29; // scenario.direct-consumer.v1
     ActorPollRecords poll_records = 30; // scenario.direct-consumer.v1
     ActorEstablishRouting establish_routing = 33; // scenario.native-admin.v1
+    ActorWait commit_consumed = 36; // scenario.native-consumer.v1
+    ActorWait start_poll_window = 37; // timeout_millis is the duration of the native worker
+    ActorPollNative poll_native = 39; // scenario.native-consumer.v1
+    ActorRef join_poll_window = 38; // join the worker, not another poll
     ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
@@ -2921,6 +2928,7 @@ message PrepareObservationStep {
 
 message AwaitObservationStep {
   string rule_id = 1;
+  optional uint32 timeout_millis = 2; // scenario.native-consumer.v1; absent preserves scenario deadline
 }
 
 message ArmStep {
@@ -3036,6 +3044,7 @@ message GroupTrafficExpectation {
   optional uint32 maximum = 3;
   string coordinator_witness = 4;
   repeated int32 errors = 5;
+  bool select_coordinator = 6; // scenario.native-consumer.v1; count only matching route
 }
 // Exact visible contents, or explicitly optional records, without assuming a fixed number of transaction markers.
 message LogValuesAssertion {
@@ -3051,6 +3060,7 @@ message GroupTrafficAssertion {
   repeated GroupTrafficExpectation expectations = 4;
   repeated int32 order = 5;
   bool coordinator_changed = 6;
+  bool join_before_sync = 7; // scenario.native-consumer.v1
 }
 enum MembershipRelation {
   MEMBERSHIP_RELATION_UNSPECIFIED = 0;
@@ -3399,6 +3409,8 @@ message ActorRevocationObservation { repeated int32 partitions = 1; }
 message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; }
 message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; }
+message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; }
+message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3408,6 +3420,9 @@ message ActorObservation {
   repeated string errors = 6;
   repeated ActorProducerIdentity producer_identities = 7;
   repeated ActorTopicAdminObservation topic_admin_observations = 8;
+  repeated ActorPollWindowObservation poll_windows = 9;
+  repeated uint32 completed_native_commits = 10;
+  repeated ActorNativePollObservation native_polls = 11;
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
 message ActorLogObservation { string witness = 1; repeated string values = 2; }
