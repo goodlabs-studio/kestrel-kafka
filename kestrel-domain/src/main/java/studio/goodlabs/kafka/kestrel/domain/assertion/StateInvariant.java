@@ -54,6 +54,29 @@ public sealed interface StateInvariant {
             return topology.topics().stream().filter(t->t.topic().equals(topic)).findFirst().orElseThrow(()->new AssertionEvidenceException("witness does not cover "+topic));
         }
     }
+    /** Independent leader identity from the topology witness. */
+    record LeaderIs(String witness,TopicPartition partition,int broker) implements StateInvariant {
+        public LeaderIs { Objects.requireNonNull(witness); Objects.requireNonNull(partition); if(witness.isBlank() || broker<0)throw new IllegalArgumentException("invalid leader invariant"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements(){return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"topology"));}
+        @Override public Optional<String> violation(Evidence evidence){
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            var t=topology.topics().stream().filter(x->x.topic().equals(partition.topic())).findFirst().orElseThrow(()->new AssertionEvidenceException("topology omits topic"));
+            if(!t.exists())return Optional.of("topic missing");
+            var leader=t.partitions().stream().filter(x->x.partition()==partition.partition()).findFirst().orElseThrow(()->new AssertionEvidenceException("topology omits partition"));
+            return leader.leader()==broker?Optional.empty():Optional.of("wrong leader "+leader.leader()+", expected "+broker);
+        }
+    }
+    /** Independent connection accounting; a missing broker is not a count of zero. */
+    record OpenConnections(String witness,int broker,Comparison comparison,long value) implements StateInvariant {
+        public OpenConnections { Objects.requireNonNull(witness); Objects.requireNonNull(comparison); if(witness.isBlank() || broker<0 || value<0) throw new IllegalArgumentException("invalid open connection invariant"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"connection-stats")); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            var v=(StateValue.ConnectionStatsValue)present(evidence.witness(witness));
+            var count=v.brokers().get(broker);
+            if(count==null) throw new AssertionEvidenceException("connection witness omits broker "+broker);
+            return comparison.holds(count.open(),value)?Optional.empty():Optional.of("broker "+broker+" has "+count.open()+" open connections, expected "+comparison.words()+" "+value);
+        }
+    }
     /** The high watermark of {@code partition} as the witness shows. */
     record EndOffset(String witness, TopicPartition partition, Comparison comparison, long value) implements StateInvariant {
         public EndOffset {

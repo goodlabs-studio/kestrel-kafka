@@ -108,4 +108,18 @@ class ActorReportsTest {
         assertDoesNotThrow(()->ActorReports.report(w,report));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(3)))).build()));
     }
+
+    @Test void manualCommitRetainsConsumedRecordAndNativeOffsetOutcome() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).setAllowTrailing(true).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(3).setValue("r3"))))
+                .addActions(ActorAction.newBuilder().setCommitRecord(ActorCommitRecord.newBuilder().setActor("reader").setPartition(0).setOffset(3).setTimeoutMillis(1000)))
+                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-2).setExpectedOffset(7).setTimeoutMillis(1000))).build();
+        var poll=ActorNativePollObservation.newBuilder().setActionOrdinal(1).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(3).setValue("r3")).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(4).setValue("r4"));
+        var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll).addCommittedRecords(ActorCommittedRecordObservation.newBuilder().setActionOrdinal(2).setPartition(0).setOffset(3)).addNativeListOffsets(ActorListOffsetObservation.newBuilder().setActionOrdinal(3).setPartition(0).setOffset(7));
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2).addCompletedActions(3).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearCommittedRecords()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeListOffsets(0,obs.getNativeListOffsets(0).toBuilder().setOffset(8))).build()));
+    }
+
 }

@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(79,entries.size());
+        assertEquals(84,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -110,4 +110,13 @@ class ActorWorkloadTest {
         assertThrows(IllegalArgumentException.class,()->new PollNative("reader",PollMode.ONE_CALL,"",false,1000));
         assertDoesNotThrow(()->new ActorWorkload("t",List.of(MEMBER),List.of(new Open("member"),new CommitConsumed("member",1000),new Close("member"))));
     }
+
+    @Test void selectedCommitRequiresPreviouslyConsumedRecordAndNativeGroupProfile() {
+        var group=Actor.manualGroupConsumer("g","group");
+        var poll=new PollRecords("g",List.of(new OffsetValue(0,3,"r3")),0,1000,true);
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(group),List.of(new Open("g"),new Close("g"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(group),List.of(new OpenGroupConsumer("g",ResetPolicy.EARLIEST),poll,new CommitRecord("g",0,4,1000),new Close("g"))));
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(group),List.of(new OpenGroupConsumer("g",ResetPolicy.EARLIEST),poll,new CommitRecord("g",0,3,1000),new Close("g"))));
+    }
+
 }

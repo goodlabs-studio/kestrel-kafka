@@ -565,6 +565,9 @@ final class Fingerprint {
                 case COORDINATOR_ROUTE:
                     assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
                     break;
+                case PARTITION_RESPONSE_WINDOW:
+                    assertions.add("partition-response-window:" + framed(assertion.getPartitionResponseWindow().toString()));
+                    break;
                 case PARTITION_TRAFFIC:
                     assertions.add("partition-traffic:" + framed(assertion.getPartitionTraffic().toString()));
                     break;

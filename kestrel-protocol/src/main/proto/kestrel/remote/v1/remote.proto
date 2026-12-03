@@ -2268,6 +2268,7 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE = 7; // scenario.classic-transaction-wire.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
   WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER = 10; // scenario.native-consumer.v1; no group, native topic subscription
+  WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER = 11; // scenario.manual-group-consumer.v1
   WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER = 9; // scenario.direct-consumer.v1
 }
 message WorkloadActor {
@@ -2283,6 +2284,7 @@ message WorkloadActor {
   string instance_id = 9;
   uint32 session_timeout_millis = 10;
   uint32 heartbeat_millis = 11;
+  uint32 metadata_min_age_millis = 13; // scenario.produce-recovery-profile.v1; zero uses native default
   ProducerProfile producer_profile = 12; // scenario.native-producer.v1
 }
 message ProducerProfile {
@@ -2430,11 +2432,14 @@ message ActorOpenDirectConsumer {
   uint32 max_partition_bytes = 4;
 }
 message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; string value = 3; }
+message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; }
+message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 message ActorPollRecords {
   string actor = 1;
   repeated DirectOffsetValue records = 2;
   optional int32 expected_error = 3;
   uint32 timeout_millis = 4;
+  bool allow_trailing = 5; // prefix is allowed only for manual group consumption
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
 message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
@@ -2443,6 +2448,7 @@ message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; strin
 message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; }
 message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
 message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
+message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; optional int64 expected_offset = 4; uint32 timeout_millis = 5; }
 message ActorWireListOffset {
   string actor = 1;
   uint32 partition = 2;
@@ -2488,11 +2494,14 @@ message ActorAction {
     ActorEstablishRouting establish_routing = 33; // scenario.native-admin.v1
     ActorWait commit_consumed = 36; // scenario.native-consumer.v1
     ActorWait start_poll_window = 37; // timeout_millis is the duration of the native worker
+    ActorOpenGroupConsumer open_group_consumer = 40; // scenario.manual-group-consumer.v1
+    ActorCommitRecord commit_record = 41;
     ActorPollNative poll_native = 39; // scenario.native-consumer.v1
     ActorRef join_poll_window = 38; // join the worker, not another poll
     ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
+    ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
     ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
 }
@@ -2987,6 +2996,7 @@ message ScenarioAssertion {
     CoordinatorRouteAssertion coordinator_route = 26; // scenario.partition-recovery.v1
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
+    PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
     GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
@@ -3110,6 +3120,16 @@ message CoordinatorRouteAssertion {
   string to = 5;
   repeated int32 apis = 6;
 }
+message PartitionResponseWindowAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional int32 broker = 5;
+  optional int32 code = 6;
+  uint32 minimum = 7;
+  optional uint32 maximum = 8; // absent means unbounded
+}
 message PartitionTrafficAssertion {
   optional int32 api_key = 1;
   TopicPartitionRef partition = 2;
@@ -3230,11 +3250,15 @@ message StateInvariantSpec {
     CommittedAbsentInvariant committed_absent = 3;
     CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
     OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+    LeaderIsInvariant leader_is = 8; // scenario.wire-topic-id-fetch.v1
+    OpenConnectionsInvariant open_connections = 9; // scenario.assert.connection-count.v1
     TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
     TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
   }
 }
 
+message LeaderIsInvariant { string witness = 1; TopicPartitionRef partition = 2; optional int32 broker = 3; }
+message OpenConnectionsInvariant { string witness = 1; optional int32 broker = 2; StateComparison comparison = 3; optional uint64 value = 4; }
 message TopicIdentityUnchangedInvariant { string before = 1; string after = 2; string topic = 3; }
 message TopicLayoutInvariant { string witness = 1; string topic = 2; optional uint32 partitions = 3; } // absent partitions means topic must not exist
 
@@ -3421,7 +3445,10 @@ message ActorRevocationObservation { repeated int32 partitions = 1; }
 message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; }
 message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; }
-message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; }
+message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4; }
+message ActorWireFetchObservation { uint32 action_ordinal = 1; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; }
+message ActorListOffsetObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
+message ActorCommittedRecordObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
 message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
 message ActorProduceAttemptObservation {
   uint32 action_ordinal = 1;
@@ -3444,6 +3471,9 @@ message ActorObservation {
   repeated ActorPollWindowObservation poll_windows = 9;
   repeated uint32 completed_native_commits = 10;
   repeated ActorNativePollObservation native_polls = 11;
+  repeated ActorCommittedRecordObservation committed_records = 13;
+  repeated ActorListOffsetObservation native_list_offsets = 14;
+  repeated ActorWireFetchObservation wire_fetches = 15;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }

@@ -174,4 +174,16 @@ class ActorEvidenceOraclesTest {
         assertTrue(oracle.evaluate(new Evidence(trace,witnesses,Optional.empty())).passed());
         assertFalse(oracle.evaluate(new Evidence(List.of(trace.get(0),request(2,14,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
     }
+
+    @Test void responseWindowUsesResponseEntityAndAllowsDrainAfterAdmissionFrontier() {
+        var oracle=new PartitionResponseWindowOracle(KafkaApiKey.of(1),T0,"before","after",OptionalInt.of(0),1,1);
+        var fetch=request(1,1,0,List.of(),false,RequestDetails.NONE); // incremental Fetch need not name a partition
+        var query=new StateQuery.PartitionOffsets(Set.of(T0));var value=new StateValue.PartitionOffsetsValue(Map.of(T0,new StateValue.PartitionOffset(0,1,OptionalLong.empty())));
+        var trace=List.<ScenarioEvent>of(fetch,response(2,1,1));
+        assertTrue(oracle.evaluate(new Evidence(trace,Map.of("before",witness(query,value,0),"after",witness(query,value,1)),Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(trace,Map.of("before",witness(query,value,1),"after",witness(query,value,2)),Optional.empty())).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(fetch,response(2,1,0)))).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(request(1,1,1,List.of(),false,RequestDetails.NONE),response(2,1,1)))).passed());
+    }
+
 }

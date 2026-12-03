@@ -25,6 +25,7 @@ final class ActorReports {
         if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -124,9 +125,32 @@ final class ActorReports {
                 var window=observation.getPollWindows(i); var expected=expectedWindows.get(i);
                 if(window.getStartAction()!=expected[0] || window.getJoinAction()!=expected[1] || window.getElapsedMillis()<expected[2] || window.getElapsedMillis()>expected[2]+120000L || window.getPolls()<=0) throw invalid("incomplete native polling window");
             }
+            var selectedCommits=new java.util.LinkedHashMap<Integer,RemoteProto.ActorCommitRecord>();
+            for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasCommitRecord() && a.getCommitRecord().getActor().equals(observation.getActor())) selectedCommits.put(i+1,a.getCommitRecord()); }
+            var fetches=new HashSet<Integer>();com.google.protobuf.ByteString topicId=null;
+            for(var x:observation.getWireFetchesList()) {
+                int i=x.getActionOrdinal();if(i<1 || i>workload.getActionsCount() || !fetches.add(i))throw invalid("invalid topic-ID Fetch ordinal");
+                var a=workload.getActions(i-1).getWirePartitionRead();
+                if(!workload.getActions(i-1).hasWirePartitionRead() || a.getVersion()!=16 || !a.getActor().equals(observation.getActor()) || !x.hasErrorCode() || x.getErrorCode()!=a.getExpectedError() || x.getPartition()!=a.getPartition() || x.getTopicId().size()!=16 || x.getTopicId().equals(com.google.protobuf.ByteString.copyFrom(new byte[16])) || topicId!=null && !topicId.equals(x.getTopicId()))throw invalid("topic-ID Fetch result differs");
+                topicId=x.getTopicId();
+            }
+            for(int i=0;i<workload.getActionsCount();i++){var a=workload.getActions(i);if(a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16 && a.getWirePartitionRead().getActor().equals(observation.getActor()) && !fetches.contains(i+1))throw invalid("missing topic-ID Fetch result");}
+            var listOffsets=new HashSet<Integer>();
+            for(var x:observation.getNativeListOffsetsList()) {
+                int i=x.getActionOrdinal();if(i<1 || i>workload.getActionsCount() || !listOffsets.add(i))throw invalid("invalid native ListOffsets ordinal");
+                var a=workload.getActions(i-1).getNativeListOffset();
+                if(!workload.getActions(i-1).hasNativeListOffset() || !a.getActor().equals(observation.getActor()) || !x.hasOffset() || x.getPartition()!=a.getPartition() || x.getOffset()!=a.getExpectedOffset())throw invalid("native ListOffsets result differs");
+            }
+            for(int i=0;i<workload.getActionsCount();i++) {var a=workload.getActions(i);if(a.hasNativeListOffset() && a.getNativeListOffset().getActor().equals(observation.getActor()) && !listOffsets.contains(i+1))throw invalid("missing native ListOffsets result");}
+            for(var c:observation.getCommittedRecordsList()) {
+                var expected=selectedCommits.remove(c.getActionOrdinal());
+                if(expected==null || !c.hasOffset() || c.getPartition()!=expected.getPartition() || c.getOffset()!=expected.getOffset()) throw invalid("selected record commit differs");
+                if(observation.getNativePollsList().stream().filter(p->p.getActionOrdinal()<c.getActionOrdinal()).flatMap(p->p.getRecordsList().stream()).noneMatch(r->r.getPartition()==c.getPartition() && r.getOffset()==c.getOffset())) throw invalid("commit lacks preceding consumed record evidence");
+            }
+            if(!selectedCommits.isEmpty()) throw invalid("missing selected record commit");
             var expectedPolls=new java.util.LinkedHashMap<Integer,RemoteProto.ActorPollNative>();
             var exactPolls=new java.util.LinkedHashMap<Integer,RemoteProto.ActorPollRecords>();
-            boolean subscribed=workload.getActorsList().stream().anyMatch(a->a.getId().equals(observation.getActor()) && a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER);
+            boolean subscribed=workload.getActorsList().stream().anyMatch(a->a.getId().equals(observation.getActor()) && (a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER || a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER));
             for(int i=0;i<workload.getActionsCount();i++) {
                 var action=workload.getActions(i);
                 if(action.hasPollNative() && action.getPollNative().getActor().equals(observation.getActor())) expectedPolls.put(i+1,action.getPollNative());
@@ -134,12 +158,19 @@ final class ActorReports {
             }
             for(var poll:observation.getNativePollsList()) {
                 var expected=expectedPolls.remove(poll.getActionOrdinal()); var exact=exactPolls.remove(poll.getActionOrdinal());
-                if(poll.getRecordsList().stream().anyMatch(r->r.getPartition()<0 || r.getOffset()<0)) throw invalid("invalid native poll observation");
+                if(poll.getRecordsCount()>4096 || poll.getRecordsList().stream().anyMatch(r->r.getPartition()<0 || r.getOffset()<0)) throw invalid("invalid native poll observation");
                 if(exact!=null) {
-                    if(poll.getErrorsCount()!=0 || poll.getRecordsCount()!=exact.getRecordsCount()) throw invalid("subscription poll count or error differs");
+                    if(exact.getExpectedError()!=0) {
+                        if(poll.getRecordsCount()!=0 || poll.getErrorsCount()==0 || poll.getKafkaErrorCodesCount()!=poll.getErrorsCount() || poll.getKafkaErrorCodesList().stream().anyMatch(c->c!=exact.getExpectedError())) throw invalid("manual group poll error differs");
+                        continue;
+                    }
+                    if(poll.getErrorsCount()!=0 || poll.getKafkaErrorCodesCount()!=0 || (!exact.getAllowTrailing() && poll.getRecordsCount()!=exact.getRecordsCount())) throw invalid("subscription poll count or error differs");
                     var want=exact.getRecordsList().stream().map(r->RemoteProto.ActorRecordObservation.newBuilder().setPartition(r.getPartition()).setOffset(r.getOffset()).setValue(r.getValue()).build()).collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
                     var got=poll.getRecordsList().stream().collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
-                    if(!got.equals(want)) throw invalid("subscription poll record or per-partition order differs");
+                    if(exact.getAllowTrailing()) {
+                        if(!want.keySet().equals(got.keySet())) throw invalid("prefix poll partition set differs");
+                        for(var e:want.entrySet()) { var actual=got.get(e.getKey()); if(actual.size()<e.getValue().size() || !actual.subList(0,e.getValue().size()).equals(e.getValue())) throw invalid("prefix poll record differs"); for(int j=1;j<actual.size();j++) if(actual.get(j).getOffset()<=actual.get(j-1).getOffset()) throw invalid("prefix poll offsets are not increasing"); }
+                    } else if(!got.equals(want)) throw invalid("subscription poll record or per-partition order differs");
                 } else {
                     if(expected==null || (!expected.getTolerateErrors() && poll.getErrorsCount()!=0)) throw invalid("invalid native poll observation");
                     if(expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_NONEMPTY && poll.getRecordsCount()==0 || expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE && poll.getRecordsList().stream().noneMatch(r->r.getValue().equals(expected.getValue()))) throw invalid("native poll did not meet its expectation");

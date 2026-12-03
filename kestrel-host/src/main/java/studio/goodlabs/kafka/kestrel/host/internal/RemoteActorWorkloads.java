@@ -18,13 +18,15 @@ final class RemoteActorWorkloads {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic()).addAllInterventionCheckpoints(plan.interventionCheckpoints());
         for(var actor:plan.actors()) { var actorBuilder=RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis());
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis()).setMetadataMinAgeMillis(actor.metadataMinAgeMillis());
             actor.producerProfile().ifPresent(p->actorBuilder.setProducerProfile(RemoteProto.ProducerProfile.newBuilder().setDeliveryMillis(p.deliveryMillis()).setRequestMillis(p.requestMillis()).setOverheadMillis(p.overheadMillis()).setRecordRetries(p.recordRetries())));
             b.addActors(actorBuilder);
         }
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
+            else if(action instanceof OpenGroupConsumer a) w.setOpenGroupConsumer(RemoteProto.ActorOpenGroupConsumer.newBuilder().setActor(a.actor()).setReset(RemoteProto.DirectResetPolicy.valueOf("DIRECT_RESET_POLICY_"+a.reset().name())));
+            else if(action instanceof CommitRecord a) w.setCommitRecord(RemoteProto.ActorCommitRecord.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOffset(a.offset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof PollNative a) w.setPollNative(RemoteProto.ActorPollNative.newBuilder().setActor(a.actor()).setMode(RemoteProto.ActorPollMode.valueOf("ACTOR_POLL_MODE_"+a.mode().name())).setValue(a.value()).setTolerateErrors(a.tolerateErrors()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof CommitConsumed a) w.setCommitConsumed(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof StartPollWindow a) w.setStartPollWindow(waitFor(a.actor(),a.durationMillis()));
@@ -33,7 +35,7 @@ final class RemoteActorWorkloads {
                 var p=RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor(a.actor()).setReset(RemoteProto.DirectResetPolicy.valueOf("DIRECT_RESET_POLICY_"+a.reset().name())).setMaxPartitionBytes(a.maxPartitionBytes());
                 a.partitions().forEach(x->p.addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(x.partition()).setOffset(x.offset()))); w.setOpenDirectConsumer(p);
             } else if(action instanceof PollRecords a) {
-                var p=RemoteProto.ActorPollRecords.newBuilder().setActor(a.actor()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis());
+                var p=RemoteProto.ActorPollRecords.newBuilder().setActor(a.actor()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()).setAllowTrailing(a.allowTrailing());
                 a.records().forEach(x->p.addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(x.partition()).setOffset(x.offset()).setValue(x.value()))); w.setPollRecords(p);
             } else if(action instanceof EstablishRouting a) w.setEstablishRouting(RemoteProto.ActorEstablishRouting.newBuilder().setActor(a.actor()).setGroup(a.group()).setTransactionalId(a.transactionalId()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof TopicAdmin a) {
@@ -43,6 +45,7 @@ final class RemoteActorWorkloads {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
@@ -109,14 +112,17 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
             case WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER -> Role.DIRECT_CONSUMER;
             case WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER -> Role.SUBSCRIBED_CONSUMER;
+            case WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER -> Role.MANUAL_GROUP_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty(),a.getMetadataMinAgeMillis())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
     }
     private static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {
             case OPEN -> new Open(w.getOpen().getActor());
             case POLL_NATIVE -> { var a=w.getPollNative(); if(a.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_UNSPECIFIED || a.getMode()==RemoteProto.ActorPollMode.UNRECOGNIZED) throw new IllegalArgumentException("missing native poll mode"); yield new PollNative(a.getActor(),PollMode.valueOf(a.getMode().name().substring("ACTOR_POLL_MODE_".length())),a.getValue(),a.getTolerateErrors(),a.getTimeoutMillis()); }
+            case OPEN_GROUP_CONSUMER -> { var a=w.getOpenGroupConsumer(); yield new OpenGroupConsumer(a.getActor(),switch (a.getReset()) { case DIRECT_RESET_POLICY_EARLIEST -> ResetPolicy.EARLIEST; case DIRECT_RESET_POLICY_LATEST -> ResetPolicy.LATEST; case DIRECT_RESET_POLICY_NONE -> ResetPolicy.NONE; default -> throw new IllegalArgumentException("explicit group reset policy required"); }); }
+            case COMMIT_RECORD -> { var a=w.getCommitRecord(); if(!a.hasOffset()) throw new IllegalArgumentException("commit offset missing"); yield new CommitRecord(a.getActor(),a.getPartition(),a.getOffset(),a.getTimeoutMillis()); }
             case COMMIT_CONSUMED -> new CommitConsumed(w.getCommitConsumed().getActor(),w.getCommitConsumed().getTimeoutMillis());
             case START_POLL_WINDOW -> new StartPollWindow(w.getStartPollWindow().getActor(),w.getStartPollWindow().getTimeoutMillis());
             case JOIN_POLL_WINDOW -> new JoinPollWindow(w.getJoinPollWindow().getActor());
@@ -128,7 +134,7 @@ final class RemoteActorWorkloads {
             }
             case POLL_RECORDS -> {
                 var a=w.getPollRecords(); if(!a.hasExpectedError() || a.getRecordsList().stream().anyMatch(r->!r.hasOffset())) throw new IllegalArgumentException("poll expectation missing");
-                yield new PollRecords(a.getActor(),a.getRecordsList().stream().map(r->new OffsetValue(r.getPartition(),r.getOffset(),r.getValue())).toList(),a.getExpectedError(),a.getTimeoutMillis());
+                yield new PollRecords(a.getActor(),a.getRecordsList().stream().map(r->new OffsetValue(r.getPartition(),r.getOffset(),r.getValue())).toList(),a.getExpectedError(),a.getTimeoutMillis(),a.getAllowTrailing());
             }
             case ESTABLISH_ROUTING -> { var a=w.getEstablishRouting(); yield new EstablishRouting(a.getActor(),a.getGroup(),a.getTransactionalId(),a.getTimeoutMillis()); }
             case TOPIC_ADMIN -> { var a=w.getTopicAdmin(); if(a.getResourcesList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new TopicAdmin(a.getActor(),TopicAdminKind.valueOf(a.getOperation().name().substring("TOPIC_ADMIN_KIND_".length())),a.getResourcesList().stream().map(t->new TopicAdminResource(t.getTopic(),t.getPartitions(),t.getConfigKey(),t.getConfigValue(),t.getExpectedError())).toList(),a.getTimeoutMillis()); }
@@ -137,6 +143,7 @@ final class RemoteActorWorkloads {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
+            case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp() || !a.hasExpectedOffset())throw new IllegalArgumentException("native ListOffsets expectation missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());}
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp() || !a.hasExpectedOffset()) throw new IllegalArgumentException("ListOffsets expectation missing");
                 yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());

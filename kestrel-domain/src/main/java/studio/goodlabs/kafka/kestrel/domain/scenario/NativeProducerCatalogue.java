@@ -16,8 +16,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /** Native producer identity and explicit application delivery outcomes across topology changes. */
 final class NativeProducerCatalogue {
-    static final String DELIVERY="produce.delivery-timeout-outage", TWO_TOPICS="produce.two-topic-leader-move", UNKNOWN="produce.spurious-unknown-topic";
-    static final List<String> IDS=List.of(DELIVERY,TWO_TOPICS,UNKNOWN);
+    static final String DELIVERY="produce.delivery-timeout-outage", TWO_TOPICS="produce.two-topic-leader-move", UNKNOWN="produce.spurious-unknown-topic", AUTH="produce.topic-authorization-isolation";
+    static final List<String> IDS=List.of(DELIVERY,TWO_TOPICS,UNKNOWN,AUTH);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic,other;
     private final TopicPartition primary,secondary;
@@ -62,10 +62,25 @@ final class NativeProducerCatalogue {
             assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.AT_MOST,12,"before-fault","after-fault"));
             read(topic,"primary-log",List.of("before","after"));
             description="One native non-idempotent producer recovers a spurious UNKNOWN_TOPIC_OR_PARTITION with a bounded Metadata refresh; the independent topic identity stays the same and the recovered record appears once. A sibling topic is seeded, not a claim of sibling isolation.";
+        } else if(id.equals(AUTH)) {
+            write(topic,"before",20000,0); write(other,"ok-before",20000,0);
+            var rule=new RuleId("topic-authorization-denied");
+            boundary("deny",offsets("before-denial"),new Step.Inject(new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(29)))));
+            actions.add(new ProduceAttempt("writer",record("denied"),AttemptOutcome.ERROR_CODES,Set.of(29),20000,0,topic));
+            steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(5)));
+            write(other,"ok-during",20000,0);
+            boundary("restoring",offsets("after-denial"));
+            write(topic,"restored",20000,0);
+            read(topic,"primary-log",List.of("before","restored"));
+            read(other,"secondary-log",List.of("ok-before","ok-during"));
+            assertions.add(new FaultAppliedAssertion(rule,1));
+            assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),primary,"before-denial","after-denial",1,2,OptionalInt.empty(),true,Set.of(29)));
+            description="One native non-idempotent producer receives terminal TOPIC_AUTHORIZATION_FAILED for one topic, while a sibling topic remains writable. At most two Produce requests target the denied partition in the denial window; both complete backend logs and native reads exclude the failed record and show sibling progress and restored access.";
         } else throw new IllegalArgumentException("unknown native producer recipe");
         actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         log("primary-log",primary);
         if(id.equals(TWO_TOPICS)) {log("secondary-log",secondary); contents("primary-log",primary,"a-before","a-after-0","a-after-1","a-after-2"); contents("secondary-log",secondary,"b-before","b-after-0","b-after-1","b-after-2");}
+        else if(id.equals(AUTH)) {log("secondary-log",secondary); contents("primary-log",primary,"before","restored"); contents("secondary-log",secondary,"ok-before","ok-during");}
         else contents("primary-log",primary,"before","after");
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(8));
         return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(writer),actions)));

@@ -773,6 +773,10 @@ final class RemoteScenarios {
                     var x=wire.getCoordinatorRoute();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle(binding.apply(x.getKey()),x.getTransactional(),binding.apply(x.getTopology()),binding.apply(x.getFrom()),binding.apply(x.getTo()),Set.copyOf(x.getApisList()));
                 }
+                case PARTITION_RESPONSE_WINDOW: {
+                    var x=wire.getPartitionResponseWindow(); if(!x.hasCode()) throw new IllegalArgumentException("missing response code");
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionResponseWindowOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getCode(),x.getMinimum(),x.hasMaximum()?x.getMaximum():Integer.MAX_VALUE);
+                }
                 case PARTITION_TRAFFIC: {
                     var x=wire.getPartitionTraffic(); if(!x.hasMinimum() || !x.hasMaximum()) throw new IllegalArgumentException("missing partition traffic bounds");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionTrafficOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getMinimum(),x.getMaximum(),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getAllAcks(),Set.copyOf(x.getRequiredCodesList()),x.getSelectBroker());
@@ -864,6 +868,8 @@ final class RemoteScenarios {
     private static StateInvariant invariant(RemoteProto.StateInvariantSpec spec, UnaryOperator<String> binding) {
         switch (spec.getKindCase()) {
             case TOPIC_IDENTITY_UNCHANGED: { var t=spec.getTopicIdentityUnchanged(); return new StateInvariant.TopicIdentityUnchanged(binding.apply(t.getBefore()),binding.apply(t.getAfter()),binding.apply(t.getTopic())); }
+            case LEADER_IS: {var x=spec.getLeaderIs();if(!x.hasBroker())throw new IllegalArgumentException("missing leader");return new StateInvariant.LeaderIs(binding.apply(x.getWitness()),partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker());}
+            case OPEN_CONNECTIONS: { var c=spec.getOpenConnections(); if(!c.hasBroker() || !c.hasValue()) throw new IllegalArgumentException("open connection invariant requires broker and value"); return new StateInvariant.OpenConnections(binding.apply(c.getWitness()),c.getBroker(),stateComparison(c.getComparison()),c.getValue()); }
             case TOPIC_LAYOUT: { var t=spec.getTopicLayout(); return new StateInvariant.TopicLayout(binding.apply(t.getWitness()),binding.apply(t.getTopic()),t.hasPartitions()?java.util.OptionalInt.of(t.getPartitions()):java.util.OptionalInt.empty()); }
             case END_OFFSET: {
                 RemoteProto.EndOffsetInvariant end = spec.getEndOffset();
