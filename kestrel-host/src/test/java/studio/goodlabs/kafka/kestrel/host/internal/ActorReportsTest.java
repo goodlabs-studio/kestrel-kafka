@@ -24,6 +24,15 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().setActors(0,observation.clearProducerIdentities()).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(workload(),report.toBuilder().setActors(0,observation.addProducerIdentities(identity.setVersion(4))).build()));
     }
+    @Test void anAcknowledgementWithoutAnOffsetIsCompletionButNotBelowUnknown() {
+        // A relayed DUPLICATE_SEQUENCE_NUMBER completes the batch with Kafka's unknown offset -1; anything lower is malformed.
+        var produce=ActorAction.newBuilder().setProduce(ActorProduce.newBuilder().setActor("wire")).build();
+        var w=workload().toBuilder().clearActions().addActions(produce).build();
+        var ack=ActorAckObservation.newBuilder().setPartition(0).setValue("v");
+        var base=ActorCompletionReport.newBuilder().addCompletedActions(1);
+        assertDoesNotThrow(()->ActorReports.report(w,base.clone().addActors(ActorObservation.newBuilder().setActor("wire").addAcknowledgements(ack.clone().setOffset(-1))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,base.clone().addActors(ActorObservation.newBuilder().setActor("wire").addAcknowledgements(ack.clone().setOffset(-2))).build()));
+    }
     @Test void interventionReceiptCannotSubstituteAnotherAction() {
         var intervention=InterventionBinding.newBuilder().setCheckpoint("outage").setMode(InterventionMode.INTERVENTION_MODE_EXTERNAL).setActionId("restart").build();
         var binding=ActorBinding.newBuilder().setClientProfile("native").addInterventions(intervention).build();

@@ -94,7 +94,7 @@ final class ActorReports {
                 if (record.getPartition() < 0 || record.getOffset() < 0) throw invalid("invalid record observation");
             }
             for (var ack : observation.getAcknowledgementsList()) {
-                if (ack.getPartition() < 0 || (ack.getError().isEmpty() && ack.getOffset() < 0)) throw invalid("invalid acknowledgement observation");
+                if (ack.getPartition() < 0 || (ack.getError().isEmpty() && ack.getOffset() < -1)) throw invalid("invalid acknowledgement observation");
             }
             for (var revocation : observation.getRevocationsList()) {
                 if (revocation.getPartitionsList().stream().anyMatch(p -> p < 0)
