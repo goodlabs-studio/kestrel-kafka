@@ -101,7 +101,7 @@ val surfaces = listOf(
         "java-api", "Java consumer API",
         listOf(
             "$rootPackage.domain..", "$rootPackage.application.port.in", "$rootPackage.bootstrap",
-            "$rootPackage.adapters.junit5",
+            "$rootPackage.adapters.junit5", "$rootPackage.api",
         ),
     ),
     Surface(
