@@ -2263,6 +2263,7 @@ enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION = 8; // scenario.transaction-protocol.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE = 7; // scenario.classic-transaction-wire.v1
   WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
+  WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER = 9; // scenario.direct-consumer.v1
 }
 message WorkloadActor {
   string id = 1;
@@ -2401,6 +2402,34 @@ message ActorWirePartitionRead {
   optional int32 expected_error = 6;
   uint32 timeout_millis = 7;
 }
+enum DirectResetPolicy {
+  DIRECT_RESET_POLICY_UNSPECIFIED = 0;
+  DIRECT_RESET_POLICY_EARLIEST = 1;
+  DIRECT_RESET_POLICY_LATEST = 2;
+  DIRECT_RESET_POLICY_NONE = 3;
+}
+message DirectPartitionPosition { uint32 partition = 1; optional int64 offset = 2; }
+message ActorOpenDirectConsumer {
+  string actor = 1;
+  repeated DirectPartitionPosition partitions = 2;
+  DirectResetPolicy reset = 3;
+  uint32 max_partition_bytes = 4;
+}
+message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; string value = 3; }
+message ActorPollRecords {
+  string actor = 1;
+  repeated DirectOffsetValue records = 2;
+  optional int32 expected_error = 3;
+  uint32 timeout_millis = 4;
+}
+message ActorWireListOffset {
+  string actor = 1;
+  uint32 partition = 2;
+  uint32 version = 3;
+  optional int64 timestamp = 4;
+  optional int64 expected_offset = 5;
+  uint32 timeout_millis = 6;
+}
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2431,6 +2460,9 @@ message ActorAction {
     ActorProcessOne process_one = 26;
     ActorFinalizedFeature finalized_feature = 27;
     ActorWirePartitionRead wire_partition_read = 28; // scenario.partition-recovery.v1
+    ActorOpenDirectConsumer open_direct_consumer = 29; // scenario.direct-consumer.v1
+    ActorPollRecords poll_records = 30; // scenario.direct-consumer.v1
+    ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
 }
 

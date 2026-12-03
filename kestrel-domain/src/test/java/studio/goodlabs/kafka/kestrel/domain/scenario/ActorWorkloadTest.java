@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(58,entries.size());
+        assertEquals(63,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -71,5 +71,20 @@ class ActorWorkloadTest {
         assertTrue(Steps.problem(List.of(new Step.StartWorkload(),wait,new Step.AwaitWorkload())).isPresent());
         assertTrue(Steps.problem(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),fault,wait,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload())).isPresent());
         assertThrows(IllegalArgumentException.class,()->new Step.AwaitFaultApplied(fault.rule().id(),java.time.Duration.ZERO));
+    }
+    @Test void directConsumerContractRejectsWrongLifecycleAndPositions() {
+        var reader=Actor.directConsumer("reader");
+        var open=new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.NONE,1);
+        var poll=new PollRecords("reader",List.of(new OffsetValue(0,6,"a"),new OffsetValue(0,9,"b")),0,1000);
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(reader),List.of(open,poll,new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(new Open("reader"),new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(poll,open,new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(reader),List.of(open,new PollRecords("reader",List.of(new OffsetValue(1,0,"v")),0,1000),new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new DirectPartition(0,-3));
+        assertThrows(IllegalArgumentException.class,()->new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0),new DirectPartition(0,1)),ResetPolicy.NONE,0));
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(),0,1000));
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"v")),1,1000));
+        assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,2,"a"),new OffsetValue(0,2,"b")),0,1000));
+        assertThrows(IllegalArgumentException.class,()->new WireListOffset("wire",0,8,-2,0,1000));
     }
 }

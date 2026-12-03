@@ -9,6 +9,7 @@ import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 import java.util.List;
 import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -21,7 +22,7 @@ import com.google.protobuf.ByteString;
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).filter(entry -> !requiresLiveCheckpoint(entry) || features.contains("scenario.live-checkpoint.v1")).map(entry -> encode(core, entry)).toList();
+        return Catalogue.list().stream().filter(entry -> entry.actorWorkload().isEmpty() || (features.contains("scenario.actor-workload.v1") && (core.holds() || entry.scenario().steps().stream().noneMatch(Step.AwaitHold.class::isInstance)))).filter(entry -> !entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) || features.contains("scenario.transaction-actors.v1")).filter(entry -> !requiresProtocolActors(entry) || features.contains("scenario.protocol-actors.v1")).filter(entry -> !requiresOutcomes(entry) || features.contains("scenario.producer-outcomes.v1")).filter(entry -> !requiresGroupWire(entry) || features.contains("scenario.classic-group-wire.v1")).filter(entry -> !entry.actorWorkload().map(p->p.requiresClassicTransactionWire()).orElse(false) || features.contains("scenario.classic-transaction-wire.v1")).filter(entry -> !requiresTransactionProtocol(entry) || features.contains("scenario.transaction-protocol.v1")).filter(entry -> !requiresPartitionRecovery(entry) || features.contains("scenario.partition-recovery.v1")).filter(entry -> !requiresExternalIntervention(entry) || features.contains("scenario.external-intervention.v1")).filter(entry -> !requiresLiveCheckpoint(entry) || features.contains("scenario.live-checkpoint.v1")).filter(entry -> !entry.actorWorkload().map(ActorWorkload::requiresDirectConsumer).orElse(false) || features.contains("scenario.direct-consumer.v1")).map(entry -> encode(core, entry)).toList();
     }
     static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
         return instantiate(core, id, revision, Map.of(), features);
@@ -34,6 +35,7 @@ final class RemoteCatalogue {
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
             if(entry.actorWorkload().map(p->p.requiresTransactionActors()).orElse(false) && !features.contains("scenario.transaction-actors.v1"))
                 throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
+            if(entry.actorWorkload().map(ActorWorkload::requiresDirectConsumer).orElse(false) && !features.contains("scenario.direct-consumer.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-consumer.v1"));
             if(requiresLiveCheckpoint(entry) && !features.contains("scenario.live-checkpoint.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.live-checkpoint.v1"));
             if(requiresExternalIntervention(entry) && !features.contains("scenario.external-intervention.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
             if(requiresPartitionRecovery(entry) && !features.contains("scenario.partition-recovery.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.partition-recovery.v1"));
@@ -63,7 +65,7 @@ final class RemoteCatalogue {
     }
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry) {
         var definition = definition(entry);
-        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").addRequiredFeatures("scenario.live-checkpoint.v1").build());
+        var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.transaction-actors.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.classic-group-wire.v1").addRequiredFeatures("scenario.producer-outcomes.v1").addRequiredFeatures("scenario.classic-transaction-wire.v1").addRequiredFeatures("scenario.transaction-protocol.v1").addRequiredFeatures("scenario.partition-recovery.v1").addRequiredFeatures("scenario.external-intervention.v1").addRequiredFeatures("scenario.live-checkpoint.v1").addRequiredFeatures("scenario.direct-consumer.v1").build());
         var workload = CatalogueWorkload.newBuilder().setTopic(entry.topic()).setGroup(entry.group()).setTransactionalProducer(entry.transactionalProducer()).setNonIdempotentProducer(entry.nonIdempotentProducer());
         entry.maxClientTarget().ifPresent(target -> workload.setMaxClientRelease(KafkaRelease.newBuilder().setMajor(target.release().major()).setMinor(target.release().minor())));
         for (var phase : entry.phases()) {
@@ -125,7 +127,6 @@ final class RemoteCatalogue {
         else if(step instanceof Step.AwaitHold hold) b.setAwaitHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
         else if(step instanceof Step.ReleaseHold hold) b.setReleaseHold(ReleaseHoldStep.newBuilder().setRuleId(hold.rule().value()));
         else if(step instanceof Step.Mutate m) {
-            if(m.timing()!=Step.MutationTiming.QUIESCENT) throw new IllegalStateException("unsupported catalogue mutation timing "+m.timing());
             var mutation=MutateStep.newBuilder();
             if(m.mutation() instanceof ClusterMutation.MoveLeader leader)
                 mutation.setMoveLeader(MoveLeaderMutation.newBuilder().setPartition(partition(leader.partition())).setNewLeader(leader.newLeader().value()));
@@ -136,8 +137,9 @@ final class RemoteCatalogue {
             } else if(m.mutation() instanceof ClusterMutation.CreateTopic create) {
                 var topic = create.topic();
                 mutation.setCreateTopic(CreateTopicMutation.newBuilder().setTopic(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs())));
-            } else throw new IllegalStateException("unsupported catalogue mutation "+m.mutation());
-            b.setMutate(mutation);
+            } else if(m.mutation() instanceof ClusterMutation.AdvanceLogStart advance) mutation.setAdvanceLogStart(AdvanceLogStartMutation.newBuilder().setPartition(partition(advance.partition())).setOffset(advance.offset()));
+            else throw new IllegalStateException("unsupported catalogue mutation "+m.mutation());
+            if(m.timing()==Step.MutationTiming.DURING_WORKLOAD) b.setMutateDuringWorkload(mutation); else b.setMutate(mutation);
         }
         else if(step instanceof Step.Inject inject) {
             var r=inject.rule(); var s=r.selector(); var sel=FaultSelector.newBuilder().setApiKey(s.api().value()).setOccurrence(s.occurrence().nth())
@@ -146,6 +148,7 @@ final class RemoteCatalogue {
             if (s.occurrence().times() != 1) sel.setOccurrenceTimes(s.occurrence().times());
             var action=FaultAction.newBuilder();
             if(r.action() instanceof RuleAction.DisconnectConnection) action.setDisconnectConnection(DisconnectConnectionAction.getDefaultInstance());
+            else if(r.action() instanceof RuleAction.HoldRequest hold && hold.releaseAfter().isEmpty() && hold.answerOnRelease().isEmpty()) action.setHoldRequest(HoldRequestAction.getDefaultInstance());
             else if(r.action() instanceof RuleAction.WithholdResponse hold && hold.releaseAfter().isEmpty() && hold.replaceWithSnapshot().isEmpty() && hold.retainOnPeerClose().isEmpty()) action.setWithholdResponse(WithholdResponseAction.getDefaultInstance());
             else if(r.action() instanceof RuleAction.ReturnError error) action.setReturnError(ReturnErrorAction.newBuilder().setErrorCode(error.error().value()));
             else if(r.action() instanceof RuleAction.ReturnPartitionError error) action.setReturnPartitionError(ReturnPartitionErrorAction.newBuilder().setErrorCode(error.error().value()));

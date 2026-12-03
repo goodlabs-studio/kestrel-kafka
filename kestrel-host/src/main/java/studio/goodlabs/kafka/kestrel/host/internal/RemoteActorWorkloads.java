@@ -22,6 +22,13 @@ final class RemoteActorWorkloads {
         for(var action:plan.actions()) {
             var w=RemoteProto.ActorAction.newBuilder();
             if(action instanceof Open a) w.setOpen(ref(a.actor()));
+            else if(action instanceof OpenDirectConsumer a) {
+                var p=RemoteProto.ActorOpenDirectConsumer.newBuilder().setActor(a.actor()).setReset(RemoteProto.DirectResetPolicy.valueOf("DIRECT_RESET_POLICY_"+a.reset().name())).setMaxPartitionBytes(a.maxPartitionBytes());
+                a.partitions().forEach(x->p.addPartitions(RemoteProto.DirectPartitionPosition.newBuilder().setPartition(x.partition()).setOffset(x.offset()))); w.setOpenDirectConsumer(p);
+            } else if(action instanceof PollRecords a) {
+                var p=RemoteProto.ActorPollRecords.newBuilder().setActor(a.actor()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis());
+                a.records().forEach(x->p.addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(x.partition()).setOffset(x.offset()).setValue(x.value()))); w.setPollRecords(p);
+            } else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
             else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()).toBuilder().setTimeoutMillis(a.timeoutMillis()));
@@ -85,6 +92,7 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE -> Role.CLASSIC_GROUP_WIRE;
             case WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE -> Role.CLASSIC_TRANSACTION_WIRE;
             case WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION -> Role.GROUP_TRANSACTION;
+            case WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER -> Role.DIRECT_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
         },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
@@ -92,6 +100,20 @@ final class RemoteActorWorkloads {
     private static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {
             case OPEN -> new Open(w.getOpen().getActor());
+            case OPEN_DIRECT_CONSUMER -> {
+                var a=w.getOpenDirectConsumer();
+                if(a.getPartitionsList().stream().anyMatch(p->!p.hasOffset())) throw new IllegalArgumentException("initial offset missing");
+                var reset=switch(a.getReset()) { case DIRECT_RESET_POLICY_EARLIEST -> ResetPolicy.EARLIEST; case DIRECT_RESET_POLICY_LATEST -> ResetPolicy.LATEST; case DIRECT_RESET_POLICY_NONE -> ResetPolicy.NONE; default -> throw new IllegalArgumentException("reset policy missing"); };
+                yield new OpenDirectConsumer(a.getActor(),a.getPartitionsList().stream().map(p->new DirectPartition(p.getPartition(),p.getOffset())).toList(),reset,a.getMaxPartitionBytes());
+            }
+            case POLL_RECORDS -> {
+                var a=w.getPollRecords(); if(!a.hasExpectedError() || a.getRecordsList().stream().anyMatch(r->!r.hasOffset())) throw new IllegalArgumentException("poll expectation missing");
+                yield new PollRecords(a.getActor(),a.getRecordsList().stream().map(r->new OffsetValue(r.getPartition(),r.getOffset(),r.getValue())).toList(),a.getExpectedError(),a.getTimeoutMillis());
+            }
+            case WIRE_LIST_OFFSET -> {
+                var a=w.getWireListOffset(); if(!a.hasTimestamp() || !a.hasExpectedOffset()) throw new IllegalArgumentException("ListOffsets expectation missing");
+                yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());
+            }
             case CLOSE -> new Close(w.getClose().getActor());
             case METADATA -> new Metadata(w.getMetadata().getActor());
             case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()),w.getProduce().getTimeoutMillis());

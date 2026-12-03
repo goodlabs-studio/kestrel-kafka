@@ -233,6 +233,7 @@ public final class HostCore {
             all.add("scenario.partition-recovery.v1");
             all.add("scenario.external-intervention.v1");
             all.add("scenario.live-checkpoint.v1");
+            all.add("scenario.direct-consumer.v1");
             all.add("scenario.producer-outcomes.v1");
             all.add("scenario.await-hold.v1");
             all.add("scenario.assert.group-churn.v1");
@@ -1516,6 +1517,10 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        var w=definition.getActorWorkload();
+        if(!features.contains("scenario.direct-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasOpenDirectConsumer() || a.hasPollRecords() || a.hasWireListOffset()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-consumer.v1"));
+    }
     private static void requireExternalInterventionFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if((definition.getActorWorkload().getInterventionCheckpointsCount()!=0 || definition.getActorWorkload().getActorsList().stream().anyMatch(a->!a.getInstanceId().isEmpty() || a.getSessionTimeoutMillis()!=0 || a.getHeartbeatMillis()!=0) || definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionTraffic() && a.getPartitionTraffic().getSelectBroker())) && !features.contains("scenario.external-intervention.v1"))
             throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
@@ -1582,6 +1587,7 @@ public final class HostCore {
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireDirectConsumerFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
@@ -1606,6 +1612,7 @@ public final class HostCore {
         requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
+        requireDirectConsumerFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
         requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());

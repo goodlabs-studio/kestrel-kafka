@@ -125,4 +125,43 @@ class RemoteActorWorkloadsTest {
         }
         fail("missing static actor");
     }
+    @Test void directConsumerOffsetsResetAndErrorsAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-reset-policy","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        boolean opened=false, polled=false, listed=false;
+        for(int i=0;i<a.getActionsCount();i++) {
+            if(a.getActions(i).hasOpenDirectConsumer() && !opened) {
+                opened=true;
+                var op=a.getActionsBuilder(i).getOpenDirectConsumerBuilder();
+                op.setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_NONE);
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+                op.getPartitionsBuilder(0).clearOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.getPartitionsBuilder(0).setOffset(0);
+            }
+            if(a.getActions(i).hasPollRecords() && !polled) {
+                polled=true;
+                var op=a.getActionsBuilder(i).getPollRecordsBuilder();
+                op.clearExpectedError();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.setExpectedError(0);
+                op.getRecordsBuilder(0).clearOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.getRecordsBuilder(0).setOffset(6);
+            }
+            if(a.getActions(i).hasWireListOffset() && !listed) {
+                listed=true;
+                var op=a.getActionsBuilder(i).getWireListOffsetBuilder();
+                op.clearExpectedOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+            }
+        }
+        assertTrue(opened && polled && listed);
+    }
+    @Test void retentionMutationAndHoldSurviveEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-mid-read","1",Map.of()));
+        assertTrue(d.getStepsList().stream().anyMatch(s->s.hasMutateDuringWorkload() && s.getMutateDuringWorkload().getAdvanceLogStart().getOffset()==15));
+        assertTrue(d.getStepsList().stream().anyMatch(s->s.hasArm() && s.getArm().getRule().getAction().hasHoldRequest() && s.getArm().getRule().getSelector().getOccurrence()==6));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+    }
 }
