@@ -213,6 +213,23 @@ public sealed interface Step {
     }
 
     /** When a {@link Witness} step reads state. */
+    /** Observe a broker-owned epoch advance after a witnessed open transaction, without mutating the broker. */
+    record AwaitTransactionExpiry(String name, String priorWitness, String transactionalId, int expectedTimeoutMillis, Duration timeout) implements Step {
+        public AwaitTransactionExpiry {
+            Steps.segment("transaction expiry witness",name);
+            Steps.segment("prior transaction witness",priorWitness);
+            if(name.equals(priorWitness) || transactionalId == null || transactionalId.isBlank() || expectedTimeoutMillis<1 || expectedTimeoutMillis>120000)
+                throw new IllegalArgumentException("invalid transaction expiry witness");
+            Objects.requireNonNull(timeout);
+            if(timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(120))>0 || !timeout.equals(Duration.ofMillis(timeout.toMillis())))
+                throw new IllegalArgumentException("invalid transaction expiry deadline");
+        }
+        public StateRequest request() {
+            return StateRequest.unordered(new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState(transactionalId));
+        }
+        @Override public Set<CapabilityId> requiredCapabilities() { return request().requiredCapabilities(); }
+    }
+
     enum WitnessTiming {
         /** In the order of the steps, where it is written: the workload may still be running. */
         WHEN_REACHED,

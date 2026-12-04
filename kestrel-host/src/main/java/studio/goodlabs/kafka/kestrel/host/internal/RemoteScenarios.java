@@ -499,6 +499,9 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case AWAIT_TRANSACTION_EXPIRY:
+                    var expiry=wire.getAwaitTransactionExpiry();
+                    return List.of(new Step.AwaitTransactionExpiry(expiry.getName(),expiry.getPriorWitness(),expiry.getTransactionalId(),expiry.getExpectedTimeoutMillis(),Duration.ofMillis(expiry.getTimeoutMillis())));
                 case AWAIT_INCREMENTAL_FETCH:
                     if(!externalWorkload || !wire.getAwaitIncrementalFetch().hasBroker()) throw invalid(label + " needs an external workload and broker");
                     return List.of(new Step.AwaitIncrementalFetch(wire.getAwaitIncrementalFetch().getBroker(),Duration.ofMillis(wire.getAwaitIncrementalFetch().getTimeoutMillis()),wire.getAwaitIncrementalFetch().hasMinimumConnections()?wire.getAwaitIncrementalFetch().getMinimumConnections():1));

@@ -210,6 +210,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : Steps.flatten(scenario.steps())) {
+            if (step instanceof Step.AwaitTransactionExpiry expiry && !witnessNames.add(expiry.name())) return invalid("duplicate transaction expiry witness " + expiry.name());
             if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
                 return invalid("witness " + witness.name() + " is taken twice: the later record would hide the "
                         + "earlier one, so an assertion could not say which state it read");
@@ -861,6 +862,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+                awaitTransactionExpiry(expiry,scope.iterations());
             } else if (step instanceof Step.AwaitIncrementalFetch fetch) {
                 long now=time.nanoTime();
                 long limit=now+Math.min(Math.max(0L,deadline-now),fetch.timeout().toNanos());
@@ -1171,6 +1174,37 @@ public final class StepScenarioRunner implements ScenarioRunner {
             } catch (RuntimeException | Error failure) {
                 progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
                 throw failure;
+            }
+        }
+
+        private void awaitTransactionExpiry(Step.AwaitTransactionExpiry step,String iterations) {
+            var query=new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState(step.transactionalId());
+            studio.goodlabs.kafka.kestrel.domain.state.StateValue.TransactionStateValue initial;
+            try {
+                initial=studio.goodlabs.kafka.kestrel.domain.state.TransactionExpiryEvidence.initial(witnesses.get(step.priorWitness()),query,step.expectedTimeoutMillis());
+            } catch (IllegalArgumentException invalid) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("transaction expiry premise: " + invalid.getMessage()));
+            }
+            long now=time.nanoTime();
+            long limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while (true) {
+                requireRunning("transaction expiry wait"); failIfUnreliable();
+                if (limit-time.nanoTime()<=0) throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"broker did not end transaction " + step.transactionalId() + " within " + step.timeout()));
+                StateSnapshot snapshot=session.state().snapshot(step.request());
+                requireRunning("transaction state read"); failIfUnreliable();
+                if (limit-time.nanoTime()<=0) throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"transaction state arrived after expiry deadline"));
+                boolean expired;
+                try { expired=studio.goodlabs.kafka.kestrel.domain.state.TransactionExpiryEvidence.expired(initial,snapshot,query); }
+                catch (IllegalArgumentException invalid) { throw new Abort(new ScenarioOutcome.InfrastructureError("transaction expiry evidence: " + invalid.getMessage())); }
+                if (expired) {
+                    witnesses.put(step.name(),snapshot);
+                    if (!iterations.isEmpty()) witnesses.put(step.name()+iterations,snapshot);
+                    return;
+                }
+                signal.lock.lock();
+                try { signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos())); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new Abort(new ScenarioOutcome.Cancelled("cancelled during transaction expiry wait")); }
+                finally { signal.lock.unlock(); }
             }
         }
 

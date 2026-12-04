@@ -14,13 +14,15 @@ import java.util.*;
 public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions, List<String> interventionCheckpoints) {
     public ActorWorkload(String topic,List<Actor> actors,List<Action> actions) { this(topic,actors,actions,List.of()); }
     public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION, DIRECT_CONSUMER, SUBSCRIBED_CONSUMER, MANUAL_GROUP_CONSUMER }
-    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression, String instanceId, int sessionTimeoutMillis, int heartbeatMillis, Optional<ProducerProfile> producerProfile, int metadataMinAgeMillis) {
+    public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression, String instanceId, int sessionTimeoutMillis, int heartbeatMillis, Optional<ProducerProfile> producerProfile, int metadataMinAgeMillis, int transactionTimeoutMillis) {
+        public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression,String instanceId,int sessionTimeoutMillis,int heartbeatMillis,Optional<ProducerProfile> producerProfile,int metadataMinAgeMillis) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,instanceId,sessionTimeoutMillis,heartbeatMillis,producerProfile,metadataMinAgeMillis,0); }
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression,String instanceId,int sessionTimeoutMillis,int heartbeatMillis,Optional<ProducerProfile> producerProfile) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,instanceId,sessionTimeoutMillis,heartbeatMillis,producerProfile,0); }
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression,String instanceId,int sessionTimeoutMillis,int heartbeatMillis) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,instanceId,sessionTimeoutMillis,heartbeatMillis,Optional.empty()); }
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression) { this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,"",0,0); }
         public Actor {
             name(id); Objects.requireNonNull(role); Objects.requireNonNull(group);
             Objects.requireNonNull(transactionalId); Objects.requireNonNull(inputTopic); Objects.requireNonNull(instanceId); Objects.requireNonNull(producerProfile);
+            if(transactionTimeoutMillis<0 || transactionTimeoutMillis>120000 || transactionTimeoutMillis!=0 && role!=Role.TRANSACTIONAL_PRODUCER) throw new IllegalArgumentException("invalid native transaction timeout");
             if(metadataMinAgeMillis<0 || metadataMinAgeMillis>120000 || metadataMinAgeMillis!=0 && role!=Role.PRODUCER && role!=Role.IDEMPOTENT_PRODUCER) throw new IllegalArgumentException("invalid producer metadata minimum age");
             if(producerProfile.isPresent() && role!=Role.PRODUCER) throw new IllegalArgumentException("delivery profile requires non-idempotent producer");
             if(!instanceId.isEmpty() || sessionTimeoutMillis!=0 || heartbeatMillis!=0) {
@@ -46,6 +48,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
         public static Actor transactionalProducer(String id, String transactionalId) {
             return new Actor(id,Role.TRANSACTIONAL_PRODUCER,"",false,0,transactionalId);
+        }
+        public static Actor timedTransactionalProducer(String id,String txn,int timeoutMillis) {
+            timeout(timeoutMillis);
+            return new Actor(id,Role.TRANSACTIONAL_PRODUCER,"",false,0,txn,"",0,"",0,0,Optional.empty(),0,timeoutMillis);
         }
         public static Actor producer(String id, int maxInflight) { return new Actor(id,Role.PRODUCER,"",false,maxInflight); }
         public static Actor profiledProducer(String id,ProducerProfile profile) { return new Actor(id,Role.PRODUCER,"",false,1,"","",0,"",0,0,Optional.of(profile)); }

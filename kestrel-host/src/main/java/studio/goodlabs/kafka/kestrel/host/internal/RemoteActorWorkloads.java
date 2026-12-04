@@ -18,7 +18,7 @@ final class RemoteActorWorkloads {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic()).addAllInterventionCheckpoints(plan.interventionCheckpoints());
         for(var actor:plan.actors()) { var actorBuilder=RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
                 .setRole(RemoteProto.WorkloadActorRole.valueOf("WORKLOAD_ACTOR_ROLE_"+actor.role().name()))
-                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis()).setMetadataMinAgeMillis(actor.metadataMinAgeMillis());
+                .setGroup(actor.group()).setCooperative(actor.cooperative()).setMaxInflight(actor.maxInflight()).setTransactionalId(actor.transactionalId()).setInputTopic(actor.inputTopic()).setCompression(actor.compression()).setInstanceId(actor.instanceId()).setSessionTimeoutMillis(actor.sessionTimeoutMillis()).setHeartbeatMillis(actor.heartbeatMillis()).setMetadataMinAgeMillis(actor.metadataMinAgeMillis()).setTransactionTimeoutMillis(actor.transactionTimeoutMillis());
             actor.producerProfile().ifPresent(p->actorBuilder.setProducerProfile(RemoteProto.ProducerProfile.newBuilder().setDeliveryMillis(p.deliveryMillis()).setRequestMillis(p.requestMillis()).setOverheadMillis(p.overheadMillis()).setRecordRetries(p.recordRetries())));
             b.addActors(actorBuilder);
         }
@@ -123,7 +123,7 @@ final class RemoteActorWorkloads {
             case WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER -> Role.SUBSCRIBED_CONSUMER;
             case WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER -> Role.MANUAL_GROUP_CONSUMER;
             default -> throw new IllegalArgumentException("unknown actor role");
-        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty(),a.getMetadataMinAgeMillis())).toList();
+        },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty(),a.getMetadataMinAgeMillis(),a.getTransactionTimeoutMillis())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList());
     }
     private static Action action(RemoteProto.ActorAction w) {

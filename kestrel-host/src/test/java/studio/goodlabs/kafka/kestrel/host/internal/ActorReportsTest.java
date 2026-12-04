@@ -115,6 +115,19 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setSucceeded(true).clearError())).build()));
     }
 
+    @Test void failedCommitRequiresAnAttributedNativeRefusalBeforeDeadline() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
+                .addActions(ActorAction.newBuilder().setFailedCommit(ActorWait.newBuilder().setActor("writer").setTimeoutMillis(1000))).build();
+        var refusal=ActorFailedCommitObservation.newBuilder().setActionOrdinal(1).setError("producer fenced").setKafkaErrorCode(90).setReturnedBeforeDeadline(true);
+        var actor=ActorObservation.newBuilder().setActor("writer").addFailedCommits(refusal);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(actor).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().clearFailedCommits()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().setReturnedBeforeDeadline(false))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().setActionOrdinal(2))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().setFailedCommits(0,refusal.clone().clearError())).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,actor.clone().addFailedCommits(refusal)).build()));
+    }
     @Test void nativeCommitMustReportItsOwnOrdinal() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CONSUMER))
                 .addActions(ActorAction.newBuilder().setCommitConsumed(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(1000))).build();

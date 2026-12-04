@@ -138,6 +138,8 @@ public final class Steps {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
             return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
+        } else if (step instanceof Step.AwaitTransactionExpiry) {
+            return "await-transaction-expiry";
         } else if (step instanceof Step.Witness) {
             return "witness";
         } else if (step instanceof Step.Parallel) {
@@ -331,6 +333,11 @@ public final class Steps {
                             + "it is armed in an unordered sibling branch or on a path that may not run, so there may be nothing to release");
                 }
                 return path;
+            } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+                if (!path.witnesses().contains(expiry.priorWitness())) fail("transaction expiry must follow its initial witness");
+                if (!witnessNames.add(expiry.name())) fail("duplicate transaction expiry witness " + expiry.name());
+                if (repeat != null) fail("transaction expiry cannot be repeated");
+                return path.with(Set.of(expiry.name()), Set.of());
             } else if (step instanceof Step.Witness witness) {
                 if (witness.name().contains("#")) {
                     fail("witness " + witness.name() + " uses the reserved '#' iteration separator");
@@ -444,6 +451,8 @@ public final class Steps {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text));
         } else if (step instanceof Step.Mutate mutate) {
             return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
+        } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+            return new Step.AwaitTransactionExpiry(text.apply(expiry.name()),text.apply(expiry.priorWitness()),text.apply(expiry.transactionalId()),expiry.expectedTimeoutMillis(),expiry.timeout());
         } else if (step instanceof Step.Witness witness) {
             return new Step.Witness(text.apply(witness.name()),
                     new StateRequest(query(witness.request().query(), text), witness.request().minimum()), witness.timing());
@@ -505,6 +514,8 @@ public final class Steps {
         } else if (query instanceof StateQuery.LogRead read) {
             return new StateQuery.LogRead(new TopicPartition(text.apply(read.partition().topic()), read.partition().partition()),
                     read.maxRecords(), read.isolation());
+        } else if (query instanceof StateQuery.TransactionState txn) {
+            return new StateQuery.TransactionState(text.apply(txn.transactionalId()));
         } else if (query instanceof StateQuery.GroupState group) {
             return new StateQuery.GroupState(text.apply(group.group()));
         }

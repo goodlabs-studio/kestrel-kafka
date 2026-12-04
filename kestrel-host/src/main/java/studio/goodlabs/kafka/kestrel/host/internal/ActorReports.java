@@ -35,10 +35,10 @@ final class ActorReports {
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -86,6 +86,12 @@ final class ActorReports {
         workload.getActorsList().forEach(a -> actors.add(a.getId()));
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
+            var failedCommits=new java.util.HashSet<Integer>();
+            for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasFailedCommit() && a.getFailedCommit().getActor().equals(observation.getActor())) failedCommits.add(i+1); }
+            for(var refusal:observation.getFailedCommitsList()) {
+                if(!failedCommits.remove(refusal.getActionOrdinal()) || refusal.getError().isBlank() || !refusal.hasReturnedBeforeDeadline() || !refusal.getReturnedBeforeDeadline() || refusal.hasKafkaErrorCode() && (refusal.getKafkaErrorCode()<=0 || refusal.getKafkaErrorCode()>Short.MAX_VALUE)) throw invalid("invalid native commit refusal observation");
+            }
+            if(!failedCommits.isEmpty()) throw invalid("missing native commit refusal observations");
             var ready=new java.util.HashSet<Integer>();
             for(int i=0;i<workload.getActionsCount();i++) {var a=workload.getActions(i); if(a.hasAwaitDirectFetch() && a.getAwaitDirectFetch().getActor().equals(observation.getActor())) ready.add(i+1);}
             for(var r:observation.getFetchStartsList()) if(!ready.remove(r.getActionOrdinal()) || !r.hasWritten() || !r.getWritten() || r.getPollCalls()<=0) throw invalid("invalid first Fetch readiness observation");

@@ -750,6 +750,14 @@ final class Fingerprint {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
+            case AWAIT_TRANSACTION_EXPIRY:
+                one.append("await-transaction-expiry\n");
+                field(one,"name",step.getAwaitTransactionExpiry().getName());
+                field(one,"prior",step.getAwaitTransactionExpiry().getPriorWitness());
+                field(one,"transactional-id",step.getAwaitTransactionExpiry().getTransactionalId());
+                field(one,"expected-timeout",Integer.toString(step.getAwaitTransactionExpiry().getExpectedTimeoutMillis()));
+                field(one,"timeout",Integer.toString(step.getAwaitTransactionExpiry().getTimeoutMillis()));
+                break;
             case AWAIT_INCREMENTAL_FETCH:
                 one.append("await-incremental-fetch\n");
                 field(one,"broker",Integer.toString(step.getAwaitIncrementalFetch().getBroker()));

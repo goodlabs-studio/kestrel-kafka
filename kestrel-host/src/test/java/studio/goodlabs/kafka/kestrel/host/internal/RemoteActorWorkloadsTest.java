@@ -29,6 +29,23 @@ class RemoteActorWorkloadsTest {
         }
         fail("missing explicit transaction timeout");
     }
+    @Test void transactionExpiryProfileAndWaitAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();
+        assertEquals(2000,w.getActors(0).getTransactionTimeoutMillis());
+        w.getActorsBuilder(0).setTransactionTimeoutMillis(3000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var b=d.toBuilder();
+        for(int i=0;i<b.getStepsCount();i++) if(b.getSteps(i).hasAwaitTransactionExpiry()) {
+            b.getStepsBuilder(i).getAwaitTransactionExpiryBuilder().setTimeoutMillis(61000);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+            b.getStepsBuilder(i).getAwaitTransactionExpiryBuilder().setPriorWitness("missing");
+            assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(b.build(),true));
+            return;
+        }
+        fail("expiry wait missing");
+    }
     @Test void actorCatalogueDefinitionsRoundTripAndValidate() {
         for(var entry:Catalogue.list()) if(entry.actorWorkload().isPresent()) {
             var definition=RemoteCatalogue.definition(entry);

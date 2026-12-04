@@ -2293,6 +2293,7 @@ message WorkloadActor {
   uint32 session_timeout_millis = 10;
   uint32 heartbeat_millis = 11;
   uint32 metadata_min_age_millis = 13; // scenario.produce-recovery-profile.v1; zero uses native default
+  uint32 transaction_timeout_millis = 14; // scenario.transaction-expiry.v1, zero uses client default
   ProducerProfile producer_profile = 12; // scenario.native-producer.v1
 }
 message ProducerProfile {
@@ -2661,6 +2662,7 @@ message ScenarioStep {
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
+    AwaitTransactionExpiryStep await_transaction_expiry = 23; // scenario.transaction-expiry.v1
     AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
   }
 }
@@ -2673,6 +2675,13 @@ message AwaitWorkloadCheckpointStep {
   string name = 1;
   // Explicit opt-in: pause only the control lane; background actors may continue.
   bool live_control_lane = 2;
+}
+message AwaitTransactionExpiryStep {
+  string name = 1;
+  string prior_witness = 2;
+  string transactional_id = 3;
+  uint32 expected_timeout_millis = 4;
+  uint32 timeout_millis = 5;
 }
 message AwaitIncrementalFetchStep {
   optional int32 broker = 1;
@@ -3584,6 +3593,13 @@ message ActorStableOffsetObservation {
   optional int64 offset = 4;
   uint32 attempts = 5;
 }
+// Native EndTransaction(TryCommit) returned a refusal before its deadline.
+message ActorFailedCommitObservation {
+  uint32 action_ordinal = 1;
+  string error = 2;
+  optional int32 kafka_error_code = 3;
+  optional bool returned_before_deadline = 4;
+}
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3604,6 +3620,7 @@ message ActorObservation {
   repeated NativeProducerIdentityObservation native_producer_identities = 18;
   repeated ActorStagedOffsetObservation staged_offsets = 19;
   repeated ActorStableOffsetObservation stable_offsets = 20;
+  repeated ActorFailedCommitObservation failed_commits = 21;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
