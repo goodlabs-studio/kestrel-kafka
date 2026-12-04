@@ -32,7 +32,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 case MANUAL_GROUP_CONSUMER -> !group.isBlank() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
                 case CLASSIC_GROUP_WIRE -> !group.isBlank() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
                 case WIRE, DIRECT_CONSUMER, SUBSCRIBED_CONSUMER -> group.isEmpty() && !cooperative && maxInflight == 0 && transactionalId.isEmpty();
-                case TRANSACTIONAL_PRODUCER, CLASSIC_TRANSACTION_WIRE -> group.isEmpty() && !cooperative && maxInflight == 0 && !transactionalId.isBlank();
+                case TRANSACTIONAL_PRODUCER -> group.isEmpty() && !cooperative && maxInflight>=0 && maxInflight<=5 && !transactionalId.isBlank();
+                case CLASSIC_TRANSACTION_WIRE -> group.isEmpty() && !cooperative && maxInflight == 0 && !transactionalId.isBlank();
                 case GROUP_TRANSACTION -> !group.isBlank() && !cooperative && maxInflight==0 && !transactionalId.isBlank() && !inputTopic.isBlank();
             };
             if (!valid || (role==Role.GROUP_TRANSACTION)!=!inputTopic.isEmpty() || compression<0 || compression>4 || compression!=0 && role!=Role.IDEMPOTENT_PRODUCER) throw new IllegalArgumentException("invalid actor settings: " + id);
@@ -70,7 +71,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -152,6 +153,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public WireInitProducerId { name(actor); timeout(timeoutMillis); if (version<0 || version>5) throw new IllegalArgumentException("invalid InitProducerId version"); }
     }
     /** Wait for the direct actor’s first successful Fetch write. No records or non-cancellation errors may be discarded. */
+    public record ObserveProducerIdentity(String actor,int timeoutMillis) implements Action { public ObserveProducerIdentity { name(actor); timeout(timeoutMillis); } }
     public record AwaitDirectFetch(String actor,int timeoutMillis) implements Action { public AwaitDirectFetch { name(actor); timeout(timeoutMillis); } }
     /** Exact named Metadata request with auto-creation disabled. All response partitions must be declared. */
     public record MetadataPartition(int partition,int error,OptionalInt leader,List<Integer> requiredReplicas,List<Integer> requiredOfflineReplicas) {
@@ -275,8 +277,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public enum TransactionOperation { DISCOVER, INIT, ENROL, PRODUCE, END }
     public enum WireOutcome { EXACT, NONZERO, ANY }
     public record TransactionExchange(String actor, TransactionOperation operation, WireOutcome outcome, int errorCode,
-                                      String value, Optional<Boolean> commit, int epochDelta, boolean requireNewIdentity, int timeoutMillis) implements Action {
+                                      String value, Optional<Boolean> commit, int epochDelta, boolean requireNewIdentity, int timeoutMillis, OptionalInt version, OptionalInt transactionTimeoutMillis) implements Action {
+        public TransactionExchange(String actor,TransactionOperation operation,WireOutcome outcome,int errorCode,String value,Optional<Boolean> commit,int epochDelta,boolean requireNewIdentity,int timeoutMillis,OptionalInt version) {this(actor,operation,outcome,errorCode,value,commit,epochDelta,requireNewIdentity,timeoutMillis,version,OptionalInt.empty());}
+        public TransactionExchange(String actor,TransactionOperation operation,WireOutcome outcome,int errorCode,String value,Optional<Boolean> commit,int epochDelta,boolean requireNewIdentity,int timeoutMillis) {this(actor,operation,outcome,errorCode,value,commit,epochDelta,requireNewIdentity,timeoutMillis,OptionalInt.empty());}
         public TransactionExchange {
+            Objects.requireNonNull(version); Objects.requireNonNull(transactionTimeoutMillis);
+            if(transactionTimeoutMillis.isPresent() && (operation!=TransactionOperation.INIT || transactionTimeoutMillis.getAsInt()<1 || transactionTimeoutMillis.getAsInt()>120000))throw new IllegalArgumentException("invalid transaction timeout");
+            if(version.isPresent() && (version.getAsInt()!=1 || operation!=TransactionOperation.INIT && operation!=TransactionOperation.END))throw new IllegalArgumentException("explicit v1 is supported only for InitProducerID and EndTxn");
             name(actor); Objects.requireNonNull(operation); Objects.requireNonNull(outcome); Objects.requireNonNull(value); Objects.requireNonNull(commit); timeout(timeoutMillis);
             if(errorCode<0 || errorCode>Short.MAX_VALUE || outcome!=WireOutcome.EXACT && errorCode!=0 ||
                     (operation==TransactionOperation.END)!=commit.isPresent() || operation!=TransactionOperation.END && epochDelta!=0 || epochDelta<0 || epochDelta>100 ||
@@ -285,6 +292,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                     (operation==TransactionOperation.DISCOVER || operation==TransactionOperation.INIT || operation==TransactionOperation.ENROL) && (outcome!=WireOutcome.EXACT || errorCode!=0))
                 throw new IllegalArgumentException("invalid classic transaction exchange");
         }
+    }
+    /** Stage an offset with the initialized transaction actor's actual PID/epoch, over two already established coordinator routes. */
+    public record StageTransactionalOffset(String transactionActor,String groupActor,long offset,int timeoutMillis) implements Action {
+        public StageTransactionalOffset {name(transactionActor);name(groupActor);timeout(timeoutMillis);if(transactionActor.equals(groupActor) || offset<0)throw new IllegalArgumentException("invalid staged transaction offset");}
+    }
+    /** RequireStable OffsetFetch v7, exact topic/partition error and offset; optional bounded retry of unstable replies only. */
+    public record StableOffsetFetch(String actor,int partitionError,OptionalLong offset,int timeoutMillis,boolean retryUnstable) implements Action {
+        public StableOffsetFetch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(offset);if((partitionError!=0 && partitionError!=88) || (partitionError==0)!=offset.isPresent() || offset.orElse(0)<0 || retryUnstable && partitionError!=0)throw new IllegalArgumentException("invalid stable OffsetFetch expectation");}
     }
     /** Independent native producer seed; topic and partition are explicit, not recipe naming conventions. */
     public record SeedRecord(String topic,int partition,String value,int timeoutMillis) implements Action {
@@ -402,6 +417,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof CheckRevocations a) {
                 active(declarations,opened,closed,a.actor(),Role.CONSUMER);
                 a.events().forEach(event->event.forEach(p->partition(p,bound)));
+            } else if(action instanceof ObserveProducerIdentity a) {
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.TRANSACTIONAL_PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(declarations.get(a.actor()).role())) throw new IllegalArgumentException("not an identity-capable native producer");
+                if(pending.containsKey(a.actor()) || transactions.contains(a.actor()) || failedTransactions.contains(a.actor())) throw new IllegalArgumentException("producer identity observation requires settled operations");
             } else if(action instanceof BeginTransaction a) {
                 transactional(declarations,opened,closed,a.actor());
                 if(failedTransactions.contains(a.actor()) || !transactions.add(a.actor())) throw new IllegalArgumentException("nested or unresolved transaction");
@@ -459,6 +478,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof ProcessOne a) {
                 active(declarations,opened,closed,a.actor(),Role.GROUP_TRANSACTION);
                 if(!transactions.contains(a.actor())) throw new IllegalArgumentException("process outside group transaction");
+            } else if(action instanceof StageTransactionalOffset a) {
+                active(declarations,opened,closed,a.transactionActor(),Role.CLASSIC_TRANSACTION_WIRE);
+                active(declarations,opened,closed,a.groupActor(),Role.CLASSIC_GROUP_WIRE);
+                if(!txnIdentities.contains(a.transactionActor()) || !joinedMembers.contains(a.groupActor()))throw new IllegalArgumentException("stage offset requires initialized transaction and joined group");
+            } else if(action instanceof StableOffsetFetch a) {
+                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
+                if(!groupConnections.contains(a.actor()))throw new IllegalArgumentException("stable offset fetch before discovery");
             } else if(action instanceof TransactionExchange a) {
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
                 switch(a.operation()) {

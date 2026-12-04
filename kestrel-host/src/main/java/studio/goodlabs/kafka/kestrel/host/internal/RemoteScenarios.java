@@ -61,6 +61,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Condition;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
@@ -248,8 +249,12 @@ final class RemoteScenarios {
                 var topic=cluster.topics().stream().filter(t->t.name().equals(actorWorkload.topic())).findFirst().orElseThrow(()->invalid("actor workload topic is not in the cluster specification"));
                 actorWorkload.validateTopics(cluster.topics());
                 actorWorkload.validateAgainst(steps, topic.partitions());
+                for(var assertion: assertions) if(assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle n) {
+                    if(n.actionOrdinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(n.actionOrdinal()-1) instanceof ActorWorkload.ObserveProducerIdentity observation) || !observation.actor().equals(n.actor()) || actorWorkload.actors().stream().noneMatch(a->a.id().equals(n.actor()) && a.transactionalId().equals(n.transactionalId()) && a.role()==ActorWorkload.Role.TRANSACTIONAL_PRODUCER))throw invalid("native identity assertion has no matching producer observation action");
+                }
             }
             for (Assertion assertion : assertions) {
+                if(assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle && !definition.hasActorWorkload())throw invalid("native identity assertion requires a typed actor workload");
                 if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !definition.getExternalWorkload()) {
                     throw invalid("'" + assertion.name() + "' reads what the workload reports and the run has no external workload to report it");
                 }
@@ -781,6 +786,10 @@ final class RemoteScenarios {
                 case FETCH_LEADER_TRANSITION: {
                     var x=wire.getFetchLeaderTransition(); if(!x.hasOldBroker() || !x.hasNewBroker()) throw new IllegalArgumentException("missing transition brokers");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchLeaderTransitionOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getOldBroker(),x.getNewBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getRequireFreshSuccessor(),x.hasHeldResponseRuleId()?Optional.of(new RuleId(binding.apply(x.getHeldResponseRuleId()))):Optional.empty());
+                }
+                case NATIVE_PRODUCER_IDENTITY: {
+                    var x=wire.getNativeProducerIdentity();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getTransactionalId()),binding.apply(x.getActor()),x.getActionOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getBatchCount());
                 }
                 case FETCH_SESSION_WINDOWS: {
                     var x=wire.getFetchSessionWindows();if(!x.hasBroker())throw new IllegalArgumentException("missing Fetch lifetimes broker");

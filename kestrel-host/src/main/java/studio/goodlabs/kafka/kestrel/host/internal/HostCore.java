@@ -240,6 +240,8 @@ public final class HostCore {
             all.add("scenario.fetch-session-evidence.v1");
             all.add("scenario.fetch-leader-transition.v1");
             all.add("scenario.fetch-session-windows.v1");
+            all.add("scenario.native-producer-identity.v1");
+            all.add("scenario.transactional-offset-stability.v1");
             all.add("scenario.native-consumer.v1");
             all.add("scenario.wire-topic-id-fetch.v1");
             all.add("scenario.wire-metadata.v1");
@@ -1544,6 +1546,8 @@ public final class HostCore {
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
         if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
         if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
+        if(!features.contains("scenario.transactional-offset-stability.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasTransactionExchange() && (a.getTransactionExchange().hasVersion() || a.getTransactionExchange().hasTransactionTimeoutMillis())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transactional-offset-stability.v1"));
+        if(!features.contains("scenario.native-producer-identity.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasNativeProducerIdentity()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasObserveProducerIdentity()) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER && a.getMaxInflight()!=0))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-producer-identity.v1"));
         if(!features.contains("scenario.fetch-session-windows.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchSessionWindows())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-windows.v1"));
         if(!features.contains("scenario.fetch-leader-transition.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchLeaderTransition())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-leader-transition.v1"));
         if(!features.contains("scenario.fetch-session-evidence.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchSession())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-evidence.v1"));

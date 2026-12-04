@@ -48,6 +48,7 @@ final class RemoteActorWorkloads {
             else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
+            else if(action instanceof ObserveProducerIdentity a) w.setObserveProducerIdentity(RemoteProto.ActorWait.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof AwaitDirectFetch a) w.setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireMetadata a) {
                 var m=RemoteProto.ActorWireMetadata.newBuilder().setActor(a.actor()).setTopic(a.topic()).setVersion(a.version()).setExpectedTopicError(a.expectedTopicError()).addAllAbsentBrokers(a.absentBrokers()).setTimeoutMillis(a.timeoutMillis());
@@ -78,13 +79,15 @@ final class RemoteActorWorkloads {
             else if(action instanceof TransactionExchange a) {
                 var x=RemoteProto.ActorTransactionExchange.newBuilder().setActor(a.actor()).setOperation(RemoteProto.ClassicTransactionOperation.valueOf("CLASSIC_TRANSACTION_OPERATION_"+a.operation().name())).setOutcome(RemoteProto.WireOutcome.valueOf("WIRE_OUTCOME_"+a.outcome().name())).setValue(a.value()).setEpochDelta(a.epochDelta()).setRequireNewIdentity(a.requireNewIdentity()).setTimeoutMillis(a.timeoutMillis());
                 if(a.outcome()==WireOutcome.EXACT) x.setErrorCode(a.errorCode()); a.commit().ifPresent(x::setCommit);
-                w.setTransactionExchange(x);
+                a.version().ifPresent(x::setVersion); a.transactionTimeoutMillis().ifPresent(x::setTransactionTimeoutMillis); w.setTransactionExchange(x);
             }
             else if(action instanceof ProduceAttempt a) {
                 w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(record(a.record())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()).setTopic(a.topic()));
             } else if(action instanceof FailedCommit a) w.setFailedCommit(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof AbandonTransaction a) w.setAbandonTransaction(RemoteProto.ActorAbandonTransaction.newBuilder().setActor(a.actor()).setAttemptAbort(a.attemptAbort()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()).setTopic(a.topic()));
+            else if(action instanceof StageTransactionalOffset a) w.setStageTransactionalOffset(RemoteProto.ActorStageTransactionalOffset.newBuilder().setTransactionActor(a.transactionActor()).setGroupActor(a.groupActor()).setOffset(a.offset()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof StableOffsetFetch a) {var f=RemoteProto.ActorStableOffsetFetch.newBuilder().setActor(a.actor()).setPartitionError(a.partitionError()).setTimeoutMillis(a.timeoutMillis()).setRetryUnstable(a.retryUnstable());a.offset().ifPresent(f::setOffset);w.setStableOffsetFetch(f);}
             else if(action instanceof GroupExchange a) {
                 var g=RemoteProto.ActorGroupExchange.newBuilder().setActor(a.actor()).setOperation(RemoteProto.ClassicGroupOperation.valueOf("CLASSIC_GROUP_OPERATION_"+a.operation().name())).setExpectedError(a.expectedError()).setMemberless(a.memberless()).setTimeoutMillis(a.timeoutMillis()).setCoordinatorWitness(a.coordinatorWitness());
                 a.offset().ifPresent(g::setOffset); w.setGroupExchange(g);
@@ -155,6 +158,7 @@ final class RemoteActorWorkloads {
                 yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());
             }
             case CLOSE -> new Close(w.getClose().getActor());
+            case OBSERVE_PRODUCER_IDENTITY -> {var a=w.getObserveProducerIdentity();yield new ObserveProducerIdentity(a.getActor(),a.getTimeoutMillis());}
             case AWAIT_DIRECT_FETCH -> new AwaitDirectFetch(w.getAwaitDirectFetch().getActor(),w.getAwaitDirectFetch().getTimeoutMillis());
             case WIRE_METADATA -> {
                 var a=w.getWireMetadata(); if(!a.hasExpectedTopicError() || a.getPartitionsList().stream().anyMatch(p->!p.hasErrorCode())) throw new IllegalArgumentException("missing Metadata verdict");
@@ -186,7 +190,7 @@ final class RemoteActorWorkloads {
             case TRANSACTION_EXCHANGE -> {
                 var a=w.getTransactionExchange();
                 if(a.getOperation()==RemoteProto.ClassicTransactionOperation.CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED || a.getOperation()==RemoteProto.ClassicTransactionOperation.UNRECOGNIZED || a.getOutcome()==RemoteProto.WireOutcome.WIRE_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.WireOutcome.UNRECOGNIZED || (a.getOutcome()==RemoteProto.WireOutcome.WIRE_OUTCOME_EXACT)!=a.hasErrorCode()) throw new IllegalArgumentException("missing transaction exchange operation or outcome");
-                yield new TransactionExchange(a.getActor(),TransactionOperation.valueOf(a.getOperation().name().substring("CLASSIC_TRANSACTION_OPERATION_".length())),WireOutcome.valueOf(a.getOutcome().name().substring("WIRE_OUTCOME_".length())),a.getErrorCode(),a.getValue(),a.hasCommit()?java.util.Optional.of(a.getCommit()):java.util.Optional.empty(),a.getEpochDelta(),a.getRequireNewIdentity(),a.getTimeoutMillis());
+                yield new TransactionExchange(a.getActor(),TransactionOperation.valueOf(a.getOperation().name().substring("CLASSIC_TRANSACTION_OPERATION_".length())),WireOutcome.valueOf(a.getOutcome().name().substring("WIRE_OUTCOME_".length())),a.getErrorCode(),a.getValue(),a.hasCommit()?java.util.Optional.of(a.getCommit()):java.util.Optional.empty(),a.getEpochDelta(),a.getRequireNewIdentity(),a.getTimeoutMillis(),a.hasVersion()?java.util.OptionalInt.of(a.getVersion()):java.util.OptionalInt.empty(),a.hasTransactionTimeoutMillis()?java.util.OptionalInt.of(a.getTransactionTimeoutMillis()):java.util.OptionalInt.empty());
             }
             case PRODUCE_ATTEMPT -> {
                 var a=w.getProduceAttempt(); if(!a.hasRecord() || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.UNRECOGNIZED) throw new IllegalArgumentException("missing Produce outcome");
@@ -200,6 +204,8 @@ final class RemoteActorWorkloads {
                 var a=w.getReadValuesWindow(); var isolation=switch(a.getIsolation()) { case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED; case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED; default -> throw new IllegalArgumentException("missing read isolation"); };
                 yield new ReadValuesWindow(a.getPartition(),isolation,a.getValuesList(),a.getDurationMillis(),java.util.Set.copyOf(a.getOptionalValuesList()),a.getLogWitness(),a.getTopic());
             }
+            case STAGE_TRANSACTIONAL_OFFSET -> {var a=w.getStageTransactionalOffset();if(!a.hasOffset())throw new IllegalArgumentException("missing staged offset");yield new StageTransactionalOffset(a.getTransactionActor(),a.getGroupActor(),a.getOffset(),a.getTimeoutMillis());}
+            case STABLE_OFFSET_FETCH -> {var a=w.getStableOffsetFetch();if(!a.hasPartitionError())throw new IllegalArgumentException("missing stable offset error");yield new StableOffsetFetch(a.getActor(),a.getPartitionError(),a.hasOffset()?java.util.OptionalLong.of(a.getOffset()):java.util.OptionalLong.empty(),a.getTimeoutMillis(),a.getRetryUnstable());}
             case GROUP_EXCHANGE -> {
                 var g=w.getGroupExchange(); if(!g.hasExpectedError() || g.getOperation()==RemoteProto.ClassicGroupOperation.CLASSIC_GROUP_OPERATION_UNSPECIFIED || g.getOperation()==RemoteProto.ClassicGroupOperation.UNRECOGNIZED) throw new IllegalArgumentException("missing group exchange expectation");
                 yield new GroupExchange(g.getActor(),GroupOperation.valueOf(g.getOperation().name().substring("CLASSIC_GROUP_OPERATION_".length())),g.getExpectedError(),g.hasOffset()?java.util.OptionalLong.of(g.getOffset()):java.util.OptionalLong.empty(),g.getMemberless(),g.getTimeoutMillis(),g.getCoordinatorWitness());

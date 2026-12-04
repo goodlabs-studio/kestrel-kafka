@@ -573,6 +573,9 @@ final class Fingerprint {
                 case FETCH_LEADER_TRANSITION:
                     assertions.add("fetch-leader-transition:" + framed(assertion.getFetchLeaderTransition().toString()));
                     break;
+                case NATIVE_PRODUCER_IDENTITY:
+                    assertions.add("native-producer-identity:" + framed(assertion.getNativeProducerIdentity().toString()));
+                    break;
                 case FETCH_SESSION_WINDOWS:
                     assertions.add("fetch-session-windows:" + framed(assertion.getFetchSessionWindows().toString()));
                     break;

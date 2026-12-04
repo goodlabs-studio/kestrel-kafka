@@ -2409,7 +2409,11 @@ message ActorTransactionExchange {
   uint32 epoch_delta = 7; // deliberate invalid-epoch probe
   bool require_new_identity = 8; // successful INIT differs from previous tuple
   uint32 timeout_millis = 9;
+  optional uint32 version = 10; // explicit v1 for INIT or END; absence retains v3
+  optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
 }
+message ActorStageTransactionalOffset { string transaction_actor = 1; string group_actor = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
+message ActorStableOffsetFetch { string actor = 1; optional int32 partition_error = 2; optional int64 offset = 3; uint32 timeout_millis = 4; bool retry_unstable = 5; }
 message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
 message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
 message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
@@ -2526,6 +2530,9 @@ message ActorAction {
     ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
+    ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
+    ActorStableOffsetFetch stable_offset_fetch = 47; // scenario.transactional-offset-stability.v1
+    ActorWait observe_producer_identity = 45; // scenario.native-producer-identity.v1
     ActorWait await_direct_fetch = 44; // scenario.direct-fetch-ready.v1
     ActorWireMetadata wire_metadata = 43; // scenario.wire-metadata.v1
     ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
@@ -3037,6 +3044,7 @@ message ScenarioAssertion {
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
     FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
@@ -3171,6 +3179,15 @@ message FetchLeaderTransitionAssertion {
   string after = 5;
   bool require_fresh_successor = 6;
   optional string held_response_rule_id = 7;
+}
+message NativeProducerIdentityAssertion {
+  TopicPartitionRef partition = 1;
+  string transactional_id = 2;
+  string actor = 3;
+  uint32 action_ordinal = 4;
+  string before = 5;
+  string after = 6;
+  uint32 batch_count = 7;
 }
 message FetchSessionWindowsAssertion {
   TopicPartitionRef partition = 1;
@@ -3547,6 +3564,26 @@ message ActorFetchStartObservation {
   optional bool written = 2;
   uint32 poll_calls = 3;
 }
+message NativeProducerIdentityObservation {
+  uint32 action_ordinal = 1;
+  optional int64 producer_id = 2;
+  optional int32 producer_epoch = 3;
+}
+message ActorStagedOffsetObservation {
+  uint32 action_ordinal = 1;
+  string group_actor = 2;
+  optional int64 producer_id = 3;
+  optional int32 producer_epoch = 4;
+  optional int32 add_offsets_error = 5;
+  optional int32 txn_offset_commit_error = 6;
+}
+message ActorStableOffsetObservation {
+  uint32 action_ordinal = 1;
+  optional int32 top_error = 2;
+  optional int32 partition_error = 3;
+  optional int64 offset = 4;
+  uint32 attempts = 5;
+}
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3564,6 +3601,9 @@ message ActorObservation {
   repeated ActorWireFetchObservation wire_fetches = 15;
   repeated ActorWireMetadataObservation wire_metadata = 16;
   repeated ActorFetchStartObservation fetch_starts = 17;
+  repeated NativeProducerIdentityObservation native_producer_identities = 18;
+  repeated ActorStagedOffsetObservation staged_offsets = 19;
+  repeated ActorStableOffsetObservation stable_offsets = 20;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }

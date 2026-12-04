@@ -323,7 +323,7 @@ final class HostRuns {
                     }
                     run.awaitSignal();
                     // What the caller reported, if it reported: client reported evidence, never a broker witness.
-                    KafkaWorkloadReport reported = run.workloadReport();
+                    WorkloadObservations reported = run.workloadReport();
                     return reported != null ? reported : new ExternalWorkloadDone();
                 }
             };
@@ -700,7 +700,12 @@ final class HostRuns {
             signal();
         }
 
-        synchronized KafkaWorkloadReport workloadReport() {
+        synchronized WorkloadObservations workloadReport() {
+            if(actorReport!=null) {
+                var observations=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation>();
+                for(var actor:actorReport.getActorsList())for(var id:actor.getNativeProducerIdentitiesList())observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation(actor.getActor(),id.getActionOrdinal(),id.getProducerId(),id.getProducerEpoch()));
+                if(!observations.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations);
+            }
             return workloadReport;
         }
 

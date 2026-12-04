@@ -35,10 +35,10 @@ final class ActorReports {
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -116,6 +116,18 @@ final class ActorReports {
                 if(!valid) throw invalid("native Produce attempt outcome differs");
             }
             if(!expectedAttempts.isEmpty()) throw invalid("missing native Produce attempt observations");
+            var stages=new java.util.LinkedHashMap<Integer,RemoteProto.ActorStageTransactionalOffset>();
+            var stableOffsets=new java.util.LinkedHashMap<Integer,RemoteProto.ActorStableOffsetFetch>();
+            for(int i=0;i<workload.getActionsCount();i++) {var a=workload.getActions(i);if(a.hasStageTransactionalOffset() && a.getStageTransactionalOffset().getTransactionActor().equals(observation.getActor()))stages.put(i+1,a.getStageTransactionalOffset());if(a.hasStableOffsetFetch() && a.getStableOffsetFetch().getActor().equals(observation.getActor()))stableOffsets.put(i+1,a.getStableOffsetFetch());}
+            for(var actual:observation.getStagedOffsetsList()) {var wanted=stages.remove(actual.getActionOrdinal());if(wanted==null || !actual.getGroupActor().equals(wanted.getGroupActor()) || !actual.hasProducerId() || actual.getProducerId()<0 || !actual.hasProducerEpoch() || actual.getProducerEpoch()<0 || actual.getProducerEpoch()>Short.MAX_VALUE || !actual.hasAddOffsetsError() || actual.getAddOffsetsError()!=0 || !actual.hasTxnOffsetCommitError() || actual.getTxnOffsetCommitError()!=0)throw invalid("invalid staged transactional offset report");}
+            for(var actual:observation.getStableOffsetsList()) {var wanted=stableOffsets.remove(actual.getActionOrdinal());if(wanted==null || !actual.hasTopError() || actual.getTopError()!=0 || !actual.hasPartitionError() || actual.getPartitionError()!=wanted.getPartitionError() || actual.hasOffset()!=wanted.hasOffset() || wanted.hasOffset() && actual.getOffset()!=wanted.getOffset() || actual.getAttempts()<1 || !wanted.getRetryUnstable() && actual.getAttempts()!=1)throw invalid("invalid stable offset report");}
+            if(!stages.isEmpty() || !stableOffsets.isEmpty())throw invalid("missing transactional offset observations");
+            var expectedNativeIdentities=new java.util.HashSet<Integer>();
+            for(int i=0;i<workload.getActionsCount();i++){var a=workload.getActions(i);if(a.hasObserveProducerIdentity() && a.getObserveProducerIdentity().getActor().equals(observation.getActor()))expectedNativeIdentities.add(i+1);}
+            for(var identity:observation.getNativeProducerIdentitiesList()) {
+                if(!expectedNativeIdentities.remove(identity.getActionOrdinal()) || !identity.hasProducerId() || !identity.hasProducerEpoch() || identity.getProducerId()<0 || identity.getProducerEpoch()<0 || identity.getProducerEpoch()>Short.MAX_VALUE)throw invalid("invalid native producer identity observation");
+            }
+            if(!expectedNativeIdentities.isEmpty())throw invalid("missing native producer identity observation");
             var expectedIdentities = workload.getActionsList().stream().filter(a->a.hasWireInitProducerId() && a.getWireInitProducerId().getActor().equals(observation.getActor())).map(a->a.getWireInitProducerId().getVersion()).toList();
             if (expectedIdentities.size()!=observation.getProducerIdentitiesCount()) throw invalid("missing or extra producer identity observation");
             for (int i=0;i<expectedIdentities.size();i++) {

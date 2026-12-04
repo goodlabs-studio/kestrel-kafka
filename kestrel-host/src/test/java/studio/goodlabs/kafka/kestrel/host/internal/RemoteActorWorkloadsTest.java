@@ -11,6 +11,24 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void nativeIdentityAndTransactionalOffsetObligationsAreDigestBound() {
+        var n=RemoteCatalogue.definition(Catalogue.instantiate("transaction.native-produce-identity","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));
+        var wrong=n.toBuilder();
+        for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setActionOrdinal(1);
+        assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
+        assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
+        var s=RemoteCatalogue.definition(Catalogue.instantiate("consumer.transactional-offset-stability","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(s,true));
+        var w=s.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasTransactionExchange() && w.getActions(i).getTransactionExchange().hasTransactionTimeoutMillis()) {
+            assertEquals(30000,w.getActions(i).getTransactionExchange().getTransactionTimeoutMillis());
+            w.getActionsBuilder(i).getTransactionExchangeBuilder().setTransactionTimeoutMillis(31000);
+            assertNotEquals(Fingerprint.ofDefinition(s),Fingerprint.ofDefinition(s.toBuilder().setActorWorkload(w).build()));
+            return;
+        }
+        fail("missing explicit transaction timeout");
+    }
     @Test void actorCatalogueDefinitionsRoundTripAndValidate() {
         for(var entry:Catalogue.list()) if(entry.actorWorkload().isPresent()) {
             var definition=RemoteCatalogue.definition(entry);

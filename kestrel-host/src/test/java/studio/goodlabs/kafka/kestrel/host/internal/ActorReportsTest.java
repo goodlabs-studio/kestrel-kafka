@@ -14,6 +14,33 @@ class ActorReportsTest {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(ActorAction.newBuilder().setWireInitProducerId(ActorWireInitProducerId.newBuilder().setActor("wire").setVersion(5).setTimeoutMillis(1000))).build();
     }
+    @Test void nativeIdentityRequiresTheDeclaredActionAndExplicitTuple() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
+                .addActions(ActorAction.newBuilder().setObserveProducerIdentity(ActorWait.newBuilder().setActor("writer").setTimeoutMillis(1000))).build();
+        var identity=NativeProducerIdentityObservation.newBuilder().setActionOrdinal(1).setProducerId(12).setProducerEpoch(0);
+        var obs=ActorObservation.newBuilder().setActor("writer").addNativeProducerIdentities(identity);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativeProducerIdentities()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeProducerIdentities(0,identity.clone().clearProducerEpoch())).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeProducerIdentities(0,identity.clone().setActionOrdinal(2))).build()));
+    }
+    @Test void stagedAndStableOffsetsRequireCompleteTypedReceipts() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("txn")).addActors(WorkloadActor.newBuilder().setId("group"))
+                .addActions(ActorAction.newBuilder().setStageTransactionalOffset(ActorStageTransactionalOffset.newBuilder().setTransactionActor("txn").setGroupActor("group").setOffset(6).setTimeoutMillis(1000)))
+                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setPartitionError(88).setTimeoutMillis(1000)))
+                .addActions(ActorAction.newBuilder().setStableOffsetFetch(ActorStableOffsetFetch.newBuilder().setActor("group").setPartitionError(0).setOffset(6).setRetryUnstable(true).setTimeoutMillis(1000))).build();
+        var stage=ActorStagedOffsetObservation.newBuilder().setActionOrdinal(1).setGroupActor("group").setProducerId(12).setProducerEpoch(0).setAddOffsetsError(0).setTxnOffsetCommitError(0);
+        var unstable=ActorStableOffsetObservation.newBuilder().setActionOrdinal(2).setTopError(0).setPartitionError(88).setAttempts(1);
+        var stable=ActorStableOffsetObservation.newBuilder().setActionOrdinal(3).setTopError(0).setPartitionError(0).setAttempts(2).setOffset(6);
+        var txn=ActorObservation.newBuilder().setActor("txn").addStagedOffsets(stage);
+        var group=ActorObservation.newBuilder().setActor("group").addStableOffsets(unstable).addStableOffsets(stable);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2).addCompletedActions(3).addActors(txn).addActors(group).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,txn.clone().setStagedOffsets(0,stage.clone().clearTxnOffsetCommitError())).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(0,unstable.clone().setPartitionError(0))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(1,group.clone().setStableOffsets(1,stable.clone().setOffset(5))).build()));
+    }
     @Test void completenessAndExactVersionAreRequired() {
         var identity=ActorProducerIdentity.newBuilder().setProducerId(12).setVersion(5);
         var observation=ActorObservation.newBuilder().setActor("wire").addProducerIdentities(identity);
