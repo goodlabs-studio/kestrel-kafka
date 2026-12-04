@@ -5,7 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 import java.util.*;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupOffsetResult;
+import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
 
 /** Client claims, retained by actor/action ordinal. Offsets are not inferred from response codes. */
 public record BatchOffsetFetchReport(List<Receipt> receipts) implements WorkloadObservations {

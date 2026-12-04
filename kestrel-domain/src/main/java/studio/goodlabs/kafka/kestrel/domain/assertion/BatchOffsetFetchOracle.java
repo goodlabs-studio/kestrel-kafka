@@ -10,7 +10,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupOffsetResult;
+import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** One isolated exact-wire OffsetFetch v8 exchange with complete ordered per-group evidence. */

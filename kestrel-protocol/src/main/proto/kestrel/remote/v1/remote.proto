@@ -2464,7 +2464,8 @@ message ActorPollRecords {
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
 message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
 enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; TOPIC_ADMIN_KIND_CREATE = 4; TOPIC_ADMIN_KIND_DESCRIBE_CONFIG = 5; }
-enum AdminRoute { ADMIN_ROUTE_NATIVE = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
+// UNSPECIFIED (the zero default) is the native client route; the others are exact retained controller exchanges.
+enum AdminRoute { ADMIN_ROUTE_UNSPECIFIED = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
 message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
 // Extended fields/operations require scenario.admin-exchange.v1. Exact exchanges retain one controller socket per actor.
 message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }

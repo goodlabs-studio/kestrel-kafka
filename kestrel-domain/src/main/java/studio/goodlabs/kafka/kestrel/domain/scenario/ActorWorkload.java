@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
 
@@ -120,9 +121,6 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     /** Bind a classic group actor to a prior successful lookup for its own group. */
     /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
-    public record GroupOffsetResult(String group,int error,OptionalLong offset) {
-        public GroupOffsetResult { Objects.requireNonNull(offset);if(group.isBlank() || error<0 || error>Short.MAX_VALUE || (error==0)!=offset.isPresent() || offset.orElse(0)<0)throw new IllegalArgumentException("invalid group offset result"); }
-    }
     /** One exact batch on an already-bound classic group connection, without rediscovery or retry. */
     public record BatchOffsetFetch(String actor,int partition,List<GroupOffsetResult> groups,int timeoutMillis) implements Action {
         public BatchOffsetFetch {name(actor);timeout(timeoutMillis);groups=List.copyOf(groups);if(partition<0 || groups.isEmpty() || groups.size()>64 || groups.stream().map(GroupOffsetResult::group).distinct().count()!=groups.size())throw new IllegalArgumentException("invalid batch offset fetch");}

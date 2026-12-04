@@ -156,7 +156,7 @@ final class ActorReports {
                 if(wanted==null || creation.getVerdictsCount()!=wanted.size()) throw invalid("missing or extra topic admin verdict");
                 var exchange=adminExchanges.get(creation.getActionOrdinal());
                 if(exchange==null) {
-                    if(creation.hasWireVersion() || creation.getRoute()!=RemoteProto.AdminRoute.ADMIN_ROUTE_NATIVE)throw invalid("unexpected legacy admin route");
+                    if(creation.hasWireVersion() || creation.getRoute()!=RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED)throw invalid("unexpected legacy admin route");
                 }else if(exchange.hasVersion()!=creation.hasWireVersion() || exchange.hasVersion() && exchange.getVersion()!=creation.getWireVersion() || exchange.getRoute()!=creation.getRoute())throw invalid("topic admin route/version differs");
                 for(var verdict:creation.getVerdictsList()) {
                     if(!verdict.hasErrorCode() || !java.util.Objects.equals(wanted.remove(verdict.getTopic()),verdict.getErrorCode())) throw invalid("topic admin verdict differs");

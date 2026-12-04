@@ -10,6 +10,7 @@ import java.util.OptionalInt;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
+import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -45,7 +46,7 @@ final class RemoteActorWorkloads {
                 a.records().forEach(x->p.addRecords(RemoteProto.DirectOffsetValue.newBuilder().setPartition(x.partition()).setOffset(x.offset()).setValue(x.value()))); w.setPollRecords(p);
             } else if(action instanceof EstablishRouting a) w.setEstablishRouting(RemoteProto.ActorEstablishRouting.newBuilder().setActor(a.actor()).setGroup(a.group()).setTransactionalId(a.transactionalId()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof TopicAdmin a) {
-                var c=RemoteProto.ActorTopicAdmin.newBuilder().setActor(a.actor()).setOperation(RemoteProto.TopicAdminKind.valueOf("TOPIC_ADMIN_KIND_"+a.kind().name())).setTimeoutMillis(a.timeoutMillis()).setValidateOnly(a.validateOnly()).setRoute(RemoteProto.AdminRoute.valueOf("ADMIN_ROUTE_"+a.route().name()));
+                var c=RemoteProto.ActorTopicAdmin.newBuilder().setActor(a.actor()).setOperation(RemoteProto.TopicAdminKind.valueOf("TOPIC_ADMIN_KIND_"+a.kind().name())).setTimeoutMillis(a.timeoutMillis()).setValidateOnly(a.validateOnly()).setRoute((a.route()==AdminRoute.NATIVE?RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED:RemoteProto.AdminRoute.valueOf("ADMIN_ROUTE_"+a.route().name())));
                 a.version().ifPresent(c::setVersion);
                 a.resources().forEach(t->c.addResources(RemoteProto.ActorTopicAdminResource.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setConfigKey(t.configKey()).setConfigValue(t.configValue()).setExpectedError(t.expectedError()))); w.setTopicAdmin(c);
             } else if(action instanceof CreateTopics a) {
@@ -175,7 +176,7 @@ final class RemoteActorWorkloads {
                 yield new PollRecords(a.getActor(),a.getRecordsList().stream().map(r->new OffsetValue(r.getPartition(),r.getOffset(),r.getValue())).toList(),a.getExpectedError(),a.getTimeoutMillis(),a.getAllowTrailing());
             }
             case ESTABLISH_ROUTING -> { var a=w.getEstablishRouting(); yield new EstablishRouting(a.getActor(),a.getGroup(),a.getTransactionalId(),a.getTimeoutMillis()); }
-            case TOPIC_ADMIN -> { var a=w.getTopicAdmin(); if(a.getResourcesList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new TopicAdmin(a.getActor(),TopicAdminKind.valueOf(a.getOperation().name().substring("TOPIC_ADMIN_KIND_".length())),a.getResourcesList().stream().map(t->new TopicAdminResource(t.getTopic(),t.getPartitions(),t.getConfigKey(),t.getConfigValue(),t.getExpectedError())).toList(),a.getTimeoutMillis(),a.getValidateOnly(),AdminRoute.valueOf(a.getRoute().name().substring("ADMIN_ROUTE_".length())),a.hasVersion()?java.util.OptionalInt.of(a.getVersion()):java.util.OptionalInt.empty()); }
+            case TOPIC_ADMIN -> { var a=w.getTopicAdmin(); if(a.getResourcesList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new TopicAdmin(a.getActor(),TopicAdminKind.valueOf(a.getOperation().name().substring("TOPIC_ADMIN_KIND_".length())),a.getResourcesList().stream().map(t->new TopicAdminResource(t.getTopic(),t.getPartitions(),t.getConfigKey(),t.getConfigValue(),t.getExpectedError())).toList(),a.getTimeoutMillis(),a.getValidateOnly(),(a.getRoute()==RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED?AdminRoute.NATIVE:AdminRoute.valueOf(a.getRoute().name().substring("ADMIN_ROUTE_".length()))),a.hasVersion()?java.util.OptionalInt.of(a.getVersion()):java.util.OptionalInt.empty()); }
             case CREATE_TOPICS -> { var a=w.getCreateTopics(); if(a.getTopicsList().stream().anyMatch(t->!t.hasExpectedError())) throw new IllegalArgumentException("topic verdict missing"); yield new CreateTopics(a.getActor(),a.getTopicsList().stream().map(t->new TopicCreation(t.getTopic(),t.getPartitions(),t.getExpectedError())).toList(),a.getValidateOnly(),a.getTimeoutMillis()); }
             case WIRE_INIT_PRODUCER_ID -> {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
