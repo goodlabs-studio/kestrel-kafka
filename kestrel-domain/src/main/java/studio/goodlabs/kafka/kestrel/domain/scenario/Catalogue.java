@@ -146,6 +146,7 @@ public final class Catalogue {
         InterventionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         GroupContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         LogLifecycleCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        FetchLifetimeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         FetchLeaderCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         FetchSessionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         ProducerRoutingContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
@@ -163,7 +164,7 @@ public final class Catalogue {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
@@ -175,6 +176,7 @@ public final class Catalogue {
         if (InterventionCatalogue.IDS.contains(id)) return InterventionCatalogue.instantiate(id,arguments);
         if (GroupContinuationCatalogue.IDS.contains(id)) return GroupContinuationCatalogue.instantiate(id,arguments);
         if (LogLifecycleCatalogue.IDS.contains(id)) return LogLifecycleCatalogue.instantiate(id,arguments);
+        if (FetchLifetimeCatalogue.IDS.contains(id)) return FetchLifetimeCatalogue.instantiate(id,arguments);
         if (FetchLeaderCatalogue.IDS.contains(id)) return FetchLeaderCatalogue.instantiate(id,arguments);
         if (FetchSessionCatalogue.IDS.contains(id)) return FetchSessionCatalogue.instantiate(id,arguments);
         if (ProducerRoutingContinuationCatalogue.IDS.contains(id)) return ProducerRoutingContinuationCatalogue.instantiate(id,arguments);

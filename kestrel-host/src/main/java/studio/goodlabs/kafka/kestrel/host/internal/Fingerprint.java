@@ -573,6 +573,9 @@ final class Fingerprint {
                 case FETCH_LEADER_TRANSITION:
                     assertions.add("fetch-leader-transition:" + framed(assertion.getFetchLeaderTransition().toString()));
                     break;
+                case FETCH_SESSION_WINDOWS:
+                    assertions.add("fetch-session-windows:" + framed(assertion.getFetchSessionWindows().toString()));
+                    break;
                 case FETCH_SESSION:
                     assertions.add("fetch-session:" + framed(assertion.getFetchSession().toString()));
                     break;
@@ -748,6 +751,7 @@ final class Fingerprint {
                 one.append("await-incremental-fetch\n");
                 field(one,"broker",Integer.toString(step.getAwaitIncrementalFetch().getBroker()));
                 field(one,"timeout-millis",Integer.toString(step.getAwaitIncrementalFetch().getTimeoutMillis()));
+                if(step.getAwaitIncrementalFetch().hasMinimumConnections())field(one,"minimum-connections",Integer.toString(step.getAwaitIncrementalFetch().getMinimumConnections()));
                 break;
             case AWAIT_FAULT_APPLIED:
                 one.append("await-fault-applied\n");

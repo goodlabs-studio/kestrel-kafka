@@ -84,16 +84,17 @@ public sealed interface Step {
         }
     }
 
-    /** Wait for a new observed incremental Fetch on a named broker. Only positive evidence is used.
+    /** Wait for new observed incremental Fetch on a named broker (distinct connections when minimum > 1). Only positive evidence is used.
      * The frontier is the observed prefix when this step starts, not an arbitrary sleep or a client assertion. */
-    record AwaitIncrementalFetch(int broker, Duration timeout) implements Step {
+    record AwaitIncrementalFetch(int broker, Duration timeout, int minimumConnections) implements Step {
+        public AwaitIncrementalFetch(int broker,Duration timeout){this(broker,timeout,1);}
         public AwaitIncrementalFetch {
             Objects.requireNonNull(timeout);
-            if(broker<0 || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0
+            if(broker<0 || minimumConnections<1 || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0
                     || !timeout.equals(Duration.ofMillis(timeout.toMillis()))) throw new IllegalArgumentException("invalid incremental Fetch wait");
         }
         @Override public Set<CapabilityId> requiredCapabilities() {
-            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FETCH_SESSION);
+            return minimumConnections==1?Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FETCH_SESSION):Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FETCH_SESSION,ObservationCapabilities.REQUEST_CONNECTION);
         }
     }
 

@@ -22,7 +22,15 @@ public final class FetchSessionEvidence {
         return r.api().value()==1 && r.version()>=7 && r.fetchSession().filter(s->s.sessionEpoch()==0).isPresent();
     }
     public static Optional<ScenarioEvent.RequestObserved> incrementalOn(List<ScenarioEvent> events,int broker,long afterSequence) {
-        return events.stream().filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast)
-                .filter(r->r.sequence()>afterSequence && r.broker()==broker && incremental(r)).findFirst();
+        return incrementalOn(events,broker,afterSequence,1);
+    }
+    public static Optional<ScenarioEvent.RequestObserved> incrementalOn(List<ScenarioEvent> events,int broker,long afterSequence,int minimumConnections) {
+        if(minimumConnections<1)throw new IllegalArgumentException("minimum connections must be positive");
+        var seen=new java.util.HashSet<ConnectionId>();
+        for(var event:events)if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>afterSequence && r.broker()==broker && incremental(r)){
+            if(minimumConnections==1)return Optional.of(r);
+            if(!r.responseAttributionUnknown() && r.connection().isPresent() && seen.add(r.connection().orElseThrow()) && seen.size()>=minimumConnections)return Optional.of(r);
+        }
+        return Optional.empty();
     }
 }

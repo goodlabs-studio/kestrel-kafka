@@ -870,8 +870,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     var prefix=trace.events();
                     frontier=prefix.isEmpty()?0:prefix.get(prefix.size()-1).sequence();
                 } finally { signal.lock.unlock(); }
-                await("step " + path + " (incremental Fetch on broker " + fetch.broker() + ")",
-                        () -> studio.goodlabs.kafka.kestrel.domain.event.FetchSessionEvidence.incrementalOn(trace.events(),fetch.broker(),frontier).orElse(null),limit);
+                await("step " + path + " (incremental Fetch on broker " + fetch.broker() + ", minimum connections " + fetch.minimumConnections() + ")",
+                        () -> studio.goodlabs.kafka.kestrel.domain.event.FetchSessionEvidence.incrementalOn(trace.events(),fetch.broker(),frontier,fetch.minimumConnections()).orElse(null),limit);
             } else if (step instanceof Step.AwaitFaultApplied fault) {
                 long now = time.nanoTime();
                 long remaining = Math.max(0L, deadline - now);

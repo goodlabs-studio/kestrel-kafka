@@ -496,7 +496,7 @@ final class RemoteScenarios {
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
                 case AWAIT_INCREMENTAL_FETCH:
                     if(!externalWorkload || !wire.getAwaitIncrementalFetch().hasBroker()) throw invalid(label + " needs an external workload and broker");
-                    return List.of(new Step.AwaitIncrementalFetch(wire.getAwaitIncrementalFetch().getBroker(),Duration.ofMillis(wire.getAwaitIncrementalFetch().getTimeoutMillis())));
+                    return List.of(new Step.AwaitIncrementalFetch(wire.getAwaitIncrementalFetch().getBroker(),Duration.ofMillis(wire.getAwaitIncrementalFetch().getTimeoutMillis()),wire.getAwaitIncrementalFetch().hasMinimumConnections()?wire.getAwaitIncrementalFetch().getMinimumConnections():1));
                 case AWAIT_FAULT_APPLIED:
                     return List.of(new Step.AwaitFaultApplied(new RuleId(wire.getAwaitFaultApplied().getRuleId()), java.time.Duration.ofMillis(wire.getAwaitFaultApplied().getTimeoutMillis())));
                 case AWAIT_HOLD:
@@ -781,6 +781,10 @@ final class RemoteScenarios {
                 case FETCH_LEADER_TRANSITION: {
                     var x=wire.getFetchLeaderTransition(); if(!x.hasOldBroker() || !x.hasNewBroker()) throw new IllegalArgumentException("missing transition brokers");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchLeaderTransitionOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getOldBroker(),x.getNewBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getRequireFreshSuccessor(),x.hasHeldResponseRuleId()?Optional.of(new RuleId(binding.apply(x.getHeldResponseRuleId()))):Optional.empty());
+                }
+                case FETCH_SESSION_WINDOWS: {
+                    var x=wire.getFetchSessionWindows();if(!x.hasBroker())throw new IllegalArgumentException("missing Fetch lifetimes broker");
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchSessionWindowsOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getBroker(),x.getWindowsList().stream().map(w->new studio.goodlabs.kafka.kestrel.domain.assertion.FetchSessionWindowsOracle.Window(binding.apply(w.getStart()),binding.apply(w.getEnd()),w.getMinimumConnections())).toList());
                 }
                 case FETCH_SESSION: {
                     var x=wire.getFetchSession(); if(!x.hasBroker()) throw new IllegalArgumentException("missing Fetch session broker");
