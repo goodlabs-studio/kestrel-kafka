@@ -40,12 +40,13 @@ final class GroupContinuationCatalogue {
         String description;
         if(id.equals(MOVE)) {
             write("before");actions.add(new Open("member"));actions.add(new AwaitValues("member",List.of("before"),45000));
-            var rebalance=new RuleId("rebalance"); var generation=new RuleId("generation"); var move=new RuleId("move"); var rejoined=new RuleId("rejoined"); var recovered=new RuleId("recovered");
+            var rebalance=new RuleId("rebalance"); var generation=new RuleId("generation"); var move=new RuleId("move"); var rejoined=new RuleId("rejoined"); var successor=new RuleId("successor-heartbeat"); var recovered=new RuleId("recovered");
             at("membership-errors",topology("original"),membership("initial",group),error(rebalance,12,27,1),waitApplied(rebalance),error(generation,12,22,1),waitApplied(generation),observe(rejoined,group),waitObserved(rejoined,30),topology("membership-recovered"),membership("rejoined-state",group));
             // Only after the membership-only recovery window is closed may the actual move be armed.
-            at("move",topology("move-armed"),new Step.Inject(new FaultRule(move,selector(12,group,1),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))),waitApplied(move),topology("moved"));
+            at("move",topology("move-armed"),new Step.PrepareObservation(successor,RequestSelector.ofGroup(KafkaApiKey.of(12),group,new Occurrence(2,OccurrenceScope.CLUSTER,1))),new Step.Inject(new FaultRule(move,selector(12,group,1),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))),waitApplied(move),topology("moved"));
             write("after-move");actions.add(new AwaitValues("member",List.of("after-move"),60000));
-            at("recovered",observe(recovered,group),waitObserved(recovered,30),topology("final"),membership("final-state",group));
+            // The first Heartbeat after the move triggers it on the old coordinator; the second is the first the member can send to the successor (the original waited 30 s for it).
+            at("recovered",waitObserved(successor,30),topology("final"),membership("final-state",group));
             assertions.add(new GroupTrafficOracle(group,"original","membership-recovered",groupTraffic("original",false,true,false),List.of(),false,true));
             // A real Heartbeat in the membership-only window must also match the final coordinator of that window.
             assertions.add(new GroupTrafficOracle(group,"original","membership-recovered",groupTraffic("membership-recovered",false,true,false),List.of(),false,true));
