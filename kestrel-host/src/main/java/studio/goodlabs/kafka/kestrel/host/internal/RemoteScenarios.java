@@ -501,7 +501,7 @@ final class RemoteScenarios {
                     return List.of(new Step.AwaitFaultApplied(new RuleId(wire.getAwaitFaultApplied().getRuleId()), java.time.Duration.ofMillis(wire.getAwaitFaultApplied().getTimeoutMillis())));
                 case AWAIT_HOLD:
                     if (wire.getAwaitHold().getRuleId().isBlank()) throw invalid(label + " must name the armed hold");
-                    return List.of(new Step.AwaitHold(new RuleId(wire.getAwaitHold().getRuleId())));
+                    return List.of(new Step.AwaitHold(new RuleId(wire.getAwaitHold().getRuleId()),wire.getAwaitHold().hasResponseWithheldTimeoutMillis()?Optional.of(Duration.ofMillis(wire.getAwaitHold().getResponseWithheldTimeoutMillis())):Optional.empty()));
                 case DISARM_FAULT:
                     return List.of(new Step.DisarmFault(new RuleId(wire.getDisarmFault().getRuleId())));
                 case RELEASE_HOLD:
@@ -777,6 +777,10 @@ final class RemoteScenarios {
                 case COORDINATOR_ROUTE: {
                     var x=wire.getCoordinatorRoute();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle(binding.apply(x.getKey()),x.getTransactional(),binding.apply(x.getTopology()),binding.apply(x.getFrom()),binding.apply(x.getTo()),Set.copyOf(x.getApisList()));
+                }
+                case FETCH_LEADER_TRANSITION: {
+                    var x=wire.getFetchLeaderTransition(); if(!x.hasOldBroker() || !x.hasNewBroker()) throw new IllegalArgumentException("missing transition brokers");
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchLeaderTransitionOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),x.getOldBroker(),x.getNewBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getRequireFreshSuccessor(),x.hasHeldResponseRuleId()?Optional.of(new RuleId(binding.apply(x.getHeldResponseRuleId()))):Optional.empty());
                 }
                 case FETCH_SESSION: {
                     var x=wire.getFetchSession(); if(!x.hasBroker()) throw new IllegalArgumentException("missing Fetch session broker");

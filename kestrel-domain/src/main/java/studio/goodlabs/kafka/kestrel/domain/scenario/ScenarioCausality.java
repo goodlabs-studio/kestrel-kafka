@@ -75,7 +75,7 @@ final class ScenarioCausality {
                 phase = Phase.RUNNING;
             } else if (step instanceof Step.Inject inject && phase == Phase.LIVE_PAUSED) {
                 if (!inject.liveScoped())
-                    throw new Invalid("live arming requires a scoped future request or explicit one-shot broker-scoped pending Fetch error");
+                    throw new Invalid("live arming requires a scoped future request or an explicitly permitted one-shot broker-scoped Fetch rule");
             } else if (step instanceof Step.PrepareObservation prepare && phase == Phase.LIVE_PAUSED) {
                 var selector = prepare.selector();
                 if (selector.includePending() || selector.group().isEmpty() && selector.topic().isEmpty())

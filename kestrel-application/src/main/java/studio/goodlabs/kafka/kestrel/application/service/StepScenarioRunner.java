@@ -878,7 +878,13 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 long limit = now + Math.min(remaining, fault.timeout().toNanos());
                 await("step " + path + " (AwaitFaultApplied " + fault.rule() + ")", () -> trace.appliedOf(fault.rule()).orElse(null), limit);
             } else if (step instanceof Step.AwaitHold hold) {
-                await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
+                if(hold.responseWithheldTimeout().isPresent()) {
+                    long now=time.nanoTime();long remaining=Math.max(0L,deadline-now);
+                    long limit=now+Math.min(remaining,hold.responseWithheldTimeout().orElseThrow().toNanos());
+                    await("step " + path + " (ResponseWithheld " + hold.rule() + ")", () -> trace.events().stream()
+                            .filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast)
+                            .filter(h -> h.ruleId().equals(hold.rule())).findFirst().orElse(null),limit);
+                } else await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
             } else if (step instanceof Step.DisarmFault disarm) {
                 // Keep the id in cleanup until absence is acknowledged; unresolved mutations abort.
                 Disarming.toAbsence(session.faults(), disarm.rule());

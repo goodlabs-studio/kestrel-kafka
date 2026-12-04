@@ -85,6 +85,17 @@ public final class Steps {
         return false;
     }
 
+    /** A broker-only response hold is a separately negotiated live permission. */
+    public static boolean hasLiveBrokerFetchHold(List<Step> steps) {
+        boolean live=false;
+        for(Step step:steps) {
+            if(step instanceof Step.AwaitWorkloadCheckpoint c) live=c.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE;
+            else if(step instanceof Step.ResumeWorkload) live=false;
+            else if(live && flatten(List.of(step)).stream().anyMatch(s->s instanceof Step.Inject i && i.liveBrokerFetchHold())) return true;
+        }
+        return false;
+    }
+
     /** The steps directly inside a composite, in declaration order (the arms of a conditional, every branch). */
     public static List<Step> children(Step step) {
         if (step instanceof Step.Parallel parallel) {
@@ -173,6 +184,7 @@ public final class Steps {
             if (step instanceof Step.Inject inject && (inject.rule().action() instanceof RuleAction.HoldRequest
                     || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
                 checker.holdIds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse) checker.responseHoldIds.add(inject.rule().id().value());
                 if(inject.rule().action() instanceof RuleAction.WithholdResponse withhold && withhold.releaseAfter().isEmpty() && withhold.retainOnPeerClose().isEmpty() && withhold.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1) checker.discardableResponseHolds.add(inject.rule().id().value());
             }
         }
@@ -240,6 +252,7 @@ public final class Steps {
         final Set<String> witnessNames = new HashSet<>();
         /** The rules armed as a hold anywhere in the steps. */
         final Set<String> holdIds = new HashSet<>();
+        final Set<String> responseHoldIds = new HashSet<>();
         final Set<String> disarmed = new HashSet<>();
         final Set<String> discardableResponseHolds = new HashSet<>();
 
@@ -296,6 +309,7 @@ public final class Steps {
                 return path;
             } else if (step instanceof Step.AwaitHold await) {
                 if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
+                if(await.responseWithheldTimeout().isPresent() && !responseHoldIds.contains(await.rule().value()))fail("response-withheld wait requires a response hold");
                 return path;
             } else if (step instanceof Step.DisarmFault disarm) {
                 String id=disarm.rule().value();
@@ -425,7 +439,7 @@ public final class Steps {
         } else if (step instanceof Step.AwaitFaultApplied await) {
             return new Step.AwaitFaultApplied(new RuleId(text.apply(await.rule().value())), await.timeout());
         } else if (step instanceof Step.AwaitHold await) {
-            return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())));
+            return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())),await.responseWithheldTimeout());
         } else if (step instanceof Step.ReleaseHold release) {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text));
         } else if (step instanceof Step.Mutate mutate) {

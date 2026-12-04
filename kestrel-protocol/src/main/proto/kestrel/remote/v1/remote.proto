@@ -2650,7 +2650,7 @@ message ScenarioStep {
     // Feature `scenario.mutate-during-workload.v1`; same mutation capabilities as mutate.
     MutateStep mutate_during_workload = 18;
     // Wait for application of an armed hold without releasing it (scenario.await-hold.v1).
-    ReleaseHoldStep await_hold = 19;
+    AwaitHoldStep await_hold = 19;
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
@@ -2984,6 +2984,11 @@ message ArmStep {
   FaultRuleSpec rule = 1;
 }
 
+message AwaitHoldStep {
+  string rule_id = 1;
+  reserved 2; // formerly shared with ReleaseHoldStep; severance is never an await operation
+  optional uint64 response_withheld_timeout_millis = 3; // scenario.fetch-leader-transition.v1
+}
 message ReleaseHoldStep {
   string rule_id = 1;
   optional string sever_coordinator_witness = 2; // scenario.sever-held-response.v1; require exactly one lost hold
@@ -3028,6 +3033,7 @@ message ScenarioAssertion {
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
     FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
     GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
@@ -3151,6 +3157,15 @@ message CoordinatorRouteAssertion {
   string from = 4;
   string to = 5;
   repeated int32 apis = 6;
+}
+message FetchLeaderTransitionAssertion {
+  TopicPartitionRef partition = 1;
+  optional int32 old_broker = 2;
+  optional int32 new_broker = 3;
+  string before = 4;
+  string after = 5;
+  bool require_fresh_successor = 6;
+  optional string held_response_rule_id = 7;
 }
 message FetchSessionAssertion {
   optional int32 broker = 1;

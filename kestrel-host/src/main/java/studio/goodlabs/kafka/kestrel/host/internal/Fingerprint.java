@@ -570,6 +570,9 @@ final class Fingerprint {
                 case COORDINATOR_ROUTE:
                     assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
                     break;
+                case FETCH_LEADER_TRANSITION:
+                    assertions.add("fetch-leader-transition:" + framed(assertion.getFetchLeaderTransition().toString()));
+                    break;
                 case FETCH_SESSION:
                     assertions.add("fetch-session:" + framed(assertion.getFetchSession().toString()));
                     break;
@@ -754,6 +757,7 @@ final class Fingerprint {
             case AWAIT_HOLD:
                 one.append("await-hold\n");
                 field(one,"rule",step.getAwaitHold().getRuleId());
+                if(step.getAwaitHold().hasResponseWithheldTimeoutMillis()) field(one,"response-withheld-timeout-millis",Long.toString(step.getAwaitHold().getResponseWithheldTimeoutMillis()));
                 break;
             case DISARM_FAULT:
                 one.append("disarm-fault\n");

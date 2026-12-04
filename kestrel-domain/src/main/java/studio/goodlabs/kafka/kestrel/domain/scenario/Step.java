@@ -97,11 +97,18 @@ public sealed interface Step {
         }
     }
 
-    /** Wait until an already armed hold has actually been applied, without releasing it. */
-    record AwaitHold(RuleId rule) implements Step {
-        public AwaitHold { Objects.requireNonNull(rule, "rule"); }
+    /** Wait for application of an armed hold, or for actual response withholding when an explicit bound is provided. Neither releases the hold. */
+    record AwaitHold(RuleId rule, Optional<Duration> responseWithheldTimeout) implements Step {
+        public AwaitHold(RuleId rule) { this(rule, Optional.empty()); }
+        public AwaitHold {
+            Objects.requireNonNull(rule, "rule"); Objects.requireNonNull(responseWithheldTimeout);
+            responseWithheldTimeout.ifPresent(t -> {
+                if(t.isNegative() || t.isZero() || t.compareTo(Duration.ofMinutes(2))>0 || !t.equals(Duration.ofMillis(t.toMillis())))
+                    throw new IllegalArgumentException("response hold wait must be 1..120000 whole milliseconds");
+            });
+        }
         @Override public Set<CapabilityId> requiredCapabilities() {
-            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
+            return responseWithheldTimeout.isPresent()?Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED,ObservationCapabilities.RESPONSE_WITHHELD):Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
         }
     }
 
@@ -131,12 +138,21 @@ public sealed interface Step {
          * incremental Fetch may name no partition; it is not an actor or connection selector. */
         public boolean liveScoped() {
             var s=rule.selector();
-            return !s.includePending() && (s.group().isPresent() || s.topic().isPresent())
+            return liveBrokerFetchHold() || !s.includePending() && (s.group().isPresent() || s.topic().isPresent())
                     || s.includePending() && s.api().value()==1 && s.broker().isPresent()
                     && s.group().isEmpty() && s.topic().isEmpty() && s.occurrence().nth()==1 && s.occurrence().times()==1
                     && s.occurrence().scope()==studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER
                     && rule.phase()==studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY
                     && rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError;
+        }
+        /** Only a future, one-shot broker-scoped Fetch response hold. Incremental Fetch may name no partitions. */
+        public boolean liveBrokerFetchHold() {
+            var s=rule.selector();
+            return !s.includePending() && s.api().value()==1 && s.broker().isPresent() && s.topic().isEmpty() && s.group().isEmpty()
+                    && s.occurrence().nth()==1 && s.occurrence().times()==1 && s.occurrence().scope()==studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER
+                    && rule.phase()==studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND
+                    && rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.WithholdResponse h
+                    && h.releaseAfter().isEmpty() && h.replaceWithSnapshot().isEmpty() && h.retainOnPeerClose().isEmpty();
         }
     }
 
