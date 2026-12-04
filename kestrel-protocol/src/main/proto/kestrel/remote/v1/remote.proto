@@ -2654,6 +2654,7 @@ message ScenarioStep {
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
+    AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
   }
 }
 
@@ -2666,6 +2667,7 @@ message AwaitWorkloadCheckpointStep {
   // Explicit opt-in: pause only the control lane; background actors may continue.
   bool live_control_lane = 2;
 }
+message AwaitIncrementalFetchStep { optional int32 broker = 1; uint32 timeout_millis = 2; }
 message AwaitFaultAppliedStep { string rule_id = 1; uint32 timeout_millis = 2; }
 message ResumeWorkloadStep { string name = 1; }
 
@@ -3026,6 +3028,7 @@ message ScenarioAssertion {
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
     GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
@@ -3148,6 +3151,11 @@ message CoordinatorRouteAssertion {
   string from = 4;
   string to = 5;
   repeated int32 apis = 6;
+}
+message FetchSessionAssertion {
+  optional int32 broker = 1;
+  optional string fault_rule_id = 2;
+  optional int32 error_code = 3; // paired with fault_rule_id
 }
 message PartitionResponseWindowAssertion {
   optional int32 api_key = 1;

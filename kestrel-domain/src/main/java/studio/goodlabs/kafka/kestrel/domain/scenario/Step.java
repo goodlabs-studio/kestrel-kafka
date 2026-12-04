@@ -84,6 +84,19 @@ public sealed interface Step {
         }
     }
 
+    /** Wait for a new observed incremental Fetch on a named broker. Only positive evidence is used.
+     * The frontier is the observed prefix when this step starts, not an arbitrary sleep or a client assertion. */
+    record AwaitIncrementalFetch(int broker, Duration timeout) implements Step {
+        public AwaitIncrementalFetch {
+            Objects.requireNonNull(timeout);
+            if(broker<0 || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0
+                    || !timeout.equals(Duration.ofMillis(timeout.toMillis()))) throw new IllegalArgumentException("invalid incremental Fetch wait");
+        }
+        @Override public Set<CapabilityId> requiredCapabilities() {
+            return Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FETCH_SESSION);
+        }
+    }
+
     /** Wait until an already armed hold has actually been applied, without releasing it. */
     record AwaitHold(RuleId rule) implements Step {
         public AwaitHold { Objects.requireNonNull(rule, "rule"); }
@@ -113,6 +126,17 @@ public sealed interface Step {
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             return rule.requiredCapabilities();
+        }
+        /** Pending Fetch faults deliberately overlap broker-local long polls. Broker scope is needed because
+         * incremental Fetch may name no partition; it is not an actor or connection selector. */
+        public boolean liveScoped() {
+            var s=rule.selector();
+            return !s.includePending() && (s.group().isPresent() || s.topic().isPresent())
+                    || s.includePending() && s.api().value()==1 && s.broker().isPresent()
+                    && s.group().isEmpty() && s.topic().isEmpty() && s.occurrence().nth()==1 && s.occurrence().times()==1
+                    && s.occurrence().scope()==studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER
+                    && rule.phase()==studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY
+                    && rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError;
         }
     }
 

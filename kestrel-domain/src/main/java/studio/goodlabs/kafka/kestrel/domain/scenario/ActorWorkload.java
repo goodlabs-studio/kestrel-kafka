@@ -527,8 +527,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(step instanceof Step.ResumeWorkload) { quiescent=false; live=false; }
             else if(running && !quiescent) {
                 if(step instanceof Step.Inject inject) {
-                    var selector=inject.rule().selector();
-                    if(!live || selector.group().isEmpty() && selector.topic().isEmpty() || selector.includePending()) throw new IllegalArgumentException("live arming requires an explicit live checkpoint and a scoped future-request selector");
+                    if(!live || !inject.liveScoped()) throw new IllegalArgumentException("live arming requires an explicit live checkpoint and a scoped request selector");
                 } else if(step instanceof Step.PrepareObservation prepare) {
                     var selector=prepare.selector();
                     if(!live || selector.group().isEmpty() && selector.topic().isEmpty() || selector.includePending()) throw new IllegalArgumentException("live observation requires a scoped future-request selector");

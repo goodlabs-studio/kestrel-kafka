@@ -18,6 +18,21 @@ class RemoteActorWorkloadsTest {
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
         }
     }
+    @Test void fetchSessionScopeAndWaitAndErrorSurviveCatalogueEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.session-id-recovery","1",Map.of()));
+        var arm=d.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
+        assertTrue(arm.hasBrokerId());assertEquals(0,arm.getBrokerId());assertTrue(arm.getIncludePending());
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var changed=d.toBuilder();
+        for(int i=0;i<changed.getStepsCount();i++) if(changed.getSteps(i).hasAwaitIncrementalFetch()) changed.getStepsBuilder(i).getAwaitIncrementalFetchBuilder().setTimeoutMillis(44000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+        changed=d.toBuilder();
+        for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasFetchSession()) changed.getAssertionsBuilder(i).getFetchSessionBuilder().setErrorCode(71);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+        var move=RemoteCatalogue.definition(Catalogue.instantiate("fetch.triggered-leader-move","1",Map.of()));
+        var scoped=move.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
+        assertTrue(scoped.hasBrokerId());assertEquals(0,scoped.getBrokerId());assertFalse(scoped.getIncludePending());
+    }
     @Test void keyedInputsPreservePresenceAndFingerprint() {
         var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","1",Map.of()));
         var w=d.getActorWorkload().toBuilder();

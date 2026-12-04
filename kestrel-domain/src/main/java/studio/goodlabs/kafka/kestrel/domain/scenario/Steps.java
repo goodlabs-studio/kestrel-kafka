@@ -74,6 +74,17 @@ public final class Steps {
         return all;
     }
 
+    /** A new live-checkpoint permission, distinct from the previously supported pre-start pending selector. */
+    public static boolean hasLivePendingFetch(List<Step> steps) {
+        boolean live=false;
+        for (Step step:steps) {
+            if(step instanceof Step.AwaitWorkloadCheckpoint c) live=c.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE;
+            else if(step instanceof Step.ResumeWorkload) live=false;
+            else if(live && flatten(List.of(step)).stream().anyMatch(s->s instanceof Step.Inject i && i.rule().selector().includePending() && i.liveScoped())) return true;
+        }
+        return false;
+    }
+
     /** The steps directly inside a composite, in declaration order (the arms of a conditional, every branch). */
     public static List<Step> children(Step step) {
         if (step instanceof Step.Parallel parallel) {
@@ -106,6 +117,8 @@ public final class Steps {
             return "inject";
         } else if (step instanceof Step.AwaitHold) {
             return "await-hold";
+        } else if (step instanceof Step.AwaitIncrementalFetch) {
+            return "await-incremental-fetch";
         } else if (step instanceof Step.AwaitFaultApplied) {
             return "await-fault-applied";
         } else if (step instanceof Step.DisarmFault) {

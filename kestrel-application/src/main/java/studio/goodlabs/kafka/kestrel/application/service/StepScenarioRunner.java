@@ -241,7 +241,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 }
             }
             for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) {
+                if (step instanceof Step.AwaitObservation || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) {
                     return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
                             + "could never be satisfied");
                 }
@@ -861,6 +861,17 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitIncrementalFetch fetch) {
+                long now=time.nanoTime();
+                long limit=now+Math.min(Math.max(0L,deadline-now),fetch.timeout().toNanos());
+                long frontier;
+                signal.lock.lock();
+                try {
+                    var prefix=trace.events();
+                    frontier=prefix.isEmpty()?0:prefix.get(prefix.size()-1).sequence();
+                } finally { signal.lock.unlock(); }
+                await("step " + path + " (incremental Fetch on broker " + fetch.broker() + ")",
+                        () -> studio.goodlabs.kafka.kestrel.domain.event.FetchSessionEvidence.incrementalOn(trace.events(),fetch.broker(),frontier).orElse(null),limit);
             } else if (step instanceof Step.AwaitFaultApplied fault) {
                 long now = time.nanoTime();
                 long remaining = Math.max(0L, deadline - now);

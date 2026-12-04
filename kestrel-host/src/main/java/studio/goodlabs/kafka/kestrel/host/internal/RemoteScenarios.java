@@ -494,6 +494,9 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case AWAIT_INCREMENTAL_FETCH:
+                    if(!externalWorkload || !wire.getAwaitIncrementalFetch().hasBroker()) throw invalid(label + " needs an external workload and broker");
+                    return List.of(new Step.AwaitIncrementalFetch(wire.getAwaitIncrementalFetch().getBroker(),Duration.ofMillis(wire.getAwaitIncrementalFetch().getTimeoutMillis())));
                 case AWAIT_FAULT_APPLIED:
                     return List.of(new Step.AwaitFaultApplied(new RuleId(wire.getAwaitFaultApplied().getRuleId()), java.time.Duration.ofMillis(wire.getAwaitFaultApplied().getTimeoutMillis())));
                 case AWAIT_HOLD:
@@ -774,6 +777,10 @@ final class RemoteScenarios {
                 case COORDINATOR_ROUTE: {
                     var x=wire.getCoordinatorRoute();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle(binding.apply(x.getKey()),x.getTransactional(),binding.apply(x.getTopology()),binding.apply(x.getFrom()),binding.apply(x.getTo()),Set.copyOf(x.getApisList()));
+                }
+                case FETCH_SESSION: {
+                    var x=wire.getFetchSession(); if(!x.hasBroker()) throw new IllegalArgumentException("missing Fetch session broker");
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.FetchSessionOracle(x.getBroker(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty(),x.hasErrorCode()?java.util.OptionalInt.of(x.getErrorCode()):java.util.OptionalInt.empty());
                 }
                 case PARTITION_RESPONSE_WINDOW: {
                     var x=wire.getPartitionResponseWindow(); if(!x.hasCode()) throw new IllegalArgumentException("missing response code");

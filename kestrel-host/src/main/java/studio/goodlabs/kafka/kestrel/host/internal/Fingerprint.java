@@ -570,6 +570,9 @@ final class Fingerprint {
                 case COORDINATOR_ROUTE:
                     assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
                     break;
+                case FETCH_SESSION:
+                    assertions.add("fetch-session:" + framed(assertion.getFetchSession().toString()));
+                    break;
                 case PARTITION_RESPONSE_WINDOW:
                     assertions.add("partition-response-window:" + framed(assertion.getPartitionResponseWindow().toString()));
                     break;
@@ -737,6 +740,11 @@ final class Fingerprint {
                 selector(one, rule.getSelector());
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
+                break;
+            case AWAIT_INCREMENTAL_FETCH:
+                one.append("await-incremental-fetch\n");
+                field(one,"broker",Integer.toString(step.getAwaitIncrementalFetch().getBroker()));
+                field(one,"timeout-millis",Integer.toString(step.getAwaitIncrementalFetch().getTimeoutMillis()));
                 break;
             case AWAIT_FAULT_APPLIED:
                 one.append("await-fault-applied\n");
