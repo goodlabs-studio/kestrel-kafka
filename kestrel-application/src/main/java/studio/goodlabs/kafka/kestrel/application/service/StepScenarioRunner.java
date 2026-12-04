@@ -894,6 +894,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 armed.remove(disarm.rule());
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
+            } else if (step instanceof Step.PlaceGroupCoordinator place) {
+                placeGroupCoordinator(place);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.PrepareObservation prepare) {
@@ -1175,6 +1177,19 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 progress.end(path, StepStatus.FAILED, failure.getClass().getSimpleName() + ": " + failure.getMessage());
                 throw failure;
             }
+        }
+
+        private void placeGroupCoordinator(Step.PlaceGroupCoordinator place) {
+            int initial;
+            try { initial=studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(session.state().snapshot(place.request()),place.group(),place.broker()); }
+            catch(IllegalArgumentException invalid) {throw new Abort(new ScenarioOutcome.InfrastructureError("group placement premise: "+invalid.getMessage()));}
+            requireRunning("group placement");failIfUnreliable();
+            if(initial!=place.broker())session.mutations().execute(place.move());
+            requireRunning("group placement confirmation");failIfUnreliable();
+            int actual;
+            try {actual=studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(session.state().snapshot(place.request()),place.group(),place.broker());}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("group placement confirmation: "+invalid.getMessage()));}
+            if(actual!=place.broker())throw new Abort(new ScenarioOutcome.InfrastructureError("group placement did not establish requested broker"));
         }
 
         private void awaitTransactionExpiry(Step.AwaitTransactionExpiry step,String iterations) {

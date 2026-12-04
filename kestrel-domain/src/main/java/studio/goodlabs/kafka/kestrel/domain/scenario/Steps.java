@@ -138,6 +138,8 @@ public final class Steps {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
             return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
+        } else if (step instanceof Step.PlaceGroupCoordinator) {
+            return "place-group-coordinator";
         } else if (step instanceof Step.AwaitTransactionExpiry) {
             return "await-transaction-expiry";
         } else if (step instanceof Step.Witness) {
@@ -451,6 +453,8 @@ public final class Steps {
             return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text));
         } else if (step instanceof Step.Mutate mutate) {
             return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
+        } else if (step instanceof Step.PlaceGroupCoordinator place) {
+            return new Step.PlaceGroupCoordinator(text.apply(place.group()),place.broker());
         } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
             return new Step.AwaitTransactionExpiry(text.apply(expiry.name()),text.apply(expiry.priorWitness()),text.apply(expiry.transactionalId()),expiry.expectedTimeoutMillis(),expiry.timeout());
         } else if (step instanceof Step.Witness witness) {

@@ -2517,6 +2517,7 @@ message ActorLookupCoordinator {
   bool retry_retriable = 5;
   uint32 timeout_millis = 6;
 }
+message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; uint32 timeout_millis = 4; }
 message ActorInitAtCoordinator {
   string actor = 1;
   uint32 lookup_ordinal = 2;
@@ -2569,6 +2570,7 @@ message ActorAction {
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
     ActorLookupCoordinator lookup_coordinator = 49; // scenario.coordinator-discovery.v1
+    ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
     ActorStableOffsetFetch stable_offset_fetch = 47; // scenario.transactional-offset-stability.v1
@@ -2701,6 +2703,7 @@ message ScenarioStep {
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
+    PlaceGroupCoordinatorStep place_group_coordinator = 24; // scenario.group-coordinator-binding.v1
     AwaitTransactionExpiryStep await_transaction_expiry = 23; // scenario.transaction-expiry.v1
     AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
   }
@@ -2715,6 +2718,7 @@ message AwaitWorkloadCheckpointStep {
   // Explicit opt-in: pause only the control lane; background actors may continue.
   bool live_control_lane = 2;
 }
+message PlaceGroupCoordinatorStep { string group = 1; optional int32 broker = 2; }
 message AwaitTransactionExpiryStep {
   string name = 1;
   string prior_witness = 2;
@@ -3054,6 +3058,8 @@ message ReleaseHoldStep {
 }
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
+message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
+message GroupBindingAssertion { string actor = 1; uint32 ordinal = 2; string lookup_actor = 3; uint32 lookup_ordinal = 4; string group = 5; optional int32 broker = 6; string before = 7; string after = 8; }
 message CoordinatorLookupAssertion {
   string actor = 1;
   uint32 action_ordinal = 2;
@@ -3120,6 +3126,8 @@ message ScenarioAssertion {
     CoordinatorLookupAssertion coordinator_lookup = 34; // scenario.coordinator-discovery.v1
     CoordinatorInitAssertion coordinator_init = 35;
     CoordinatorMovedAssertion coordinator_moved = 36;
+    GroupBindingAssertion group_binding = 37;
+    GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
@@ -3697,6 +3705,7 @@ message ActorCoordinatorLookupObservation {
   repeated CoordinatorKeyObservation keys = 5;
   repeated int32 preceding_errors = 6;
 }
+message ActorGroupBindingObservation { uint32 action_ordinal = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; string group = 4; optional int32 node = 5; string endpoint = 6; }
 message ActorCoordinatorInitObservation {
   uint32 action_ordinal = 1;
   uint32 lookup_ordinal = 2;
@@ -3728,6 +3737,7 @@ message ActorObservation {
   repeated ActorFailedCommitObservation failed_commits = 21;
   repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
+  repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }

@@ -46,6 +46,7 @@ final class RemoteActorWorkloads {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookupOrdinal(a.lookupOrdinal()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof LookupCoordinator a) {
                 var x=RemoteProto.ActorLookupCoordinator.newBuilder().setActor(a.actor()).setKind(RemoteProto.CoordinatorKind.valueOf("COORDINATOR_KIND_"+a.kind().name())).setVersion(a.version()).setRetryRetriable(a.retryRetriable()).setTimeoutMillis(a.timeoutMillis());
                 a.keys().forEach(key->x.addKeys(RemoteProto.CoordinatorKeyExpectation.newBuilder().setKey(key.key()).setExpectedError(key.expectedError())));w.setLookupCoordinator(x);
@@ -173,6 +174,7 @@ final class RemoteActorWorkloads {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
+            case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),a.getLookupOrdinal(),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),coordinatorKeys(a.getKeysList()),a.getRetryRetriable(),a.getTimeoutMillis());}
             case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();if(!a.hasExpectedError())throw new IllegalArgumentException("missing InitProducerID error expectation");yield new InitAtCoordinator(a.getActor(),a.getLookupOrdinal(),a.getKey(),coordinatorRoute(a.getRoute()),a.getExpectedError(),a.getTimeoutMillis());}
             case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp() || !a.hasExpectedOffset())throw new IllegalArgumentException("native ListOffsets expectation missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());}

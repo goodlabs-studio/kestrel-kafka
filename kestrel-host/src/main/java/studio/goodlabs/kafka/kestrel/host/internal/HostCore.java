@@ -245,6 +245,7 @@ public final class HostCore {
             all.add("scenario.transaction-expiry.v1");
             all.add("scenario.transaction-recovery.v1");
             all.add("scenario.coordinator-discovery.v1");
+            all.add("scenario.group-coordinator-binding.v1");
             all.add("scenario.transaction-coordinator.v1");
             all.add("scenario.multi-topic-readback.v1");
             all.add("scenario.native-consumer.v1");
@@ -1548,6 +1549,7 @@ public final class HostCore {
     }
 
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(!features.contains("scenario.group-coordinator-binding.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasGroupBinding() || a.hasGroupPlacement()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBindGroupCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
         if(!features.contains("scenario.coordinator-discovery.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasCoordinatorLookup() || a.hasCoordinatorInit() || a.hasCoordinatorMoved()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.coordinator-discovery.v1"));
         if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
         if(!features.contains("scenario.multi-topic-readback.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasReadTopics()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-readback.v1"));
@@ -1642,6 +1644,7 @@ public final class HostCore {
         var scenario=plan.scenario();
         var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
         scenario.variants().forEach(v->steps.addAll(v.steps()));
+        if(!features.contains("scenario.group-coordinator-binding.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceGroupCoordinator.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
         if(!features.contains("scenario.transaction-coordinator.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.transactionalIds().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
         if(!features.contains("fault.hold.answer-error.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject i && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest h && h.answerOnRelease().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("fault.hold.answer-error.v1"));
         if(!features.contains("scenario.disarm-fault.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.DisarmFault)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.disarm-fault.v1"));

@@ -11,6 +11,23 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void mixedCoordinatorBindingRoundTripAndDigest(){
+        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","1",Map.of());
+        var d=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasBindGroupCoordinator()){
+            found=true;w.getActionsBuilder(i).getBindGroupCoordinatorBuilder().setTimeoutMillis(25000);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var a=d.toBuilder();found=false;
+        for(int i=0;i<a.getAssertionsCount();i++)if(a.getAssertions(i).hasGroupBinding()){
+            found=true;a.getAssertionsBuilder(i).getGroupBindingBuilder().setBroker(2);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(a.build()));
+    }
+
     @Test void coordinatorLookupAndBoundInitRoundTripAndAreDigestBound() {
         var entry=Catalogue.instantiate("transaction.coordinator-discovery","1",Map.of());
         var d=RemoteCatalogue.definition(entry);

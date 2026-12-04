@@ -37,14 +37,29 @@ final class CoordinatorReports {
         }
         if(!lookups.isEmpty() || !inits.isEmpty())throw invalid("missing coordinator receipts");
     }
+    static void validateBindings(RemoteProto.ActorWorkload workload,RemoteProto.ActorCompletionReport report){
+        var actions=new HashMap<Integer,RemoteProto.ActorBindGroupCoordinator>();
+        for(int i=0;i<workload.getActionsCount();i++)if(workload.getActions(i).hasBindGroupCoordinator())actions.put(i+1,workload.getActions(i).getBindGroupCoordinator());
+        for(var actor:report.getActorsList())for(var x:actor.getGroupBindingsList()){
+            var a=actions.remove(x.getActionOrdinal());
+            if(a==null || !a.getActor().equals(actor.getActor()) || !x.getLookupActor().equals(a.getLookupActor()) || x.getLookupOrdinal()!=a.getLookupOrdinal() || !x.hasNode() || x.getNode()<0 || !endpoint(x.getEndpoint()))throw invalid("invalid group binding receipt");
+            var declared=workload.getActorsList().stream().filter(d->d.getId().equals(actor.getActor())).findFirst().orElseThrow(()->invalid("missing group actor"));
+            if(!declared.getGroup().equals(x.getGroup()))throw invalid("bound group differs from actor");
+            var lookup=report.getActorsList().stream().filter(r->r.getActor().equals(x.getLookupActor())).flatMap(r->r.getCoordinatorLookupsList().stream()).filter(r->r.getActionOrdinal()==x.getLookupOrdinal() && r.getKind()==RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP).findFirst().orElseThrow(()->invalid("missing bound group lookup"));
+            var key=lookup.getKeysList().stream().filter(k->k.getKey().equals(x.getGroup()) && k.hasErrorCode() && k.getErrorCode()==0 && k.hasNode()).findFirst().orElseThrow(()->invalid("failed or missing bound group key"));
+            if(key.getNode()!=x.getNode() || !key.getEndpoint().equals(x.getEndpoint()))throw invalid("group binding differs from lookup endpoint");
+        }
+        if(!actions.isEmpty())throw invalid("missing group binding receipts");
+    }
     private static boolean endpoint(String value){return !value.isBlank() && value.length()<=1024 && value.chars().noneMatch(Character::isWhitespace);}
     private static RuntimeException invalid(String message){return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,message);}
     static Optional<CoordinatorDiscoveryReport> domain(RemoteProto.ActorCompletionReport report){
-        var lookups=new ArrayList<CoordinatorDiscoveryReport.Lookup>();var inits=new ArrayList<CoordinatorDiscoveryReport.Init>();
+        var lookups=new ArrayList<CoordinatorDiscoveryReport.Lookup>();var inits=new ArrayList<CoordinatorDiscoveryReport.Init>();var bindings=new ArrayList<CoordinatorDiscoveryReport.GroupBinding>();
         for(var actor:report.getActorsList()){
             for(var x:actor.getCoordinatorLookupsList())lookups.add(new CoordinatorDiscoveryReport.Lookup(actor.getActor(),x.getActionOrdinal(),RemoteActorWorkloads.coordinatorKind(x.getKind()),x.getVersion(),x.getAttempts(),x.getPrecedingErrorsList(),x.getKeysList().stream().map(k->new CoordinatorDiscoveryReport.Key(k.getKey(),k.getErrorCode(),k.getNode(),k.getEndpoint())).toList()));
+            for(var x:actor.getGroupBindingsList())bindings.add(new CoordinatorDiscoveryReport.GroupBinding(actor.getActor(),x.getActionOrdinal(),x.getLookupActor(),x.getLookupOrdinal(),x.getGroup(),x.getNode(),x.getEndpoint()));
             for(var x:actor.getCoordinatorInitsList())inits.add(new CoordinatorDiscoveryReport.Init(actor.getActor(),x.getActionOrdinal(),x.getLookupOrdinal(),x.getKey(),x.getNode(),x.getErrorCode(),x.getEndpoint()));
         }
-        return lookups.isEmpty() && inits.isEmpty()?Optional.empty():Optional.of(new CoordinatorDiscoveryReport(lookups,inits));
+        return lookups.isEmpty() && inits.isEmpty() && bindings.isEmpty()?Optional.empty():Optional.of(new CoordinatorDiscoveryReport(lookups,inits,bindings));
     }
 }

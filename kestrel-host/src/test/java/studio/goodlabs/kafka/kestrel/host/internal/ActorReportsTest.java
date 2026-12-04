@@ -30,6 +30,22 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().addCoordinatorInits(init).build()));
     }
 
+    @Test void groupBindingMustReferenceTheActualSuccessfulBatchEntry(){
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("probe")).addActors(WorkloadActor.newBuilder().setId("member").setGroup("a"))
+            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("probe").setKind(CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).addKeys(CoordinatorKeyExpectation.newBuilder().setKey("a").setExpectedError(0)).setTimeoutMillis(1000)))
+            .addActions(ActorAction.newBuilder().setBindGroupCoordinator(ActorBindGroupCoordinator.newBuilder().setActor("member").setLookupActor("probe").setLookupOrdinal(1).setTimeoutMillis(1000))).build();
+        var key=CoordinatorKeyObservation.newBuilder().setKey("a").setNode(0).setErrorCode(0).setEndpoint("broker:9000");
+        var lookup=ActorCoordinatorLookupObservation.newBuilder().setActionOrdinal(1).setKind(CoordinatorKind.COORDINATOR_KIND_GROUP).setVersion(4).setAttempts(1).addKeys(key);
+        var binding=ActorGroupBindingObservation.newBuilder().setActionOrdinal(2).setLookupActor("probe").setLookupOrdinal(1).setGroup("a").setNode(0).setEndpoint("broker:9000");
+        var member=ActorObservation.newBuilder().setActor("member").addGroupBindings(binding);
+        var report=ActorCompletionReport.newBuilder().addActors(ActorObservation.newBuilder().setActor("probe").addCoordinatorLookups(lookup)).addActors(member);
+        assertDoesNotThrow(()->CoordinatorReports.validateBindings(w,report.build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validateBindings(w,report.clone().setActors(1,member.clone().clearGroupBindings()).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validateBindings(w,report.clone().setActors(1,member.clone().setGroupBindings(0,binding.clone().setEndpoint("wrong:9000"))).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validateBindings(w,report.clone().setActors(1,member.clone().addGroupBindings(binding)).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validateBindings(w,report.clone().setActors(1,member.clone().setGroupBindings(0,binding.clone().clearNode())).build()));
+    }
+
     @Test void nativeIdentityRequiresTheDeclaredActionAndExplicitTuple() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
                 .addActions(ActorAction.newBuilder().setObserveProducerIdentity(ActorWait.newBuilder().setActor("writer").setTimeoutMillis(1000))).build();

@@ -37,6 +37,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.GroupChurnOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.LogValuesOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupMembershipOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupBindingOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorPlacementOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.TransactionRequestOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.PartitionRequestWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
@@ -500,6 +502,8 @@ final class RemoteScenarios {
                         throw invalid(label + " must state its rule");
                     }
                     return List.of(new Step.Inject(RemoteFaults.toDomain(wire.getArm().getRule(), holds)));
+                case PLACE_GROUP_COORDINATOR:
+                    var place=wire.getPlaceGroupCoordinator();if(!place.hasBroker())throw invalid(label+" must state a placement broker");return List.of(new Step.PlaceGroupCoordinator(place.getGroup(),place.getBroker()));
                 case AWAIT_TRANSACTION_EXPIRY:
                     var expiry=wire.getAwaitTransactionExpiry();
                     return List.of(new Step.AwaitTransactionExpiry(expiry.getName(),expiry.getPriorWitness(),expiry.getTransactionalId(),expiry.getExpectedTimeoutMillis(),Duration.ofMillis(expiry.getTimeoutMillis())));
@@ -783,6 +787,8 @@ final class RemoteScenarios {
                     var x=wire.getCompressionRetry(); if(!x.hasOldBroker()) throw new IllegalArgumentException("missing old broker");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CompressionRetryOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getCodec(),x.getOldBroker());
                 }
+                case GROUP_PLACEMENT: {var x=wire.getGroupPlacement();if(!x.hasBroker())throw new IllegalArgumentException("missing group placement broker");return new CoordinatorPlacementOracle(binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
+                case GROUP_BINDING: {var x=wire.getGroupBinding();if(!x.hasBroker())throw new IllegalArgumentException("missing group binding broker");return new GroupBindingOracle(binding.apply(x.getActor()),x.getOrdinal(),binding.apply(x.getLookupActor()),x.getLookupOrdinal(),binding.apply(x.getGroup()),x.getBroker(),binding.apply(x.getBefore()),binding.apply(x.getAfter()));}
                 case COORDINATOR_LOOKUP: {
                     var x=wire.getCoordinatorLookup();return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorLookupOracle(binding.apply(x.getActor()),x.getActionOrdinal(),binding.apply(x.getBefore()),binding.apply(x.getAfter()),RemoteActorWorkloads.coordinatorKind(x.getKind()),x.getVersion(),RemoteActorWorkloads.coordinatorKeys(x.getKeysList()).stream().map(k->new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CoordinatorKey(binding.apply(k.key()),k.expectedError())).toList(),x.hasFaultRuleId()?Optional.of(new RuleId(binding.apply(x.getFaultRuleId()))):Optional.empty());
                 }

@@ -88,6 +88,8 @@ final class ScenarioCausality {
                 throw new Invalid("disarm requires a mandatory cooperative workload checkpoint");
             } else if (step instanceof Step.ReleaseHold release && release.severCoordinatorWitness().isPresent() && phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("broker severance requires an active workload");
+            } else if (step instanceof Step.PlaceGroupCoordinator) {
+                if(phase!=Phase.PREPARING || optional)throw new Invalid("group placement requires mandatory pre-workload setup");
             } else if (step instanceof Step.Mutate mutate) {
                 if ((phase == Phase.RUNNING || phase == Phase.LIVE_PAUSED) && mutate.timing() == Step.MutationTiming.QUIESCENT) {
                     throw new Invalid("mutation during active workload has no quiescent boundary: use a cooperative checkpoint, AwaitWorkload or explicit DURING_WORKLOAD timing");
@@ -119,12 +121,12 @@ final class ScenarioCausality {
         Set<Effect> effects = EnumSet.noneOf(Effect.class);
         for (Step leaf : Steps.flatten(List.of(step))) {
             if (leaf instanceof Step.Inject || leaf instanceof Step.PrepareObservation) effects.add(Effect.ARM);
-            if (leaf instanceof Step.Mutate || leaf instanceof Step.DisarmFault) effects.add(Effect.MUTATE);
+            if (leaf instanceof Step.Mutate || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.DisarmFault) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold release) {
                 effects.add(Effect.RELEASE);
                 if (release.severCoordinatorWitness().isPresent()) { effects.add(Effect.MUTATE); effects.add(Effect.READ); }
             }
-            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry) effects.add(Effect.READ);
+            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry || leaf instanceof Step.PlaceGroupCoordinator) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied || leaf instanceof Step.AwaitIncrementalFetch) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (leaf instanceof Step.StartWorkload) effects.add(Effect.START);

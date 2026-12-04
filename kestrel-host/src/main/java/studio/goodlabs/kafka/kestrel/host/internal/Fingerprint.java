@@ -567,6 +567,10 @@ final class Fingerprint {
                 case COMPRESSION_RETRY:
                     assertions.add("compression-retry:" + framed(assertion.getCompressionRetry().toString()));
                     break;
+                case GROUP_PLACEMENT:
+                    assertions.add("group-placement:"+framed(assertion.getGroupPlacement().toString()));break;
+                case GROUP_BINDING:
+                    assertions.add("group-binding:"+framed(assertion.getGroupBinding().toString()));break;
                 case COORDINATOR_LOOKUP:
                     assertions.add("coordinator-lookup:"+framed(assertion.getCoordinatorLookup().toString()));break;
                 case COORDINATOR_INIT:
@@ -759,6 +763,8 @@ final class Fingerprint {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
+            case PLACE_GROUP_COORDINATOR:
+                one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
             case AWAIT_TRANSACTION_EXPIRY:
                 one.append("await-transaction-expiry\n");
                 field(one,"name",step.getAwaitTransactionExpiry().getName());

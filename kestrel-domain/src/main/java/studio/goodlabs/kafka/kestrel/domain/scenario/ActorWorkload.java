@@ -77,7 +77,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -118,6 +118,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             name(actor);Objects.requireNonNull(kind);timeout(timeoutMillis);keys=nonempty(keys);
             if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().map(CoordinatorKey::key).distinct().count()!=keys.size() || retryRetriable && (version!=3 || keys.get(0).expectedError()!=0))throw new IllegalArgumentException("invalid coordinator lookup");
         }
+    }
+    /** Bind a classic group actor to a prior successful lookup for its own group. */
+    public record BindGroupCoordinator(String actor,String lookupActor,int lookupOrdinal,int timeoutMillis) implements Action {
+        public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);if(actor.equals(lookupActor) || lookupOrdinal<1 || lookupOrdinal>256)throw new IllegalArgumentException("invalid group coordinator binding");}
     }
     public enum CoordinatorRoute { ADVERTISED, OTHER }
     /** Exact InitProducerID v1. The other route is only unambiguous in a two-broker directory. */
@@ -431,6 +435,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof LookupCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 lookups.put(ordinal,a);
+            } else if(action instanceof BindGroupCoordinator a) {
+                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
+                active(declarations,opened,closed,a.lookupActor(),Role.WIRE);
+                var lookup=lookups.get(a.lookupOrdinal());var group=declarations.get(a.actor()).group();
+                if(lookup==null || !lookup.actor().equals(a.lookupActor()) || lookup.kind()!=CoordinatorKind.GROUP || lookup.keys().stream().noneMatch(key->key.key().equals(group) && key.expectedError()==0))throw new IllegalArgumentException("group binding requires a preceding successful lookup for the actor group");
+                if(!groupConnections.add(a.actor()))throw new IllegalArgumentException("group binding requires an unbound actor");
             } else if(action instanceof InitAtCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 var lookup=lookups.get(a.lookupOrdinal());

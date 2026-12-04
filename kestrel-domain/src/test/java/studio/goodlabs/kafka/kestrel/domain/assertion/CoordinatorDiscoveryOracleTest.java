@@ -69,4 +69,29 @@ class CoordinatorDiscoveryOracleTest {
         var bundle=new WorkloadObservationBundle(List.of(report));assertEquals(report,new Evidence(trace,Map.of(),Optional.of(bundle)).workload(CoordinatorDiscoveryReport.class));
         assertThrows(IllegalArgumentException.class,()->new WorkloadObservationBundle(List.of(report,report)));
     }
+    @Test void groupBindingRequiresTheActualSuccessfulEntryAndIndependentPlacement(){
+        var lookup=new CoordinatorDiscoveryReport.Lookup("probe",1,CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("a",0,0,"a:9000"),new CoordinatorDiscoveryReport.Key("b",15,-1,""),new CoordinatorDiscoveryReport.Key("c",0,1,"c:9001")));
+        var good=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"c",1,"c:9001");
+        var oracle=new GroupBindingOracle("member",2,"probe",1,"c",1,"before","after");
+        assertTrue(oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(good)))).passed());
+        var wrong=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"c",1,"a:9000");
+        assertFalse(oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(wrong)))).passed());
+        var failed=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"b",1,"c:9001");
+        assertFalse(new GroupBindingOracle("member",2,"probe",1,"b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(failed)))).passed());
+        assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))));
+        assertThrows(IllegalArgumentException.class,()->new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(good,good)));
+        assertTrue(new CoordinatorPlacementOracle("b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
+        assertFalse(new CoordinatorPlacementOracle("b",0,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());
+    }
+    @Test void setupPlacementNeedsActualUnambiguousGroupAndDestination(){
+        var q=GroupPlacement.request("a").query();
+        var good=StateSnapshot.unordered(q,new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(new StateValue.GroupCoordinator("a",0))),"test");
+        assertEquals(0,GroupPlacement.current(good,"a",1));
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.current(good,"a",2));
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.current(good,"b",1));
+        var duplicate=StateSnapshot.unordered(q,new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(new StateValue.GroupCoordinator("a",0),new StateValue.GroupCoordinator("a",1))),"test");
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.current(duplicate,"a",1));
+        var bad=StateSnapshot.unordered(q,new StateValue.TopologyValue(List.of(0,0,1),List.of(),List.of(new StateValue.GroupCoordinator("a",0))),"test");
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.current(bad,"a",1));
+    }
 }

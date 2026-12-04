@@ -197,6 +197,17 @@ public sealed interface Step {
     /** Whether a mutation requires workload quiescence or explicitly overlaps the workload lifecycle. */
     enum MutationTiming { QUIESCENT, DURING_WORKLOAD }
 
+    /** Establish group placement during setup, without changing strict MoveGroupCoordinator semantics.
+     * Read the actual placement, move only if necessary, and independently confirm the postcondition. */
+    record PlaceGroupCoordinator(String group, int broker) implements Step {
+        public PlaceGroupCoordinator { if(group==null || group.isBlank() || broker<0) throw new IllegalArgumentException("invalid group placement"); }
+        public StateRequest request() {return studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.request(group);}
+        public ClusterMutation.MoveGroupCoordinator move() {return new ClusterMutation.MoveGroupCoordinator(group,Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(broker)));}
+        @Override public Set<CapabilityId> requiredCapabilities() {
+            var required=new java.util.HashSet<>(request().requiredCapabilities());required.addAll(move().requiredCapabilities());return Set.copyOf(required);
+        }
+    }
+
     /** Apply a cluster mutation directly, not triggered by a request. DURING_WORKLOAD makes no request-relative guarantee. */
     record Mutate(ClusterMutation mutation, MutationTiming timing) implements Step {
         public Mutate(ClusterMutation mutation) { this(mutation, MutationTiming.QUIESCENT); }

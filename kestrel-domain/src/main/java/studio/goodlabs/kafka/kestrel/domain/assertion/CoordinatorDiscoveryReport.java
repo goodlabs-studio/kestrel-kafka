@@ -9,7 +9,7 @@ import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CoordinatorKind;
 
 /** Action-indexed client claims; independent topology and trace verification belong to oracles. */
-public record CoordinatorDiscoveryReport(List<Lookup> lookups,List<Init> inits) implements WorkloadObservations {
+public record CoordinatorDiscoveryReport(List<Lookup> lookups,List<Init> inits,List<GroupBinding> groupBindings) implements WorkloadObservations {
     public record Key(String key,int error,int node,String endpoint) {
         public Key {
             if(key.isBlank() || error<0 || error>Short.MAX_VALUE || error==0 && (node<0 || endpoint.isBlank()) || error!=0 && (node!=-1 || !endpoint.isEmpty()))throw new IllegalArgumentException("invalid coordinator key receipt");
@@ -27,11 +27,16 @@ public record CoordinatorDiscoveryReport(List<Lookup> lookups,List<Init> inits) 
             if(actor.isBlank() || ordinal<1 || ordinal>256 || lookupOrdinal<1 || lookupOrdinal>=ordinal || key.isBlank() || node<0 || error<0 || error>Short.MAX_VALUE || endpoint.isBlank())throw new IllegalArgumentException("invalid coordinator Init receipt");
         }
     }
+    public record GroupBinding(String actor,int ordinal,String lookupActor,int lookupOrdinal,String group,int node,String endpoint) {
+        public GroupBinding {if(actor.isBlank() || lookupActor.isBlank() || actor.equals(lookupActor) || ordinal<1 || ordinal>256 || lookupOrdinal<1 || lookupOrdinal>=ordinal || group.isBlank() || node<0 || endpoint.isBlank())throw new IllegalArgumentException("invalid group binding receipt");}
+    }
+    public CoordinatorDiscoveryReport(List<Lookup> lookups,List<Init> inits){this(lookups,inits,List.of());}
     public CoordinatorDiscoveryReport {
-        lookups=List.copyOf(lookups);inits=List.copyOf(inits);
+        lookups=List.copyOf(lookups);inits=List.copyOf(inits);groupBindings=List.copyOf(groupBindings);
         var ordinals=new HashSet<Integer>();
-        if(lookups.stream().anyMatch(x->!ordinals.add(x.ordinal())) || inits.stream().anyMatch(x->!ordinals.add(x.ordinal())))throw new IllegalArgumentException("duplicate coordinator action ordinal");
+        if(lookups.stream().anyMatch(x->!ordinals.add(x.ordinal())) || inits.stream().anyMatch(x->!ordinals.add(x.ordinal())) || groupBindings.stream().anyMatch(x->!ordinals.add(x.ordinal())))throw new IllegalArgumentException("duplicate coordinator action ordinal");
     }
     public Lookup lookup(String actor,int ordinal){return lookups.stream().filter(x->x.actor().equals(actor) && x.ordinal()==ordinal).findFirst().orElseThrow(()->new AssertionEvidenceException("missing coordinator lookup receipt"));}
+    public GroupBinding groupBinding(String actor,int ordinal){return groupBindings.stream().filter(x->x.actor().equals(actor) && x.ordinal()==ordinal).findFirst().orElseThrow(()->new AssertionEvidenceException("missing group binding receipt"));}
     public Init init(String actor,int ordinal){return inits.stream().filter(x->x.actor().equals(actor) && x.ordinal()==ordinal).findFirst().orElseThrow(()->new AssertionEvidenceException("missing coordinator Init receipt"));}
 }
