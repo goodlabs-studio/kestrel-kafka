@@ -480,7 +480,7 @@ public final class Steps {
 
     private static RequestSelector selector(RequestSelector selector, UnaryOperator<String> text) {
         return new RequestSelector(selector.api(), selector.topic().map(text), selector.partition(),
-                selector.group().map(text), selector.occurrence());
+                selector.group().map(text), selector.occurrence(), selector.broker(), selector.includePending());
     }
 
     private static StateQuery query(StateQuery query, UnaryOperator<String> text) {
