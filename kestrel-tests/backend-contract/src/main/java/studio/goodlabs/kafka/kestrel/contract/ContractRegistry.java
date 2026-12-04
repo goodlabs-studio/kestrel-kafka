@@ -50,6 +50,7 @@ public final class ContractRegistry {
         contracts.put(TransactionStateContract.TRANSACTION_STATE, TransactionStateContract.class);
         contracts.put(TopologyContract.TOPOLOGY, TopologyContract.class);
         contracts.put(TopologyContract.LEADER_EPOCH, TopologyContract.class);
+        contracts.put(TopologyContract.TRANSACTION_COORDINATOR, TopologyContract.class);
         contracts.put(TlsContract.TLS_HANDSHAKES, TlsContract.class);
         contracts.put(TlsContract.REPLACE_TLS_CERTIFICATE, TlsContract.class);
         for (studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism mechanism : studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism.values()) {
