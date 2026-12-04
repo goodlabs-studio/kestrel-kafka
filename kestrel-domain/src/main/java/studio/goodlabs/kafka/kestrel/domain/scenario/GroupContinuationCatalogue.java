@@ -56,7 +56,7 @@ final class GroupContinuationCatalogue {
             // group's membership across a coordinator move, so the native member rediscovers and heartbeats on the successor without rejoining.
             var routed=new ArrayList<>(groupTraffic("",true,false,false));
             routed.replaceAll(e->e.api()==12?new GroupTrafficOracle.Expected(12,1,Integer.MAX_VALUE,"moved",Set.of(),true):e);
-            assertions.add(new GroupTrafficOracle(group,"move-armed","final",routed,List.of(),false,true));
+            assertions.add(new GroupTrafficOracle(group,"move-armed","final",routed,List.of(),false));
             assertions.add(new GroupRecoveryOracle("rejoined-state",Optional.of("initial"),Set.of(partition),1));
             assertions.add(new GroupMembershipOracle(group,"final-state",1,"",GroupMembershipOracle.Relation.ANY,"moved"));
             for(var rule:List.of(rebalance,generation,move)) assertions.add(new FaultAppliedAssertion(rule,1));
