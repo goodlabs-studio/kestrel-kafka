@@ -3149,6 +3149,7 @@ message PartitionResponseWindowAssertion {
   optional int32 code = 6;
   uint32 minimum = 7;
   optional uint32 maximum = 8; // absent means unbounded
+  optional string group = 9; // required for OffsetCommit; scopes the attributed request
 }
 message PartitionTrafficAssertion {
   optional int32 api_key = 1;

@@ -244,6 +244,7 @@ public final class HostCore {
             all.add("scenario.disarm-fault.v1");
             all.add("scenario.produce-recovery-profile.v1");
             all.add("scenario.assert.partition-response-window.v1");
+            all.add("scenario.assert.group-partition-response-window.v1");
             all.add("scenario.assert.connection-count.v1");
             all.add("scenario.manual-group-consumer.v1");
             all.add("scenario.native-producer.v1");
@@ -1536,6 +1537,7 @@ public final class HostCore {
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
         if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
+        if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
         if(!features.contains("scenario.assert.partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.partition-response-window.v1"));
         if(!features.contains("scenario.assert.connection-count.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasOpenConnections()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.connection-count.v1"));
         if(!features.contains("scenario.assert.closed-count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getThroughWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.closed-count-window.v1"));

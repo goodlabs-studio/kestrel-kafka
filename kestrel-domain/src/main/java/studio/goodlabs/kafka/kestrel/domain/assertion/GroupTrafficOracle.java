@@ -65,7 +65,9 @@ public record GroupTrafficOracle(String group, String from, String to, List<Expe
             seen.add(api); counts.merge(api,1,Integer::sum);
             if(!e.errors().isEmpty()) {
                 var response=responses.get(r.requestId());
-                if(response==null) throw new AssertionEvidenceException("no completed response within group window for "+api);
+                if(response==null) throw new AssertionEvidenceException("no completed response for admitted group request API "+api);
+                if(r.responseAttributionUnknown() || response.sequence()<=r.sequence())
+                    throw new AssertionEvidenceException("ambiguous group response attribution for "+api);
                 var codes=response.errors().orElseThrow(()->new AssertionEvidenceException("unreported group response errors"));
                 var actual=new HashSet<Integer>(); codes.topLevel().ifPresent(c->actual.add((int)c.value()));
                 codes.completeEntities().orElseThrow(()->new AssertionEvidenceException("truncated group response")).forEach(x->actual.add((int)x.error().value()));

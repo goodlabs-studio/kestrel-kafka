@@ -18,6 +18,28 @@ class RemoteActorWorkloadsTest {
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
         }
     }
+    @Test void groupContinuationEncodesRecoveryAndBindsItsParameters() {
+        var move=RemoteCatalogue.definition(Catalogue.instantiate("consumer.membership-errors-then-move","1",Map.of("topic","bound-topic","group","bound-group")));
+        var recovery=move.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasGroupRecovery).findFirst().orElseThrow().getGroupRecovery();
+        assertEquals("initial",recovery.getBefore());
+        assertEquals("rejoined-state",recovery.getAfter());
+        assertEquals(1,recovery.getMinimumMembers());
+        assertEquals(1,recovery.getAssignedCount());
+        var altered=move.toBuilder();
+        for(int i=0;i<altered.getAssertionsCount();i++) if(altered.getAssertions(i).hasGroupRecovery()) altered.getAssertionsBuilder(i).getGroupRecoveryBuilder().setMinimumMembers(2);
+        assertNotEquals(Fingerprint.ofDefinition(move),Fingerprint.ofDefinition(altered.build()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(move,true));
+    }
+    @Test void scopedCommitResponseWindowsAreDigestBoundAndRequireGroup() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.commit-unavailable-isolation","1",Map.of("topic","t","group","g")));
+        var altered=d.toBuilder();
+        for(int i=0;i<d.getAssertionsCount();i++) if(d.getAssertions(i).hasPartitionResponseWindow()) {
+            assertEquals("g",d.getAssertions(i).getPartitionResponseWindow().getGroup());
+            altered.getAssertionsBuilder(i).getPartitionResponseWindowBuilder().setGroup("other");
+        }
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(altered.build()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+    }
     @Test void metadataExpectationAndWithdrawalAreDigestBound() {
         var d=RemoteCatalogue.definition(Catalogue.instantiate("metadata.election-window","1",Map.of()));
         var w=d.getActorWorkload().toBuilder();

@@ -777,7 +777,7 @@ final class RemoteScenarios {
                 }
                 case PARTITION_RESPONSE_WINDOW: {
                     var x=wire.getPartitionResponseWindow(); if(!x.hasCode()) throw new IllegalArgumentException("missing response code");
-                    return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionResponseWindowOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getCode(),x.getMinimum(),x.hasMaximum()?x.getMaximum():Integer.MAX_VALUE);
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.PartitionResponseWindowOracle(requiredApi(x.hasApiKey(),x.getApiKey()),partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.hasBroker()?java.util.OptionalInt.of(x.getBroker()):java.util.OptionalInt.empty(),x.getCode(),x.getMinimum(),x.hasMaximum()?x.getMaximum():Integer.MAX_VALUE,x.hasGroup()?Optional.of(binding.apply(x.getGroup())):Optional.empty());
                 }
                 case PARTITION_TRAFFIC: {
                     var x=wire.getPartitionTraffic(); if(!x.hasMinimum() || !x.hasMaximum()) throw new IllegalArgumentException("missing partition traffic bounds");

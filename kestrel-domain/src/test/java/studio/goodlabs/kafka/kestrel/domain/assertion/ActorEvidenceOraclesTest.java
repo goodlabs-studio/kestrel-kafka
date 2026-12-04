@@ -67,6 +67,17 @@ class ActorEvidenceOraclesTest {
         assertFalse(oracle.evaluate(new Evidence(List.of(join,request(2,14,1,List.of(),false,RequestDetails.NONE)),witnesses,Optional.empty())).passed());
         assertFalse(oracle.evaluate(new Evidence(List.of(join),Map.of("start",topology(0,0),"end",topology(0,1)),Optional.empty())).passed());
     }
+    @Test void groupResponseVerdictRejectsUnknownAttributionAndMissingResponse() {
+        var oracle=new GroupTrafficOracle("g","start","end",List.of(new GroupTrafficOracle.Expected(12,1,1,"start",Set.of(0))),List.of(),false);
+        var known=request(1,12,0,List.of(),false,RequestDetails.NONE);
+        var ambiguous=new ScenarioEvent.RequestObserved(known.eventId(),known.sequence(),known.timestamp(),known.requestId(),known.api(),known.version(),known.broker(),known.partitions(),known.partitionsTruncated(),known.producer(),known.fetchSession(),known.groupMember(),known.requestBytes(),true,Optional.empty(),known.produceAcks(),known.details(),known.causedBy());
+        var reply=response(2,1,0);
+        var witnesses=Map.of("start",topology(0,0),"end",topology(0,1));
+        assertTrue(oracle.evaluate(new Evidence(List.of(known,reply),witnesses,Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(known,response(2,1,14)),witnesses,Optional.empty())).passed());
+        assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(new Evidence(List.of(ambiguous,reply),witnesses,Optional.empty())));
+        assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(new Evidence(List.of(known),witnesses,Optional.empty())));
+    }
     @Test void groupLifecycleRequiresJoinBeforeSyncButAllowsOtherInterleavings() {
         var oracle=new GroupTrafficOracle("g","start","end",List.of(
                 new GroupTrafficOracle.Expected(11,1,10,"start",Set.of()),new GroupTrafficOracle.Expected(14,1,10,"start",Set.of()),new GroupTrafficOracle.Expected(12,1,10,"start",Set.of())),List.of(),false,true);
@@ -184,6 +195,18 @@ class ActorEvidenceOraclesTest {
         assertFalse(oracle.evaluate(new Evidence(trace,Map.of("before",witness(query,value,1),"after",witness(query,value,2)),Optional.empty())).passed());
         assertFalse(oracle.evaluate(partitionEvidence(List.of(fetch,response(2,1,0)))).passed());
         assertFalse(oracle.evaluate(partitionEvidence(List.of(request(1,1,1,List.of(),false,RequestDetails.NONE),response(2,1,1)))).passed());
+    }
+    private static ScenarioEvent.RequestObserved commit(long seq, String group) {
+        return new ScenarioEvent.RequestObserved(new EventId("e"+seq),seq,Instant.EPOCH,new RequestId("r"+seq),KafkaApiKey.of(8),(short)8,0,List.of(P0),false,Optional.empty(),Optional.empty(),group==null?Optional.empty():Optional.of(new GroupMember(group,Optional.of("m"),Optional.empty(),OptionalInt.of(2))),OptionalInt.empty(),false,Optional.empty(),RequestDetails.NONE,Optional.empty());
+    }
+    @Test void offsetCommitResponseWindowRequiresTheSelectedGroup() {
+        var oracle=new PartitionResponseWindowOracle(KafkaApiKey.of(8),T0,"before","after",OptionalInt.empty(),14,2,2,Optional.of("g"));
+        var trace=List.<ScenarioEvent>of(commit(1,"g"),response(2,1,14),commit(3,"other"),response(4,3,14));
+        assertFalse(oracle.evaluate(partitionEvidence(trace)).passed());
+        var correct=List.<ScenarioEvent>of(commit(1,"g"),response(2,1,14),commit(3,"g"),response(4,3,14),commit(5,"other"),response(6,5,14));
+        assertTrue(oracle.evaluate(partitionEvidence(correct)).passed());
+        assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(partitionEvidence(List.of(commit(1,null),response(2,1,14)))));
+        assertThrows(IllegalArgumentException.class,()->new PartitionResponseWindowOracle(KafkaApiKey.of(8),T0,"before","after",OptionalInt.empty(),14,2,2));
     }
 
 }

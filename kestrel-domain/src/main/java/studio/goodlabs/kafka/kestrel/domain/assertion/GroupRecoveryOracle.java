@@ -51,6 +51,11 @@ public final class GroupRecoveryOracle implements EvidenceAssertion {
         }
     }
 
+    public String after() { return after; }
+    public Optional<String> before() { return before; }
+    public Set<TopicPartition> assigned() { return assigned; }
+    public int minimumMembers() { return minimumMembers; }
+
     @Override
     public String name() {
         return "group recovered: stable, " + minimumMembers + "+ member(s), " + new TreeSet<>(assigned.stream().map(TopicPartition::toString).toList())
