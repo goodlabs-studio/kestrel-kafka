@@ -122,4 +122,29 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeListOffsets(0,obs.getNativeListOffsets(0).toBuilder().setOffset(8))).build()));
     }
 
+    @Test void exactMetadataRejectsAbsentOrContradictoryEvidence() {
+        var expectation=ActorWireMetadata.newBuilder().setActor("wire").setTopic("orders").setVersion(12).setExpectedTopicError(0).setTimeoutMillis(1000)
+                .addAbsentBrokers(7).addPartitions(MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0).setLeader(0).addRequiredReplicas(7).addRequiredOfflineReplicas(7));
+        var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setWireMetadata(expectation)).build();
+        var actual=ActorWireMetadataObservation.newBuilder().setActionOrdinal(1).setTopic("orders").setTopicError(0).addBrokers(0).addBrokers(1)
+                .addPartitions(MetadataPartitionObservation.newBuilder().setPartition(0).setErrorCode(0).setLeader(0).addReplicas(7).addOfflineReplicas(7));
+        var obs=ActorObservation.newBuilder().setActor("wire").addWireMetadata(actual);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearWireMetadata()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().addWireMetadata(actual)).build()));
+        for(var wrong:java.util.List.of(actual.clone().clearTopicError(),actual.clone().addBrokers(7),actual.clone().clearBrokers(),actual.clone().setPartitions(0,actual.getPartitions(0).toBuilder().clearLeader()),actual.clone().setPartitions(0,actual.getPartitions(0).toBuilder().clearOfflineReplicas()))) {
+            assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setWireMetadata(0,wrong)).build()));
+        }
+    }
+    @Test void firstFetchReadinessRequiresOnePositiveWriteClaim() {
+        var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setAwaitDirectFetch(ActorWait.newBuilder().setActor("wire").setTimeoutMillis(1000))).build();
+        var r=ActorFetchStartObservation.newBuilder().setActionOrdinal(1).setWritten(true).setPollCalls(1);
+        var obs=ActorObservation.newBuilder().setActor("wire").addFetchStarts(r);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearFetchStarts()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setFetchStarts(0,r.clone().setWritten(false))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setFetchStarts(0,r.clone().setPollCalls(0))).build()));
+    }
 }

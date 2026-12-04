@@ -499,6 +499,8 @@ final class RemoteScenarios {
                 case AWAIT_HOLD:
                     if (wire.getAwaitHold().getRuleId().isBlank()) throw invalid(label + " must name the armed hold");
                     return List.of(new Step.AwaitHold(new RuleId(wire.getAwaitHold().getRuleId())));
+                case DISARM_FAULT:
+                    return List.of(new Step.DisarmFault(new RuleId(wire.getDisarmFault().getRuleId())));
                 case RELEASE_HOLD:
                     if (wire.getReleaseHold().getRuleId().isBlank()) {
                         throw invalid(label + " must name the rule whose hold it releases");

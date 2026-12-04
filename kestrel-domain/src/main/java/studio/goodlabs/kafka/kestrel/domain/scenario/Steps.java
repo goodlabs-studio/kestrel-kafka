@@ -108,6 +108,8 @@ public final class Steps {
             return "await-hold";
         } else if (step instanceof Step.AwaitFaultApplied) {
             return "await-fault-applied";
+        } else if (step instanceof Step.DisarmFault) {
+            return "disarm-fault";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
@@ -225,6 +227,7 @@ public final class Steps {
         final Set<String> witnessNames = new HashSet<>();
         /** The rules armed as a hold anywhere in the steps. */
         final Set<String> holdIds = new HashSet<>();
+        final Set<String> disarmed = new HashSet<>();
         final Set<String> discardableResponseHolds = new HashSet<>();
 
         void fail(String text) {
@@ -280,6 +283,11 @@ public final class Steps {
                 return path;
             } else if (step instanceof Step.AwaitHold await) {
                 if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
+                return path;
+            } else if (step instanceof Step.DisarmFault disarm) {
+                String id=disarm.rule().value();
+                if (depth!=0 || repeat!=null || !path.faults().contains(id) || holdIds.contains(id) || !disarmed.add(id))
+                    fail("disarm requires a definitely armed ordinary fault, once on the top-level path: " + id);
                 return path;
             } else if (step instanceof Step.ReleaseHold release) {
                 if (release.severCoordinatorWitness().isPresent() && !discardableResponseHolds.contains(release.rule().value())) fail("broker severance requires one signal-held response without retention or replacement");

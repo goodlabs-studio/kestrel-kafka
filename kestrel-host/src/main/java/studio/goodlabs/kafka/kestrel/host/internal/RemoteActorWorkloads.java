@@ -48,6 +48,12 @@ final class RemoteActorWorkloads {
             else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
+            else if(action instanceof AwaitDirectFetch a) w.setAwaitDirectFetch(RemoteProto.ActorWait.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof WireMetadata a) {
+                var m=RemoteProto.ActorWireMetadata.newBuilder().setActor(a.actor()).setTopic(a.topic()).setVersion(a.version()).setExpectedTopicError(a.expectedTopicError()).addAllAbsentBrokers(a.absentBrokers()).setTimeoutMillis(a.timeoutMillis());
+                for(var p:a.partitions()) { var x=RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(p.partition()).setErrorCode(p.error()).addAllRequiredReplicas(p.requiredReplicas()).addAllRequiredOfflineReplicas(p.requiredOfflineReplicas()); p.leader().ifPresent(x::setLeader); m.addPartitions(x); }
+                w.setWireMetadata(m);
+            }
             else if(action instanceof Metadata a) w.setMetadata(ref(a.actor()));
             else if(action instanceof Produce a) w.setProduce(produce(a.actor(),a.records()).toBuilder().setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof QueueProduce a) w.setQueueProduce(produce(a.actor(),a.records()));
@@ -149,6 +155,11 @@ final class RemoteActorWorkloads {
                 yield new WireListOffset(a.getActor(),a.getPartition(),a.getVersion(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());
             }
             case CLOSE -> new Close(w.getClose().getActor());
+            case AWAIT_DIRECT_FETCH -> new AwaitDirectFetch(w.getAwaitDirectFetch().getActor(),w.getAwaitDirectFetch().getTimeoutMillis());
+            case WIRE_METADATA -> {
+                var a=w.getWireMetadata(); if(!a.hasExpectedTopicError() || a.getPartitionsList().stream().anyMatch(p->!p.hasErrorCode())) throw new IllegalArgumentException("missing Metadata verdict");
+                yield new WireMetadata(a.getActor(),a.getTopic(),a.getVersion(),a.getExpectedTopicError(),a.getPartitionsList().stream().map(p->new MetadataPartition(p.getPartition(),p.getErrorCode(),p.hasLeader()?java.util.OptionalInt.of(p.getLeader()):java.util.OptionalInt.empty(),p.getRequiredReplicasList(),p.getRequiredOfflineReplicasList())).toList(),a.getAbsentBrokersList(),a.getTimeoutMillis());
+            }
             case METADATA -> new Metadata(w.getMetadata().getActor());
             case PRODUCE -> new Produce(w.getProduce().getActor(),records(w.getProduce()),w.getProduce().getTimeoutMillis());
             case QUEUE_PRODUCE -> {

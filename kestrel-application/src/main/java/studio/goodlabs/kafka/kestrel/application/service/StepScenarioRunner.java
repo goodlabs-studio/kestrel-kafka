@@ -868,6 +868,10 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 await("step " + path + " (AwaitFaultApplied " + fault.rule() + ")", () -> trace.appliedOf(fault.rule()).orElse(null), limit);
             } else if (step instanceof Step.AwaitHold hold) {
                 await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
+            } else if (step instanceof Step.DisarmFault disarm) {
+                // Keep the id in cleanup until absence is acknowledged; unresolved mutations abort.
+                Disarming.toAbsence(session.faults(), disarm.rule());
+                armed.remove(disarm.rule());
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
             } else if (step instanceof Step.Mutate mutate) {

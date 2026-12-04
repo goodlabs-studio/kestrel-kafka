@@ -68,7 +68,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Record(Partition partition, String value) {
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -148,6 +148,22 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public record WireInitProducerId(String actor, int version, int timeoutMillis) implements Action {
         public WireInitProducerId { name(actor); timeout(timeoutMillis); if (version<0 || version>5) throw new IllegalArgumentException("invalid InitProducerId version"); }
+    }
+    /** Wait for the direct actor’s first successful Fetch write. No records or non-cancellation errors may be discarded. */
+    public record AwaitDirectFetch(String actor,int timeoutMillis) implements Action { public AwaitDirectFetch { name(actor); timeout(timeoutMillis); } }
+    /** Exact named Metadata request with auto-creation disabled. All response partitions must be declared. */
+    public record MetadataPartition(int partition,int error,OptionalInt leader,List<Integer> requiredReplicas,List<Integer> requiredOfflineReplicas) {
+        public MetadataPartition {
+            Objects.requireNonNull(leader); requiredReplicas=List.copyOf(requiredReplicas); requiredOfflineReplicas=List.copyOf(requiredOfflineReplicas);
+            if(partition<0 || error<0 || error>Short.MAX_VALUE || leader.isPresent() && leader.getAsInt()< -1 || !brokerIds(requiredReplicas) || !brokerIds(requiredOfflineReplicas)) throw new IllegalArgumentException("invalid Metadata partition expectation");
+        }
+    }
+    private static boolean brokerIds(List<Integer> ids) { return ids.size()<=256 && ids.stream().allMatch(i->i>=0) && ids.stream().distinct().count()==ids.size(); }
+    public record WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis) implements Action {
+        public WireMetadata {
+            name(actor); Objects.requireNonNull(topic); partitions=List.copyOf(partitions); absentBrokers=List.copyOf(absentBrokers); timeout(timeoutMillis);
+            if(topic.isBlank() || version<4 || version>12 || expectedTopicError<0 || expectedTopicError>Short.MAX_VALUE || partitions.size()>256 || partitions.stream().map(MetadataPartition::partition).distinct().count()!=partitions.size() || !brokerIds(absentBrokers) || version<5 && partitions.stream().anyMatch(p->!p.requiredOfflineReplicas().isEmpty())) throw new IllegalArgumentException("invalid exact Metadata operation");
+        }
     }
     public record Metadata(String actor) implements Action {}
     public record Produce(String actor, List<Record> records, int timeoutMillis) implements Action {
@@ -295,7 +311,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Map<String,Integer> wireRoutes=new HashMap<>();
         Map<String,Set<Integer>> directPartitions=new HashMap<>();
         Set<String> groupConnections=new HashSet<>(), groupMembers=new HashSet<>(), joinedMembers=new HashSet<>();
-        Set<String> polling = new HashSet<>();
+        Set<String> polling = new HashSet<>(), fetchReady = new HashSet<>();
         Map<String,Set<OffsetValue>> polled = new HashMap<>();
         Set<String> txnConnections=new HashSet<>(), txnIdentities=new HashSet<>(), txnEnrolled=new HashSet<>();
         for(var action:actions) {
@@ -311,6 +327,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(polled.getOrDefault(a.actor(),Set.of()).stream().noneMatch(r->r.partition()==a.partition() && r.offset()==a.offset())) throw new IllegalArgumentException("commit record must have been consumed");
             } else if(action instanceof NativeListOffset a) {
                 active(declarations,opened,closed,a.actor(),Role.MANUAL_GROUP_CONSUMER);
+            } else if(action instanceof AwaitDirectFetch a) {
+                active(declarations,opened,closed,a.actor(),Role.DIRECT_CONSUMER);
+                if(!fetchReady.add(a.actor())) throw new IllegalArgumentException("first Fetch readiness is single-use per actor");
             } else if(action instanceof PollRecords a) {
                 active(declarations,opened,closed,a.actor(),null);
                 if(!Set.of(Role.DIRECT_CONSUMER,Role.SUBSCRIBED_CONSUMER,Role.MANUAL_GROUP_CONSUMER).contains(declarations.get(a.actor()).role()) || polling.contains(a.actor())) throw new IllegalArgumentException("poll requires an idle native consumer");
@@ -346,6 +365,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(pending.getOrDefault(a.actor(),0)!=0) throw new IllegalArgumentException("closing actor with pending Produce");
                 if(transactions.contains(a.actor()) || failedTransactions.contains(a.actor())) throw new IllegalArgumentException("closing actor with open or unresolved transaction");
                 closed.add(a.actor());
+            } else if(action instanceof WireMetadata a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof Metadata a) {
                 producer(declarations,opened,closed,a.actor());
             } else if(action instanceof Produce a) {

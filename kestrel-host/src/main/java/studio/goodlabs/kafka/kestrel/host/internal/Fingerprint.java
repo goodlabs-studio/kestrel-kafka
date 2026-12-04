@@ -742,6 +742,10 @@ final class Fingerprint {
                 one.append("await-hold\n");
                 field(one,"rule",step.getAwaitHold().getRuleId());
                 break;
+            case DISARM_FAULT:
+                one.append("disarm-fault\n");
+                field(one,"rule",step.getDisarmFault().getRuleId());
+                break;
             case RELEASE_HOLD:
                 one.append("release-hold\n");
                 field(one, "rule", step.getReleaseHold().getRuleId());

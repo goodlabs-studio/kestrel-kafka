@@ -116,6 +116,12 @@ public sealed interface Step {
         }
     }
 
+    /** Withdraw an ordinary fault at an acknowledged cooperative checkpoint. Future matches stop; pending matches may finish. Does not release a hold. */
+    record DisarmFault(RuleId rule) implements Step {
+        public DisarmFault { Objects.requireNonNull(rule, "rule"); }
+        @Override public Set<CapabilityId> requiredCapabilities() { return Set.of(CoreCapabilities.FAULT_ARMING); }
+    }
+
     /**
      * Release what the hold rule {@code rule} (armed by an earlier {@link Inject} with {@code HoldRequest} or
      * {@code WithholdResponse}) holds. The step first waits, bounded by the scenario's deadline, until the rule's

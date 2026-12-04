@@ -18,6 +18,24 @@ class RemoteActorWorkloadsTest {
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
         }
     }
+    @Test void metadataExpectationAndWithdrawalAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("metadata.election-window","1",Map.of()));
+        var w=d.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasWireMetadata()) {
+            w.getActionsBuilder(i).getWireMetadataBuilder().getPartitionsBuilder(0).setLeader(7);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            w.getActionsBuilder(i).getWireMetadataBuilder().clearExpectedTopicError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(w.build()));
+            break;
+        }
+        var changed=d.toBuilder();
+        for(int i=0;i<changed.getStepsCount();i++) if(changed.getSteps(i).hasDisarmFault()) {
+            changed.getStepsBuilder(i).getDisarmFaultBuilder().setRuleId("another-rule");
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+            return;
+        }
+        fail("missing disarm step");
+    }
     @Test void nativeProducerSettingsTargetsAndClosedWindowAreDigestBound() {
         var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.delivery-timeout-outage","1",Map.of()));
         var actor=d.getActorWorkload().toBuilder();

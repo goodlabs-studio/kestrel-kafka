@@ -2459,6 +2459,22 @@ message ActorWireListOffset {
 }
 enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
+message MetadataPartitionExpectation {
+  uint32 partition = 1;
+  optional int32 error_code = 2;
+  optional int32 leader = 3;
+  repeated int32 required_replicas = 4;
+  repeated int32 required_offline_replicas = 5;
+}
+message ActorWireMetadata {
+  string actor = 1;
+  string topic = 2;
+  uint32 version = 3;
+  optional int32 expected_topic_error = 4;
+  repeated MetadataPartitionExpectation partitions = 5;
+  repeated int32 absent_brokers = 6;
+  uint32 timeout_millis = 7;
+}
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2501,6 +2517,8 @@ message ActorAction {
     ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
+    ActorWait await_direct_fetch = 44; // scenario.direct-fetch-ready.v1
+    ActorWireMetadata wire_metadata = 43; // scenario.wire-metadata.v1
     ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
     ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
@@ -2626,10 +2644,12 @@ message ScenarioStep {
     ReleaseHoldStep await_hold = 19;
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
+    DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
   }
 }
 
 // Explicit lifecycle of the caller-provided workload. No backend capabilities are needed.
+message DisarmFaultStep { string rule_id = 1; }
 message StartWorkloadStep {}
 message AwaitWorkloadStep {}
 message AwaitWorkloadCheckpointStep {
@@ -3459,6 +3479,25 @@ message ActorProduceAttemptObservation {
   optional int32 kafka_error_code = 6;
   bool native_callback = 7;
 }
+message MetadataPartitionObservation {
+  uint32 partition = 1;
+  optional int32 error_code = 2;
+  optional int32 leader = 3;
+  repeated int32 replicas = 4;
+  repeated int32 offline_replicas = 5;
+}
+message ActorWireMetadataObservation {
+  uint32 action_ordinal = 1;
+  string topic = 2;
+  optional int32 topic_error = 3;
+  repeated MetadataPartitionObservation partitions = 4;
+  repeated int32 brokers = 5;
+}
+message ActorFetchStartObservation {
+  uint32 action_ordinal = 1;
+  optional bool written = 2;
+  uint32 poll_calls = 3;
+}
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3474,6 +3513,8 @@ message ActorObservation {
   repeated ActorCommittedRecordObservation committed_records = 13;
   repeated ActorListOffsetObservation native_list_offsets = 14;
   repeated ActorWireFetchObservation wire_fetches = 15;
+  repeated ActorWireMetadataObservation wire_metadata = 16;
+  repeated ActorFetchStartObservation fetch_starts = 17;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }

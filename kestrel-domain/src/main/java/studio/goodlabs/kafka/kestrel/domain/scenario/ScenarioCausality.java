@@ -85,6 +85,8 @@ final class ScenarioCausality {
                 throw new Invalid("rule " + inject.rule().id() + " may be armed after workload start: a race even for different selectors");
             } else if (step instanceof Step.PrepareObservation prepare && phase != Phase.PREPARING && phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("observation " + prepare.id() + " may be armed after workload start: a race");
+            } else if (step instanceof Step.DisarmFault && (optional || (phase != Phase.PAUSED && phase != Phase.LIVE_PAUSED))) {
+                throw new Invalid("disarm requires a mandatory cooperative workload checkpoint");
             } else if (step instanceof Step.ReleaseHold release && release.severCoordinatorWitness().isPresent() && phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("broker severance requires an active workload");
             } else if (step instanceof Step.Mutate mutate) {
@@ -114,7 +116,7 @@ final class ScenarioCausality {
         Set<Effect> effects = EnumSet.noneOf(Effect.class);
         for (Step leaf : Steps.flatten(List.of(step))) {
             if (leaf instanceof Step.Inject || leaf instanceof Step.PrepareObservation) effects.add(Effect.ARM);
-            if (leaf instanceof Step.Mutate) effects.add(Effect.MUTATE);
+            if (leaf instanceof Step.Mutate || leaf instanceof Step.DisarmFault) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold release) {
                 effects.add(Effect.RELEASE);
                 if (release.severCoordinatorWitness().isPresent()) { effects.add(Effect.MUTATE); effects.add(Effect.READ); }

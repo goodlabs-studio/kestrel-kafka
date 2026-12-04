@@ -239,6 +239,9 @@ public final class HostCore {
             all.add("scenario.native-admin.v1");
             all.add("scenario.native-consumer.v1");
             all.add("scenario.wire-topic-id-fetch.v1");
+            all.add("scenario.wire-metadata.v1");
+            all.add("scenario.direct-fetch-ready.v1");
+            all.add("scenario.disarm-fault.v1");
             all.add("scenario.produce-recovery-profile.v1");
             all.add("scenario.assert.partition-response-window.v1");
             all.add("scenario.assert.connection-count.v1");
@@ -1539,6 +1542,8 @@ public final class HostCore {
         if(!features.contains("scenario.assert.count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getAfterWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.count-window.v1"));
         if(!features.contains("scenario.native-admin.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasTopicLayout()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-admin.v1"));
         var w=definition.getActorWorkload();
+        if(!features.contains("scenario.direct-fetch-ready.v1") && w.getActionsList().stream().anyMatch(a->a.hasAwaitDirectFetch())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-fetch-ready.v1"));
+        if(!features.contains("scenario.wire-metadata.v1") && w.getActionsList().stream().anyMatch(a->a.hasWireMetadata())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-metadata.v1"));
         if(!features.contains("scenario.manual-group-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasOpenGroupConsumer() || a.hasCommitRecord() || a.hasPollRecords() && a.getPollRecords().getAllowTrailing()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.manual-group-consumer.v1"));
         if(!features.contains("scenario.native-producer.v1") && (w.getActorsList().stream().anyMatch(a->a.hasProducerProfile()) || w.getActionsList().stream().anyMatch(a->a.hasProduceAttempt() && (!a.getProduceAttempt().getTopic().isEmpty() || a.getProduceAttempt().getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE) || a.hasReadValuesWindow() && !a.getReadValuesWindow().getTopic().isEmpty()) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasTopicIdentityUnchanged())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-producer.v1"));
         if(!features.contains("scenario.native-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasCommitConsumed() || a.hasStartPollWindow() || a.hasJoinPollWindow() || a.hasPollNative()) || definition.getAssertionsList().stream().anyMatch(a->a.hasGroupTraffic() && (a.getGroupTraffic().getJoinBeforeSync() || a.getGroupTraffic().getExpectationsList().stream().anyMatch(e->e.getSelectCoordinator()))))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-consumer.v1"));
@@ -1600,6 +1605,8 @@ public final class HostCore {
         var scenario=plan.scenario();
         var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
         scenario.variants().forEach(v->steps.addAll(v.steps()));
+        if(!features.contains("fault.hold.answer-error.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject i && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest h && h.answerOnRelease().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("fault.hold.answer-error.v1"));
+        if(!features.contains("scenario.disarm-fault.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.DisarmFault)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.disarm-fault.v1"));
         if(!features.contains("scenario.native-consumer.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitObservation a && a.timeout().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-consumer.v1"));
         if(!features.contains("scenario.sever-held-response.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.ReleaseHold r && r.severCoordinatorWitness().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.sever-held-response.v1"));
         if(features.contains("scenario.live-checkpoint.v1")) return;

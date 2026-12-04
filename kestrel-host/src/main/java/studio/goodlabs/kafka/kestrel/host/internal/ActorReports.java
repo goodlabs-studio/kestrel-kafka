@@ -18,14 +18,27 @@ final class ActorReports {
 
     private ActorReports() {}
 
+    static boolean metadataMatches(RemoteProto.ActorWireMetadata wanted,RemoteProto.ActorWireMetadataObservation actual) {
+        if(!actual.hasTopicError() || actual.getTopicError()!=wanted.getExpectedTopicError() || !actual.getTopic().equals(wanted.getTopic()) || actual.getPartitionsCount()!=wanted.getPartitionsCount() || actual.getBrokersCount()==0 || !validBrokerIds(actual.getBrokersList()) || actual.getBrokersList().stream().anyMatch(wanted.getAbsentBrokersList()::contains)) return false;
+        var remaining=new java.util.HashMap<Integer,RemoteProto.MetadataPartitionExpectation>();
+        for(var p:wanted.getPartitionsList()) if(remaining.put(p.getPartition(),p)!=null) return false;
+        for(var p:actual.getPartitionsList()) {
+            var expected=remaining.remove(p.getPartition());
+            if(expected==null || !p.hasErrorCode() || !p.hasLeader() || p.getLeader()< -1 || p.getErrorCode()!=expected.getErrorCode() || expected.hasLeader() && p.getLeader()!=expected.getLeader() || !validBrokerIds(p.getReplicasList()) || !validBrokerIds(p.getOfflineReplicasList()) || !p.getReplicasList().containsAll(expected.getRequiredReplicasList()) || !p.getOfflineReplicasList().containsAll(expected.getRequiredOfflineReplicasList())) return false;
+        }
+        return remaining.isEmpty();
+    }
+    private static boolean validBrokerIds(java.util.List<Integer> ids) {return ids.size()<=256 && ids.stream().allMatch(i->i>=0) && new HashSet<>(ids).size()==ids.size();}
+
+
     private static boolean typedAttempt(RemoteProto.ActorProduceAttempt attempt) { return !attempt.getTopic().isEmpty() || attempt.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE; }
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -73,6 +86,17 @@ final class ActorReports {
         workload.getActorsList().forEach(a -> actors.add(a.getId()));
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
+            var ready=new java.util.HashSet<Integer>();
+            for(int i=0;i<workload.getActionsCount();i++) {var a=workload.getActions(i); if(a.hasAwaitDirectFetch() && a.getAwaitDirectFetch().getActor().equals(observation.getActor())) ready.add(i+1);}
+            for(var r:observation.getFetchStartsList()) if(!ready.remove(r.getActionOrdinal()) || !r.hasWritten() || !r.getWritten() || r.getPollCalls()<=0) throw invalid("invalid first Fetch readiness observation");
+            if(!ready.isEmpty()) throw invalid("missing first Fetch readiness observation");
+            var metadata=new java.util.LinkedHashMap<Integer,RemoteProto.ActorWireMetadata>();
+            for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasWireMetadata() && a.getWireMetadata().getActor().equals(observation.getActor())) metadata.put(i+1,a.getWireMetadata()); }
+            for(var m:observation.getWireMetadataList()) {
+                var expected=metadata.remove(m.getActionOrdinal());
+                if(expected==null || !metadataMatches(expected,m)) throw invalid("exact Metadata result differs");
+            }
+            if(!metadata.isEmpty()) throw invalid("missing exact Metadata observations");
             var expectedAttempts=new java.util.LinkedHashMap<Integer,RemoteProto.ActorProduceAttempt>();
             for(int i=0;i<workload.getActionsCount();i++) {
                 var a=workload.getActions(i);

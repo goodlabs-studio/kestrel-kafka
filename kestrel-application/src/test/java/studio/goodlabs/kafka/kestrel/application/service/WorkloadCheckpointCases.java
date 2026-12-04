@@ -169,6 +169,36 @@ final class WorkloadCheckpointCases {
         }
     }
 
+    static void withdrawalBeforeResume() throws Exception {
+        try (var time = new ManualTimeSource()) {
+            var cluster = new ScriptedCluster().onTime(time);
+            var runner = StepScenarioRunner.withWorkload((WorkloadDriver.Cooperative) (endpoints, checkpoints) -> {
+                require(cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0).equals(Optional.of(CODE)), "expected actual fault before withdrawal");
+                checkpoints.checkpoint("first");
+                require(cluster.only().request(KnownKafkaIds.PRODUCE, "t", 0).isEmpty(), "withdrawn rule still acts");
+                return report();
+            }).withTimeSource(time);
+            var outcome = VirtualWaits.get(VirtualWaits.start(() -> run(cluster, runner, ARM, START, PAUSE, new Step.DisarmFault(ERROR), RESUME, FINISH)));
+            require(outcome instanceof ScenarioOutcome.Passed, "withdrawal run: " + outcome);
+            require(cluster.only().operations().equals(List.of("arm:late-error", "request", "disarm:late-error", "request")), "withdrawal order: " + cluster.only().operations());
+        }
+    }
+
+    static void failedWithdrawalNeverResumes() throws Exception {
+        try (var time = new ManualTimeSource()) {
+            var cluster = new ScriptedCluster().onTime(time);
+            cluster.failDisarm = true;
+            var resumed = new AtomicBoolean();
+            var runner = StepScenarioRunner.withWorkload((WorkloadDriver.Cooperative) (endpoints, checkpoints) -> {
+                checkpoints.checkpoint("first");
+                resumed.set(true);
+                return report();
+            }).withTimeSource(time);
+            var outcome = VirtualWaits.get(VirtualWaits.start(() -> run(cluster, runner, ARM, START, PAUSE, new Step.DisarmFault(ERROR), RESUME, FINISH)));
+            require(outcome instanceof ScenarioOutcome.InfrastructureError && !resumed.get(), "failed withdrawal released actor: " + outcome);
+        }
+    }
+
     static void cancellationNeverResumes() throws Exception {
         try (var time = new ManualTimeSource()) {
             var cluster = new ScriptedCluster().onTime(time);
