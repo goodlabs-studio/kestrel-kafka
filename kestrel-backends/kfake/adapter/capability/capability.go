@@ -546,6 +546,8 @@ func Advertised() []string {
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		ObserveID(OffsetCommitAPI),
 		ObserveID(HeartbeatAPI),
+		// Observing the Fetch of a partition: counted and recorded as matched, nothing applied (the native-consumer first-Fetch witness).
+		ObserveID(FetchAPI),
 		// Matching an OffsetCommit by the group it carries; topic and partition stay under ADR-0005's extractor
 		// refusal and have no ids.
 		MatchID(OffsetCommitAPI, MatchGroup),

@@ -49,7 +49,9 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  *       supported way to make a client see an out-of-range position without moving the log;
  *   <li>the rule fires once, on a Fetch request, at {@code BEFORE_APPLY}, matched once on that same request, armed
  *       then matched then applied in sequence order;
- *   <li>a rule whose occurrence is never reached is never matched.
+ *   <li>a rule whose occurrence is never reached is never matched;
+ *   <li>an Observe rule ({@code fault.observe.api-1}) on the partition is matched once by the first Fetch, applies
+ *       nothing, and the consumer still reads every record.
  * </ul>
  *
  * <p>A cell the backend does not advertise is refused with {@link BackendError.CapabilityMissing} naming exactly the
@@ -65,6 +67,7 @@ public interface FetchFaultContract extends ObservationFixture {
     Set<Integer> FETCH_RETRIED = Set.of(3, 6, 70, 71, 74, 100, 103, 106);
 
     Pattern FETCH_ERROR = Pattern.compile("fault\\.([a-z-]+)\\.error\\.api-1\\.code-(neg)?(\\d+)");
+    Pattern FETCH_OBSERVE = Pattern.compile("fault\\.observe\\.api-1");
 
     /** How a backend's test class makes the backend handle Fetch: records written, then an unmodified consumer reading them. */
     interface FetchTraffic {
@@ -97,7 +100,7 @@ public interface FetchFaultContract extends ObservationFixture {
     }
 
     static boolean isFetchId(CapabilityId capability) {
-        return FETCH_ERROR.matcher(capability.value()).matches();
+        return FETCH_ERROR.matcher(capability.value()).matches() || FETCH_OBSERVE.matcher(capability.value()).matches();
     }
 
     private FetchTraffic requireFetchTraffic() {
@@ -212,6 +215,44 @@ public interface FetchFaultContract extends ObservationFixture {
             assertThat(settled(traffic, session, probe))
                     .as("the 100000th Fetch never came, so nothing is recorded as matched or applied")
                     .noneMatch(e -> e instanceof ScenarioEvent.RuleMatched || e instanceof ScenarioEvent.FaultApplied);
+        }
+    }
+
+    @Test
+    default void aFetchOfThePartitionIsObservedWithoutDisturbingTheRead() {
+        Assumptions.assumeTrue(createBackend().capabilities().supports(new CapabilityId("fault.observe.api-1")),
+                "Fetch observation is not advertised");
+        requireObservation();
+        requireArming();
+        FetchTraffic traffic = requireFetchTraffic();
+        FaultRule rule = new FaultRule(
+                new RuleId("fetch-observe"),
+                RequestSelector.of(KnownKafkaIds.FETCH, "contract-topic", 0, new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
+                RequestPhase.BEFORE_APPLY,
+                new RuleAction.Observe());
+        assertThat(FaultCapabilities.required(rule).stream().map(CapabilityId::value))
+                .as("the rule must need the observation capability")
+                .contains("fault.observe.api-1");
+        try (ClusterSession session = createBackend().start(sampleSpec())) {
+            traffic.seed(session, FETCH_RECORDS);
+            ObservationProbe probe = armAndWatch(session, rule);
+
+            Read read = traffic.readAll(session, FETCH_RECORDS);
+            assertThat(read.errorCode()).as("observing tells the client nothing").isEmpty();
+            assertThat(read.records()).as("observing loses no record").isEqualTo(FETCH_RECORDS);
+
+            List<ScenarioEvent> trace = settled(traffic, session, probe);
+            List<ScenarioEvent.RuleMatched> matched = trace.stream()
+                    .filter(e -> e instanceof ScenarioEvent.RuleMatched)
+                    .map(e -> (ScenarioEvent.RuleMatched) e)
+                    .toList();
+            assertThat(matched).as("the first Fetch of the partition is matched once").hasSize(1);
+            assertThat(trace)
+                    .as("the matched request is a Fetch, and the rule applied nothing")
+                    .anyMatch(e -> e instanceof ScenarioEvent.RequestObserved r
+                            && r.requestId().equals(matched.get(0).requestId())
+                            && r.api().equals(KnownKafkaIds.FETCH))
+                    .noneMatch(e -> e instanceof ScenarioEvent.FaultApplied);
         }
     }
 

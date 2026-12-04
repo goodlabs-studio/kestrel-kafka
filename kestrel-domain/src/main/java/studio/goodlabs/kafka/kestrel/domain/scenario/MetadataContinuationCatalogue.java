@@ -35,7 +35,7 @@ final class MetadataContinuationCatalogue {
             steps.add(new Step.Inject(new FaultRule(new RuleId("offset-unavailable"),new RequestSelector(KafkaApiKey.of(2),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER,2)),RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(78)))));
         }
         steps.add(new Step.StartWorkload());
-        actors.add(id.equals(ELECTION)?new Actor("writer",Role.IDEMPOTENT_PRODUCER,"",false,5):id.equals(OFFLINE)||id.equals(OFFSET)?Actor.idempotentProducer("writer"):Actor.producer("writer",1));
+        actors.add(id.equals(ELECTION)?Actor.producer("writer",5):id.equals(OFFLINE)||id.equals(OFFSET)?Actor.idempotentProducer("writer"):Actor.producer("writer",1));
         actions.add(new Open("writer")); actions.add(new Metadata("writer"));
         String description;
         var md=new RuleId("metadata-patch");
