@@ -15,12 +15,22 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(94,entries.size());
+        assertEquals(95,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
             e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.scenario().cluster().topics().get(0).partitions());
         }
+    }
+    @Test void recordKeysAndDirectOffsetsAreFirstClassActorContracts() {
+        var absent=new ActorWorkload.Record(new Fixed(0),"v");
+        var empty=new ActorWorkload.Record(new Fixed(0),"v","");
+        assertNotEquals(absent,empty);
+        assertTrue(new ActorWorkload("t",List.of(WRITER),List.of(new Open("writer"),new Produce("writer",List.of(empty)),new Close("writer"))).requiresKeyedRecords());
+        var reader=Actor.directConsumer("reader");
+        var read=new NativeListOffset("reader",0,-1,5,1000);
+        assertDoesNotThrow(()->new ActorWorkload("t",List.of(reader),List.of(new OpenDirectConsumer("reader",List.of(new DirectPartition(0,0)),ResetPolicy.EARLIEST,0),read,new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(WRITER),List.of(new Open("writer"),new NativeListOffset("writer",0,-1,5,1000),new Close("writer"))));
     }
     @Test void nativeProducerProfilesAndCrossTopicActionsAreValidated() {
         var profile=new ProducerProfile(4000,2000,2000,1000);

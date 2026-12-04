@@ -2310,7 +2310,8 @@ message WorkloadPartition {
 }
 message ActorRecordInput {
   WorkloadPartition partition = 1;
-  string value = 2; // null key, UTF-8 value
+  string value = 2; // UTF-8 value
+  optional string key = 3; // absent is Kafka null; present empty is empty bytes
 }
 message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
 message ActorWait { string actor = 1; uint32 timeout_millis = 2; }

@@ -65,7 +65,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public sealed interface Partition permits Fixed, Bound {}
     public record Fixed(int partition) implements Partition { public Fixed { if (partition < 0) throw new IllegalArgumentException("negative partition"); } }
     public record Bound(String name) implements Partition { public Bound { ActorWorkload.name(name); } }
-    public record Record(Partition partition, String value) {
+    /** A UTF-8 value and nullable UTF-8 Kafka key (empty is a present key). */
+    public record Record(Partition partition, String value, String key) {
+        public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
     public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch {}
@@ -326,7 +328,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 active(declarations,opened,closed,a.actor(),Role.MANUAL_GROUP_CONSUMER);
                 if(polled.getOrDefault(a.actor(),Set.of()).stream().noneMatch(r->r.partition()==a.partition() && r.offset()==a.offset())) throw new IllegalArgumentException("commit record must have been consumed");
             } else if(action instanceof NativeListOffset a) {
-                active(declarations,opened,closed,a.actor(),Role.MANUAL_GROUP_CONSUMER);
+                active(declarations,opened,closed,a.actor(),null);
+                if(!Set.of(Role.MANUAL_GROUP_CONSUMER,Role.DIRECT_CONSUMER,Role.SUBSCRIBED_CONSUMER).contains(declarations.get(a.actor()).role()) || polling.contains(a.actor())) throw new IllegalArgumentException("ListOffsets requires an idle native consumer");
             } else if(action instanceof AwaitDirectFetch a) {
                 active(declarations,opened,closed,a.actor(),Role.DIRECT_CONSUMER);
                 if(!fetchReady.add(a.actor())) throw new IllegalArgumentException("first Fetch readiness is single-use per actor");
@@ -548,6 +551,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || actions.stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
     public boolean requiresTopicIdFetch() {return actions.stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && r.version()==16);}
+    public boolean requiresKeyedRecords() {
+        return actions.stream().anyMatch(a->a instanceof Produce p && p.records().stream().anyMatch(r->r.key()!=null) || a instanceof QueueProduce q && q.records().stream().anyMatch(r->r.key()!=null) || a instanceof ProduceAttempt p && p.record().key()!=null);
+    }
+    public boolean requiresConsumerOffsets() {
+        return actions.stream().anyMatch(a->a instanceof NativeListOffset n && actors.stream().anyMatch(x->x.id().equals(n.actor()) && x.role()!=Role.MANUAL_GROUP_CONSUMER));
+    }
     public boolean requiresManualGroup() {return actors.stream().anyMatch(a->a.role()==Role.MANUAL_GROUP_CONSUMER);}
     public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || actions.stream().anyMatch(a->a instanceof ProduceAttempt p && (!p.topic().isEmpty() || p.outcome()==AttemptOutcome.CLIENT_FAILURE) || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
     public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || actions.stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }

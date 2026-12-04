@@ -81,7 +81,7 @@ final class RemoteActorWorkloads {
                 w.setTransactionExchange(x);
             }
             else if(action instanceof ProduceAttempt a) {
-                w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(a.record().partition())).setValue(a.record().value())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()).setTopic(a.topic()));
+                w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(record(a.record())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()).setTopic(a.topic()));
             } else if(action instanceof FailedCommit a) w.setFailedCommit(waitFor(a.actor(),a.timeoutMillis()));
             else if(action instanceof AbandonTransaction a) w.setAbandonTransaction(RemoteProto.ActorAbandonTransaction.newBuilder().setActor(a.actor()).setAttemptAbort(a.attemptAbort()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()).setTopic(a.topic()));
@@ -190,7 +190,7 @@ final class RemoteActorWorkloads {
             }
             case PRODUCE_ATTEMPT -> {
                 var a=w.getProduceAttempt(); if(!a.hasRecord() || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.UNRECOGNIZED) throw new IllegalArgumentException("missing Produce outcome");
-                yield new ProduceAttempt(a.getActor(),new ActorWorkload.Record(partition(a.getRecord().getPartition()),a.getRecord().getValue()),AttemptOutcome.valueOf(a.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())),java.util.Set.copyOf(a.getErrorCodesList()),a.getTimeoutMillis(),a.getRetryMillis(),a.getTopic());
+                yield new ProduceAttempt(a.getActor(),record(a.getRecord()),AttemptOutcome.valueOf(a.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())),java.util.Set.copyOf(a.getErrorCodesList()),a.getTimeoutMillis(),a.getRetryMillis(),a.getTopic());
             }
             case FAILED_COMMIT -> new FailedCommit(w.getFailedCommit().getActor(),w.getFailedCommit().getTimeoutMillis());
             case ABANDON_TRANSACTION -> {
@@ -232,12 +232,20 @@ final class RemoteActorWorkloads {
             default -> throw new IllegalArgumentException("unknown actor action");
         };
     }
+    private static RemoteProto.ActorRecordInput record(ActorWorkload.Record r) {
+        var b=RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(r.partition())).setValue(r.value());
+        if(r.key()!=null) b.setKey(r.key());
+        return b.build();
+    }
+    private static ActorWorkload.Record record(RemoteProto.ActorRecordInput r) {
+        return new ActorWorkload.Record(partition(r.getPartition()),r.getValue(),r.hasKey()?r.getKey():null);
+    }
     private static List<ActorWorkload.Record> records(RemoteProto.ActorProduce p) {
-        return p.getRecordsList().stream().map(r->new ActorWorkload.Record(partition(r.getPartition()),r.getValue())).toList();
+        return p.getRecordsList().stream().map(r->record(r)).toList();
     }
     private static RemoteProto.ActorProduce produce(String actor,List<ActorWorkload.Record> records) {
         var b=RemoteProto.ActorProduce.newBuilder().setActor(actor);
-        records.forEach(r->b.addRecords(RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(r.partition())).setValue(r.value()))); return b.build();
+        records.forEach(r->b.addRecords(record(r))); return b.build();
     }
     private static RemoteProto.ActorRef ref(String actor) { return RemoteProto.ActorRef.newBuilder().setActor(actor).build(); }
     private static RemoteProto.ActorWait waitFor(String actor,int millis) { return RemoteProto.ActorWait.newBuilder().setActor(actor).setTimeoutMillis(millis).build(); }

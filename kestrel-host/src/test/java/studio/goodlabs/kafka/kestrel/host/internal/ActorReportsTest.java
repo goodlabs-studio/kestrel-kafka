@@ -109,6 +109,19 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(3)))).build()));
     }
 
+    @Test void directPollMustRetainSparseOffsetsAndSameActorListOffsets() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER))
+                .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(2).setValue("v"))))
+                .addActions(ActorAction.newBuilder().setNativeListOffset(ActorNativeListOffset.newBuilder().setActor("reader").setPartition(0).setTimestamp(-1).setExpectedOffset(5).setTimeoutMillis(1000))).build();
+        var poll=ActorNativePollObservation.newBuilder().setActionOrdinal(1).addRecords(ActorRecordObservation.newBuilder().setPartition(0).setOffset(2).setValue("v"));
+        var obs=ActorObservation.newBuilder().setActor("reader").addNativePolls(poll).addNativeListOffsets(ActorListOffsetObservation.newBuilder().setActionOrdinal(2).setPartition(0).setOffset(5));
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2).addActors(obs).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativePolls()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativePolls(0,poll.clone().setRecords(0,poll.getRecords(0).toBuilder().setOffset(0)))).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().clearNativeListOffsets()).build()));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setNativeListOffsets(0,obs.getNativeListOffsets(0).toBuilder().setOffset(3))).build()));
+    }
     @Test void manualCommitRetainsConsumedRecordAndNativeOffsetOutcome() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("reader").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))
                 .addActions(ActorAction.newBuilder().setPollRecords(ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0).setTimeoutMillis(1000).setAllowTrailing(true).addRecords(DirectOffsetValue.newBuilder().setPartition(0).setOffset(3).setValue("r3"))))

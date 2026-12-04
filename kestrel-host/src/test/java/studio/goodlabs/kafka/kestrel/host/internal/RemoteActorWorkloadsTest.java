@@ -18,6 +18,21 @@ class RemoteActorWorkloadsTest {
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
         }
     }
+    @Test void keyedInputsPreservePresenceAndFingerprint() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","1",Map.of()));
+        var w=d.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasProduce()) {
+            var r=w.getActionsBuilder(i).getProduceBuilder().getRecordsBuilder(0);
+            assertTrue(r.hasKey());
+            r.setKey("");
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            assertEquals("",((studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Produce)RemoteActorWorkloads.decode(w.build()).actions().get(i)).records().get(0).key());
+            r.clearKey();
+            assertNull(((studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Produce)RemoteActorWorkloads.decode(w.build()).actions().get(i)).records().get(0).key());
+            return;
+        }
+        fail("missing keyed Produce");
+    }
     @Test void groupContinuationEncodesRecoveryAndBindsItsParameters() {
         var move=RemoteCatalogue.definition(Catalogue.instantiate("consumer.membership-errors-then-move","1",Map.of("topic","bound-topic","group","bound-group")));
         var recovery=move.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasGroupRecovery).findFirst().orElseThrow().getGroupRecovery();
