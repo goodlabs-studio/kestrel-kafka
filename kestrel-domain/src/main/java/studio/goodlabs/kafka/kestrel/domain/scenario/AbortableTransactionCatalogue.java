@@ -49,7 +49,9 @@ final class AbortableTransactionCatalogue {
         actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new FaultAppliedAssertion(rule,1));
         assertions.add(new TransactionRequestOracle(api,txn,produce?Optional.empty():Optional.of(true),"before",1,Integer.MAX_VALUE,Optional.of(rule),1,"refused",OptionalInt.of(120)));
-        if(!produce) assertions.add(new TransactionRequestOracle(KafkaApiKey.of(26),txn,Optional.of(false),"refused",1,Integer.MAX_VALUE,Optional.empty(),0,"recovered"));
+        // The pinned native client (transaction.version 2) aborts an EndTxn-refused transaction locally and recovers by bumping its epoch with InitProducerID,
+        // so no EndTxn(abort) request exists to observe; the epoch bump on the same transactional id is the attributable backend evidence of the abort.
+        if(!produce) assertions.add(new TransactionRequestOracle(KafkaApiKey.of(22),txn,Optional.empty(),"refused",1,Integer.MAX_VALUE,Optional.empty(),0,"recovered"));
         assertions.add(new CountOracle(KafkaApiKey.of(10),CountOracle.Target.REQUESTS,Comparison.EXACTLY,0,"before","recovered"));
         assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"before","recovered",2,Integer.MAX_VALUE,OptionalInt.of(0),true,produce?Set.of(0,120):Set.of(0)));
         assertions.add(new StateInvariantOracle("unchanged leader",List.of(new StateInvariant.LeaderIs("leader-before",p,0),new StateInvariant.LeaderIs("leader-after",p,0))));
