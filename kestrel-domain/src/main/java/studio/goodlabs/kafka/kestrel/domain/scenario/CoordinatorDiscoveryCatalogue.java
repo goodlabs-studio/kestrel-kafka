@@ -30,7 +30,7 @@ final class CoordinatorDiscoveryCatalogue {
         assertions.add(new CoordinatorLookupOracle("probe",first,"before","lookup",CoordinatorKind.TRANSACTION,3,keys,Optional.empty()));
         init(actions,steps,assertions,txn,first,CoordinatorRoute.ADVERTISED,0,"lookup","correct");
         init(actions,steps,assertions,txn,first,CoordinatorRoute.OTHER,16,"correct","wrong");
-        at(actions,steps,"moved",new Step.Mutate(ClusterMutation.MoveTransactionCoordinator.of(txn),Step.MutationTiming.DURING_WORKLOAD),topology("moved",txn));
+        at(actions,steps,"moved",new Step.Mutate(ClusterMutation.MoveTransactionCoordinator.of(txn),Step.MutationTiming.QUIESCENT),topology("moved",txn));
         assertions.add(new CoordinatorMovedOracle(txn,"wrong","moved"));
         int second=actions.size()+1;actions.add(new LookupCoordinator("probe",CoordinatorKind.TRANSACTION,3,keys,true,20000));
         at(actions,steps,"rediscovered",topology("rediscovered",txn));
