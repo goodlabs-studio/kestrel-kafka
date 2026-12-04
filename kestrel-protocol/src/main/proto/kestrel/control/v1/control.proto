@@ -644,6 +644,12 @@ message RuleAction {
       int32 partition = 2;
       int32 epoch = 3;
     }
+    // Metadata (from version 7): a positive delta from the genuine leader epoch.
+    message AdvanceLeaderEpoch {
+      string topic = 1;
+      int32 partition = 2;
+      int32 delta = 3;
+    }
     // Metadata: replicas appended to the replica list reported for one partition (SetPartitionReplicas replaces it).
     message AppendPartitionReplicas {
       string topic = 1;
@@ -737,6 +743,7 @@ message RuleAction {
         SetLogStartOffset set_log_start_offset = 18;
         StripRecords strip_records = 19;
         SetControllerId set_controller_id = 20;
+        AdvanceLeaderEpoch advance_leader_epoch = 21;
       }
     }
     repeated Patch patches = 1;

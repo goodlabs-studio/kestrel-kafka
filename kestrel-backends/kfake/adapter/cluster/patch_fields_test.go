@@ -104,6 +104,7 @@ func TestAFieldThatTheVersionCannotCarryFailsClosedNamingTheCapability(t *testin
 		id      string
 	}{
 		{int16(kmsg.Metadata), 6, PatchOp{Kind: PatchSetLeaderEpoch, Topic: "orders", Leader: 1}, "fault.before-send.patch.api-3.set-leader-epoch"},
+		{int16(kmsg.Metadata), 6, PatchOp{Kind: PatchAdvanceLeaderEpoch, Topic: "orders", Leader: 5}, "fault.before-send.patch.api-3.advance-leader-epoch"},
 		{int16(kmsg.Metadata), 4, PatchOp{Kind: PatchSetOfflineReplicas, Topic: "orders", Replicas: []int32{1}}, "fault.before-send.patch.api-3.set-offline-replicas"},
 		{int16(kmsg.Metadata), 2, PatchOp{Kind: PatchSetThrottle, Millis: 1}, "fault.before-send.patch.api-3.set-throttle"},
 		{int16(kmsg.Fetch), 4, PatchOp{Kind: PatchSetLogStartOffset, Topic: "orders", Offset: 1}, "fault.before-send.patch.api-1.set-log-start-offset"},
@@ -241,5 +242,38 @@ func TestAFindCoordinatorKeyPatchedToAnErrorNamesNoBroker(t *testing.T) {
 	decodePatched(t, gotOld, out)
 	if gotOld.ErrorCode != 15 || gotOld.NodeID != -1 || gotOld.Host != "" || gotOld.Port != -1 {
 		t.Fatalf("the whole answer is the error and names no broker: %+v", gotOld)
+	}
+}
+
+// Relative patches use the genuine response, not an assumed starting epoch.
+func TestAdvanceLeaderEpochUsesGenuineEpochAndRefusesUnrepresentableResults(t *testing.T) {
+	for _, epoch := range []int32{0, 3, 99, -1, 2147483647} {
+		r, _ := patchMetadataFrame(12)
+		r.Topics[0].Partitions[0].LeaderEpoch = epoch
+		frame := patchFrameOf(r)
+		op := PatchOp{Kind: PatchAdvanceLeaderEpoch, Topic: "orders", Partition: 0, Leader: 5}
+		out, err := patchResponse(int16(kmsg.Metadata), 12, frame, []PatchOp{op}, nil)
+		if epoch < 0 || epoch > 2147483647-5 {
+			if err == nil {
+				t.Fatalf("unrepresentable epoch %d accepted", epoch)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := kmsg.NewPtrMetadataResponse()
+		got.Version = 12
+		decodePatched(t, got, out)
+		if got.Topics[0].Partitions[0].LeaderEpoch != epoch+5 || got.Topics[0].Partitions[0].Leader != 0 {
+			t.Fatalf("incorrect relative patch: %+v", got.Topics[0].Partitions[0])
+		}
+		if r.Topics[0].Partitions[0].LeaderEpoch != epoch {
+			t.Fatal("input changed")
+		}
+		op.Leader = 0
+		if _, err := patchResponse(int16(kmsg.Metadata), 12, frame, []PatchOp{op}, nil); err == nil {
+			t.Fatal("zero advance accepted")
+		}
 	}
 }

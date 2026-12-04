@@ -652,6 +652,7 @@ public final class ObservingBackend implements ClusterBackend {
             new CapabilityId("fault.before-send.patch.api-1.set-preferred-read-replica"),
             new CapabilityId("fault.before-send.patch.api-3.set-topic-error"),
             new CapabilityId("fault.before-send.patch.api-3.set-leader-epoch"),
+            new CapabilityId("fault.before-send.patch.api-3.advance-leader-epoch"),
             new CapabilityId("fault.before-send.patch.api-3.append-partition-replicas"),
             new CapabilityId("fault.before-send.patch.api-3.set-offline-replicas"),
             new CapabilityId("fault.before-send.patch.api-3.set-throttle"),
@@ -4728,6 +4729,7 @@ public final class ObservingBackend implements ClusterBackend {
                         }
                     }
                     case "set-leader-epoch" -> m.put("leaderEpoch", Integer.toString(((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch) patch).epoch()));
+                    case "advance-leader-epoch" -> m.put("leaderEpoch", Integer.toString(Math.addExact(Integer.parseInt(m.get("leaderEpoch")), ((studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AdvanceLeaderEpoch) patch).delta())));
                     case "append-partition-replicas" -> {
                         var set = (studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AppendPartitionReplicas) patch;
                         m.put("replicas", m.get("replicas") + set.replicas().stream().map(r -> "," + r)

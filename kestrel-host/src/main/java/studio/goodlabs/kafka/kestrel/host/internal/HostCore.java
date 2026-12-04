@@ -249,6 +249,7 @@ public final class HostCore {
             all.add("scenario.manual-group-consumer.v1");
             all.add("scenario.native-producer.v1");
             all.add("scenario.assert.closed-count-window.v1");
+            all.add("scenario.assert.named-topic-count.v1");
             all.add("scenario.sever-held-response.v1");
             all.add("scenario.assert.count-window.v1");
             all.add("scenario.producer-outcomes.v1");
@@ -1540,6 +1541,7 @@ public final class HostCore {
         if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
         if(!features.contains("scenario.assert.partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.partition-response-window.v1"));
         if(!features.contains("scenario.assert.connection-count.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasOpenConnections()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.connection-count.v1"));
+        if(!features.contains("scenario.assert.named-topic-count.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getNamedTopic().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.named-topic-count.v1"));
         if(!features.contains("scenario.assert.closed-count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getThroughWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.closed-count-window.v1"));
         if(!features.contains("scenario.assert.count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getAfterWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.count-window.v1"));
         if(!features.contains("scenario.native-admin.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasTopicLayout()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-admin.v1"));

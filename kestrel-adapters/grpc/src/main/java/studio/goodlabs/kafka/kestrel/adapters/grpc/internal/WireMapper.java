@@ -1093,6 +1093,9 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetLeaderEpoch p) {
             out.setSetLeaderEpoch(ControlProto.RuleAction.PatchResponse.SetLeaderEpoch.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setEpoch(p.epoch()));
+        } else if (patch instanceof ResponsePatch.AdvanceLeaderEpoch p) {
+            out.setAdvanceLeaderEpoch(ControlProto.RuleAction.PatchResponse.AdvanceLeaderEpoch.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setDelta(p.delta()));
         } else if (patch instanceof ResponsePatch.AppendPartitionReplicas p) {
             out.setAppendPartitionReplicas(ControlProto.RuleAction.PatchResponse.AppendPartitionReplicas.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
@@ -1186,6 +1189,9 @@ public final class WireMapper {
             case SET_LEADER_EPOCH:
                 return new ResponsePatch.SetLeaderEpoch(patch.getSetLeaderEpoch().getTopic(),
                         patch.getSetLeaderEpoch().getPartition(), patch.getSetLeaderEpoch().getEpoch());
+            case ADVANCE_LEADER_EPOCH:
+                return new ResponsePatch.AdvanceLeaderEpoch(patch.getAdvanceLeaderEpoch().getTopic(),
+                        patch.getAdvanceLeaderEpoch().getPartition(), patch.getAdvanceLeaderEpoch().getDelta());
             case APPEND_PARTITION_REPLICAS:
                 return new ResponsePatch.AppendPartitionReplicas(patch.getAppendPartitionReplicas().getTopic(),
                         patch.getAppendPartitionReplicas().getPartition(), patch.getAppendPartitionReplicas().getReplicasList());

@@ -1396,6 +1396,7 @@ message ResponsePatchSpec {
     // Accepted (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
     // answer names. The native controller and every other answer are untouched.
     SetControllerIdPatch set_controller_id = 20;
+    AdvanceLeaderEpochPatch advance_leader_epoch = 21;
   }
 }
 
@@ -1417,6 +1418,13 @@ message SetLeaderEpochPatch {
   optional string topic = 1;
   optional int32 partition = 2;
   optional int32 epoch = 3;
+}
+
+// A positive delta from the genuine Metadata leader epoch (v7+); unknown epochs and overflow are refused.
+message AdvanceLeaderEpochPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 delta = 3;
 }
 
 // A Metadata answer whose replica list for a partition has `replicas` appended to what the cluster reported (not replaced).
@@ -3229,6 +3237,7 @@ message CountAssertion {
   optional uint64 expected = 4;
   string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
   string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
+  string named_topic = 7; // scenario.assert.named-topic-count.v1; Metadata/ListOffsets explicitly naming this topic
 }
 
 // No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete

@@ -663,7 +663,7 @@ final class RemoteScenarios {
                             comparison(count.getComparison().name(), count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_LEAST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_AT_MOST,
                                     count.getComparison() == RemoteProto.CountComparison.COUNT_COMPARISON_EXACTLY),
-                            count.getExpected(),binding.apply(count.getAfterWitness()),binding.apply(count.getThroughWitness()));
+                            count.getExpected(),binding.apply(count.getAfterWitness()),binding.apply(count.getThroughWitness()),binding.apply(count.getNamedTopic()));
                 }
                 case NEVER_OBSERVED: {
                     RemoteProto.NeverObservedAssertion never = wire.getNeverObserved();

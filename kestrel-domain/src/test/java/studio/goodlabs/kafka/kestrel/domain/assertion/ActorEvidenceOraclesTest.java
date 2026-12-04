@@ -209,4 +209,19 @@ class ActorEvidenceOraclesTest {
         assertThrows(IllegalArgumentException.class,()->new PartitionResponseWindowOracle(KafkaApiKey.of(8),T0,"before","after",OptionalInt.empty(),14,2,2));
     }
 
+    @Test void namedTopicCountIgnoresUnrelatedAndAllTopicRequestsButRejectsUnknownEvidence() {
+        var oracle=new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before","after","t");
+        var named=RequestDetails.ofTopics(new RequestTopics(false,List.of(RequestTopics.Target.of("t")),false));
+        var unrelated=RequestDetails.ofTopics(new RequestTopics(false,List.of(RequestTopics.Target.of("other")),false));
+        var all=RequestDetails.ofTopics(new RequestTopics(true,List.of(),false));
+        var truncated=RequestDetails.ofTopics(new RequestTopics(false,List.of(),true));
+        var unresolved=RequestDetails.ofTopics(new RequestTopics(false,List.of(new RequestTopics.Target(new TopicReference.Unresolved("unknown-id"),OptionalInt.empty())),false));
+        var selected=request(1,3,0,List.of(),false,named);
+        assertTrue(oracle.evaluate(partitionEvidence(List.of(selected,request(2,3,0,List.of(),false,unrelated),request(3,3,0,List.of(),false,all)))).passed());
+        assertFalse(oracle.evaluate(partitionEvidence(List.of(selected,request(2,3,0,List.of(),false,named)))).passed());
+        for(var missing:List.of(RequestDetails.NONE,truncated,unresolved)) {
+            assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(partitionEvidence(List.of(selected,request(2,3,0,List.of(),false,missing)))));
+        }
+        assertThrows(IllegalArgumentException.class,()->new CountOracle(KafkaApiKey.of(0),CountOracle.Target.REQUESTS,Comparison.EXACTLY,1,"before","after","t"));
+    }
 }

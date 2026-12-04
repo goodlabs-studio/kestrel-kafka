@@ -1467,6 +1467,12 @@ func patchOp(p *wire.RuleAction_PatchResponse_Patch) (cluster.PatchOp, error) {
 			return cluster.PatchOp{}, errors.New("a leader epoch patch names a topic, a non-negative partition and an epoch (-1 or more)")
 		}
 		return cluster.PatchOp{Kind: cluster.PatchSetLeaderEpoch, Topic: e.GetTopic(), Partition: e.GetPartition(), Leader: e.GetEpoch()}, nil
+	case p.GetAdvanceLeaderEpoch() != nil:
+		e := p.GetAdvanceLeaderEpoch()
+		if e.GetTopic() == "" || e.GetPartition() < 0 || e.GetDelta() <= 0 {
+			return cluster.PatchOp{}, errors.New("an epoch advance names a topic, a non-negative partition and positive delta")
+		}
+		return cluster.PatchOp{Kind: cluster.PatchAdvanceLeaderEpoch, Topic: e.GetTopic(), Partition: e.GetPartition(), Leader: e.GetDelta()}, nil
 	case p.GetAppendPartitionReplicas() != nil:
 		e := p.GetAppendPartitionReplicas()
 		if e.GetTopic() == "" || e.GetPartition() < 0 || len(e.GetReplicas()) == 0 {

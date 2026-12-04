@@ -371,6 +371,11 @@ final class Fingerprint {
                                     .append(':').append(p.getSetLeaderEpoch().hasPartition() ? p.getSetLeaderEpoch().getPartition() : "unset")
                                     .append(':').append(p.getSetLeaderEpoch().hasEpoch() ? p.getSetLeaderEpoch().getEpoch() : "unset");
                             break;
+                        case ADVANCE_LEADER_EPOCH:
+                            patches.append(':').append(p.getAdvanceLeaderEpoch().hasTopic() ? framed(p.getAdvanceLeaderEpoch().getTopic()) : "unset")
+                                    .append(':').append(p.getAdvanceLeaderEpoch().hasPartition() ? p.getAdvanceLeaderEpoch().getPartition() : "unset")
+                                    .append(':').append(p.getAdvanceLeaderEpoch().hasDelta() ? p.getAdvanceLeaderEpoch().getDelta() : "unset");
+                            break;
                         case APPEND_PARTITION_REPLICAS:
                             patches.append(':').append(p.getAppendPartitionReplicas().hasTopic() ? framed(p.getAppendPartitionReplicas().getTopic()) : "unset")
                                     .append(':').append(p.getAppendPartitionReplicas().hasPartition() ? p.getAppendPartitionReplicas().getPartition() : "unset")
