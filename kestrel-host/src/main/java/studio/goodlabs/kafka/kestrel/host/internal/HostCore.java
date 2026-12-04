@@ -237,6 +237,8 @@ public final class HostCore {
             all.add("scenario.direct-consumer.v1");
             all.add("scenario.wire-identity.v1");
             all.add("scenario.native-admin.v1");
+            all.add("scenario.admin-exchange.v1");
+            all.add("scenario.assert.fault-window.v1");
             all.add("scenario.fetch-session-evidence.v1");
             all.add("scenario.fetch-leader-transition.v1");
             all.add("scenario.fetch-session-windows.v1");
@@ -1553,6 +1555,8 @@ public final class HostCore {
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(!features.contains("scenario.transaction-coordinator-placement.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionPlacement()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator-placement.v1"));
         if(!features.contains("scenario.batch-offset-fetch.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasBatchOffsetFetch()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBatchOffsetFetch())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.batch-offset-fetch.v1"));
+        if(!features.contains("scenario.admin-exchange.v1") && definition.getActorWorkload().getActionsList().stream().filter(a->a.hasTopicAdmin()).map(a->a.getTopicAdmin()).anyMatch(a->a.hasVersion() || a.getValidateOnly() || a.getRoute()!=RemoteProto.AdminRoute.ADMIN_ROUTE_NATIVE || a.getOperation()==RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_CREATE || a.getOperation()==RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_DESCRIBE_CONFIG))throw RemoteErrors.unsupportedFeatures(List.of("scenario.admin-exchange.v1"));
+        if(!features.contains("scenario.assert.fault-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFaultApplicationWindow()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.fault-window.v1"));
         if(!features.contains("scenario.group-coordinator-binding.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasGroupBinding() || a.hasGroupPlacement()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBindGroupCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
         if(!features.contains("scenario.coordinator-discovery.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasCoordinatorLookup() || a.hasCoordinatorInit() || a.hasCoordinatorMoved()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.coordinator-discovery.v1"));
         if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));

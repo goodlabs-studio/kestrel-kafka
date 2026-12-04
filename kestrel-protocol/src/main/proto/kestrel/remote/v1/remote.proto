@@ -2463,9 +2463,11 @@ message ActorPollRecords {
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
 message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
-enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; }
+enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; TOPIC_ADMIN_KIND_CREATE = 4; TOPIC_ADMIN_KIND_DESCRIBE_CONFIG = 5; }
+enum AdminRoute { ADMIN_ROUTE_NATIVE = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
 message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
-message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; }
+// Extended fields/operations require scenario.admin-exchange.v1. Exact exchanges retain one controller socket per actor.
+message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }
 message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
 message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
 message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; optional int64 expected_offset = 4; uint32 timeout_millis = 5; }
@@ -3098,6 +3100,8 @@ message CoordinatorMovedAssertion {
   string before = 2;
   string after = 3;
 }
+// Counts applications to requests in (after_witness, through_witness] on the complete trace.
+message FaultApplicationWindowAssertion { string rule_id = 1; optional int32 api_key = 2; optional uint32 exactly = 3; string after_witness = 4; string through_witness = 5; }
 message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
@@ -3143,6 +3147,7 @@ message ScenarioAssertion {
     BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
     TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
     GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
+    FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
@@ -3638,8 +3643,8 @@ message ActorAckObservation {
 }
 message ActorRevocationObservation { repeated int32 partitions = 1; }
 message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
-message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; }
-message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; }
+message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
+message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4; }
 message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4; }
 message ActorWireFetchObservation { uint32 action_ordinal = 1; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; }
 message ActorListOffsetObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }

@@ -144,16 +144,25 @@ final class ActorReports {
                 if(identity.getProducerId()<0 || identity.getVersion()!=expectedIdentities.get(i)) throw invalid("invalid producer identity observation");
             }
             var expectedCreations = new java.util.LinkedHashMap<Integer,java.util.Map<String,Integer>>();
+            var adminExchanges=new java.util.HashMap<Integer,RemoteProto.ActorTopicAdmin>();
             for(int i=0;i<workload.getActionsCount();i++) {
                 var action=workload.getActions(i); var wanted=new java.util.LinkedHashMap<String,Integer>();
                 if(action.hasCreateTopics() && action.getCreateTopics().getActor().equals(observation.getActor())) action.getCreateTopics().getTopicsList().forEach(t->wanted.put(t.getTopic(),t.getExpectedError()));
-                if(action.hasTopicAdmin() && action.getTopicAdmin().getActor().equals(observation.getActor())) action.getTopicAdmin().getResourcesList().forEach(t->wanted.put(t.getTopic(),t.getExpectedError()));
+                if(action.hasTopicAdmin() && action.getTopicAdmin().getActor().equals(observation.getActor())) {action.getTopicAdmin().getResourcesList().forEach(t->wanted.put(t.getTopic(),t.getExpectedError()));adminExchanges.put(i+1,action.getTopicAdmin());}
                 if(!wanted.isEmpty()) expectedCreations.put(i+1,wanted);
             }
             for(var creation:observation.getTopicAdminObservationsList()) {
                 var wanted=expectedCreations.remove(creation.getActionOrdinal());
                 if(wanted==null || creation.getVerdictsCount()!=wanted.size()) throw invalid("missing or extra topic admin verdict");
-                for(var verdict:creation.getVerdictsList()) if(!verdict.hasErrorCode() || !java.util.Objects.equals(wanted.remove(verdict.getTopic()),verdict.getErrorCode())) throw invalid("topic admin verdict differs");
+                var exchange=adminExchanges.get(creation.getActionOrdinal());
+                if(exchange==null) {
+                    if(creation.hasWireVersion() || creation.getRoute()!=RemoteProto.AdminRoute.ADMIN_ROUTE_NATIVE)throw invalid("unexpected legacy admin route");
+                }else if(exchange.hasVersion()!=creation.hasWireVersion() || exchange.hasVersion() && exchange.getVersion()!=creation.getWireVersion() || exchange.getRoute()!=creation.getRoute())throw invalid("topic admin route/version differs");
+                for(var verdict:creation.getVerdictsList()) {
+                    if(!verdict.hasErrorCode() || !java.util.Objects.equals(wanted.remove(verdict.getTopic()),verdict.getErrorCode())) throw invalid("topic admin verdict differs");
+                    boolean config=exchange!=null && exchange.getOperation()==RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_DESCRIBE_CONFIG;
+                    if(config!=verdict.hasConfigValue() || config && exchange.getResourcesList().stream().noneMatch(r->r.getTopic().equals(verdict.getTopic()) && r.getConfigValue().equals(verdict.getConfigValue())))throw invalid("topic config observation differs");
+                }
                 if(!wanted.isEmpty()) throw invalid("missing topic admin verdict");
             }
             if(!expectedCreations.isEmpty()) throw invalid("missing topic admin observations");

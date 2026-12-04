@@ -169,18 +169,26 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record CreateTopics(String actor,List<TopicCreation> topics,boolean validateOnly,int timeoutMillis) implements Action {
         public CreateTopics { name(actor); topics=nonempty(topics); timeout(timeoutMillis); if(topics.size()>32 || topics.stream().map(TopicCreation::topic).distinct().count()!=topics.size()) throw new IllegalArgumentException("duplicate or excessive topic creation resources"); }
     }
-    public enum TopicAdminKind { DELETE, EXPAND, SET_CONFIG }
+    public enum TopicAdminKind { DELETE, EXPAND, SET_CONFIG, CREATE, DESCRIBE_CONFIG }
+    public enum AdminRoute { NATIVE, CONTROLLER, DIRECT_CONTROLLER }
     public record TopicAdminResource(String topic, int partitions, String configKey, String configValue, int expectedError) {
         public TopicAdminResource { if(topic.isBlank() || partitions<0 || expectedError<0 || expectedError>Short.MAX_VALUE) throw new IllegalArgumentException("invalid topic administration resource"); Objects.requireNonNull(configKey); Objects.requireNonNull(configValue); }
     }
-    /** One native multi-resource administration call on the actor's retained client. */
-    public record TopicAdmin(String actor,TopicAdminKind kind,List<TopicAdminResource> resources,int timeoutMillis) implements Action {
-        public TopicAdmin { name(actor); Objects.requireNonNull(kind); resources=nonempty(resources); timeout(timeoutMillis);
+    /** One multi-resource administration exchange. Native routing uses the retained native client;
+     * exact routing uses a retained socket to the independently discovered controller. DIRECT_CONTROLLER
+     * is an explicit control exchange bypassing the consumer target, never a fallback. */
+    public record TopicAdmin(String actor,TopicAdminKind kind,List<TopicAdminResource> resources,int timeoutMillis,boolean validateOnly,AdminRoute route,OptionalInt version) implements Action {
+        public TopicAdmin(String actor,TopicAdminKind kind,List<TopicAdminResource> resources,int timeoutMillis){this(actor,kind,resources,timeoutMillis,false,AdminRoute.NATIVE,OptionalInt.empty());}
+        public TopicAdmin { name(actor); Objects.requireNonNull(kind); Objects.requireNonNull(route); Objects.requireNonNull(version); resources=nonempty(resources); timeout(timeoutMillis);
+            if((route==AdminRoute.NATIVE)!=version.isEmpty() || version.isPresent() && version.getAsInt()!=switch(kind){case CREATE->7;case DELETE->6;case EXPAND->3;case SET_CONFIG->1;case DESCRIBE_CONFIG->4;})throw new IllegalArgumentException("unsupported exact admin version or route");
+            if(validateOnly && (kind==TopicAdminKind.DELETE || kind==TopicAdminKind.DESCRIBE_CONFIG))throw new IllegalArgumentException("operation does not support validateOnly");
             if(resources.size()>32 || resources.stream().map(TopicAdminResource::topic).distinct().count()!=resources.size()) throw new IllegalArgumentException("duplicate or excessive admin resources");
             for(var r:resources) if(switch(kind) {
                 case DELETE -> r.partitions()!=0 || !r.configKey().isEmpty() || !r.configValue().isEmpty();
                 case EXPAND -> r.partitions()<1 || !r.configKey().isEmpty() || !r.configValue().isEmpty();
                 case SET_CONFIG -> r.partitions()!=0 || r.configKey().isBlank();
+                case CREATE -> !r.configKey().isEmpty() || !r.configValue().isEmpty();
+                case DESCRIBE_CONFIG -> r.partitions()!=0 || r.configKey().isBlank() || r.expectedError()!=0;
             }) throw new IllegalArgumentException("invalid resource for admin operation");
         }
     }
@@ -378,6 +386,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Map<String,Integer> pending=new HashMap<>();
         Set<String> transactions=new HashSet<>(), failedTransactions=new HashSet<>();
         Map<String,Integer> wireRoutes=new HashMap<>();
+        Map<String,AdminRoute> adminRoutes=new HashMap<>();
         Map<String,Set<Integer>> directPartitions=new HashMap<>();
         Set<String> groupConnections=new HashSet<>(), groupMembers=new HashSet<>(), joinedMembers=new HashSet<>();
         Set<String> polling = new HashSet<>(), fetchReady = new HashSet<>();
@@ -427,6 +436,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof TopicAdmin a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
+                var previous=adminRoutes.putIfAbsent(a.actor(),a.route());
+                if(previous!=null && previous!=a.route())throw new IllegalArgumentException("admin actor cannot change route");
             } else if(action instanceof WireInitProducerId a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof WireListOffset a) {
@@ -662,6 +673,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public boolean requiresManualGroup() {return actors.stream().anyMatch(a->a.role()==Role.MANUAL_GROUP_CONSUMER);}
     public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || actions.stream().anyMatch(a->a instanceof ProduceAttempt p && (!p.topic().isEmpty() || p.outcome()==AttemptOutcome.CLIENT_FAILURE) || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
     public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || actions.stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }
+    public boolean requiresAdminExchange() {return actions.stream().anyMatch(a->a instanceof TopicAdmin x && (x.route()!=AdminRoute.NATIVE || x.validateOnly() || x.kind()==TopicAdminKind.CREATE || x.kind()==TopicAdminKind.DESCRIBE_CONFIG));}
     public boolean requiresNativeAdmin() { return actions.stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
     public boolean requiresWireIdentity() { return actions.stream().anyMatch(a->a instanceof WireInitProducerId); }
     public boolean requiresDirectConsumer() { return actors.stream().anyMatch(a->a.role()==Role.DIRECT_CONSUMER) || actions.stream().anyMatch(a->a instanceof OpenDirectConsumer || a instanceof PollRecords || a instanceof WireListOffset); }

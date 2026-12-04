@@ -21,6 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.FaultApplicationWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultEffectivenessOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NeverObservedOracle;
@@ -654,6 +655,11 @@ final class RemoteScenarios {
                         throw new IllegalArgumentException("exactly must be stated (0 is a real claim, so not set is not 0)");
                     }
                     return new FaultAppliedAssertion(new RuleId(binding.apply(applied.getRuleId())), applied.getExactly());
+                case FAULT_APPLICATION_WINDOW: {
+                    var a=wire.getFaultApplicationWindow();
+                    if(!a.hasApiKey() || !a.hasExactly())throw new IllegalArgumentException("fault window API and count must be explicit");
+                    return new FaultApplicationWindowOracle(new RuleId(binding.apply(a.getRuleId())),KafkaApiKey.of(a.getApiKey()),a.getExactly(),binding.apply(a.getAfterWitness()),binding.apply(a.getThroughWitness()));
+                }
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = wire.getRequestObserved();
                     if (!observed.hasAtLeast()) {

@@ -496,6 +496,9 @@ final class Fingerprint {
                     assertions.add("fault-applied:" + framed(applied.getRuleId())
                             + (applied.hasExactly() ? Integer.toUnsignedString(applied.getExactly()) : "unset"));
                     break;
+                case FAULT_APPLICATION_WINDOW:
+                    assertions.add("fault-application-window:"+framed(assertion.getFaultApplicationWindow().toString()));
+                    break;
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = assertion.getRequestObserved();
                     assertions.add("request-observed:" + (observed.hasApiKey() ? Integer.toString(observed.getApiKey()) : "any") + ":"
