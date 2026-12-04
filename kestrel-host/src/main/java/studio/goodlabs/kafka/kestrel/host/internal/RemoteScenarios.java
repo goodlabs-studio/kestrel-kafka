@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -776,7 +777,7 @@ final class RemoteScenarios {
                     if(!c.hasMinimum() || !c.hasMaximum()) throw new IllegalArgumentException("transaction request needs both bounds");
                     return new TransactionRequestOracle(requiredApi(c.hasApiKey(),c.getApiKey()),binding.apply(c.getTransactionalId()),
                             c.hasCommit()?Optional.of(c.getCommit()):Optional.empty(), binding.apply(c.getBeforeWitness()),c.getMinimum(),c.getMaximum(),
-                            c.getRuleId().isEmpty()?Optional.empty():Optional.of(new RuleId(binding.apply(c.getRuleId()))),c.getFaultCount(),binding.apply(c.getAfterWitness()));
+                            c.getRuleId().isEmpty()?Optional.empty():Optional.of(new RuleId(binding.apply(c.getRuleId()))),c.getFaultCount(),binding.apply(c.getAfterWitness()),c.hasFaultError()?OptionalInt.of(c.getFaultError()):OptionalInt.empty());
                 }
                 case COMPRESSION_RETRY: {
                     var x=wire.getCompressionRetry(); if(!x.hasOldBroker()) throw new IllegalArgumentException("missing old broker");

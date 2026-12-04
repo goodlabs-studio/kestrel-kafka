@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.host.internal;
 
 import java.util.List;
+import java.util.OptionalInt;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -83,7 +84,10 @@ final class RemoteActorWorkloads {
             }
             else if(action instanceof ProduceAttempt a) {
                 w.setProduceAttempt(RemoteProto.ActorProduceAttempt.newBuilder().setActor(a.actor()).setRecord(record(a.record())).setOutcome(RemoteProto.ProducerAttemptOutcome.valueOf("PRODUCER_ATTEMPT_OUTCOME_"+a.outcome().name())).addAllErrorCodes(a.errorCodes().stream().sorted().toList()).setTimeoutMillis(a.timeoutMillis()).setRetryMillis(a.retryMillis()).setTopic(a.topic()));
-            } else if(action instanceof FailedCommit a) w.setFailedCommit(waitFor(a.actor(),a.timeoutMillis()));
+            } else if(action instanceof FailedCommit a) {
+                var refusal=RemoteProto.ActorFailedCommit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis());
+                a.expectedError().ifPresent(refusal::setExpectedError); w.setFailedCommit(refusal);
+            }
             else if(action instanceof AbandonTransaction a) w.setAbandonTransaction(RemoteProto.ActorAbandonTransaction.newBuilder().setActor(a.actor()).setAttemptAbort(a.attemptAbort()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof ReadValuesWindow a) w.setReadValuesWindow(RemoteProto.ActorReadValuesWindow.newBuilder().setPartition(a.partition()).setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).addAllValues(a.values()).setDurationMillis(a.durationMillis()).addAllOptionalValues(a.optionalValues().stream().sorted().toList()).setLogWitness(a.logWitness()).setTopic(a.topic()));
             else if(action instanceof StageTransactionalOffset a) w.setStageTransactionalOffset(RemoteProto.ActorStageTransactionalOffset.newBuilder().setTransactionActor(a.transactionActor()).setGroupActor(a.groupActor()).setOffset(a.offset()).setTimeoutMillis(a.timeoutMillis()));
@@ -196,7 +200,7 @@ final class RemoteActorWorkloads {
                 var a=w.getProduceAttempt(); if(!a.hasRecord() || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED || a.getOutcome()==RemoteProto.ProducerAttemptOutcome.UNRECOGNIZED) throw new IllegalArgumentException("missing Produce outcome");
                 yield new ProduceAttempt(a.getActor(),record(a.getRecord()),AttemptOutcome.valueOf(a.getOutcome().name().substring("PRODUCER_ATTEMPT_OUTCOME_".length())),java.util.Set.copyOf(a.getErrorCodesList()),a.getTimeoutMillis(),a.getRetryMillis(),a.getTopic());
             }
-            case FAILED_COMMIT -> new FailedCommit(w.getFailedCommit().getActor(),w.getFailedCommit().getTimeoutMillis());
+            case FAILED_COMMIT -> new FailedCommit(w.getFailedCommit().getActor(),w.getFailedCommit().getTimeoutMillis(),w.getFailedCommit().hasExpectedError()?OptionalInt.of(w.getFailedCommit().getExpectedError()):OptionalInt.empty());
             case ABANDON_TRANSACTION -> {
                 var a=w.getAbandonTransaction(); if(!a.hasAttemptAbort()) throw new IllegalArgumentException("abort policy missing"); yield new AbandonTransaction(a.getActor(),a.getAttemptAbort(),a.getTimeoutMillis());
             }

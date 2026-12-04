@@ -2511,7 +2511,7 @@ message ActorAction {
     ActorWireConnect wire_connect = 18;
     ActorGroupExchange group_exchange = 19;
     ActorProduceAttempt produce_attempt = 20;
-    ActorWait failed_commit = 21;
+    ActorFailedCommit failed_commit = 21;
     ActorAbandonTransaction abandon_transaction = 22;
     ActorReadValuesWindow read_values_window = 23;
     ActorTransactionExchange transaction_exchange = 24;
@@ -3264,6 +3264,7 @@ message TransactionRequestAssertion {
   string rule_id = 7;
   uint32 fault_count = 8;
   string after_witness = 9; // optional bounded window; scenario.producer-outcomes.v1
+  optional int32 fault_error = 10; // scenario.transaction-recovery.v1
 }
 message GroupRecoveryAssertion {
   string after = 1;
@@ -3594,6 +3595,12 @@ message ActorStableOffsetObservation {
   uint32 attempts = 5;
 }
 // Native EndTransaction(TryCommit) returned a refusal before its deadline.
+// A native commit refusal; absent expected_error allows any actual native refusal.
+message ActorFailedCommit {
+  string actor = 1;
+  uint32 timeout_millis = 2;
+  optional int32 expected_error = 3;
+}
 message ActorFailedCommitObservation {
   uint32 action_ordinal = 1;
   string error = 2;

@@ -243,6 +243,7 @@ public final class HostCore {
             all.add("scenario.native-producer-identity.v1");
             all.add("scenario.transactional-offset-stability.v1");
             all.add("scenario.transaction-expiry.v1");
+            all.add("scenario.transaction-recovery.v1");
             all.add("scenario.native-consumer.v1");
             all.add("scenario.wire-topic-id-fetch.v1");
             all.add("scenario.wire-metadata.v1");
@@ -1547,6 +1548,16 @@ public final class HostCore {
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
         if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
         if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
+        if(!features.contains("scenario.transaction-recovery.v1")) {
+            var w=definition.getActorWorkload(); var failed=new java.util.HashSet<String>();
+            boolean recovery=definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionRequest() && a.getTransactionRequest().hasFaultError());
+            for(var a:w.getActionsList()) {
+                if(a.hasFailedCommit()) { failed.add(a.getFailedCommit().getActor()); recovery|=a.getFailedCommit().hasExpectedError(); }
+                if(a.hasEndTransaction() && !a.getEndTransaction().getCommit() && failed.remove(a.getEndTransaction().getActor())) recovery=true;
+                if(a.hasProduceAttempt() && !a.getProduceAttempt().getTopic().isEmpty() && w.getActorsList().stream().anyMatch(x->x.getId().equals(a.getProduceAttempt().getActor()) && x.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER)) recovery=true;
+            }
+            if(recovery) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-recovery.v1"));
+        }
         if(!features.contains("scenario.transaction-expiry.v1") && definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getTransactionTimeoutMillis()!=0)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-expiry.v1"));
         if(!features.contains("scenario.transactional-offset-stability.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasTransactionExchange() && (a.getTransactionExchange().hasVersion() || a.getTransactionExchange().hasTransactionTimeoutMillis())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transactional-offset-stability.v1"));
         if(!features.contains("scenario.native-producer-identity.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasNativeProducerIdentity()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasObserveProducerIdentity()) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER && a.getMaxInflight()!=0))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-producer-identity.v1"));

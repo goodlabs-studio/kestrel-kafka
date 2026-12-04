@@ -86,10 +86,11 @@ final class ActorReports {
         workload.getActorsList().forEach(a -> actors.add(a.getId()));
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
-            var failedCommits=new java.util.HashSet<Integer>();
-            for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasFailedCommit() && a.getFailedCommit().getActor().equals(observation.getActor())) failedCommits.add(i+1); }
+            var failedCommits=new java.util.HashMap<Integer,RemoteProto.ActorFailedCommit>();
+            for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasFailedCommit() && a.getFailedCommit().getActor().equals(observation.getActor())) failedCommits.put(i+1,a.getFailedCommit()); }
             for(var refusal:observation.getFailedCommitsList()) {
-                if(!failedCommits.remove(refusal.getActionOrdinal()) || refusal.getError().isBlank() || !refusal.hasReturnedBeforeDeadline() || !refusal.getReturnedBeforeDeadline() || refusal.hasKafkaErrorCode() && (refusal.getKafkaErrorCode()<=0 || refusal.getKafkaErrorCode()>Short.MAX_VALUE)) throw invalid("invalid native commit refusal observation");
+                var expected=failedCommits.remove(refusal.getActionOrdinal());
+                if(expected==null || expected.hasExpectedError() && (!refusal.hasKafkaErrorCode() || refusal.getKafkaErrorCode()!=expected.getExpectedError()) || refusal.getError().isBlank() || !refusal.hasReturnedBeforeDeadline() || !refusal.getReturnedBeforeDeadline() || refusal.hasKafkaErrorCode() && (refusal.getKafkaErrorCode()<=0 || refusal.getKafkaErrorCode()>Short.MAX_VALUE)) throw invalid("invalid native commit refusal observation");
             }
             if(!failedCommits.isEmpty()) throw invalid("missing native commit refusal observations");
             var ready=new java.util.HashSet<Integer>();

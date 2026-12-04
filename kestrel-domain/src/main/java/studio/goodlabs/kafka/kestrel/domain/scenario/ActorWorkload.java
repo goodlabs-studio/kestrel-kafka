@@ -268,7 +268,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
     }
     /** Commit must return an error; the transaction is unresolved until explicit cleanup. */
-    public record FailedCommit(String actor,int timeoutMillis) implements Action { public FailedCommit { name(actor); timeout(timeoutMillis); } }
+    public record FailedCommit(String actor,int timeoutMillis,OptionalInt expectedError) implements Action {
+        public FailedCommit(String actor,int timeoutMillis) { this(actor,timeoutMillis,OptionalInt.empty()); }
+        public FailedCommit { name(actor); timeout(timeoutMillis); Objects.requireNonNull(expectedError); if(expectedError.isPresent() && (expectedError.getAsInt()<=0 || expectedError.getAsInt()>Short.MAX_VALUE)) throw new IllegalArgumentException("invalid commit refusal code"); }
+    }
     /** Dispose of a failed or fenced producer. Optional abort is an attempt, not proof that the transaction ended. */
     public record AbandonTransaction(String actor,boolean attemptAbort,int timeoutMillis) implements Action { public AbandonTransaction { name(actor); timeout(timeoutMillis); } }
     /** Read for the whole declared interval, not merely until an expected prefix is seen. */
@@ -433,13 +436,17 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof EndTransaction a) {
                 transactional(declarations,opened,closed,a.actor());
                 if(declarations.get(a.actor()).role()==Role.GROUP_TRANSACTION && a.retryMillis()!=0) throw new IllegalArgumentException("group transaction end has no application retry");
-                if(pending.containsKey(a.actor()) || failedTransactions.contains(a.actor()) || !transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without active transaction or with pending Produce");
+                if(pending.containsKey(a.actor())) throw new IllegalArgumentException("EndTransaction with pending Produce");
+                if(failedTransactions.contains(a.actor())) {
+                    if(a.commit()) throw new IllegalArgumentException("failed commit requires abort or abandonment");
+                    failedTransactions.remove(a.actor());
+                } else if(!transactions.remove(a.actor())) throw new IllegalArgumentException("EndTransaction without active transaction");
             } else if(action instanceof ProduceAttempt a) {
                 producer(declarations,opened,closed,a.actor());
                 if(pending.containsKey(a.actor()) || failedTransactions.contains(a.actor()) || declarations.get(a.actor()).role()==Role.TRANSACTIONAL_PRODUCER && !transactions.contains(a.actor())) throw new IllegalArgumentException("Produce attempt without active actor transaction or with outstanding work");
                 partition(a.record().partition(),bound);
                 var actor=declarations.get(a.actor());
-                if(!a.topic().isEmpty() && !Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER).contains(actor.role())) throw new IllegalArgumentException("explicit topic requires plain native producer");
+                if(!a.topic().isEmpty() && !Set.of(Role.PRODUCER,Role.IDEMPOTENT_PRODUCER,Role.TRANSACTIONAL_PRODUCER).contains(actor.role())) throw new IllegalArgumentException("explicit topic requires native producer");
                 if(a.outcome()==AttemptOutcome.CLIENT_FAILURE && (!(a.record().partition() instanceof Fixed) || actor.producerProfile().isEmpty() || a.timeoutMillis()<=actor.producerProfile().orElseThrow().deliveryMillis())) throw new IllegalArgumentException("client failure requires delivery profile and longer observation deadline");
             } else if(action instanceof FailedCommit a) {
                 active(declarations,opened,closed,a.actor(),Role.TRANSACTIONAL_PRODUCER);
@@ -600,6 +607,15 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public boolean requiresTransactionProtocol() { return actors.stream().anyMatch(a->a.role()==Role.GROUP_TRANSACTION) || actions.stream().anyMatch(a->a instanceof SeedRecord || a instanceof ProcessOne || a instanceof FinalizedFeature); }
     public boolean requiresClassicTransactionWire() { return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_TRANSACTION_WIRE) || actions.stream().anyMatch(TransactionExchange.class::isInstance); }
+    public boolean requiresTransactionRecovery() {
+        Set<String> failed=new HashSet<>();
+        for(var action:actions) {
+            if(action instanceof FailedCommit a) { if(a.expectedError().isPresent()) return true; failed.add(a.actor()); }
+            if(action instanceof EndTransaction a && !a.commit() && failed.remove(a.actor())) return true;
+            if(action instanceof ProduceAttempt a && !a.topic().isEmpty() && actors.stream().anyMatch(x->x.id().equals(a.actor()) && x.role()==Role.TRANSACTIONAL_PRODUCER)) return true;
+        }
+        return false;
+    }
     public boolean requiresOutcomes() { return actions.stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof FailedCommit || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
     public boolean requiresGroupWire() {
         return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_GROUP_WIRE) || actions.stream().anyMatch(a->a instanceof GroupExchange || a instanceof AwaitValues v && v.exact());

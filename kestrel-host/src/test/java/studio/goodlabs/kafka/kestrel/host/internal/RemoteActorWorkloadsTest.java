@@ -11,6 +11,24 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.abortable-end-recovery","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();
+        boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasFailedCommit()) {
+            found=true; assertEquals(120,w.getActions(i).getFailedCommit().getExpectedError());
+            w.getActionsBuilder(i).getFailedCommitBuilder().setExpectedError(90);
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var b=d.toBuilder(); found=false;
+        for(int i=0;i<b.getAssertionsCount();i++) if(b.getAssertions(i).hasTransactionRequest() && b.getAssertions(i).getTransactionRequest().hasFaultError()) {
+            found=true; assertEquals(120,b.getAssertions(i).getTransactionRequest().getFaultError());
+            b.getAssertionsBuilder(i).getTransactionRequestBuilder().setFaultError(90);
+        }
+        assertTrue(found); assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+    }
     @Test void nativeIdentityAndTransactionalOffsetObligationsAreDigestBound() {
         var n=RemoteCatalogue.definition(Catalogue.instantiate("transaction.native-produce-identity","1",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));

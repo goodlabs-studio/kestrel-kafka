@@ -15,7 +15,7 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(106,entries.size());
+        assertEquals(108,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -57,6 +57,22 @@ class ActorWorkloadTest {
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new BeginTransaction("writer"),new Close("writer"))));
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new EndTransaction("writer",true,1000,0),new Close("writer"))));
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),List.of(new Open("writer"),new BeginTransaction("writer"),new BeginTransaction("writer"),new Close("writer"))));
+    }
+    @Test void commitRefusalCanOnlyBeResolvedByAbortOrAbandonment() {
+        var writer=Actor.transactionalProducer("writer","txn");
+        var prefix=List.<Action>of(new Open("writer"),new BeginTransaction("writer"),new FailedCommit("writer",1000,java.util.OptionalInt.of(120)));
+        for(Action forbidden:List.<Action>of(new EndTransaction("writer",true,1000,0),new BeginTransaction("writer"),new Close("writer"),new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"x"))))) {
+            var actions=new java.util.ArrayList<>(prefix); actions.add(forbidden); actions.add(new Close("writer"));
+            assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(writer),actions));
+        }
+        var actions=new java.util.ArrayList<>(prefix);
+        actions.addAll(List.of(new EndTransaction("writer",false,1000,0),new BeginTransaction("writer"),new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),"x"),AttemptOutcome.SUCCESS,java.util.Set.of(),1000,0,"other"),new EndTransaction("writer",true,1000,0),new Close("writer")));
+        var plan=new ActorWorkload("t",List.of(writer),actions);
+        assertTrue(plan.requiresTransactionRecovery());
+        assertThrows(IllegalArgumentException.class,()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1))));
+        assertDoesNotThrow(()->plan.validateTopics(List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("t",1),new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("other",1))));
+        assertThrows(IllegalArgumentException.class,()->new FailedCommit("writer",1000,java.util.OptionalInt.of(0)));
+        assertThrows(IllegalArgumentException.class,()->new FailedCommit("writer",1000,java.util.OptionalInt.of(32768)));
     }
     @Test void outstandingProducerCannotCloseOrBeForgotten() {
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(WRITER),List.of(new Open("writer"),QUEUE,new Close("writer"))));
