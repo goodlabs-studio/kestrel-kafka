@@ -35,10 +35,10 @@ final class ActorReports {
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -86,6 +86,7 @@ final class ActorReports {
         workload.getActorsList().forEach(a -> actors.add(a.getId()));
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
+            CoordinatorReports.validate(workload,observation);
             var failedCommits=new java.util.HashMap<Integer,RemoteProto.ActorFailedCommit>();
             for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasFailedCommit() && a.getFailedCommit().getActor().equals(observation.getActor())) failedCommits.put(i+1,a.getFailedCommit()); }
             for(var refusal:observation.getFailedCommitsList()) {

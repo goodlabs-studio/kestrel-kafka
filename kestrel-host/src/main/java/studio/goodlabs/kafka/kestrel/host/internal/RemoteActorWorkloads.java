@@ -46,6 +46,11 @@ final class RemoteActorWorkloads {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof LookupCoordinator a) {
+                var x=RemoteProto.ActorLookupCoordinator.newBuilder().setActor(a.actor()).setKind(RemoteProto.CoordinatorKind.valueOf("COORDINATOR_KIND_"+a.kind().name())).setVersion(a.version()).setRetryRetriable(a.retryRetriable()).setTimeoutMillis(a.timeoutMillis());
+                a.keys().forEach(key->x.addKeys(RemoteProto.CoordinatorKeyExpectation.newBuilder().setKey(key.key()).setExpectedError(key.expectedError())));w.setLookupCoordinator(x);
+            }
+            else if(action instanceof InitAtCoordinator a)w.setInitAtCoordinator(RemoteProto.ActorInitAtCoordinator.newBuilder().setActor(a.actor()).setLookupOrdinal(a.lookupOrdinal()).setKey(a.key()).setRoute(RemoteProto.CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+a.route().name())).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof NativeListOffset a) w.setNativeListOffset(RemoteProto.ActorNativeListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireListOffset a) w.setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setTimestamp(a.timestamp()).setExpectedOffset(a.expectedOffset()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof Close a) w.setClose(ref(a.actor()));
@@ -168,6 +173,8 @@ final class RemoteActorWorkloads {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
+            case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),coordinatorKeys(a.getKeysList()),a.getRetryRetriable(),a.getTimeoutMillis());}
+            case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();if(!a.hasExpectedError())throw new IllegalArgumentException("missing InitProducerID error expectation");yield new InitAtCoordinator(a.getActor(),a.getLookupOrdinal(),a.getKey(),coordinatorRoute(a.getRoute()),a.getExpectedError(),a.getTimeoutMillis());}
             case NATIVE_LIST_OFFSET -> {var a=w.getNativeListOffset();if(!a.hasTimestamp() || !a.hasExpectedOffset())throw new IllegalArgumentException("native ListOffsets expectation missing");yield new NativeListOffset(a.getActor(),a.getPartition(),a.getTimestamp(),a.getExpectedOffset(),a.getTimeoutMillis());}
             case WIRE_LIST_OFFSET -> {
                 var a=w.getWireListOffset(); if(!a.hasTimestamp() || !a.hasExpectedOffset()) throw new IllegalArgumentException("ListOffsets expectation missing");
@@ -263,6 +270,9 @@ final class RemoteActorWorkloads {
             default -> throw new IllegalArgumentException("unknown actor action");
         };
     }
+    static CoordinatorKind coordinatorKind(RemoteProto.CoordinatorKind kind){return switch(kind){case COORDINATOR_KIND_GROUP->CoordinatorKind.GROUP;case COORDINATOR_KIND_TRANSACTION->CoordinatorKind.TRANSACTION;default->throw new IllegalArgumentException("missing coordinator namespace");};}
+    static CoordinatorRoute coordinatorRoute(RemoteProto.CoordinatorRoute route){return switch(route){case COORDINATOR_ROUTE_ADVERTISED->CoordinatorRoute.ADVERTISED;case COORDINATOR_ROUTE_OTHER->CoordinatorRoute.OTHER;default->throw new IllegalArgumentException("missing coordinator route");};}
+    static List<CoordinatorKey> coordinatorKeys(List<RemoteProto.CoordinatorKeyExpectation> keys){return keys.stream().map(k->{if(!k.hasExpectedError())throw new IllegalArgumentException("missing coordinator key error");return new CoordinatorKey(k.getKey(),k.getExpectedError());}).toList();}
     private static RemoteProto.ActorRecordInput record(ActorWorkload.Record r) {
         var b=RemoteProto.ActorRecordInput.newBuilder().setPartition(partition(r.partition())).setValue(r.value());
         if(r.key()!=null) b.setKey(r.key());

@@ -14,6 +14,22 @@ class ActorReportsTest {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(ActorAction.newBuilder().setWireInitProducerId(ActorWireInitProducerId.newBuilder().setActor("wire").setVersion(5).setTimeoutMillis(1000))).build();
     }
+    @Test void coordinatorReceiptsRequireExplicitKeysAndActualBoundRoute() {
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire"))
+            .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("wire").setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).addKeys(CoordinatorKeyExpectation.newBuilder().setKey("txn").setExpectedError(0)).setTimeoutMillis(1000)))
+            .addActions(ActorAction.newBuilder().setInitAtCoordinator(ActorInitAtCoordinator.newBuilder().setActor("wire").setLookupOrdinal(1).setKey("txn").setRoute(CoordinatorRoute.COORDINATOR_ROUTE_ADVERTISED).setExpectedError(0).setTimeoutMillis(1000))).build();
+        var key=CoordinatorKeyObservation.newBuilder().setKey("txn").setNode(1).setErrorCode(0).setEndpoint("localhost:9092");
+        var lookup=ActorCoordinatorLookupObservation.newBuilder().setActionOrdinal(1).setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).setAttempts(1).addKeys(key);
+        var init=ActorCoordinatorInitObservation.newBuilder().setActionOrdinal(2).setLookupOrdinal(1).setKey("txn").setNode(1).setErrorCode(0).setEndpoint("localhost:9092");
+        var obs=ActorObservation.newBuilder().setActor("wire").addCoordinatorLookups(lookup).addCoordinatorInits(init);
+        assertDoesNotThrow(()->CoordinatorReports.validate(w,obs.build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().clearCoordinatorLookups().build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().setCoordinatorInits(0,init.clone().setNode(0)).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().setCoordinatorLookups(0,lookup.clone().setKeys(0,key.clone().clearErrorCode())).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().setCoordinatorLookups(0,lookup.clone().setAttempts(2).addPrecedingErrors(15)).build()));
+        assertThrows(RuntimeException.class,()->CoordinatorReports.validate(w,obs.clone().addCoordinatorInits(init).build()));
+    }
+
     @Test void nativeIdentityRequiresTheDeclaredActionAndExplicitTuple() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
                 .addActions(ActorAction.newBuilder().setObserveProducerIdentity(ActorWait.newBuilder().setActor("writer").setTimeoutMillis(1000))).build();

@@ -567,6 +567,12 @@ final class Fingerprint {
                 case COMPRESSION_RETRY:
                     assertions.add("compression-retry:" + framed(assertion.getCompressionRetry().toString()));
                     break;
+                case COORDINATOR_LOOKUP:
+                    assertions.add("coordinator-lookup:"+framed(assertion.getCoordinatorLookup().toString()));break;
+                case COORDINATOR_INIT:
+                    assertions.add("coordinator-init:"+framed(assertion.getCoordinatorInit().toString()));break;
+                case COORDINATOR_MOVED:
+                    assertions.add("coordinator-moved:"+framed(assertion.getCoordinatorMoved().toString()));break;
                 case TRANSACTION_COORDINATOR_RECOVERY:
                     assertions.add("transaction-coordinator-recovery:" + framed(assertion.getTransactionCoordinatorRecovery().toString()));
                     break;

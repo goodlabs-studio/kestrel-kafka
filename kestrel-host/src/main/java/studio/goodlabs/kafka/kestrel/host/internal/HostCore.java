@@ -244,6 +244,7 @@ public final class HostCore {
             all.add("scenario.transactional-offset-stability.v1");
             all.add("scenario.transaction-expiry.v1");
             all.add("scenario.transaction-recovery.v1");
+            all.add("scenario.coordinator-discovery.v1");
             all.add("scenario.transaction-coordinator.v1");
             all.add("scenario.multi-topic-readback.v1");
             all.add("scenario.native-consumer.v1");
@@ -1547,6 +1548,7 @@ public final class HostCore {
     }
 
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(!features.contains("scenario.coordinator-discovery.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasCoordinatorLookup() || a.hasCoordinatorInit() || a.hasCoordinatorMoved()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.coordinator-discovery.v1"));
         if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
         if(!features.contains("scenario.multi-topic-readback.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasReadTopics()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-readback.v1"));
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));

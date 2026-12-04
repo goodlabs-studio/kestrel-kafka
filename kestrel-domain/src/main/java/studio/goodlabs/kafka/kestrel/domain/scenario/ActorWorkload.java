@@ -77,7 +77,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -106,6 +106,25 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(expectedError<0 || expectedError>Short.MAX_VALUE || (expectedError==0)==records.isEmpty() || allowTrailing && expectedError!=0) throw new IllegalArgumentException("poll must expect records or one Kafka error");
             Map<Integer,Long> previous=new HashMap<>();
             for(var r:records) { Long p=previous.put(r.partition(),r.offset()); if(p!=null && p>=r.offset()) throw new IllegalArgumentException("expected offsets must increase per partition"); }
+        }
+    }
+    /** One key in a scalar or batched FindCoordinator request. Errors are explicit, including zero. */
+    public record CoordinatorKey(String key,int expectedError) {
+        public CoordinatorKey { if(key.isBlank() || key.length()>256 || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator key expectation"); }
+    }
+    public enum CoordinatorKind { GROUP, TRANSACTION }
+    public record LookupCoordinator(String actor,CoordinatorKind kind,int version,List<CoordinatorKey> keys,boolean retryRetriable,int timeoutMillis) implements Action {
+        public LookupCoordinator {
+            name(actor);Objects.requireNonNull(kind);timeout(timeoutMillis);keys=nonempty(keys);
+            if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().map(CoordinatorKey::key).distinct().count()!=keys.size() || retryRetriable && (version!=3 || keys.get(0).expectedError()!=0))throw new IllegalArgumentException("invalid coordinator lookup");
+        }
+    }
+    public enum CoordinatorRoute { ADVERTISED, OTHER }
+    /** Exact InitProducerID v1. The other route is only unambiguous in a two-broker directory. */
+    public record InitAtCoordinator(String actor,int lookupOrdinal,String key,CoordinatorRoute route,int expectedError,int timeoutMillis) implements Action {
+        public InitAtCoordinator {
+            name(actor);Objects.requireNonNull(route);timeout(timeoutMillis);
+            if(lookupOrdinal<1 || lookupOrdinal>256 || key.isBlank() || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
         }
     }
     /** Exact ListOffsets success, with explicit earliest/latest timestamp and actual offset. */
@@ -354,7 +373,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Set<String> polling = new HashSet<>(), fetchReady = new HashSet<>();
         Map<String,Set<OffsetValue>> polled = new HashMap<>();
         Set<String> txnConnections=new HashSet<>(), txnIdentities=new HashSet<>(), txnEnrolled=new HashSet<>();
+        var lookups=new HashMap<Integer,LookupCoordinator>();
+        int ordinal=0;
         for(var action:actions) {
+            ordinal++;
             if(action instanceof Open a) {
                 if(!declarations.containsKey(a.actor()) || Set.of(Role.DIRECT_CONSUMER,Role.MANUAL_GROUP_CONSUMER).contains(declarations.get(a.actor()).role()) || !opened.add(a.actor())) throw new IllegalArgumentException("invalid open " + a.actor());
             } else if(action instanceof OpenDirectConsumer a) {
@@ -406,6 +428,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 if(pending.getOrDefault(a.actor(),0)!=0) throw new IllegalArgumentException("closing actor with pending Produce");
                 if(transactions.contains(a.actor()) || failedTransactions.contains(a.actor())) throw new IllegalArgumentException("closing actor with open or unresolved transaction");
                 closed.add(a.actor());
+            } else if(action instanceof LookupCoordinator a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+                lookups.put(ordinal,a);
+            } else if(action instanceof InitAtCoordinator a) {
+                active(declarations,opened,closed,a.actor(),Role.WIRE);
+                var lookup=lookups.get(a.lookupOrdinal());
+                if(lookup==null || !lookup.actor().equals(a.actor()) || lookup.kind()!=CoordinatorKind.TRANSACTION || lookup.keys().stream().noneMatch(key->key.key().equals(a.key()) && key.expectedError()==0))throw new IllegalArgumentException("InitProducerID requires a preceding successful transaction coordinator binding on the same actor");
             } else if(action instanceof WireMetadata a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
             } else if(action instanceof Metadata a) {

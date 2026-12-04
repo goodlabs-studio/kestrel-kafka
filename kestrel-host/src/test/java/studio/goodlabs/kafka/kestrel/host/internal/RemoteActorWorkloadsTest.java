@@ -11,6 +11,23 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void coordinatorLookupAndBoundInitRoundTripAndAreDigestBound() {
+        var entry=Catalogue.instantiate("transaction.coordinator-discovery","1",Map.of());
+        var d=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder(); boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasLookupCoordinator()) {
+            found=true;w.getActionsBuilder(i).getLookupCoordinatorBuilder().setTimeoutMillis(25000);
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var a=d.toBuilder();found=false;
+        for(int i=0;i<a.getAssertionsCount();i++)if(a.getAssertions(i).hasCoordinatorInit()){
+            found=true;a.getAssertionsBuilder(i).getCoordinatorInitBuilder().setExpectedError(42);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(a.build()));
+    }
+
     @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
         var entry=Catalogue.instantiate("transaction.classic-coordinator-move","1",Map.of());
         var definition=RemoteCatalogue.definition(entry);

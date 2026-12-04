@@ -704,7 +704,12 @@ final class HostRuns {
             if(actorReport!=null) {
                 var observations=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation>();
                 for(var actor:actorReport.getActorsList())for(var id:actor.getNativeProducerIdentitiesList())observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation(actor.getActor(),id.getActionOrdinal(),id.getProducerId(),id.getProducerEpoch()));
-                if(!observations.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations);
+                var claims=new java.util.ArrayList<WorkloadObservations>();
+                if(workloadReport!=null)claims.add(workloadReport);
+                if(!observations.isEmpty())claims.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations));
+                CoordinatorReports.domain(actorReport).ifPresent(claims::add);
+                if(claims.size()==1)return claims.get(0);
+                if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }
             return workloadReport;
         }

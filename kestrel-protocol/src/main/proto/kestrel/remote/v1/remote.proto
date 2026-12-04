@@ -2505,6 +2505,26 @@ message ActorReadTopics {
   uint32 timeout_millis = 3;
 }
 
+// Exact-wire coordinator discovery and subsequent use of the advertised endpoint.
+enum CoordinatorKind { COORDINATOR_KIND_UNSPECIFIED = 0; COORDINATOR_KIND_GROUP = 1; COORDINATOR_KIND_TRANSACTION = 2; }
+enum CoordinatorRoute { COORDINATOR_ROUTE_UNSPECIFIED = 0; COORDINATOR_ROUTE_ADVERTISED = 1; COORDINATOR_ROUTE_OTHER = 2; }
+message CoordinatorKeyExpectation { string key = 1; optional int32 expected_error = 2; }
+message ActorLookupCoordinator {
+  string actor = 1;
+  CoordinatorKind kind = 2;
+  uint32 version = 3;
+  repeated CoordinatorKeyExpectation keys = 4;
+  bool retry_retriable = 5;
+  uint32 timeout_millis = 6;
+}
+message ActorInitAtCoordinator {
+  string actor = 1;
+  uint32 lookup_ordinal = 2;
+  string key = 3;
+  CoordinatorRoute route = 4;
+  optional int32 expected_error = 5;
+  uint32 timeout_millis = 6;
+}
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2548,6 +2568,8 @@ message ActorAction {
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
+    ActorLookupCoordinator lookup_coordinator = 49; // scenario.coordinator-discovery.v1
+    ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
     ActorStableOffsetFetch stable_offset_fetch = 47; // scenario.transactional-offset-stability.v1
     ActorWait observe_producer_identity = 45; // scenario.native-producer-identity.v1
@@ -3032,6 +3054,31 @@ message ReleaseHoldStep {
 }
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
+message CoordinatorLookupAssertion {
+  string actor = 1;
+  uint32 action_ordinal = 2;
+  string before = 3;
+  string after = 4;
+  optional string fault_rule_id = 5;
+  CoordinatorKind kind = 6;
+  uint32 version = 7;
+  repeated CoordinatorKeyExpectation keys = 8;
+}
+message CoordinatorInitAssertion {
+  string actor = 1;
+  uint32 action_ordinal = 2;
+  string before = 3;
+  string after = 4;
+  uint32 lookup_ordinal = 5;
+  string key = 6;
+  CoordinatorRoute route = 7;
+  optional int32 expected_error = 8;
+}
+message CoordinatorMovedAssertion {
+  string transactional_id = 1;
+  string before = 2;
+  string after = 3;
+}
 message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
@@ -3070,6 +3117,9 @@ message ScenarioAssertion {
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    CoordinatorLookupAssertion coordinator_lookup = 34; // scenario.coordinator-discovery.v1
+    CoordinatorInitAssertion coordinator_init = 35;
+    CoordinatorMovedAssertion coordinator_moved = 36;
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
@@ -3633,6 +3683,28 @@ message ActorFailedCommitObservation {
   optional int32 kafka_error_code = 3;
   optional bool returned_before_deadline = 4;
 }
+message CoordinatorKeyObservation {
+  string key = 1;
+  optional int32 error_code = 2;
+  optional int32 node = 3;
+  string endpoint = 4;
+}
+message ActorCoordinatorLookupObservation {
+  uint32 action_ordinal = 1;
+  CoordinatorKind kind = 2;
+  uint32 version = 3;
+  uint32 attempts = 4;
+  repeated CoordinatorKeyObservation keys = 5;
+  repeated int32 preceding_errors = 6;
+}
+message ActorCoordinatorInitObservation {
+  uint32 action_ordinal = 1;
+  uint32 lookup_ordinal = 2;
+  string key = 3;
+  optional int32 node = 4;
+  optional int32 error_code = 5;
+  string endpoint = 6;
+}
 message ActorObservation {
   string actor = 1;
   repeated string values = 2;
@@ -3654,6 +3726,8 @@ message ActorObservation {
   repeated ActorStagedOffsetObservation staged_offsets = 19;
   repeated ActorStableOffsetObservation stable_offsets = 20;
   repeated ActorFailedCommitObservation failed_commits = 21;
+  repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
+  repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
