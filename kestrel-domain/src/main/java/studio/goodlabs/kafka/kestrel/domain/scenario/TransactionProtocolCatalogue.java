@@ -34,7 +34,7 @@ final class TransactionProtocolCatalogue {
         if(implicit) actions.add(new FinalizedFeature("transaction.version",2,20000));
         if(eos) actions.add(new SeedRecord(input,0,"in-1",45000));
         if(classicEos) {
-            at(actions,steps,"start",new Step.Witness("initial-routes",new StateRequest(new StateQuery.Topology(Set.of(topic,input),Set.of(group,txn)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),offset("start",p),offset("input-start",in));
+            at(actions,steps,"start",new Step.Witness("initial-routes",new StateRequest(new StateQuery.Topology(Set.of(topic,input),Set.of(group),Set.of(txn)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),offset("start",p),offset("input-start",in));
             actions.add(new Open("writer"));
         } else { actions.add(new Open("writer")); at(actions,steps,"start",offset("start",p)); }
         actions.add(new BeginTransaction("writer"));

@@ -1410,6 +1410,7 @@ message CommittedOffsetsQuery {
 message TopologyQuery {
   repeated string topics = 1;
   repeated string groups = 2;
+  repeated string transactional_ids = 3;
 }
 
 message GroupStateQuery {
@@ -1513,6 +1514,12 @@ message TopologyValue {
   repeated TopicTopologyEntry topics = 2;
   // One entry per group asked for, in name order.
   repeated GroupCoordinatorEntry coordinators = 3;
+  repeated TransactionCoordinatorEntry transaction_coordinators = 4;
+}
+
+message TransactionCoordinatorEntry {
+  string transactional_id = 1;
+  int32 coordinator = 2;
 }
 
 message TopicTopologyEntry {

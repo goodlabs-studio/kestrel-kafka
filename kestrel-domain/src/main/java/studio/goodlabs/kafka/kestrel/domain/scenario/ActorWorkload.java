@@ -77,7 +77,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -207,6 +207,20 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, List<Catalogue.ExpectedRecord> records) implements Action {
         public Readback { records=nonempty(records); new Catalogue.Readback(isolation,records); }
         public Readback(List<Catalogue.ExpectedRecord> records) { this(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records); }
+    }
+    public record TopicRead(String topic,List<Catalogue.ExpectedRecord> records) {
+        public TopicRead {
+            if(topic.isBlank())throw new IllegalArgumentException("blank readback topic");
+            records=nonempty(records);
+            new Catalogue.Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records);
+        }
+    }
+    /** One native subscriber reads an exact per-partition prefix from every declared topic. */
+    public record ReadTopics(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation,List<TopicRead> topics,int timeoutMillis) implements Action {
+        public ReadTopics {
+            Objects.requireNonNull(isolation);topics=nonempty(topics);timeout(timeoutMillis);
+            if(topics.stream().map(TopicRead::topic).distinct().count()!=topics.size())throw new IllegalArgumentException("duplicate readback topic");
+        }
     }
     public record BeginTransaction(String actor) implements Action {}
     /** Retry only a reported retriable error, within a separate bounded retry interval. Zero disables retry. */
@@ -515,7 +529,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 }
             } else if(action instanceof NoCommittedRecords) {
                 // bounded observation by an independent reader
-            } else if(action instanceof Readback) {
+            } else if(action instanceof Readback || action instanceof ReadTopics) {
                 // independent bounded client read, no mutation to the named actor lifetimes
             } else if(action instanceof Checkpoint a) {
                 if(!checkpoints.add(a.name())) throw new IllegalArgumentException("duplicate checkpoint " + a.name());
@@ -585,6 +599,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(a instanceof SeedRecord s && s.partition()>=counts.getOrDefault(s.topic(),0)) throw new IllegalArgumentException("seed partition outside declared topics");
             if(a instanceof ProduceAttempt p && !p.topic().isEmpty() && ((Fixed)p.record().partition()).partition()>=counts.getOrDefault(p.topic(),0)) throw new IllegalArgumentException("Produce partition outside declared topic");
             if(a instanceof ReadValuesWindow r && !r.topic().isEmpty() && r.partition()>=counts.getOrDefault(r.topic(),0)) throw new IllegalArgumentException("read partition outside declared topic");
+            if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.records().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
     }
     public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || actions.stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}

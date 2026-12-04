@@ -783,6 +783,10 @@ final class RemoteScenarios {
                     var x=wire.getCompressionRetry(); if(!x.hasOldBroker()) throw new IllegalArgumentException("missing old broker");
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CompressionRetryOracle(partitionOf(x.hasPartition(),x.getPartition(),binding),binding.apply(x.getBefore()),binding.apply(x.getAfter()),x.getCodec(),x.getOldBroker());
                 }
+                case TRANSACTION_COORDINATOR_RECOVERY: {
+                    var x=wire.getTransactionCoordinatorRecovery();
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.TransactionCoordinatorRecoveryOracle(binding.apply(x.getTransactionalId()),binding.apply(x.getBefore()),binding.apply(x.getMoved()),binding.apply(x.getAfter()),new RuleId(binding.apply(x.getRuleId())));
+                }
                 case COORDINATOR_ROUTE: {
                     var x=wire.getCoordinatorRoute();
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle(binding.apply(x.getKey()),x.getTransactional(),binding.apply(x.getTopology()),binding.apply(x.getFrom()),binding.apply(x.getTo()),Set.copyOf(x.getApisList()));

@@ -2108,7 +2108,7 @@ public final class WireMapper {
         if (query instanceof StateQuery.Topology topology) {
             return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
                             .addAllTopics(new java.util.TreeSet<>(topology.topics()))
-                            .addAllGroups(new java.util.TreeSet<>(topology.groups())))
+                            .addAllGroups(new java.util.TreeSet<>(topology.groups())).addAllTransactionalIds(new java.util.TreeSet<>(topology.transactionalIds())))
                     .build();
         }
         if (query instanceof StateQuery.ConnectionStats stats) {
@@ -2128,10 +2128,11 @@ public final class WireMapper {
                 case TOPOLOGY: {
                     java.util.Set<String> topics = new java.util.HashSet<>(query.getTopology().getTopicsList());
                     java.util.Set<String> groups = new java.util.HashSet<>(query.getTopology().getGroupsList());
-                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount()) {
+                    var txns = new java.util.HashSet<>(query.getTopology().getTransactionalIdsList());
+                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount() || txns.size()!=query.getTopology().getTransactionalIdsCount()) {
                         throw new IllegalArgumentException("a topology query names a topic or group twice");
                     }
-                    return new StateQuery.Topology(topics, groups);
+                    return new StateQuery.Topology(topics, groups, txns);
                 }
                 case TRANSACTION_STATE:
                     return new StateQuery.TransactionState(query.getTransactionState().getTransactionalId());
@@ -2267,6 +2268,7 @@ public final class WireMapper {
                         .setGroup(coordinator.group())
                         .setCoordinator(coordinator.coordinator()));
             }
+            for (var c : topology.transactionCoordinators()) body.addTransactionCoordinators(ControlProto.TransactionCoordinatorEntry.newBuilder().setTransactionalId(c.transactionalId()).setCoordinator(c.coordinator()));
             return wire.setTopology(body).build();
         }
         if (value instanceof StateValue.GroupStateValue group) {
@@ -2428,7 +2430,8 @@ public final class WireMapper {
                     }
                     coordinators.add(new StateValue.GroupCoordinator(entry.getGroup(), entry.getCoordinator()));
                 }
-                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators);
+                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators,
+                        topology.getTransactionCoordinatorsList().stream().map(c->new StateValue.TransactionCoordinator(c.getTransactionalId(),c.getCoordinator())).toList());
             }
             case GROUP_STATE: {
                 ControlProto.GroupStateValue group = value.getGroupState();

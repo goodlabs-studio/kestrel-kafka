@@ -26,6 +26,28 @@ func TestAGroupAndATransactionalIdOfTheSameNameHaveSeparateCoordinatorMoves(t *t
 	started := h.start("s1", spec(3, nil))
 	cl := keyClient(t, started.BootstrapAddresses)
 	groupBefore, txnBefore := coordinatorOf(t, cl, 0, "same"), coordinatorOf(t, cl, 1, "same")
+	checkWitness := func(group, txn int32) {
+		t.Helper()
+		q := &wire.StateQuery{Query: &wire.StateQuery_Topology{Topology: &wire.TopologyQuery{Groups: []string{"same"}, TransactionalIds: []string{"same"}}}}
+		snap, err, _ := h.readState("s1", q, wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value := snap.GetPresent().GetTopology()
+		if len(value.GetCoordinators()) != 1 || value.GetCoordinators()[0].GetGroup() != "same" || value.GetCoordinators()[0].GetCoordinator() != group || len(value.GetTransactionCoordinators()) != 1 || value.GetTransactionCoordinators()[0].GetTransactionalId() != "same" || value.GetTransactionCoordinators()[0].GetCoordinator() != txn {
+			t.Fatalf("wrong independent coordinator witness: %v", value)
+		}
+		q.GetTopology().Groups = nil
+		snap, err, _ = h.readState("s1", q, wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value = snap.GetPresent().GetTopology()
+		if len(value.GetCoordinators()) != 0 || len(value.GetTransactionCoordinators()) != 1 || value.GetTransactionCoordinators()[0].GetCoordinator() != txn {
+			t.Fatalf("transaction-only witness: %v", value)
+		}
+	}
+	checkWitness(groupBefore, txnBefore)
 
 	// Moving the group moves the group only.
 	if err := h.mutate(&wire.ClusterMutation{Mutation: &wire.ClusterMutation_MoveGroupCoordinator_{
@@ -40,14 +62,18 @@ func TestAGroupAndATransactionalIdOfTheSameNameHaveSeparateCoordinatorMoves(t *t
 		t.Fatalf("the transactional id of the same name was moved with the group: %d, was %d", got, txnBefore)
 	}
 
+	checkWitness(groupMoved, txnBefore)
+
 	// And the other way round: moving the transactional id leaves the group where the first move put it.
 	if err := h.mutate(moveTransactionStandalone("same", nil)); err != nil {
 		t.Fatal(err)
 	}
-	if got := coordinatorOf(t, cl, 1, "same"); got == txnBefore {
+	txnMoved := coordinatorOf(t, cl, 1, "same")
+	if txnMoved == txnBefore {
 		t.Fatalf("premise: the transactional id's coordinator moved off broker %d", txnBefore)
 	}
 	if got := coordinatorOf(t, cl, 0, "same"); got != groupMoved {
 		t.Fatalf("the group of the same name was moved with the transactional id: %d, was %d", got, groupMoved)
 	}
+	checkWitness(groupMoved, txnMoved)
 }

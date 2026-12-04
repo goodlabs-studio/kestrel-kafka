@@ -29,7 +29,6 @@ var StateReadTimeout = 10 * time.Second
 // MaxPendingStateReads bounds the reads of broker state that can be waiting for kfake's loop at once.
 const MaxPendingStateReads = 8
 
-
 // Partition names one partition of a topic.
 type Partition struct {
 	Topic     string
@@ -241,19 +240,26 @@ type GroupCoordinator struct {
 	Coordinator int32
 }
 
+type TransactionCoordinator struct {
+	TransactionalID string
+	Coordinator     int32
+}
+
 // Topology is the brokers there are, in id order, and the topics and group coordinators that were asked for, in name
 // order.
 type Topology struct {
-	Brokers      []int32
-	Topics       []TopicTopology
-	Coordinators []GroupCoordinator
+	Brokers                 []int32
+	Topics                  []TopicTopology
+	Coordinators            []GroupCoordinator
+	TransactionCoordinators []TransactionCoordinator
 }
 
 // Topology reads the topology: the brokers the cluster has now (from its own bookkeeping, which kfake mirrors), and
 // the named topics and groups from kfake. A topic kfake does not have is Exists == false.
-func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
+func (c *Cluster) Topology(topics, groups, transactionalIDs []string) (Topology, error) {
 	topics = sortedCopy(topics)
 	groups = sortedCopy(groups)
+	transactionalIDs = sortedCopy(transactionalIDs)
 	var out Topology
 	c.mu.Lock()
 	out.Brokers = append(out.Brokers, c.sortedIDs()...)
@@ -274,6 +280,9 @@ func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
 		}
 		for _, g := range groups {
 			out.Coordinators = append(out.Coordinators, GroupCoordinator{Group: g, Coordinator: c.c.CoordinatorFor(g)})
+		}
+		for _, id := range transactionalIDs {
+			out.TransactionCoordinators = append(out.TransactionCoordinators, TransactionCoordinator{TransactionalID: id, Coordinator: c.c.TransactionCoordinatorFor(id)})
 		}
 	}); err != nil {
 		return Topology{}, err

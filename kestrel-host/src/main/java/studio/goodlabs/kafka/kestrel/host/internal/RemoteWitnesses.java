@@ -86,9 +86,14 @@ final class RemoteWitnesses {
                 return new StateQuery.LogRead(partition(log.getPartition()), log.getMaxRecords(), isolation(log.getIsolation()));
             case GROUP_STATE:
                 return new StateQuery.GroupState(wire.getGroupState().getGroup());
-            case TOPOLOGY:
-                return new StateQuery.Topology(
-                        new LinkedHashSet<>(wire.getTopology().getTopicsList()), new LinkedHashSet<>(wire.getTopology().getGroupsList()));
+            case TOPOLOGY: {
+                var t=wire.getTopology();
+                var topics=new LinkedHashSet<>(t.getTopicsList());
+                var groups=new LinkedHashSet<>(t.getGroupsList());
+                var transactions=new LinkedHashSet<>(t.getTransactionalIdsList());
+                if(topics.size()!=t.getTopicsCount() || groups.size()!=t.getGroupsCount() || transactions.size()!=t.getTransactionalIdsCount())throw invalid("duplicate topology identity");
+                return new StateQuery.Topology(topics,groups,transactions);
+            }
             case TRANSACTION_STATE:
                 try {
                     return new StateQuery.TransactionState(wire.getTransactionState().getTransactionalId());
@@ -204,7 +209,7 @@ final class RemoteWitnesses {
         } else if (query instanceof StateQuery.Topology topology) {
             wire.setTopology(RemoteProto.TopologyQuery.newBuilder()
                     .addAllTopics(topology.topics().stream().sorted().toList())
-                    .addAllGroups(topology.groups().stream().sorted().toList()));
+                    .addAllGroups(topology.groups().stream().sorted().toList()).addAllTransactionalIds(topology.transactionalIds().stream().sorted().toList()));
         } else {
             throw unmapped(query);
         }
@@ -322,6 +327,7 @@ final class RemoteWitnesses {
             });
             topology.coordinators().stream().sorted(Comparator.comparing(StateValue.GroupCoordinator::group)).forEach(c ->
                     out.addCoordinators(RemoteProto.TopologyValue.Coordinator.newBuilder().setGroup(c.group()).setCoordinator(c.coordinator())));
+            topology.transactionCoordinators().stream().sorted(Comparator.comparing(StateValue.TransactionCoordinator::transactionalId)).forEach(c -> out.addTransactionCoordinators(RemoteProto.TopologyValue.TransactionCoordinator.newBuilder().setTransactionalId(c.transactionalId()).setCoordinator(c.coordinator())));
             wire.setTopology(out);
         } else {
             throw unmapped(value);

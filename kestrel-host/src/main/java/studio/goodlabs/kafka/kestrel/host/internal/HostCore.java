@@ -244,6 +244,8 @@ public final class HostCore {
             all.add("scenario.transactional-offset-stability.v1");
             all.add("scenario.transaction-expiry.v1");
             all.add("scenario.transaction-recovery.v1");
+            all.add("scenario.transaction-coordinator.v1");
+            all.add("scenario.multi-topic-readback.v1");
             all.add("scenario.native-consumer.v1");
             all.add("scenario.wire-topic-id-fetch.v1");
             all.add("scenario.wire-metadata.v1");
@@ -1545,6 +1547,8 @@ public final class HostCore {
     }
 
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
+        if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
+        if(!features.contains("scenario.multi-topic-readback.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasReadTopics()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-readback.v1"));
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
         if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
         if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
@@ -1636,6 +1640,7 @@ public final class HostCore {
         var scenario=plan.scenario();
         var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
         scenario.variants().forEach(v->steps.addAll(v.steps()));
+        if(!features.contains("scenario.transaction-coordinator.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.transactionalIds().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
         if(!features.contains("fault.hold.answer-error.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject i && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest h && h.answerOnRelease().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("fault.hold.answer-error.v1"));
         if(!features.contains("scenario.disarm-fault.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.DisarmFault)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.disarm-fault.v1"));
         if(!features.contains("scenario.fetch-leader-transition.v1") && (studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitHold h && h.responseWithheldTimeout().isPresent()) || studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLiveBrokerFetchHold(scenario.steps()) || scenario.variants().stream().anyMatch(v->studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLiveBrokerFetchHold(v.steps())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-leader-transition.v1"));

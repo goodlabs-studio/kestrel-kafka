@@ -1006,6 +1006,7 @@ message GroupStateQuery {
 message TopologyQuery {
   repeated string topics = 1;
   repeated string groups = 2;
+  repeated string transactional_ids = 3;
 }
 
 // The offsets a group committed. No partitions means every partition the group has a commit for.
@@ -1151,6 +1152,11 @@ message TopologyValue {
   repeated int32 brokers = 1;
   repeated Topic topics = 2;
   repeated Coordinator coordinators = 3;
+  message TransactionCoordinator {
+    string transactional_id = 1;
+    int32 coordinator = 2;
+  }
+  repeated TransactionCoordinator transaction_coordinators = 4;
 }
 
 // A partition with no commit is NOT listed (absent is not 0). Entries are in topic then partition order.
@@ -2489,6 +2495,16 @@ message ActorWireMetadata {
   repeated int32 absent_brokers = 6;
   uint32 timeout_millis = 7;
 }
+message ActorReadTopics {
+  message TopicRead {
+    string topic = 1;
+    repeated CatalogueExpectedRecord records = 2;
+  }
+  ReadIsolation isolation = 1;
+  repeated TopicRead topics = 2;
+  uint32 timeout_millis = 3;
+}
+
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2532,6 +2548,7 @@ message ActorAction {
     ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
+    ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
     ActorStableOffsetFetch stable_offset_fetch = 47; // scenario.transactional-offset-stability.v1
     ActorWait observe_producer_identity = 45; // scenario.native-producer-identity.v1
     ActorWait await_direct_fetch = 44; // scenario.direct-fetch-ready.v1
@@ -3053,6 +3070,7 @@ message ScenarioAssertion {
     ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
     TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
     PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -3254,6 +3272,14 @@ message PartitionRequestWindowAssertion {
 
 // Count attributed transactional requests, optionally from a witness frontier and
 // require every application of a named fault to belong to that request selection.
+message TransactionCoordinatorRecoveryAssertion {
+  string transactional_id = 1;
+  string before = 2;
+  string after = 3;
+  string rule_id = 4;
+  string moved = 5;
+}
+
 message TransactionRequestAssertion {
   optional int32 api_key = 1;
   string transactional_id = 2;

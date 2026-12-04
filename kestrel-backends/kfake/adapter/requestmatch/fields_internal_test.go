@@ -193,3 +193,22 @@ func TestProduceAcksAreDecodedFromAProduceAndFromNothingElse(t *testing.T) {
 		t.Fatalf("a Metadata request has no acknowledgment mode, got %d", *got)
 	}
 }
+
+// Invariant: The classic client enrollment carries the exact requested partitions;
+// broker-to-broker enrollment is not flattened into a single transaction's evidence.
+func TestClassicEnrollmentPartitionEvidence(t *testing.T) {
+	req := kmsg.NewPtrAddPartitionsToTxnRequest()
+	req.Version = 3
+	topic := kmsg.NewAddPartitionsToTxnRequestTopic()
+	topic.Topic = "orders"
+	topic.Partitions = []int32{0, 2}
+	req.Topics = []kmsg.AddPartitionsToTxnRequestTopic{topic}
+	got, ok := entitiesOf(nil, req, nil)
+	if !ok || len(got) != 2 || got[0] != (Entity{Topic: "orders", Partition: 0}) || got[1] != (Entity{Topic: "orders", Partition: 2}) {
+		t.Fatalf("classic enrollment evidence: %v, %v", got, ok)
+	}
+	req.Version = 4
+	if got, ok := entitiesOf(nil, req, nil); ok || len(got) != 0 {
+		t.Fatalf("broker enrollment conflated with client enrollment: %v", got)
+	}
+}

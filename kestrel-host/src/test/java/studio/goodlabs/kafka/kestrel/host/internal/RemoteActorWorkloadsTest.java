@@ -11,6 +11,31 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
+        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","1",Map.of());
+        var definition=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+        var a=definition.toBuilder();
+        boolean found=false;
+        for(int i=0;i<a.getAssertionsCount();i++) if(a.getAssertions(i).hasTransactionCoordinatorRecovery()) {
+            found=true;
+            a.getAssertionsBuilder(i).getTransactionCoordinatorRecoveryBuilder().setMoved("other-witness");
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(a.build()));
+        var w=definition.getActorWorkload().toBuilder();found=false;
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasReadTopics()) {
+            found=true;
+            w.getActionsBuilder(i).getReadTopicsBuilder().getTopicsBuilder(1).getRecordsBuilder(0).setValue("wrong");
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(w).build()));
+        var t=RemoteProto.StateQuery.newBuilder().setTopology(RemoteProto.TopologyQuery.newBuilder().addGroups("same").addTransactionalIds("same")).build();
+        assertEquals(new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology(java.util.Set.of(),java.util.Set.of("same"),java.util.Set.of("same")),RemoteWitnesses.query(t));
+        assertThrows(RuntimeException.class,()->RemoteWitnesses.query(t.toBuilder().setTopology(t.getTopology().toBuilder().addTransactionalIds("same")).build()));
+    }
+
     @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
         var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.abortable-end-recovery","1",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));

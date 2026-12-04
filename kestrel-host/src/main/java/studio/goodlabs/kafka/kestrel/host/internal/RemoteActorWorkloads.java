@@ -100,6 +100,18 @@ final class RemoteActorWorkloads {
             else if(action instanceof WirePartitionRead a) w.setWirePartitionRead(RemoteProto.ActorWirePartitionRead.newBuilder().setActor(a.actor()).setPartition(a.partition()).setOperation(RemoteProto.PartitionReadOperation.valueOf("PARTITION_READ_OPERATION_"+a.operation().name())).setVersion(a.version()).setCurrentEpoch(a.currentEpoch()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof WireProduce a) w.setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor(a.actor()).setPartition(a.partition()).setVersion(a.version()).setValue(a.value()).setExpectedError(a.expectedError()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof NoCommittedRecords a) w.setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(a.partition()).setDurationMillis(a.durationMillis()));
+            else if(action instanceof ReadTopics a) {
+                var read=RemoteProto.ActorReadTopics.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name())).setTimeoutMillis(a.timeoutMillis());
+                for(var topic:a.topics()) {
+                    var out=RemoteProto.ActorReadTopics.TopicRead.newBuilder().setTopic(topic.topic());
+                    for(var record:topic.records()) {
+                        var r=RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(record.partition()).setOffset(record.offset()).setValue(record.value());
+                        if(record.key()!=null)r.setKey(record.key());out.addRecords(r);
+                    }
+                    read.addTopics(out);
+                }
+                w.setReadTopics(read);
+            }
             else if(action instanceof Readback a) {
                 var read=RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.valueOf("READ_ISOLATION_"+a.isolation().name()));
                 for(var record:a.records()) {
@@ -229,6 +241,15 @@ final class RemoteActorWorkloads {
                 yield new WireProduce(p.getActor(),p.getPartition(),p.getVersion(),p.getValue(),p.getExpectedError(),p.getTimeoutMillis());
             }
             case NO_COMMITTED_RECORDS -> new NoCommittedRecords(w.getNoCommittedRecords().getPartition(),w.getNoCommittedRecords().getDurationMillis());
+            case READ_TOPICS -> {
+                var r=w.getReadTopics();
+                var isolation=switch(r.getIsolation()) {
+                    case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
+                    case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
+                    default -> throw new IllegalArgumentException("missing read isolation");
+                };
+                yield new ReadTopics(isolation,r.getTopicsList().stream().map(t->new TopicRead(t.getTopic(),t.getRecordsList().stream().map(x->new Catalogue.ExpectedRecord(x.getPartition(),x.getOffset(),x.hasKey()?x.getKey():null,x.getValue())).toList())).toList(),r.getTimeoutMillis());
+            }
             case READBACK -> {
                 var r=w.getReadback();
                 if(r.getUseWorkloadClient()) throw new IllegalArgumentException("actor readback requires a fresh client");
