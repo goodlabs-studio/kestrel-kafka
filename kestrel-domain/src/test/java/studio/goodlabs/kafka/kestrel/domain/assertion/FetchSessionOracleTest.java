@@ -38,6 +38,11 @@ class FetchSessionOracleTest {
         assertTrue(REUSE.evaluate(trace().subList(0,2)).passed());
         assertFalse(REUSE.evaluate(trace().subList(0,1)).passed());
     }
+    @Test void aRebuildMayStillNameTheLostSessionButAClosingFetchIsNotARebuild(){
+        // The native client reopens with epoch 0 while naming the session it lost; only a full (epoch 0) Fetch opens a replacement.
+        var t=trace();t.set(7,request(8,0,new FetchSession(8,0,0)));assertTrue(RECOVERY.evaluate(t).passed());
+        t=trace();t.set(7,request(8,0,new FetchSession(9,-1,0)));assertFalse(RECOVERY.evaluate(t).passed());
+    }
     @Test void missingFieldsWrongBrokerAndNoRebuildCannotPass(){
         var t=trace();t.set(7,request(8,1,new FetchSession(0,0,0)));assertFalse(RECOVERY.evaluate(t).passed());
         t=trace();t.set(1,request(2,0,null));assertFalse(RECOVERY.evaluate(t).passed());

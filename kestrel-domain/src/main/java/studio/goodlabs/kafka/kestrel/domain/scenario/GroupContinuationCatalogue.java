@@ -50,8 +50,10 @@ final class GroupContinuationCatalogue {
             // A real Heartbeat in the membership-only window must also match the final coordinator of that window.
             assertions.add(new GroupTrafficOracle(group,"original","membership-recovered",groupTraffic("membership-recovered",false,true,false),List.of(),false,true));
             assertions.add(new GroupTrafficOracle(group,"original","final",groupTraffic("",true,false,false),List.of(),true));
-            var routed=new ArrayList<>(groupTraffic("",true,true,false));
-            routed.replaceAll(e->Set.of(11,12,14).contains(e.api())?new GroupTrafficOracle.Expected(e.api(),1,Integer.MAX_VALUE,"moved",Set.of(),true):e);
+            // The original body required the member's Heartbeat on the successor and consumption after the move; it did not require a JoinGroup. kfake keeps the
+            // group's membership across a coordinator move, so the native member rediscovers and heartbeats on the successor without rejoining.
+            var routed=new ArrayList<>(groupTraffic("",true,false,false));
+            routed.replaceAll(e->e.api()==12?new GroupTrafficOracle.Expected(12,1,Integer.MAX_VALUE,"moved",Set.of(),true):e);
             assertions.add(new GroupTrafficOracle(group,"move-armed","final",routed,List.of(),false,true));
             assertions.add(new GroupRecoveryOracle("rejoined-state",Optional.of("initial"),Set.of(partition),1));
             assertions.add(new GroupMembershipOracle(group,"final-state",1,"",GroupMembershipOracle.Relation.ANY,"moved"));
@@ -73,8 +75,10 @@ final class GroupContinuationCatalogue {
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(8),partition,"before-offsets","after-offsets",OptionalInt.empty(),code,2,2,Optional.of(group)));
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(8),partition,"before-offsets","after-offsets",OptionalInt.empty(),0,1,Integer.MAX_VALUE,Optional.of(group)));
             assertions.add(new StateInvariantOracle("retried native commit is durable",List.of(new StateInvariant.CommittedOffset("committed",partition,Comparison.EXACTLY,10))));
-            // Loading must keep the primary coordinator and membership; unavailable may rediscover.
-            var primary=groupTraffic("before",isolation,false,false);
+            // Both keep the primary coordinator and membership. The original G-04 body forbade rejoin and any request on another coordinator but did not forbid
+            // the client's own FindCoordinator after a refusal (the native client sends one, answered with the same coordinator), so rediscovery is counted, not forbidden.
+            var primary=groupTraffic("before",true,false,false);
+            if(!isolation) primary.replaceAll(e->e.api()==11?new GroupTrafficOracle.Expected(11,0,0,e.coordinatorWitness(),e.errors()):e);
             primary.replaceAll(e->e.api()==8?new GroupTrafficOracle.Expected(8,3,Integer.MAX_VALUE,"before",Set.of(0,code)):isolation&&e.api()==12?new GroupTrafficOracle.Expected(12,0,Integer.MAX_VALUE,"",Set.of()):e);
             if(isolation) {
                 assertions.add(new GroupTrafficOracle(group,"before","after",primary,List.of(),false));
@@ -83,7 +87,8 @@ final class GroupContinuationCatalogue {
                 assertions.add(new GroupTrafficOracle(other,"before","after",groupTraffic("after",false,false,true),List.of(),false));
             } else {
                 assertions.add(new GroupTrafficOracle(group,"before","after",primary,List.of(),false));
-                assertions.add(new GroupTrafficOracle(group,"before","after",groupTraffic("after",false,false,false),List.of(),false));
+                var after=groupTraffic("after",true,false,false);after.replaceAll(e->e.api()==11?new GroupTrafficOracle.Expected(11,0,0,e.coordinatorWitness(),e.errors()):e);
+                assertions.add(new GroupTrafficOracle(group,"before","after",after,List.of(),false));
                 assertions.add(new GroupMembershipOracle(group,"member-after",1,"member-before",GroupMembershipOracle.Relation.SAME,"before"));
             }
             if(isolation) actions.add(new Close("steady"));

@@ -45,7 +45,7 @@ public record FetchSessionOracle(int broker, Optional<RuleId> fault, OptionalInt
         if(errorCode.getAsInt()==106 && request.version()<13)return fail("topic-ID session error requires Fetch v13 or newer");
         var responses=trace.stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(r->r.requestId().equals(applied.requestId())).toList();
         if(responses.size()!=1 || responses.get(0).sequence()<=applied.sequence() || responses.get(0).errors().flatMap(ResponseErrors::topLevel).filter(c->c.value()==errorCode.getAsInt()).isEmpty())return fail("applied fault lacks one attributable top-level session error response");
-        if(requests.stream().noneMatch(r->r.sequence()>applied.sequence() && FetchSessionEvidence.initial(r)))return fail("no fresh session after fault");
+        if(requests.stream().noneMatch(r->r.sequence()>applied.sequence() && FetchSessionEvidence.fullFetch(r)))return fail("no fresh session after fault");
         return AssertionResult.pass(name());
     }
     private AssertionResult fail(String detail){return AssertionResult.fail(name(),detail);}
