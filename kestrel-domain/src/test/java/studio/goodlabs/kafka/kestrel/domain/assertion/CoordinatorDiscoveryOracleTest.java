@@ -94,4 +94,23 @@ class CoordinatorDiscoveryOracleTest {
         var bad=StateSnapshot.unordered(q,new StateValue.TopologyValue(List.of(0,0,1),List.of(),List.of(new StateValue.GroupCoordinator("a",0))),"test");
         assertThrows(IllegalArgumentException.class,()->GroupPlacement.current(bad,"a",1));
     }
+    @Test void transactionPlacementMustUseItsOwnNamespaceAndRejectInvalidSetup(){
+        var q=GroupPlacement.transactionRequest("same").query();
+        var groupOnly=new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(new StateValue.GroupCoordinator("same",0)));
+        var both=new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(),List.of(new StateValue.TransactionCoordinator("same",1)));
+        var snapshot=new StateSnapshot(q,new StateAnswer.Present(both),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test");
+        assertEquals(1,GroupPlacement.currentTransaction(snapshot,"same",0));
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.currentTransaction(snapshot,"same",2));
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.currentTransaction(snapshot,"other",0));
+        assertThrows(IllegalArgumentException.class,()->GroupPlacement.currentTransaction(new StateSnapshot(GroupPlacement.request("same").query(),new StateAnswer.Present(groupOnly),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test"),"same",0));
+        assertThrows(IllegalArgumentException.class,()->new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(),List.of(new StateValue.TransactionCoordinator("same",0),new StateValue.TransactionCoordinator("same",1))));
+        var oracle=new TransactionPlacementOracle("same",1,"before","after");
+        assertTrue(oracle.evaluate(new Evidence(List.of(),Map.of("before",state(0,1),"after",state(0,1)),Optional.empty())).passed());
+        assertFalse(oracle.evaluate(new Evidence(List.of(),Map.of("before",state(0,1),"after",state(0,0)),Optional.empty())).passed());
+        var place=new studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceTransactionCoordinator("same",1);
+        var start=new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload();var finish=new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload();
+        assertTrue(studio.goodlabs.kafka.kestrel.domain.scenario.Steps.problem(List.of(place,start,finish)).isEmpty());
+        assertTrue(studio.goodlabs.kafka.kestrel.domain.scenario.Steps.problem(List.of(start,place,finish)).isPresent());
+        assertThrows(IllegalArgumentException.class,()->new studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceTransactionCoordinator("same",-1));
+    }
 }

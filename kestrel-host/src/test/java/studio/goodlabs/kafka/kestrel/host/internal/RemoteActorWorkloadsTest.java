@@ -11,6 +11,30 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void batchOffsetAndTransactionPlacementRoundTripAndAreDigestBound(){
+        for(String id:java.util.List.of("consumer.mixed-offset-fetch","coordinator.ordered-directory-batches")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var definition=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+            var assertions=definition.toBuilder();boolean found=false;
+            for(int i=0;i<assertions.getAssertionsCount();i++){
+                var a=assertions.getAssertionsBuilder(i);
+                if(a.hasBatchOffsetFetch()){a.getBatchOffsetFetchBuilder().getGroupsBuilder(0).setOffset(99);found=true;break;}
+                if(a.hasTransactionPlacement()){a.getTransactionPlacementBuilder().setBroker(2);found=true;break;}
+            }
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(assertions.build()));
+            if(id.startsWith("consumer")){
+                var w=definition.getActorWorkload().toBuilder();found=false;
+                for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasBatchOffsetFetch()){w.getActionsBuilder(i).getBatchOffsetFetchBuilder().setTimeoutMillis(30000);found=true;break;}
+                assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(w).build()));
+            }else{
+                var d=definition.toBuilder();found=false;
+                for(int i=0;i<d.getStepsCount();i++)if(d.getSteps(i).hasPlaceTransactionCoordinator()){d.getStepsBuilder(i).getPlaceTransactionCoordinatorBuilder().setBroker(2);found=true;break;}
+                assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(d.build()));
+            }
+        }
+    }
+
     @Test void mixedCoordinatorBindingRoundTripAndDigest(){
         var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","1",Map.of());
         var d=RemoteCatalogue.definition(entry);

@@ -2526,6 +2526,10 @@ message ActorInitAtCoordinator {
   optional int32 expected_error = 5;
   uint32 timeout_millis = 6;
 }
+// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
+message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
+message ActorBatchOffsetObservation { uint32 action_ordinal = 1; repeated GroupOffsetResult groups = 2; }
 message ActorAction {
   oneof kind {
     ActorRef open = 1;
@@ -2570,6 +2574,7 @@ message ActorAction {
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
     ActorLookupCoordinator lookup_coordinator = 49; // scenario.coordinator-discovery.v1
+    ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
@@ -2703,6 +2708,7 @@ message ScenarioStep {
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
+    PlaceTransactionCoordinatorStep place_transaction_coordinator = 25; // scenario.transaction-coordinator-placement.v1
     PlaceGroupCoordinatorStep place_group_coordinator = 24; // scenario.group-coordinator-binding.v1
     AwaitTransactionExpiryStep await_transaction_expiry = 23; // scenario.transaction-expiry.v1
     AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
@@ -2718,6 +2724,7 @@ message AwaitWorkloadCheckpointStep {
   // Explicit opt-in: pause only the control lane; background actors may continue.
   bool live_control_lane = 2;
 }
+message PlaceTransactionCoordinatorStep { string transactional_id = 1; optional int32 broker = 2; }
 message PlaceGroupCoordinatorStep { string group = 1; optional int32 broker = 2; }
 message AwaitTransactionExpiryStep {
   string name = 1;
@@ -3058,6 +3065,12 @@ message ReleaseHoldStep {
 }
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
+message BatchOffsetFetchAssertion {
+  string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; optional int32 broker = 4;
+  string before = 5; string after = 6; repeated GroupOffsetResult groups = 7;
+  optional string fault_rule_id = 8; optional string previous_window = 9;
+}
+message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupBindingAssertion { string actor = 1; uint32 ordinal = 2; string lookup_actor = 3; uint32 lookup_ordinal = 4; string group = 5; optional int32 broker = 6; string before = 7; string after = 8; }
 message CoordinatorLookupAssertion {
@@ -3127,6 +3140,8 @@ message ScenarioAssertion {
     CoordinatorInitAssertion coordinator_init = 35;
     CoordinatorMovedAssertion coordinator_moved = 36;
     GroupBindingAssertion group_binding = 37;
+    BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
+    TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
     GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
@@ -3738,6 +3753,7 @@ message ActorObservation {
   repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
+  repeated ActorBatchOffsetObservation batch_offsets = 25;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }

@@ -894,6 +894,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 armed.remove(disarm.rule());
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
+            } else if (step instanceof Step.PlaceTransactionCoordinator place) {
+                placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.currentTransaction(snapshot,place.transactionalId(),place.broker()));
             } else if (step instanceof Step.PlaceGroupCoordinator place) {
                 placeGroupCoordinator(place);
             } else if (step instanceof Step.Mutate mutate) {
@@ -1180,16 +1182,20 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
 
         private void placeGroupCoordinator(Step.PlaceGroupCoordinator place) {
+            placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(snapshot,place.group(),place.broker()));
+        }
+
+        private void placeCoordinator(studio.goodlabs.kafka.kestrel.domain.state.StateRequest request,studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation move,int broker,java.util.function.ToIntFunction<StateSnapshot> read) {
             int initial;
-            try { initial=studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(session.state().snapshot(place.request()),place.group(),place.broker()); }
-            catch(IllegalArgumentException invalid) {throw new Abort(new ScenarioOutcome.InfrastructureError("group placement premise: "+invalid.getMessage()));}
-            requireRunning("group placement");failIfUnreliable();
-            if(initial!=place.broker())session.mutations().execute(place.move());
-            requireRunning("group placement confirmation");failIfUnreliable();
+            try {initial=read.applyAsInt(session.state().snapshot(request));}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement premise: "+invalid.getMessage()));}
+            requireRunning("coordinator placement");failIfUnreliable();
+            if(initial!=broker)session.mutations().execute(move);
+            requireRunning("coordinator placement confirmation");failIfUnreliable();
             int actual;
-            try {actual=studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(session.state().snapshot(place.request()),place.group(),place.broker());}
-            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("group placement confirmation: "+invalid.getMessage()));}
-            if(actual!=place.broker())throw new Abort(new ScenarioOutcome.InfrastructureError("group placement did not establish requested broker"));
+            try {actual=read.applyAsInt(session.state().snapshot(request));}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement confirmation: "+invalid.getMessage()));}
+            if(actual!=broker)throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement did not establish requested broker"));
         }
 
         private void awaitTransactionExpiry(Step.AwaitTransactionExpiry step,String iterations) {

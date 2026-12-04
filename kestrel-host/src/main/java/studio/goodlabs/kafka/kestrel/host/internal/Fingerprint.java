@@ -569,6 +569,10 @@ final class Fingerprint {
                     break;
                 case GROUP_PLACEMENT:
                     assertions.add("group-placement:"+framed(assertion.getGroupPlacement().toString()));break;
+                case TRANSACTION_PLACEMENT:
+                    assertions.add("transaction-placement:"+framed(assertion.getTransactionPlacement().toString()));break;
+                case BATCH_OFFSET_FETCH:
+                    assertions.add("batch-offset-fetch:"+framed(assertion.getBatchOffsetFetch().toString()));break;
                 case GROUP_BINDING:
                     assertions.add("group-binding:"+framed(assertion.getGroupBinding().toString()));break;
                 case COORDINATOR_LOOKUP:
@@ -763,6 +767,8 @@ final class Fingerprint {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
+            case PLACE_TRANSACTION_COORDINATOR:
+                one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
             case PLACE_GROUP_COORDINATOR:
                 one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
             case AWAIT_TRANSACTION_EXPIRY:

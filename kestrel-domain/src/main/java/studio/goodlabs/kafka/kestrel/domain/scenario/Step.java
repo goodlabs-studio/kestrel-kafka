@@ -208,6 +208,16 @@ public sealed interface Step {
         }
     }
 
+    /** Establish transaction coordinator placement during mandatory setup, independently of group placement. */
+    record PlaceTransactionCoordinator(String transactionalId, int broker) implements Step {
+        public PlaceTransactionCoordinator { if(transactionalId==null || transactionalId.isBlank() || broker<0) throw new IllegalArgumentException("invalid transaction placement"); }
+        public StateRequest request() {return studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.transactionRequest(transactionalId);}
+        public ClusterMutation.MoveTransactionCoordinator move() {return new ClusterMutation.MoveTransactionCoordinator(transactionalId,Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(broker)));}
+        @Override public Set<CapabilityId> requiredCapabilities() {
+            var required=new java.util.HashSet<>(request().requiredCapabilities());required.addAll(move().requiredCapabilities());return Set.copyOf(required);
+        }
+    }
+
     /** Apply a cluster mutation directly, not triggered by a request. DURING_WORKLOAD makes no request-relative guarantee. */
     record Mutate(ClusterMutation mutation, MutationTiming timing) implements Step {
         public Mutate(ClusterMutation mutation) { this(mutation, MutationTiming.QUIESCENT); }

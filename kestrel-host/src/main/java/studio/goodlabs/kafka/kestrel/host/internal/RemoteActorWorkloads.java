@@ -18,6 +18,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 /** Representation adapter for the concrete actor-plan vocabulary (not an execution engine). */
 final class RemoteActorWorkloads {
     private RemoteActorWorkloads() {}
+    static RemoteProto.GroupOffsetResult groupOffset(GroupOffsetResult r){var b=RemoteProto.GroupOffsetResult.newBuilder().setGroup(r.group()).setErrorCode(r.error());r.offset().ifPresent(b::setOffset);return b.build();}
+    static GroupOffsetResult groupOffset(RemoteProto.GroupOffsetResult r){if(!r.hasErrorCode())throw new IllegalArgumentException("missing group offset error");return new GroupOffsetResult(r.getGroup(),r.getErrorCode(),r.hasOffset()?java.util.OptionalLong.of(r.getOffset()):java.util.OptionalLong.empty());}
     static RemoteProto.ActorWorkload encode(ActorWorkload plan) {
         var b=RemoteProto.ActorWorkload.newBuilder().setTopic(plan.topic()).addAllInterventionCheckpoints(plan.interventionCheckpoints());
         for(var actor:plan.actors()) { var actorBuilder=RemoteProto.WorkloadActor.newBuilder().setId(actor.id())
@@ -49,6 +51,7 @@ final class RemoteActorWorkloads {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof BatchOffsetFetch a) w.setBatchOffsetFetch(RemoteProto.ActorBatchOffsetFetch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()).addAllGroups(a.groups().stream().map(RemoteActorWorkloads::groupOffset).toList()));
             else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookupOrdinal(a.lookupOrdinal()).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof LookupCoordinator a) {
                 var x=RemoteProto.ActorLookupCoordinator.newBuilder().setActor(a.actor()).setKind(RemoteProto.CoordinatorKind.valueOf("COORDINATOR_KIND_"+a.kind().name())).setVersion(a.version()).setRetryRetriable(a.retryRetriable()).setTimeoutMillis(a.timeoutMillis());
@@ -177,6 +180,7 @@ final class RemoteActorWorkloads {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
+            case BATCH_OFFSET_FETCH -> {var a=w.getBatchOffsetFetch();yield new BatchOffsetFetch(a.getActor(),a.getPartition(),a.getGroupsList().stream().map(RemoteActorWorkloads::groupOffset).toList(),a.getTimeoutMillis());}
             case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),a.getLookupOrdinal(),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),coordinatorKeys(a.getKeysList()),a.getRetryRetriable(),a.getTimeoutMillis());}
             case INIT_AT_COORDINATOR -> {var a=w.getInitAtCoordinator();if(!a.hasExpectedError())throw new IllegalArgumentException("missing InitProducerID error expectation");yield new InitAtCoordinator(a.getActor(),a.getLookupOrdinal(),a.getKey(),coordinatorRoute(a.getRoute()),a.getExpectedError(),a.getTimeoutMillis());}

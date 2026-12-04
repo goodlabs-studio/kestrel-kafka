@@ -14,6 +14,25 @@ class ActorReportsTest {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(ActorAction.newBuilder().setWireInitProducerId(ActorWireInitProducerId.newBuilder().setActor("wire").setVersion(5).setTimeoutMillis(1000))).build();
     }
+    @Test void batchOffsetReceiptsMustPreserveEveryOrderedGroupAndOffset(){
+        var a=GroupOffsetResult.newBuilder().setGroup("a").setErrorCode(0).setOffset(10).build();
+        var b=GroupOffsetResult.newBuilder().setGroup("b").setErrorCode(14).build();
+        var action=ActorBatchOffsetFetch.newBuilder().setActor("reader").setPartition(0).setTimeoutMillis(1000).addGroups(a).addGroups(b);
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActions(ActorAction.newBuilder().setBatchOffsetFetch(action)).build();
+        var result=ActorBatchOffsetObservation.newBuilder().setActionOrdinal(1).addGroups(a).addGroups(b).build();
+        var obs=ActorObservation.newBuilder().setActor("reader").addBatchOffsets(result).build();
+        assertDoesNotThrow(()->BatchOffsetReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().clearBatchOffsets().build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().addBatchOffsets(result).build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(0,a.toBuilder().setOffset(11))).build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().clearGroups().addGroups(b).addGroups(a)).build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,b.toBuilder().setOffset(0))).build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setBatchOffsets(0,result.toBuilder().setGroups(1,b.toBuilder().clearErrorCode())).build()));
+        assertThrows(RuntimeException.class,()->BatchOffsetReports.validate(w,obs.toBuilder().setActor("wrong").build()));
+        var domain=BatchOffsetReports.domain(ActorCompletionReport.newBuilder().addActors(obs).build()).orElseThrow();
+        assertEquals(10L,domain.receipt("reader",1).groups().get(0).offset().orElseThrow());
+    }
+
     @Test void coordinatorReceiptsRequireExplicitKeysAndActualBoundRoute() {
         var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire"))
             .addActions(ActorAction.newBuilder().setLookupCoordinator(ActorLookupCoordinator.newBuilder().setActor("wire").setKind(CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setVersion(3).addKeys(CoordinatorKeyExpectation.newBuilder().setKey("txn").setExpectedError(0)).setTimeoutMillis(1000)))

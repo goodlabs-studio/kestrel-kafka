@@ -81,7 +81,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch {}
     public enum ResetPolicy { EARLIEST, LATEST, NONE }
     /** Initial positions are absolute offsets or the Kafka earliest (-2)/latest (-1) sentinels. */
     public record DirectPartition(int partition,long offset) {
@@ -119,6 +119,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
     }
     /** Bind a classic group actor to a prior successful lookup for its own group. */
+    /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
+    public record GroupOffsetResult(String group,int error,OptionalLong offset) {
+        public GroupOffsetResult { Objects.requireNonNull(offset);if(group.isBlank() || error<0 || error>Short.MAX_VALUE || (error==0)!=offset.isPresent() || offset.orElse(0)<0)throw new IllegalArgumentException("invalid group offset result"); }
+    }
+    /** One exact batch on an already-bound classic group connection, without rediscovery or retry. */
+    public record BatchOffsetFetch(String actor,int partition,List<GroupOffsetResult> groups,int timeoutMillis) implements Action {
+        public BatchOffsetFetch {name(actor);timeout(timeoutMillis);groups=List.copyOf(groups);if(partition<0 || groups.isEmpty() || groups.size()>64 || groups.stream().map(GroupOffsetResult::group).distinct().count()!=groups.size())throw new IllegalArgumentException("invalid batch offset fetch");}
+    }
     public record BindGroupCoordinator(String actor,String lookupActor,int lookupOrdinal,int timeoutMillis) implements Action {
         public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);if(actor.equals(lookupActor) || lookupOrdinal<1 || lookupOrdinal>256)throw new IllegalArgumentException("invalid group coordinator binding");}
     }
@@ -433,6 +441,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof LookupCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 lookups.put(ordinal,a);
+            } else if(action instanceof BatchOffsetFetch a) {
+                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
+                if(!groupConnections.contains(a.actor()))throw new IllegalArgumentException("batch fetch requires a bound group connection");
             } else if(action instanceof BindGroupCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 active(declarations,opened,closed,a.lookupActor(),Role.WIRE);
@@ -593,6 +604,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(action instanceof PollRecords a && a.records().stream().anyMatch(r->r.partition()>=partitionCount)) throw new IllegalArgumentException("poll partition outside topic");
             if(action instanceof OpenDirectConsumer a && a.partitions().stream().anyMatch(p->p.partition()>=partitionCount)) throw new IllegalArgumentException("direct consumer partition outside topic");
             if(action instanceof NativeListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
+            if(action instanceof BatchOffsetFetch a && a.partition()>=partitionCount) throw new IllegalArgumentException("batch offset partition outside topic");
             if(action instanceof WireListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof ProduceAttempt a && a.topic().isEmpty()) checkPartition(a.record().partition(),partitionCount);
             if(action instanceof ReadValuesWindow a && a.topic().isEmpty() && a.partition()>=partitionCount) throw new IllegalArgumentException("read partition outside topic");

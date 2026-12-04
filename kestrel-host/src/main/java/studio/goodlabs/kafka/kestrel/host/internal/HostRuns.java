@@ -708,6 +708,7 @@ final class HostRuns {
                 if(workloadReport!=null)claims.add(workloadReport);
                 if(!observations.isEmpty())claims.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations));
                 CoordinatorReports.domain(actorReport).ifPresent(claims::add);
+                BatchOffsetReports.domain(actorReport).ifPresent(claims::add);
                 if(claims.size()==1)return claims.get(0);
                 if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }
