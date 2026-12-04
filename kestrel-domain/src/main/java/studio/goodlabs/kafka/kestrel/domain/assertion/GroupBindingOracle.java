@@ -5,8 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+
 import java.util.List;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 
 /** The adapter must use the actual successful entry; group traffic/membership assertions independently prove its effects. */

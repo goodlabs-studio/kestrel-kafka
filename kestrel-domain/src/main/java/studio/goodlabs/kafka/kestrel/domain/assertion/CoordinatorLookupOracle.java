@@ -5,18 +5,20 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
+
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** Compare a client lookup with independently witnessed placement and its actual backend responses. */
 public record CoordinatorLookupOracle(String actor,int actionOrdinal,String before,String after,CoordinatorKind kind,int version,List<CoordinatorKey> expected,Optional<RuleId> fault) implements EvidenceAssertion {
     public CoordinatorLookupOracle {
         Objects.requireNonNull(fault);Objects.requireNonNull(kind);expected=List.copyOf(expected);
-        new LookupCoordinator(actor,kind,version,expected,false,1);
+        if(expected.isEmpty() || version!=3 && version!=4 || version==3 && expected.size()!=1 || expected.size()>64 || expected.stream().map(CoordinatorKey::key).distinct().count()!=expected.size())throw new IllegalArgumentException("invalid coordinator lookup");
         if(actor.isBlank() || actionOrdinal<1 || actionOrdinal>256 || before.isBlank() || after.isBlank() || before.equals(after))throw new IllegalArgumentException("invalid lookup evidence window");
     }
     @Override public String name(){return "coordinator lookup "+actor+"/"+actionOrdinal;}

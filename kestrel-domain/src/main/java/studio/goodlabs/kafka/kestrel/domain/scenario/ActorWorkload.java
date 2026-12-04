@@ -5,6 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
+
 import java.util.*;
 
 /** A finite client-side operation plan. Actors may run concurrently while the control lane
@@ -108,11 +112,6 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             for(var r:records) { Long p=previous.put(r.partition(),r.offset()); if(p!=null && p>=r.offset()) throw new IllegalArgumentException("expected offsets must increase per partition"); }
         }
     }
-    /** One key in a scalar or batched FindCoordinator request. Errors are explicit, including zero. */
-    public record CoordinatorKey(String key,int expectedError) {
-        public CoordinatorKey { if(key.isBlank() || key.length()>256 || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator key expectation"); }
-    }
-    public enum CoordinatorKind { GROUP, TRANSACTION }
     public record LookupCoordinator(String actor,CoordinatorKind kind,int version,List<CoordinatorKey> keys,boolean retryRetriable,int timeoutMillis) implements Action {
         public LookupCoordinator {
             name(actor);Objects.requireNonNull(kind);timeout(timeoutMillis);keys=nonempty(keys);
@@ -123,7 +122,6 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record BindGroupCoordinator(String actor,String lookupActor,int lookupOrdinal,int timeoutMillis) implements Action {
         public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);if(actor.equals(lookupActor) || lookupOrdinal<1 || lookupOrdinal>256)throw new IllegalArgumentException("invalid group coordinator binding");}
     }
-    public enum CoordinatorRoute { ADVERTISED, OTHER }
     /** Exact InitProducerID v1. The other route is only unambiguous in a two-broker directory. */
     public record InitAtCoordinator(String actor,int lookupOrdinal,String key,CoordinatorRoute route,int expectedError,int timeoutMillis) implements Action {
         public InitAtCoordinator {

@@ -5,6 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
+
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;

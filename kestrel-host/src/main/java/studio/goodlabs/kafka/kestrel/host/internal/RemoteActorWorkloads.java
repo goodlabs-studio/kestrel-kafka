@@ -7,6 +7,9 @@ package studio.goodlabs.kafka.kestrel.host.internal;
 
 import java.util.List;
 import java.util.OptionalInt;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;

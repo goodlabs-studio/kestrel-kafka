@@ -5,8 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+
 import java.util.*;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 
 /** Action-indexed client claims; independent topology and trace verification belong to oracles. */
 public record CoordinatorDiscoveryReport(List<Lookup> lookups,List<Init> inits,List<GroupBinding> groupBindings) implements WorkloadObservations {

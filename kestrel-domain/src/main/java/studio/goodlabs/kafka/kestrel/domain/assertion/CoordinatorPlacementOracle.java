@@ -5,8 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+
 import java.util.List;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 
 /** A named group must be independently placed on the declared broker at both frontiers. */

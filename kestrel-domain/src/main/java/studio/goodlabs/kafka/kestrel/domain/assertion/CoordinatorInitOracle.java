@@ -5,9 +5,11 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
+import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
+
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 
 /** An isolated exact InitProducerID v1 operation on a dynamically bound coordinator route.
