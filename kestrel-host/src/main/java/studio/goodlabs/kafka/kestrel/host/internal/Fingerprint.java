@@ -558,6 +558,12 @@ final class Fingerprint {
                 case GROUP_MEMBERSHIP:
                     assertions.add("group-membership:" + framed(assertion.getGroupMembership().toString()));
                     break;
+                case REQUEST_API_ALLOWLIST:
+                    assertions.add("request-api-allowlist:" + framed(assertion.getRequestApiAllowlist().toString()));
+                    break;
+                case METADATA_TOPOLOGY:
+                    assertions.add("metadata-topology:" + framed(assertion.getMetadataTopology().toString()));
+                    break;
                 case LOG_VALUES:
                     assertions.add("log-values:" + framed(assertion.getLogValues().toString()));
                     break;
@@ -590,6 +596,18 @@ final class Fingerprint {
                 case COORDINATOR_ROUTE:
                     assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
                     break;
+                case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(assertion.getAppliedResponse().toString()));break;
+                case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(assertion.getBatchProduce().toString()));break;
+                case CONNECTION_REJECTION: assertions.add("connection-rejection:"+framed(assertion.getConnectionRejection().toString()));break;
+                case FAULT_RESULT: assertions.add("fault-result:"+framed(assertion.getFaultResult().toString()));break;
+                case GROUP_RESPONSE: assertions.add("group-response:"+framed(assertion.getGroupResponse().toString()));break;
+                case GROUP_OUTAGE: assertions.add("group-outage:"+framed(assertion.getGroupOutage().toString()));break;
+                case LEADER_EPOCH_HISTORY:
+                    assertions.add("leader-epoch-history:"+framed(assertion.getLeaderEpochHistory().toString()));break;
+                case FETCH_FORGOTTEN:
+                    assertions.add("fetch-forgotten:"+framed(assertion.getFetchForgotten().toString()));break;
+                case FETCH_SESSION_MOVE:
+                    assertions.add("fetch-session-move:"+framed(assertion.getFetchSessionMove().toString()));break;
                 case FETCH_LEADER_TRANSITION:
                     assertions.add("fetch-leader-transition:" + framed(assertion.getFetchLeaderTransition().toString()));
                     break;
@@ -774,6 +792,9 @@ final class Fingerprint {
                 one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
             case PLACE_GROUP_COORDINATOR:
                 one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
+            case AWAIT_CONNECTION_REJECTION: one.append("await-connection-rejection\n");field(one,"parameters",step.getAwaitConnectionRejection().toString());break;
+            case AWAIT_GROUP_EMPTY:
+                one.append("await-group-empty\n");field(one,"name",step.getAwaitGroupEmpty().getName());field(one,"prior",step.getAwaitGroupEmpty().getPriorWitness());field(one,"group",step.getAwaitGroupEmpty().getGroup());field(one,"timeout",Integer.toString(step.getAwaitGroupEmpty().getTimeoutMillis()));break;
             case AWAIT_TRANSACTION_EXPIRY:
                 one.append("await-transaction-expiry\n");
                 field(one,"name",step.getAwaitTransactionExpiry().getName());
@@ -787,7 +808,11 @@ final class Fingerprint {
                 field(one,"broker",Integer.toString(step.getAwaitIncrementalFetch().getBroker()));
                 field(one,"timeout-millis",Integer.toString(step.getAwaitIncrementalFetch().getTimeoutMillis()));
                 if(step.getAwaitIncrementalFetch().hasMinimumConnections())field(one,"minimum-connections",Integer.toString(step.getAwaitIncrementalFetch().getMinimumConnections()));
+                if(step.getAwaitIncrementalFetch().getMinimumForgotten()!=0)field(one,"minimum-forgotten",Integer.toString(step.getAwaitIncrementalFetch().getMinimumForgotten()));
+                if(step.getAwaitIncrementalFetch().hasAfterWitness())field(one,"after-witness",step.getAwaitIncrementalFetch().getAfterWitness());
                 break;
+            case AWAIT_FAULT_MATCHED:
+                one.append("await-fault-matched\n");field(one,"rule",step.getAwaitFaultMatched().getRuleId());field(one,"timeout-millis",Integer.toString(step.getAwaitFaultMatched().getTimeoutMillis()));break;
             case AWAIT_FAULT_APPLIED:
                 one.append("await-fault-applied\n");
                 field(one,"rule",step.getAwaitFaultApplied().getRuleId());

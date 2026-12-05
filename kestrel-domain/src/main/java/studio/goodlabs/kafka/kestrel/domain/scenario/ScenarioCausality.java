@@ -97,13 +97,17 @@ final class ScenarioCausality {
                 if (phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED && mutate.timing() == Step.MutationTiming.DURING_WORKLOAD) {
                     throw new Invalid("DURING_WORKLOAD mutation requires the active workload lifecycle outside a checkpoint");
                 }
+            } else if (step instanceof Step.AwaitConnectionRejection && (phase != Phase.LIVE_PAUSED || optional)) {
+                throw new Invalid("connection rejection wait requires a mandatory live workload checkpoint");
+            } else if (step instanceof Step.AwaitGroupEmpty && (phase != Phase.LIVE_PAUSED || optional)) {
+                throw new Invalid("group expiry requires a mandatory live workload checkpoint");
             } else if (step instanceof Step.AwaitTransactionExpiry && (phase != Phase.PAUSED || optional)) {
                 throw new Invalid("transaction expiry requires a mandatory quiescent workload checkpoint");
             } else if (step instanceof Step.AwaitIncrementalFetch && phase == Phase.COMPLETED) {
                 throw new Invalid("incremental Fetch wait requires an active workload");
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitFaultMatched || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
                 throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitFaultMatched || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
                 throw new Invalid(Steps.kind(step) + " requires a causal predecessor StartWorkload; awaiting traffic never starts a workload");
             } else if (step instanceof Step.Conditional c) {
                 sequence(c.then(), phase, true);
@@ -126,8 +130,8 @@ final class ScenarioCausality {
                 effects.add(Effect.RELEASE);
                 if (release.severCoordinatorWitness().isPresent()) { effects.add(Effect.MUTATE); effects.add(Effect.READ); }
             }
-            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator) effects.add(Effect.READ);
-            if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied || leaf instanceof Step.AwaitIncrementalFetch) effects.add(Effect.READ);
+            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry || leaf instanceof Step.AwaitGroupEmpty || leaf instanceof Step.AwaitConnectionRejection || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator) effects.add(Effect.READ);
+            if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied || leaf instanceof Step.AwaitFaultMatched || leaf instanceof Step.AwaitIncrementalFetch) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (leaf instanceof Step.StartWorkload) effects.add(Effect.START);
             if (leaf instanceof Step.AwaitWorkload) effects.add(Effect.FINISH);

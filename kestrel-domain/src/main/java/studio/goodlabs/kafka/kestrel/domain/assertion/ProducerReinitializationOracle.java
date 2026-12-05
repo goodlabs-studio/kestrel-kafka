@@ -12,11 +12,12 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
-/** A warm idempotent producer must either retain its batch identity, bump its epoch at sequence zero, or initialize a new identity
+/** An idempotent producer must either retain its batch identity, bump its epoch at sequence zero, or initialize a new identity
  * after a before-apply UNKNOWN_PRODUCER_ID. A successful retry must actually be observed. */
-public record ProducerReinitializationOracle(TopicPartition partition, RuleId rule, String before, String after, int maxAttempts) implements EvidenceAssertion {
+public record ProducerReinitializationOracle(TopicPartition partition, RuleId rule, String before, String after, int maxAttempts,boolean cold) implements EvidenceAssertion {
+    public ProducerReinitializationOracle(TopicPartition partition,RuleId rule,String before,String after,int maxAttempts){this(partition,rule,before,after,maxAttempts,false);}
     public ProducerReinitializationOracle { Objects.requireNonNull(partition); Objects.requireNonNull(rule); if(before.isBlank() || after.isBlank() || before.equals(after) || maxAttempts<2) throw new IllegalArgumentException("invalid identity recovery window"); }
-    @Override public String name() {return "producer identity recovery "+partition;}
+    @Override public String name() {return "producer identity recovery "+partition+(cold?" (cold)":"");}
     @Override public List<WitnessRequirement> witnesses() {return List.of(before,after).stream().map(n->new WitnessRequirement(n,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires() {
         var r=new LinkedHashSet<>(EvidenceAssertion.super.requires());
@@ -39,10 +40,23 @@ public record ProducerReinitializationOracle(TopicPartition partition, RuleId ru
             if(!r.partitions().contains(target)) continue;
             if(r.sequence()<=lo) warm=r; else selected.add(r);
         }
-        if(warm==null || faults.size()!=1 || selected.size()<2 || selected.size()>maxAttempts) return fail("missing warm producer, fault or bounded retry");
+        if((cold?warm!=null:warm==null) || faults.size()!=1 || selected.size()<2 || selected.size()>maxAttempts) return fail("missing warm producer, fault or bounded retry");
         var fault=faults.get(0); var first=selected.get(0); var last=selected.get(selected.size()-1);
         if(!fault.requestId().equals(first.requestId()) || fault.phase()!=RequestPhase.BEFORE_APPLY || !fault.actionKind().equals("return-error") || fault.sequence()<=first.sequence() || fault.sequence()>=last.sequence()) return fail("wrong fault attribution");
-        var old=identity(warm,target); var initial=identity(first,target); var recovered=identity(last,target);
+        var initial=identity(first,target);var old=cold?initial:identity(warm,target); var recovered=identity(last,target);if(cold && !initial.baseSequencesOf(target).equals(List.of(0)))return fail("first Produce did not start at sequence zero");
+        if(cold){
+            boolean initialized=false;
+            for(var init:inits){
+                if(init.sequence()>=first.sequence())continue;
+                var responses=evidence.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(r->r.requestId().equals(init.requestId()) && r.sequence()<first.sequence()).toList();
+                if(responses.isEmpty())continue;
+                if(responses.size()!=1 || init.responseAttributionUnknown() || responses.get(0).sequence()<=init.sequence())throw new AssertionEvidenceException("ambiguous initial producer response");
+                var errors=responses.get(0).errors().orElseThrow(()->new AssertionEvidenceException("missing InitProducerID response code"));
+                if(errors.completeEntities().isEmpty())throw new AssertionEvidenceException("incomplete initialization response");
+                if(errors.topLevel().orElseThrow(()->new AssertionEvidenceException("missing initialization verdict")).value()==0)initialized=true;
+            }
+            if(!initialized)return fail("no successful initial producer response before first Produce");
+        }
         if(old.producerId()!=initial.producerId() || old.producerEpoch()!=initial.producerEpoch()) return fail("faulted operation did not use warm identity");
         boolean reinit=inits.stream().anyMatch(r->r.sequence()>fault.sequence() && r.sequence()<last.sequence());
         if(reinit) {

@@ -12,7 +12,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Complete log content without guessing how many control records the broker wrote.
  * Required values appear exactly once and in order; declared optional values may occur once.
  * Deliberately distinct from ExactLogOracle, which also checks the precise offsets. */
-public record LogValuesOracle(String witness,TopicPartition partition,List<String> required,Set<String> optionalValues) implements EvidenceAssertion {
+public record LogValuesOracle(String witness,TopicPartition partition,List<String> required,Set<String> optionalValues,boolean unorderedRequired) implements EvidenceAssertion {
+    public LogValuesOracle(String witness,TopicPartition partition,List<String> required,Set<String> optionalValues){this(witness,partition,required,optionalValues,false);}
     public LogValuesOracle {
         if(witness.isBlank()) throw new IllegalArgumentException("missing log witness");
         Objects.requireNonNull(partition); required=List.copyOf(required); optionalValues=Set.copyOf(optionalValues);
@@ -31,6 +32,6 @@ public record LogValuesOracle(String witness,TopicPartition partition,List<Strin
             if(!Arrays.equals(v.getBytes(StandardCharsets.UTF_8),r.value()) || !seen.add(v)) return AssertionResult.fail(name(),"invalid or duplicate value");
             if(required.contains(v)) observedRequired.add(v); else if(!optionalValues.contains(v)) return AssertionResult.fail(name(),"unexpected value "+v);
         }
-        return observedRequired.equals(required)?AssertionResult.pass(name()):AssertionResult.fail(name(),"required values differ: "+observedRequired);
+        return (unorderedRequired?new HashSet<>(observedRequired).equals(new HashSet<>(required)):observedRequired.equals(required))?AssertionResult.pass(name()):AssertionResult.fail(name(),"required values differ: "+observedRequired);
     }
 }

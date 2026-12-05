@@ -10,10 +10,94 @@ import static org.junit.jupiter.api.Assertions.*;
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 
 class ActorReportsTest {
+    @Test void socketResetReceiptsRequirePendingPollActualResetAndJoin(){
+        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResetAbandonablePoll(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(15000))).build();
+        var r=ActorResetPollObservation.newBuilder().setActionOrdinal(1).setSocketsReset(1).setPollPending(true).setJoined(true).build();
+        var obs=ActorObservation.newBuilder().setActor("reader").addResetPolls(r).build();
+        assertDoesNotThrow(()->ResetPollReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().clearResetPolls().build()));
+        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().addResetPolls(r).build()));
+        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setSocketsReset(0)).build()));
+        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setPollPending(false)).build()));
+        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setJoined(false)).build()));
+    }
+    @Test void batchProduceReceiptsMustMatchCompleteDeclaredEntityVerdicts(){
+        var p=TopicPartitionRef.newBuilder().setTopic("t").setPartition(0).build();var q=p.toBuilder().setTopic("u").build();
+        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setWireBatchProduce(ActorWireBatchProduce.newBuilder().setActor("wire").setVersion(7).setAcks(-1).setTimeoutMillis(1000).addEntities(ProduceEntityExpectation.newBuilder().setPartition(p).addErrors(0)).addEntities(ProduceEntityExpectation.newBuilder().setPartition(q).addErrors(6)))).build();
+        var r=ActorBatchProduceObservation.newBuilder().setActionOrdinal(1).addEntities(ProduceEntityObservation.newBuilder().setPartition(p).setErrorCode(0)).addEntities(ProduceEntityObservation.newBuilder().setPartition(q).setErrorCode(6)).build();
+        var obs=ActorObservation.newBuilder().setActor("wire").addBatchProduces(r).build();
+        assertDoesNotThrow(()->BatchProduceReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().clearBatchProduces().build()));
+        assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(0))).build()));
+        assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().setErrorCode(0))).build()));
+        assertThrows(RuntimeException.class,()->BatchProduceReports.validate(w,obs.toBuilder().setBatchProduces(0,r.toBuilder().setEntities(1,r.getEntities(1).toBuilder().clearErrorCode())).build()));
+    }
+    @Test void exactNativePollErrorsDistinguishClientResetFromKafkaFailure(){
+        var exact=ActorPollRecords.newBuilder().setActor("reader").setExpectedError(0);
+        var receipt=ActorNativePollObservation.newBuilder().addErrors("native data loss").addKafkaErrorCodes(-2).build();
+        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt));
+        exact.setErrorPolicy(PollErrorPolicy.POLL_ERROR_POLICY_DATA_LOSS_ONLY);
+        assertTrue(ActorReports.allowedExactPollErrors(exact.build(),receipt));
+        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,1).build()));
+        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().clearKafkaErrorCodes().build()));
+        exact.setErrorPolicy(PollErrorPolicy.POLL_ERROR_POLICY_ANY);
+        assertTrue(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,1).build()));
+        assertFalse(ActorReports.allowedExactPollErrors(exact.build(),receipt.toBuilder().setKafkaErrorCodes(0,-99).build()));
+    }
+    @Test void nativeConsumerErrorReceiptsMustBeOrderedTypedAndTerminalConsistent(){
+        var check=ActorCheckConsumerErrors.newBuilder().setActor("member").setExpectedError(82).setNonRetriable(true).setTimeoutMillis(1000);
+        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setCheckConsumerErrors(check)).build();
+        var e=ActorConsumerError.newBuilder().setMessage("fenced").setKafkaCode(82).setRetriable(false).build();
+        var receipt=ActorConsumerErrorObservation.newBuilder().setActionOrdinal(1).addErrors(e).build();
+        var obs=ActorObservation.newBuilder().setActor("member").addErrors("fenced").addConsumerErrors(receipt).build();
+        assertDoesNotThrow(()->ConsumerErrorReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().clearConsumerErrors().build()));
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().clearErrors().build()));
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().setRetriable(true))).build()));
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().clearRetriable())).build()));
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().addConsumerErrors(receipt).build()));
+        var none=w.toBuilder().setActions(0,ActorAction.newBuilder().setCheckConsumerErrors(check.clearExpectedError().setNonRetriable(false))).build();
+        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(none,obs));
+    }
     private static ActorWorkload workload() {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
                 .addActions(ActorAction.newBuilder().setWireInitProducerId(ActorWireInitProducerId.newBuilder().setActor("wire").setVersion(5).setTimeoutMillis(1000))).build();
     }
+    @Test void multiTopicPollReceiptsRejectMissingOrWrongTopicAndUnexpectedErrors(){
+        var a=TopicOffsetValue.newBuilder().setTopic("a").setPartition(0).setOffset(0).setValue("a0").build();var b=a.toBuilder().setTopic("b").setValue("b0").build();
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setPollTopicRecords(ActorPollTopicRecords.newBuilder().setActor("reader").addRecords(a).addRecords(b))).build();
+        var receipt=ActorTopicPollObservation.newBuilder().setActionOrdinal(1).addRecords(b).addRecords(a).build();var obs=ActorObservation.newBuilder().setActor("reader").addTopicPolls(receipt).build();
+        assertDoesNotThrow(()->TopicPollReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().clearTopicPolls().build()));
+        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().addTopicPolls(receipt).build()));
+        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().setTopic("c"))).build()));
+        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().addErrors("unexpected")).build()));
+        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().clearOffset())).build()));
+    }
+    @Test void epochLookupRequiresActualBoundEpochsAndIndependentDirectAnswer(){
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setActor("wire"))).addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setActor("wire").setPriorOrdinal(1).setIncrement(1))).addActions(ActorAction.newBuilder().setEpochEndOffset(ActorEpochEndOffset.newBuilder().setActor("wire").setCurrentOrdinal(2).setRequestedOrdinal(1).setExpectedEndOffset(3))).build();
+        var first=ActorLeaderEpochCapture.newBuilder().setActionOrdinal(1).setBroker(0).setEpoch(5).setTopicId("0123456789abcdef0123456789abcdef").build();var second=first.toBuilder().setActionOrdinal(2).setEpoch(6).build();
+        var result=EpochEndOffsetResult.newBuilder().setErrorCode(0).setEpoch(5).setEndOffset(3).build();var query=ActorEpochEndOffsetObservation.newBuilder().setActionOrdinal(3).setCurrentEpoch(6).setRequestedEpoch(5).setSelected(result).setDirect(result).build();var obs=ActorObservation.newBuilder().setActor("wire").addLeaderEpochs(first).addLeaderEpochs(second).addEpochEndOffsets(query).build();
+        assertDoesNotThrow(()->LeaderEpochReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().clearLeaderEpochs().build()));
+        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setLeaderEpochs(1,second.toBuilder().setEpoch(7)).build()));
+        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().clearDirect()).build()));
+        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().setDirect(result.toBuilder().setEndOffset(4))).build()));
+        assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().setRequestedEpoch(6)).build()));
+    }
+
+    @Test void discoveryReceiptsMustProveActualReadsAndOutstandingProduce(){
+        var w=ActorWorkload.newBuilder().setTopic("future").addActions(ActorAction.newBuilder().setAwaitDiscovery(ActorAwaitDiscovery.newBuilder().setActor("writer").setRequirePendingProduce(true).setTimeoutMillis(1000))).build();
+        var r=ActorDiscoveryObservation.newBuilder().setActionOrdinal(1).setMetadataReads(1).setPendingProduce(true).build();
+        var obs=ActorObservation.newBuilder().setActor("writer").addDiscovery(r).build();
+        assertDoesNotThrow(()->TopicLifecycleReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().clearDiscovery().build()));
+        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().addDiscovery(r).build()));
+        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setMetadataReads(0)).build()));
+        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setPendingProduce(false)).build()));
+        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().clearPendingProduce()).build()));
+    }
+
     @Test void batchOffsetReceiptsMustPreserveEveryOrderedGroupAndOffset(){
         var a=GroupOffsetResult.newBuilder().setGroup("a").setErrorCode(0).setOffset(10).build();
         var b=GroupOffsetResult.newBuilder().setGroup("b").setErrorCode(14).build();

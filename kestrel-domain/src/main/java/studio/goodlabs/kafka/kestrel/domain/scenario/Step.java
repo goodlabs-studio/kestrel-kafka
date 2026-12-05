@@ -86,10 +86,12 @@ public sealed interface Step {
 
     /** Wait for new observed incremental Fetch on a named broker (distinct connections when minimum > 1). Only positive evidence is used.
      * The frontier is the observed prefix when this step starts, not an arbitrary sleep or a client assertion. */
-    record AwaitIncrementalFetch(int broker, Duration timeout, int minimumConnections) implements Step {
+    record AwaitIncrementalFetch(int broker, Duration timeout, int minimumConnections, int minimumForgotten, Optional<String> afterWitness) implements Step {
+        public AwaitIncrementalFetch(int broker,Duration timeout,int minimumConnections){this(broker,timeout,minimumConnections,0,Optional.empty());}
         public AwaitIncrementalFetch(int broker,Duration timeout){this(broker,timeout,1);}
         public AwaitIncrementalFetch {
-            Objects.requireNonNull(timeout);
+            Objects.requireNonNull(timeout); Objects.requireNonNull(afterWitness);
+            if(minimumForgotten<0 || minimumForgotten>256 || afterWitness.filter(String::isBlank).isPresent())throw new IllegalArgumentException("invalid Fetch wait filter");
             if(broker<0 || minimumConnections<1 || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0
                     || !timeout.equals(Duration.ofMillis(timeout.toMillis()))) throw new IllegalArgumentException("invalid incremental Fetch wait");
         }
@@ -111,6 +113,12 @@ public sealed interface Step {
         @Override public Set<CapabilityId> requiredCapabilities() {
             return responseWithheldTimeout.isPresent()?Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED,ObservationCapabilities.RESPONSE_WITHHELD):Set.of(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED);
         }
+    }
+
+    /** Wait for the named fault's actual match, not its application. The response may still be pending. */
+    record AwaitFaultMatched(RuleId rule,Duration timeout) implements Step {
+        public AwaitFaultMatched {new AwaitFaultApplied(rule,timeout);}
+        @Override public Set<CapabilityId> requiredCapabilities(){return Set.of(CoreCapabilities.OBSERVATION,ObservationCapabilities.RULE_MATCHED);}
     }
 
     /** Wait for an applied (not merely matched) fault. The independent step timeout is capped by the run deadline. */
@@ -139,12 +147,18 @@ public sealed interface Step {
          * incremental Fetch may name no partition; it is not an actor or connection selector. */
         public boolean liveScoped() {
             var s=rule.selector();
-            return liveBrokerFetchHold() || !s.includePending() && (s.group().isPresent() || s.topic().isPresent())
+            return liveBrokerFetchHold() || liveBrokerFetchPatch() || !s.includePending() && (s.group().isPresent() || s.topic().isPresent())
                     || s.includePending() && s.api().value()==1 && s.broker().isPresent()
                     && s.group().isEmpty() && s.topic().isEmpty() && s.occurrence().nth()==1 && s.occurrence().times()==1
                     && s.occurrence().scope()==studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER
                     && rule.phase()==studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY
                     && rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.ReturnError;
+        }
+        /** Incremental Fetch can omit its partition list. One future broker-scoped patch is explicit about that risk. */
+        public boolean liveBrokerFetchPatch(){
+            var s=rule.selector();return !s.includePending() && s.api().value()==1 && s.broker().isPresent() && s.topic().isEmpty() && s.group().isEmpty()
+                && s.occurrence().nth()==1 && s.occurrence().times()==1 && s.occurrence().scope()==studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.CLUSTER
+                && rule.phase()==studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_SEND && rule.action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.PatchResponse;
         }
         /** Only a future, one-shot broker-scoped Fetch response hold. Incremental Fetch may name no partitions. */
         public boolean liveBrokerFetchHold() {
@@ -231,6 +245,26 @@ public sealed interface Step {
         public Set<CapabilityId> requiredCapabilities() {
             return mutation.requiredCapabilities();
         }
+    }
+
+    /** Retain a broker counter read only after new connection refusals are independently observed. */
+    record AwaitConnectionRejection(String name,String priorWitness,int broker,long minimum,Duration timeout) implements Step {
+        public AwaitConnectionRejection {
+            Steps.segment("rejection witness",name);Steps.segment("prior connection witness",priorWitness);Objects.requireNonNull(timeout);
+            if(name.equals(priorWitness) || broker<0 || minimum<1 || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0 || !timeout.equals(Duration.ofMillis(timeout.toMillis())))throw new IllegalArgumentException("invalid rejection wait");
+        }
+        public StateRequest request(){return studio.goodlabs.kafka.kestrel.domain.state.ConnectionRejectionEvidence.request(broker);}
+        @Override public Set<CapabilityId> requiredCapabilities(){return request().requiredCapabilities();}
+    }
+
+    /** Retain the first independently read empty group state after a definite prior membership witness. */
+    record AwaitGroupEmpty(String name,String priorWitness,String group,Duration timeout) implements Step {
+        public AwaitGroupEmpty {
+            Steps.segment("empty group witness",name);Steps.segment("prior group witness",priorWitness);Objects.requireNonNull(timeout);
+            if(name.equals(priorWitness) || group.isBlank() || timeout.isZero() || timeout.isNegative() || timeout.compareTo(Duration.ofMinutes(2))>0 || !timeout.equals(Duration.ofMillis(timeout.toMillis())))throw new IllegalArgumentException("invalid group expiry wait");
+        }
+        public StateRequest request(){return new StateRequest(new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.GroupState(group),studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.AT_LEAST_FRONTIER);}
+        @Override public Set<CapabilityId> requiredCapabilities(){return request().requiredCapabilities();}
     }
 
     /** When a {@link Witness} step reads state. */

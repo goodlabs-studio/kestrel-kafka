@@ -130,6 +130,8 @@ public final class Steps {
             return "await-hold";
         } else if (step instanceof Step.AwaitIncrementalFetch) {
             return "await-incremental-fetch";
+        } else if (step instanceof Step.AwaitFaultMatched) {
+            return "await-fault-matched";
         } else if (step instanceof Step.AwaitFaultApplied) {
             return "await-fault-applied";
         } else if (step instanceof Step.DisarmFault) {
@@ -142,6 +144,10 @@ public final class Steps {
             return "place-transaction-coordinator";
         } else if (step instanceof Step.PlaceGroupCoordinator) {
             return "place-group-coordinator";
+        } else if (step instanceof Step.AwaitConnectionRejection) {
+            return "await-connection-rejection";
+        } else if (step instanceof Step.AwaitGroupEmpty) {
+            return "await-group-empty";
         } else if (step instanceof Step.AwaitTransactionExpiry) {
             return "await-transaction-expiry";
         } else if (step instanceof Step.Witness) {
@@ -310,6 +316,8 @@ public final class Steps {
                         || inject.rule().action() instanceof RuleAction.WithholdResponse;
                 var armed = path.armed(id);
                 return hold ? armed.with(Set.of(), Set.of(id)) : armed;
+            } else if (step instanceof Step.AwaitFaultMatched await) {
+                if (!path.faults().contains(await.rule().value()) || disarmed.contains(await.rule().value())) fail("awaits match without a definitely armed fault: " + await.rule());return path;
             } else if (step instanceof Step.AwaitFaultApplied await) {
                 if (!path.faults().contains(await.rule().value())) fail("awaits fault " + await.rule() + " but no causal predecessor armed it");
                 return path;
@@ -337,6 +345,19 @@ public final class Steps {
                             + "it is armed in an unordered sibling branch or on a path that may not run, so there may be nothing to release");
                 }
                 return path;
+            } else if (step instanceof Step.AwaitIncrementalFetch fetch && fetch.afterWitness().isPresent()) {
+                if(!path.witnesses().contains(fetch.afterWitness().orElseThrow()))fail("Fetch wait must follow its anchor witness");
+                return path;
+            } else if (step instanceof Step.AwaitConnectionRejection e) {
+                if(!path.witnesses().contains(e.priorWitness()))fail("connection rejection wait must follow prior accounting");
+                if(!witnessNames.add(e.name()))fail("duplicate connection rejection witness "+e.name());
+                if(repeat!=null)fail("connection rejection wait cannot be repeated");
+                return path.with(Set.of(e.name()),Set.of());
+            } else if (step instanceof Step.AwaitGroupEmpty empty) {
+                if(!path.witnesses().contains(empty.priorWitness()))fail("empty group wait must follow its prior witness");
+                if(!witnessNames.add(empty.name()))fail("duplicate group expiry witness "+empty.name());
+                if(repeat!=null)fail("empty group wait cannot be repeated");
+                return path.with(Set.of(empty.name()),Set.of());
             } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
                 if (!path.witnesses().contains(expiry.priorWitness())) fail("transaction expiry must follow its initial witness");
                 if (!witnessNames.add(expiry.name())) fail("duplicate transaction expiry witness " + expiry.name());
@@ -447,6 +468,8 @@ public final class Steps {
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
+        } else if (step instanceof Step.AwaitFaultMatched await) {
+            return new Step.AwaitFaultMatched(new RuleId(text.apply(await.rule().value())),await.timeout());
         } else if (step instanceof Step.AwaitFaultApplied await) {
             return new Step.AwaitFaultApplied(new RuleId(text.apply(await.rule().value())), await.timeout());
         } else if (step instanceof Step.AwaitHold await) {
@@ -459,6 +482,12 @@ public final class Steps {
             return new Step.PlaceTransactionCoordinator(text.apply(place.transactionalId()),place.broker());
         } else if (step instanceof Step.PlaceGroupCoordinator place) {
             return new Step.PlaceGroupCoordinator(text.apply(place.group()),place.broker());
+        } else if(step instanceof Step.AwaitIncrementalFetch f) {
+            return new Step.AwaitIncrementalFetch(f.broker(),f.timeout(),f.minimumConnections(),f.minimumForgotten(),f.afterWitness().map(text));
+        } else if(step instanceof Step.AwaitConnectionRejection e) {
+            return new Step.AwaitConnectionRejection(text.apply(e.name()),text.apply(e.priorWitness()),e.broker(),e.minimum(),e.timeout());
+        } else if(step instanceof Step.AwaitGroupEmpty e) {
+            return new Step.AwaitGroupEmpty(text.apply(e.name()),text.apply(e.priorWitness()),text.apply(e.group()),e.timeout());
         } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
             return new Step.AwaitTransactionExpiry(text.apply(expiry.name()),text.apply(expiry.priorWitness()),text.apply(expiry.transactionalId()),expiry.expectedTimeoutMillis(),expiry.timeout());
         } else if (step instanceof Step.Witness witness) {

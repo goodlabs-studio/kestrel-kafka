@@ -19,6 +19,7 @@ final class ActorReports {
     private ActorReports() {}
 
     static boolean metadataMatches(RemoteProto.ActorWireMetadata wanted,RemoteProto.ActorWireMetadataObservation actual) {
+        if(wanted.getRetryFreshTransport()!=actual.hasTransportAttempts() || actual.hasTransportAttempts() && actual.getTransportAttempts()<1)return false;
         if(!actual.hasTopicError() || actual.getTopicError()!=wanted.getExpectedTopicError() || !actual.getTopic().equals(wanted.getTopic()) || actual.getPartitionsCount()!=wanted.getPartitionsCount() || actual.getBrokersCount()==0 || !validBrokerIds(actual.getBrokersList()) || actual.getBrokersList().stream().anyMatch(wanted.getAbsentBrokersList()::contains)) return false;
         var remaining=new java.util.HashMap<Integer,RemoteProto.MetadataPartitionExpectation>();
         for(var p:wanted.getPartitionsList()) if(remaining.put(p.getPartition(),p)!=null) return false;
@@ -35,10 +36,10 @@ final class ActorReports {
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.getPollRecords().getErrorPolicyValue()!=0 || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.getPollRecords().getErrorPolicyValue()!=0 || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
@@ -87,6 +88,13 @@ final class ActorReports {
         for (var observation : report.getActorsList()) {
             if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
             CoordinatorReports.validate(workload,observation);
+            ConsumerErrorReports.validate(workload,observation);
+            ResetPollReports.validate(workload,observation);
+            ThrottleReports.validate(workload,observation);
+            BatchProduceReports.validate(workload,observation);
+            LeaderEpochReports.validate(workload,observation);
+            TopicPollReports.validate(workload,observation);
+            TopicLifecycleReports.validate(workload,observation);
             BatchOffsetReports.validate(workload,observation);
             var failedCommits=new java.util.HashMap<Integer,RemoteProto.ActorFailedCommit>();
             for(int i=0;i<workload.getActionsCount();i++) { var a=workload.getActions(i); if(a.hasFailedCommit() && a.getFailedCommit().getActor().equals(observation.getActor())) failedCommits.put(i+1,a.getFailedCommit()); }
@@ -218,16 +226,21 @@ final class ActorReports {
                         if(poll.getRecordsCount()!=0 || poll.getErrorsCount()==0 || poll.getKafkaErrorCodesCount()!=poll.getErrorsCount() || poll.getKafkaErrorCodesList().stream().anyMatch(c->c!=exact.getExpectedError())) throw invalid("native poll error differs");
                         continue;
                     }
-                    if(poll.getErrorsCount()!=0 || poll.getKafkaErrorCodesCount()!=0 || (!exact.getAllowTrailing() && poll.getRecordsCount()!=exact.getRecordsCount())) throw invalid("native poll count or error differs");
+                    if(!allowedExactPollErrors(exact,poll) || (!exact.getAllowTrailing() && poll.getRecordsCount()!=exact.getRecordsCount())) throw invalid("native poll count or error differs");
                     var want=exact.getRecordsList().stream().map(r->RemoteProto.ActorRecordObservation.newBuilder().setPartition(r.getPartition()).setOffset(r.getOffset()).setValue(r.getValue()).build()).collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
                     var got=poll.getRecordsList().stream().collect(java.util.stream.Collectors.groupingBy(RemoteProto.ActorRecordObservation::getPartition));
-                    if(exact.getAllowTrailing()) {
+                    if(exact.getUnorderedValues()) {
+                        if(want.size()!=1 || !want.keySet().equals(got.keySet()))throw invalid("unordered poll partition differs");
+                        var expectedRecords=want.values().iterator().next();var actualRecords=got.values().iterator().next();
+                        for(int j=0;j<actualRecords.size();j++)if(actualRecords.get(j).getOffset()!=expectedRecords.get(j).getOffset())throw invalid("unordered poll offset differs");
+                        if(!new HashSet<>(expectedRecords.stream().map(RemoteProto.ActorRecordObservation::getValue).toList()).equals(new HashSet<>(actualRecords.stream().map(RemoteProto.ActorRecordObservation::getValue).toList())))throw invalid("unordered poll value set differs");
+                    } else if(exact.getAllowTrailing()) {
                         if(!want.keySet().equals(got.keySet())) throw invalid("prefix poll partition set differs");
                         for(var e:want.entrySet()) { var actual=got.get(e.getKey()); if(actual.size()<e.getValue().size() || !actual.subList(0,e.getValue().size()).equals(e.getValue())) throw invalid("prefix poll record differs"); for(int j=1;j<actual.size();j++) if(actual.get(j).getOffset()<=actual.get(j-1).getOffset()) throw invalid("prefix poll offsets are not increasing"); }
                     } else if(!got.equals(want)) throw invalid("native poll record or per-partition order differs");
                 } else {
                     if(expected==null || (!expected.getTolerateErrors() && poll.getErrorsCount()!=0)) throw invalid("invalid native poll observation");
-                    if(expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_NONEMPTY && poll.getRecordsCount()==0 || expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE && poll.getRecordsList().stream().noneMatch(r->r.getValue().equals(expected.getValue()))) throw invalid("native poll did not meet its expectation");
+                    if(expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_EMPTY_CALL && poll.getRecordsCount()!=0 || expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_NONEMPTY && poll.getRecordsCount()==0 || expected.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_CONTAINS_VALUE && poll.getRecordsList().stream().noneMatch(r->r.getValue().equals(expected.getValue()))) throw invalid("native poll did not meet its expectation");
                 }
             }
             if(!expectedPolls.isEmpty() || !exactPolls.isEmpty()) throw invalid("missing native poll observations");
@@ -250,6 +263,15 @@ final class ActorReports {
         for (var log : report.getLogsList()) if (log.getWitness().isBlank()) throw invalid("missing log witness reference");
     }
 
+    static boolean allowedExactPollErrors(RemoteProto.ActorPollRecords exact,RemoteProto.ActorNativePollObservation poll){
+        if(poll.getErrorsCount()>4096 || poll.getKafkaErrorCodesCount()!=poll.getErrorsCount() || poll.getErrorsList().stream().anyMatch(String::isBlank))return false;
+        return switch(exact.getErrorPolicy()){
+            case POLL_ERROR_POLICY_UNSPECIFIED -> poll.getErrorsCount()==0;
+            case POLL_ERROR_POLICY_DATA_LOSS_ONLY -> poll.getKafkaErrorCodesList().stream().allMatch(c->c==-2);
+            case POLL_ERROR_POLICY_ANY -> poll.getKafkaErrorCodesList().stream().allMatch(c->c==-2 || c==-1 || c>0 && c<=Short.MAX_VALUE);
+            default -> false;
+        };
+    }
     private static boolean hasUnknown(com.google.protobuf.Message message) {
         if (!message.getUnknownFields().asMap().isEmpty()) return true;
         for (var field : message.getAllFields().entrySet()) {

@@ -165,6 +165,13 @@ public final class Catalogue {
         NativeProducerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         NativeConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         AdminCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        entries.add(instantiate(LeaderEpochCatalogue.ID,"1",Map.of()));
+        entries.add(instantiate(MultiTopicCatalogue.DELETE,"1",Map.of()));
+        OutageCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        ClientRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        GroupIsolationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        FetchContinuityCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
+        TopicLifecycleCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         AdminExchangeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         WireIdentityCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
         DirectConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
@@ -174,11 +181,14 @@ public final class Catalogue {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || AdminExchangeCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id) || NativeIdentityCatalogue.ID.equals(id) || TransactionalOffsetCatalogue.ID.equals(id) || TransactionExpiryCatalogue.ID.equals(id) || AbortableTransactionCatalogue.IDS.contains(id) || TransactionCoordinatorCatalogue.ID.equals(id) || CoordinatorDiscoveryCatalogue.ID.equals(id) || MixedCoordinatorCatalogue.ID.equals(id) || BatchOffsetCatalogue.ID.equals(id) || CoordinatorDirectoryCatalogue.ID.equals(id));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || LeaderEpochCatalogue.ID.equals(id) || MultiTopicCatalogue.DELETE.equals(id) || OutageCatalogue.IDS.contains(id) || ClientRecoveryCatalogue.IDS.contains(id) || GroupIsolationCatalogue.IDS.contains(id) || FetchContinuityCatalogue.IDS.contains(id) || TopicLifecycleCatalogue.IDS.contains(id) || AdminExchangeCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id) || NativeIdentityCatalogue.ID.equals(id) || TransactionalOffsetCatalogue.ID.equals(id) || TransactionExpiryCatalogue.ID.equals(id) || AbortableTransactionCatalogue.IDS.contains(id) || TransactionCoordinatorCatalogue.ID.equals(id) || CoordinatorDiscoveryCatalogue.ID.equals(id) || MixedCoordinatorCatalogue.ID.equals(id) || BatchOffsetCatalogue.ID.equals(id) || CoordinatorDirectoryCatalogue.ID.equals(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
+        if (OutageCatalogue.IDS.contains(id)) return OutageCatalogue.instantiate(id,arguments);
+        if (ClientRecoveryCatalogue.IDS.contains(id)) return ClientRecoveryCatalogue.instantiate(id,arguments);
+        if (GroupIsolationCatalogue.IDS.contains(id)) return GroupIsolationCatalogue.instantiate(id,arguments);
         if (ActorCatalogue.contains(id,revision)) return ActorCatalogue.instantiate(id,arguments);
         if (OutcomeCatalogue.IDS.contains(id)) return OutcomeCatalogue.instantiate(id,arguments);
         if (GroupWireCatalogue.IDS.contains(id)) return GroupWireCatalogue.instantiate(id,arguments);
@@ -205,6 +215,10 @@ public final class Catalogue {
         if (NativeProducerCatalogue.IDS.contains(id)) return NativeProducerCatalogue.instantiate(id,arguments);
         if (NativeConsumerCatalogue.IDS.contains(id)) return NativeConsumerCatalogue.instantiate(id,arguments);
         if (AdminCatalogue.IDS.contains(id)) return AdminCatalogue.instantiate(id,arguments);
+        if (LeaderEpochCatalogue.ID.equals(id)) return LeaderEpochCatalogue.instantiate(id,arguments);
+        if (MultiTopicCatalogue.DELETE.equals(id)) return MultiTopicCatalogue.instantiate(id,arguments);
+        if (FetchContinuityCatalogue.IDS.contains(id)) return FetchContinuityCatalogue.instantiate(id,arguments);
+        if (TopicLifecycleCatalogue.IDS.contains(id)) return TopicLifecycleCatalogue.instantiate(id,arguments);
         if (AdminExchangeCatalogue.IDS.contains(id)) return AdminExchangeCatalogue.instantiate(id,arguments);
         if (WireIdentityCatalogue.IDS.contains(id)) return WireIdentityCatalogue.instantiate(id,arguments);
         if (DirectConsumerCatalogue.IDS.contains(id)) return DirectConsumerCatalogue.instantiate(id,arguments);

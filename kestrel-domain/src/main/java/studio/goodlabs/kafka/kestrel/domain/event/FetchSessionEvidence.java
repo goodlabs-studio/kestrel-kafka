@@ -25,9 +25,12 @@ public final class FetchSessionEvidence {
         return incrementalOn(events,broker,afterSequence,1);
     }
     public static Optional<ScenarioEvent.RequestObserved> incrementalOn(List<ScenarioEvent> events,int broker,long afterSequence,int minimumConnections) {
-        if(minimumConnections<1)throw new IllegalArgumentException("minimum connections must be positive");
+        return incrementalOn(events,broker,afterSequence,minimumConnections,0);
+    }
+    public static Optional<ScenarioEvent.RequestObserved> incrementalOn(List<ScenarioEvent> events,int broker,long afterSequence,int minimumConnections,int minimumForgotten) {
+        if(minimumConnections<1 || minimumForgotten<0)throw new IllegalArgumentException("invalid Fetch filter");
         var seen=new java.util.HashSet<ConnectionId>();
-        for(var event:events)if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>afterSequence && r.broker()==broker && incremental(r)){
+        for(var event:events)if(event instanceof ScenarioEvent.RequestObserved r && r.sequence()>afterSequence && r.broker()==broker && incremental(r) && r.fetchSession().orElseThrow().forgottenPartitions()>=minimumForgotten){
             if(minimumConnections==1)return Optional.of(r);
             if(!r.responseAttributionUnknown() && r.connection().isPresent() && seen.add(r.connection().orElseThrow()) && seen.size()>=minimumConnections)return Optional.of(r);
         }

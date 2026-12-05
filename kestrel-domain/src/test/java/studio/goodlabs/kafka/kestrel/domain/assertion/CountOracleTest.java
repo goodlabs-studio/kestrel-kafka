@@ -53,6 +53,14 @@ class CountOracleTest {
         return oracle.evaluate(new Evidence(trace, java.util.Map.of(), Optional.empty()));
     }
 
+    @Test void allowlistRefusesUnknownApisAndUsesOnlyClosedWindow(){
+        var oracle=new RequestApiAllowlistOracle("start","end",List.of(KafkaApiKey.of(3),KafkaApiKey.of(18)));
+        var events=List.of(request("old",KnownKafkaIds.PRODUCE,1),request("metadata",KafkaApiKey.of(3),2),request("unknown",KafkaApiKey.of(123),3));
+        assertThat(oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1),"end",frontier(2)),Optional.empty())).passed()).isTrue();
+        assertThat(oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1),"end",frontier(3)),Optional.empty())).passed()).isFalse();
+        assertThatThrownBy(()->oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1)),Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+    }
+
     @Test
     void requestsOfAnApiAreCountedExactlyAtLeastAndAtMostAndOtherApisAreNotCounted() {
         List<ScenarioEvent> trace = trace(3, 0, 2);

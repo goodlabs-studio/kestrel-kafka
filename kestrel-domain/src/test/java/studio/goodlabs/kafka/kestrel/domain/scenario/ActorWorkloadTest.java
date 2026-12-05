@@ -15,11 +15,11 @@ class ActorWorkloadTest {
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(115,entries.size());
+        assertEquals(134,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
-            e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.scenario().cluster().topics().get(0).partitions());
+            e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.actorWorkload().orElseThrow().partitionCount(e.scenario().cluster().topics()));
         }
     }
     @Test void recordKeysAndDirectOffsetsAreFirstClassActorContracts() {

@@ -2270,6 +2270,8 @@ message ActorWorkload {
   // scenario.external-intervention.v1: binding executes a declared external action before signalling this checkpoint.
   // Direct controls must explicitly choose no intervention. The engine does not certify external effects.
   repeated string intervention_checkpoints = 4;
+  // scenario.topic-lifecycle.v1: primary topic is absent initially; this is an address bound only.
+  uint32 initially_absent_partitions = 5;
 }
 enum WorkloadActorRole {
   WORKLOAD_ACTOR_ROLE_UNSPECIFIED = 0;
@@ -2300,6 +2302,8 @@ message WorkloadActor {
   uint32 heartbeat_millis = 11;
   uint32 metadata_min_age_millis = 13; // scenario.produce-recovery-profile.v1; zero uses native default
   uint32 transaction_timeout_millis = 14; // scenario.transaction-expiry.v1, zero uses client default
+  uint32 idempotent_delivery_millis = 15; // scenario.native-client-recovery.v1
+  bool retry_first_read_eof = 16;
   ProducerProfile producer_profile = 12; // scenario.native-producer.v1
 }
 message ProducerProfile {
@@ -2339,7 +2343,18 @@ message ActorEndTransaction {
   uint32 retry_millis = 4;
 }
 message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
-message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; }
+message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
+message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
+enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
+message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; optional int32 expected_millis = 6; uint32 timeout_millis = 7; }
+message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
+message ActorResetPollObservation { uint32 action_ordinal = 1; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4; }
+message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
+message ActorThrottleObservation { uint32 action_ordinal = 1; optional int32 millis = 2; }
+message ActorTimedProduceObservation { uint32 action_ordinal = 1; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4; }
+message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; repeated ProduceEntityExpectation entities = 4; uint32 timeout_millis = 5; }
+message ProduceEntityObservation { TopicPartitionRef partition = 1; optional int32 error_code = 2; }
+message ActorBatchProduceObservation { uint32 action_ordinal = 1; repeated ProduceEntityObservation entities = 2; }
 message ActorWireProduce {
   string actor = 1;
   uint32 partition = 2;
@@ -2450,16 +2465,21 @@ message ActorOpenDirectConsumer {
   repeated DirectPartitionPosition partitions = 2;
   DirectResetPolicy reset = 3;
   uint32 max_partition_bytes = 4;
+  uint32 metadata_min_age_millis = 5; // scenario.native-client-recovery.v1
 }
 message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; string value = 3; }
 message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; }
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
+// Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
+enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
 message ActorPollRecords {
   string actor = 1;
   repeated DirectOffsetValue records = 2;
   optional int32 expected_error = 3;
   uint32 timeout_millis = 4;
   bool allow_trailing = 5; // prefix is allowed only for manual group consumption
+  bool unordered_values = 6; // exact unique value set and contiguous offsets from zero on one partition
+  PollErrorPolicy error_policy = 7; // scenario.native-client-recovery.v1
 }
 message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
 message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
@@ -2480,7 +2500,7 @@ message ActorWireListOffset {
   optional int64 expected_offset = 5;
   uint32 timeout_millis = 6;
 }
-enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; }
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
 message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
 message MetadataPartitionExpectation {
   uint32 partition = 1;
@@ -2489,6 +2509,31 @@ message MetadataPartitionExpectation {
   repeated int32 required_replicas = 4;
   repeated int32 required_offline_replicas = 5;
 }
+// Explicit native discovery overrides. Omitted retry count and zero durations preserve native defaults.
+message ActorOpenDiscovery {
+  string actor = 1;
+  bool allow_auto_creation = 2;
+  optional int32 unknown_topic_retries = 3;
+  uint32 delivery_millis = 4;
+  uint32 metadata_min_age_millis = 5;
+  uint32 metadata_max_age_millis = 6;
+}
+message ActorCheckConsumerErrors { string actor = 1; optional int32 expected_error = 2; bool non_retriable = 3; uint32 timeout_millis = 4; }
+message ActorConsumerError { optional int32 kafka_code = 1; optional bool retriable = 2; string message = 3; }
+message ActorConsumerErrorObservation { uint32 action_ordinal = 1; repeated ActorConsumerError errors = 2; }
+message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; uint32 prior_ordinal = 3; uint32 increment = 4; uint32 timeout_millis = 5; }
+message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; uint32 current_ordinal = 3; uint32 requested_ordinal = 4; int64 expected_end_offset = 5; uint32 timeout_millis = 6; }
+message ActorLeaderEpochCapture { uint32 action_ordinal = 1; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5; }
+message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epoch = 2; optional int64 end_offset = 3; }
+message ActorEpochEndOffsetObservation { uint32 action_ordinal = 1; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5; }
+message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
+message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
+message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
+message ActorTopicPollObservation { uint32 action_ordinal = 1; repeated TopicOffsetValue records = 2; repeated string errors = 3; }
+message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
+message ActorWaitInterval { uint32 duration_millis = 1; }
+message ActorAwaitDiscovery { string actor = 1; bool require_pending_produce = 2; uint32 timeout_millis = 3; }
+message ActorDiscoveryObservation { uint32 action_ordinal = 1; uint64 metadata_reads = 2; optional bool pending_produce = 3; }
 message ActorWireMetadata {
   string actor = 1;
   string topic = 2;
@@ -2497,6 +2542,8 @@ message ActorWireMetadata {
   repeated MetadataPartitionExpectation partitions = 5;
   repeated int32 absent_brokers = 6;
   uint32 timeout_millis = 7;
+  bool allow_auto_creation = 8;
+  bool retry_fresh_transport = 9; // scenario.outage-recovery.v1: first non-creating read only
 }
 message ActorReadTopics {
   message TopicRead {
@@ -2577,6 +2624,20 @@ message ActorAction {
     ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
     ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
     ActorLookupCoordinator lookup_coordinator = 49; // scenario.coordinator-discovery.v1
+    ActorWireThrottleProbe wire_throttle_probe = 63; // scenario.throttle-exchange.v1
+    ActorOpenAbandonablePoll open_abandonable_poll = 65; // scenario.abandoned-poll.v1
+    ActorWait reset_abandonable_poll = 66; // scenario.abandoned-poll.v1
+    ActorNativeTimedProduce native_timed_produce = 64; // scenario.throttle-exchange.v1
+    ActorWireBatchProduce wire_batch_produce = 62; // scenario.wire-batch-produce.v1
+    ActorCheckConsumerErrors check_consumer_errors = 61; // scenario.native-group-isolation.v1
+    ActorCaptureLeaderEpoch capture_leader_epoch = 59; // scenario.leader-epoch-history.v1
+    ActorEpochEndOffset epoch_end_offset = 60; // scenario.leader-epoch-history.v1
+    ActorOpenSubscription open_subscription = 57; // scenario.multi-topic-subscription.v1
+    ActorPollTopicRecords poll_topic_records = 58; // scenario.multi-topic-subscription.v1
+    ActorSetFetchPaused set_fetch_paused = 56; // scenario.fetch-session-continuity.v1
+    ActorWaitInterval wait_interval = 55; // scenario.topic-lifecycle.v1
+    ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
+    ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
     ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
@@ -2709,10 +2770,13 @@ message ScenarioStep {
     // Wait for application of an armed hold without releasing it (scenario.await-hold.v1).
     AwaitHoldStep await_hold = 19;
     // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
+    AwaitFaultAppliedStep await_fault_matched = 27; // scenario.native-client-recovery.v1
     AwaitFaultAppliedStep await_fault_applied = 20;
     DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
     PlaceTransactionCoordinatorStep place_transaction_coordinator = 25; // scenario.transaction-coordinator-placement.v1
     PlaceGroupCoordinatorStep place_group_coordinator = 24; // scenario.group-coordinator-binding.v1
+    AwaitConnectionRejectionStep await_connection_rejection = 28; // scenario.outage-recovery.v1
+    AwaitGroupEmptyStep await_group_empty = 26; // scenario.native-group-isolation.v1
     AwaitTransactionExpiryStep await_transaction_expiry = 23; // scenario.transaction-expiry.v1
     AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
   }
@@ -2729,6 +2793,8 @@ message AwaitWorkloadCheckpointStep {
 }
 message PlaceTransactionCoordinatorStep { string transactional_id = 1; optional int32 broker = 2; }
 message PlaceGroupCoordinatorStep { string group = 1; optional int32 broker = 2; }
+message AwaitConnectionRejectionStep { string name = 1; string prior_witness = 2; optional int32 broker = 3; uint64 minimum = 4; uint32 timeout_millis = 5; }
+message AwaitGroupEmptyStep { string name = 1; string prior_witness = 2; string group = 3; uint32 timeout_millis = 4; }
 message AwaitTransactionExpiryStep {
   string name = 1;
   string prior_witness = 2;
@@ -2740,6 +2806,8 @@ message AwaitIncrementalFetchStep {
   optional int32 broker = 1;
   uint32 timeout_millis = 2;
   optional uint32 minimum_connections = 3; // default 1; greater values require scenario.fetch-session-windows.v1
+  uint32 minimum_forgotten = 4; // scenario.fetch-session-continuity.v1
+  optional string after_witness = 5; // use its ordered frontier instead of the wait's admission frontier
 }
 message AwaitFaultAppliedStep { string rule_id = 1; uint32 timeout_millis = 2; }
 message ResumeWorkloadStep { string name = 1; }
@@ -3102,7 +3170,18 @@ message CoordinatorMovedAssertion {
   string after = 3;
 }
 // Counts applications to requests in (after_witness, through_witness] on the complete trace.
+message RequestApiAllowlistAssertion { string after_witness = 1; string through_witness = 2; repeated int32 allowed_api_keys = 3; }
+message AppliedResponseAssertion { string rule_id = 1; optional int32 api_key = 2; TopicPartitionRef partition = 3; string before = 4; string after = 5; optional int32 broker = 6; optional uint32 version = 7; }
+message BatchProduceAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8; }
+message FaultResultAssertion { string rule_id = 1; optional int32 api_key = 2; RequestPhase phase = 3; TopicPartitionRef partition = 4; optional int32 error_code = 5; }
+message GroupResponseAssertion { string group = 1; string before = 2; string after = 3; string route = 4; repeated int32 apis = 5; optional int32 error_code = 6; repeated int32 forbidden_after = 7; }
+message GroupOutageAssertion { string group = 1; string before = 2; string expired = 3; string route = 4; }
+message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; uint32 before_ordinal = 3; uint32 after_ordinal = 4; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9; }
+message FetchForgottenAssertion { TopicPartitionRef partition = 1; optional int32 broker = 2; string before = 3; string after = 4; uint32 minimum_forgotten = 5; }
+message FetchSessionMoveAssertion { TopicPartitionRef partition = 1; optional int32 old_broker = 2; optional int32 new_broker = 3; string before = 4; string after = 5; string rule_id = 6; string through = 7; }
+message MetadataTopologyAssertion { string actor = 1; uint32 action_ordinal = 2; string topic = 3; string witness = 4; }
 message FaultApplicationWindowAssertion { string rule_id = 1; optional int32 api_key = 2; optional uint32 exactly = 3; string after_witness = 4; string through_witness = 5; }
+message ConnectionRejectionAssertion { string before = 1; string after = 2; optional int32 broker = 3; uint64 minimum = 4; }
 message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
@@ -3148,6 +3227,17 @@ message ScenarioAssertion {
     BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
     TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
     GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
+    RequestApiAllowlistAssertion request_api_allowlist = 43; // scenario.topic-lifecycle.v1
+    AppliedResponseAssertion applied_response = 52; // scenario.throttle-exchange.v1
+    BatchProduceAssertion batch_produce = 51; // scenario.wire-batch-produce.v1
+    ConnectionRejectionAssertion connection_rejection = 50; // scenario.outage-recovery.v1
+    FaultResultAssertion fault_result = 49; // scenario.native-client-recovery.v1
+    GroupResponseAssertion group_response = 47; // scenario.native-group-isolation.v1
+    GroupOutageAssertion group_outage = 48;
+    LeaderEpochHistoryAssertion leader_epoch_history = 46; // scenario.leader-epoch-history.v1
+    FetchForgottenAssertion fetch_forgotten = 44; // scenario.fetch-session-continuity.v1
+    FetchSessionMoveAssertion fetch_session_move = 45; // scenario.fetch-session-continuity.v1
+    MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
     FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
@@ -3228,6 +3318,7 @@ message LogValuesAssertion {
   TopicPartitionRef partition = 2;
   repeated string required = 3;
   repeated string optional_values = 4;
+  bool unordered_required = 5; // scenario.topic-lifecycle.v1
 }
 message GroupTrafficAssertion {
   string group = 1;
@@ -3339,6 +3430,7 @@ message ProducerReinitializationAssertion {
   string before = 3;
   string after = 4;
   uint32 max_attempts = 5;
+  bool cold = 6; // scenario.native-client-recovery.v1
 }
 message PartitionRequestWindowAssertion {
   optional int32 api_key = 1;
@@ -3673,6 +3765,8 @@ message ActorWireMetadataObservation {
   optional int32 topic_error = 3;
   repeated MetadataPartitionObservation partitions = 4;
   repeated int32 brokers = 5;
+  string topic_id = 6; // canonical lower-case hex; absent if no usable v10+ ID
+  optional uint32 transport_attempts = 7; // present only for explicitly retried fresh reads
 }
 message ActorFetchStartObservation {
   uint32 action_ordinal = 1;
@@ -3760,6 +3854,15 @@ message ActorObservation {
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorThrottleObservation throttle_probes = 32;
+  repeated ActorResetPollObservation reset_polls = 34;
+  repeated ActorTimedProduceObservation timed_produces = 33;
+  repeated ActorBatchProduceObservation batch_produces = 31; // scenario.wire-batch-produce.v1
+  repeated ActorConsumerErrorObservation consumer_errors = 30; // scenario.native-group-isolation.v1
+  repeated ActorLeaderEpochCapture leader_epochs = 28; // scenario.leader-epoch-history.v1
+  repeated ActorEpochEndOffsetObservation epoch_end_offsets = 29;
+  repeated ActorTopicPollObservation topic_polls = 27; // scenario.multi-topic-subscription.v1
+  repeated ActorDiscoveryObservation discovery = 26;
   repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
