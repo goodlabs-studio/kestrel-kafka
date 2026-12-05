@@ -27,7 +27,7 @@ public record FetchSessionMoveOracle(TopicPartition partition,int oldBroker,int 
         if(arms.size()!=1 || applied.size()!=1)return fail("missing single arm/application");
         var a=applied.get(0);var armed=arms.get(0);
         var r=requests.stream().filter(q->q.requestId().equals(a.requestId())).findFirst();
-        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || (r.get().sequence()<=armed.sequence() && answeredBefore(e,r.get(),armed.sequence())) || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || requests.stream().noneMatch(p->p.sequence()<=lo.frontier() && FetchContinuityEvidence.sameSession(p,r.get())))return fail("fault did not affect an established incremental Fetch on the old broker");
+        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || (r.get().sequence()<=armed.sequence() && answeredBefore(e,r.get(),armed.sequence())) || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || !establishedBefore(requests,r.get(),lo.frontier()))return fail("fault did not affect an established incremental Fetch on the old broker");
         var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());
         var responses=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(q->q.requestId().equals(a.requestId()) && q.sequence()<=end.frontier()).toList();
         if(responses.size()!=1 || responses.get(0).sequence()<=a.sequence())return fail("missing attributable response to rejected Fetch");
@@ -37,6 +37,16 @@ public record FetchSessionMoveOracle(TopicPartition partition,int oldBroker,int 
         if(responses.get(0).errors().flatMap(ResponseErrors::completeEntities).stream().flatMap(List::stream).anyMatch(x->x.group().isEmpty() && x.entity().equals(new ResponseErrors.Entity.Partition(target)) && x.error().value()!=6 && x.error().value()!=0))return fail("rejected Fetch response reports another error for the moved partition");
         if(requests.stream().noneMatch(q->q.sequence()>hi.frontier() && q.broker()==newBroker && q.partitions().contains(target)))return fail("no successor request for moved partition after witnessed transition");
         return AssertionResult.pass(name());
+    }
+    /**
+     * The rejected request belongs to an established incremental session: either an earlier incremental request of the same session on the same
+     * connection preceded the witness, or the rejected request is itself the first incremental one (observed before the witness, so the session was in
+     * use before the fault could act) and an initial request on the same connection created the session.
+     */
+    private static boolean establishedBefore(List<ScenarioEvent.RequestObserved> requests,ScenarioEvent.RequestObserved r,long frontier){
+        if(requests.stream().anyMatch(p->p.sequence()<=frontier && FetchContinuityEvidence.sameSession(p,r)))return true;
+        return r.sequence()<=frontier && FetchSessionEvidence.incremental(r) && r.connection().isPresent() && !r.responseAttributionUnknown()
+                && requests.stream().anyMatch(q->q.sequence()<r.sequence() && FetchSessionEvidence.initial(q) && q.broker()==r.broker() && q.connection().equals(r.connection()) && !q.responseAttributionUnknown());
     }
     /** A request that was already answered when the rule was armed cannot have been rejected by it; one still parked is the pending long poll the rule explicitly took. */
     private static boolean answeredBefore(Evidence e,ScenarioEvent.RequestObserved request,long armedSequence){

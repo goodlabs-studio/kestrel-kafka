@@ -46,6 +46,12 @@ class ContinuityEvidenceTest {
   check(o.evaluate(new Evidence(parked,parkedWitnesses,Optional.empty())).passed());
   var answered=new ArrayList<ScenarioEvent>(List.of(parked.get(0),parked.get(1),new ScenarioEvent.ResponseWritten(new EventId("e9"),3,Instant.EPOCH,new RequestId("r2"),Optional.empty(),Optional.of(new ResponseErrors(Optional.of(KafkaErrorCode.of(0)),List.of(),false)),OptionalInt.empty(),Optional.of(new EventId("e2"))),new ScenarioEvent.RuleArmed(new EventId("e10"),4,Instant.EPOCH,RULE,Optional.empty()),new ScenarioEvent.FaultApplied(new EventId("e11"),5,Instant.EPOCH,RULE,new RequestId("r2"),RequestPhase.BEFORE_APPLY,"return-error",Optional.of(new EventId("e2"))),faulted(6,2,6),req(7,1,1,0,0,0,"new",List.of(REF))));
   check(!o.evaluate(new Evidence(answered,Map.of("before",state(1,0,0),"after",state(6,1,1),"through",state(7,1,1)),Optional.empty())).passed());
+  // The first incremental request may itself be the parked long poll the rule rejects: an initial request of the same connection created the session.
+  var first=new ArrayList<ScenarioEvent>(List.of(req(1,1,0,0,0,0,"c",List.of(REF)),req(2,1,0,7,1,0,"c",List.of()),new ScenarioEvent.RuleArmed(new EventId("e3"),3,Instant.EPOCH,RULE,Optional.empty()),new ScenarioEvent.FaultApplied(new EventId("e4"),4,Instant.EPOCH,RULE,new RequestId("r2"),RequestPhase.BEFORE_APPLY,"return-error",Optional.of(new EventId("e2"))),faulted(5,2,6),req(6,1,1,0,0,0,"new",List.of(REF))));
+  var firstWitnesses=Map.of("before",state(2,0,0),"after",state(5,1,1),"through",state(6,1,1));
+  check(o.evaluate(new Evidence(first,firstWitnesses,Optional.empty())).passed());
+  var orphan=new ArrayList<>(first);orphan.set(0,req(1,1,0,7,1,0,"other",List.of(REF)));
+  check(!o.evaluate(new Evidence(orphan,firstWitnesses,Optional.empty())).passed());
  }
 @Test void epoch(){
   var o=new LeaderEpochHistoryOracle("wire",P,2,3,"before","after","through",0,2);
