@@ -18,6 +18,8 @@ import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
 import org.apache.kafka.common.message.FindCoordinatorResponseData;
+import org.apache.kafka.common.message.HeartbeatRequestData;
+import org.apache.kafka.common.message.HeartbeatResponseData;
 import org.apache.kafka.common.message.MetadataRequestData;
 import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -37,6 +39,14 @@ final class NativePatchProbe {
     private static final short FETCH = 11;
 
     private NativePatchProbe() { }
+
+    /** The error code of one Heartbeat of an unknown member of {@code group}, read as encoded; the cluster's own answer is not 0. */
+    static int heartbeatError(String address, String group) {
+        short version = 3;
+        HeartbeatRequestData data = new HeartbeatRequestData().setGroupId(group).setGenerationId(1).setMemberId("contract-member");
+        ByteBuffer body = exchange(address, ApiKeys.HEARTBEAT, version, data);
+        return new HeartbeatResponseData(new ByteBufferAccessor(body), version).errorCode();
+    }
 
     /** The error code the answer reports for {@code group}, and nothing else of it. */
     static int findCoordinatorError(String address, String group) {
