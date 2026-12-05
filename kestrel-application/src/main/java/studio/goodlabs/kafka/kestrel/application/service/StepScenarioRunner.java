@@ -211,6 +211,7 @@ public final class StepScenarioRunner implements ScenarioRunner {
         }
         java.util.Set<String> witnessNames = new java.util.HashSet<>();
         for (Step step : Steps.flatten(scenario.steps())) {
+            if (step instanceof Step.AwaitPartitionProgress progress && !witnessNames.add(progress.name())) return invalid("duplicate partition progress witness " + progress.name());
             if (step instanceof Step.AwaitConnectionRejection rejection && !witnessNames.add(rejection.name())) return invalid("duplicate connection rejection witness " + rejection.name());
             if (step instanceof Step.AwaitGroupEmpty empty && !witnessNames.add(empty.name())) return invalid("duplicate empty group witness " + empty.name());
             if (step instanceof Step.AwaitTransactionExpiry expiry && !witnessNames.add(expiry.name())) return invalid("duplicate transaction expiry witness " + expiry.name());
@@ -865,6 +866,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitPartitionProgress progress) {
+                awaitPartitionProgress(progress,scope.iterations());
             } else if (step instanceof Step.AwaitConnectionRejection rejection) {
                 awaitConnectionRejection(rejection,scope.iterations());
             } else if (step instanceof Step.AwaitGroupEmpty empty) {
@@ -1213,6 +1216,20 @@ public final class StepScenarioRunner implements ScenarioRunner {
             try {actual=read.applyAsInt(session.state().snapshot(request));}
             catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement confirmation: "+invalid.getMessage()));}
             if(actual!=broker)throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement did not establish requested broker"));
+        }
+
+        private void awaitPartitionProgress(Step.AwaitPartitionProgress step,String iterations) {
+            var prior=witnesses.get(step.priorWitness());long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while(true){
+                requireRunning("partition progress wait");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"partition progress did not arrive within "+step.timeout()));
+                var snapshot=session.state().snapshot(step.request());requireRunning("partition progress read");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"partition progress read arrived after deadline"));
+                boolean reached;signal.lock.lock();try {reached=studio.goodlabs.kafka.kestrel.domain.state.PartitionProgress.reached(prior,snapshot,step.partition(),step.expectedEnd(),step.api(),step.broker(),trace.events());}
+                catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("partition progress evidence: "+invalid.getMessage()));}finally{signal.lock.unlock();}
+                if(reached){witnesses.put(step.name(),snapshot);if(!iterations.isEmpty())witnesses.put(step.name()+iterations,snapshot);return;}
+                signal.lock.lock();try{signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos()));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new Abort(new ScenarioOutcome.Cancelled("cancelled during partition progress wait"));}finally{signal.lock.unlock();}
+            }
         }
 
         private void awaitConnectionRejection(Step.AwaitConnectionRejection step,String iterations) {

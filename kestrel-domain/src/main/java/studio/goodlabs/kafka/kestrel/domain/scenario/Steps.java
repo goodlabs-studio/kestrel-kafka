@@ -144,6 +144,8 @@ public final class Steps {
             return "place-transaction-coordinator";
         } else if (step instanceof Step.PlaceGroupCoordinator) {
             return "place-group-coordinator";
+        } else if (step instanceof Step.AwaitPartitionProgress) {
+            return "await-partition-progress";
         } else if (step instanceof Step.AwaitConnectionRejection) {
             return "await-connection-rejection";
         } else if (step instanceof Step.AwaitGroupEmpty) {
@@ -348,6 +350,11 @@ public final class Steps {
             } else if (step instanceof Step.AwaitIncrementalFetch fetch && fetch.afterWitness().isPresent()) {
                 if(!path.witnesses().contains(fetch.afterWitness().orElseThrow()))fail("Fetch wait must follow its anchor witness");
                 return path;
+            } else if (step instanceof Step.AwaitPartitionProgress e) {
+                if(!path.witnesses().contains(e.priorWitness()))fail("partition progress wait must follow its anchor");
+                if(!witnessNames.add(e.name()))fail("duplicate partition progress witness "+e.name());
+                if(repeat!=null)fail("partition progress wait cannot be repeated");
+                return path.with(Set.of(e.name()),Set.of());
             } else if (step instanceof Step.AwaitConnectionRejection e) {
                 if(!path.witnesses().contains(e.priorWitness()))fail("connection rejection wait must follow prior accounting");
                 if(!witnessNames.add(e.name()))fail("duplicate connection rejection witness "+e.name());
@@ -484,6 +491,8 @@ public final class Steps {
             return new Step.PlaceGroupCoordinator(text.apply(place.group()),place.broker());
         } else if(step instanceof Step.AwaitIncrementalFetch f) {
             return new Step.AwaitIncrementalFetch(f.broker(),f.timeout(),f.minimumConnections(),f.minimumForgotten(),f.afterWitness().map(text));
+        } else if(step instanceof Step.AwaitPartitionProgress e) {
+            return new Step.AwaitPartitionProgress(text.apply(e.name()),text.apply(e.priorWitness()),new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(text.apply(e.partition().topic()),e.partition().partition()),e.expectedEnd(),e.api(),e.broker(),e.timeout());
         } else if(step instanceof Step.AwaitConnectionRejection e) {
             return new Step.AwaitConnectionRejection(text.apply(e.name()),text.apply(e.priorWitness()),e.broker(),e.minimum(),e.timeout());
         } else if(step instanceof Step.AwaitGroupEmpty e) {

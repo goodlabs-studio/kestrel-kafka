@@ -16,8 +16,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /** Response-only Metadata anomalies: no patch is treated as an actual topology change. */
 final class MetadataContinuationCatalogue {
-    static final String ELECTION="metadata.election-window", OFFLINE="metadata.offline-replica-routing", UNAVAILABLE="metadata.leader-unavailable-recovery", STALE="produce.stale-leader-answer", OFFSET="fetch.latest-offset-election";
-    static final List<String> IDS=List.of(ELECTION,OFFLINE,UNAVAILABLE,STALE,OFFSET);
+    static final String ELECTION="metadata.election-window", OFFLINE="metadata.offline-replica-routing", UNAVAILABLE="metadata.leader-unavailable-recovery", STALE="produce.stale-leader-answer", OFFSET="fetch.latest-offset-election", DIRECTORY="metadata.broker-directory-omission";
+    static final List<String> IDS=List.of(ELECTION,OFFLINE,UNAVAILABLE,STALE,OFFSET,DIRECTORY);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic;
     private final TopicPartition p;
@@ -27,7 +27,30 @@ final class MetadataContinuationCatalogue {
     private final List<Assertion> assertions=new ArrayList<>();
     private MetadataContinuationCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
     static Catalogue.Entry instantiate(String id,Map<String,String> args){return new MetadataContinuationCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
+    /** A directory patch changes answers, not the backend's independently witnessed topology. */
+    private Catalogue.Entry directory(){
+        String other=topic+"-other";var q=new TopicPartition(other,0);var md=new RuleId("broker-omitted");
+        actors.add(Actor.profiledProducer("writer",new ProducerProfile(60000,30000,10000,1000)));actors.add(Actor.wire("wire"));
+        steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(q,new BrokerId(1))));steps.add(new Step.StartWorkload());
+        actions.add(new Open("wire"));actions.add(new WireMetadata("wire",topic,12,0,List.of(new MetadataPartition(0,0,OptionalInt.of(0),List.of(),List.of())),List.of(),15000));actions.add(new WireMetadata("wire",other,12,0,List.of(new MetadataPartition(0,0,OptionalInt.of(1),List.of(),List.of())),List.of(),15000));
+        actions.add(new Open("writer"));directoryWrite(topic,"a-before");directoryWrite(other,"b-before");
+        boundary("omit",false,directoryTopology("topology-before",other),directoryOffsets("before",q),new Step.Inject(new FaultRule(md,new RequestSelector(KafkaApiKey.of(3),Optional.empty(),Optional.empty(),Occurrence.persistent(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.DropBroker(1),new ResponsePatch.SetPartitionLeader(other,0,-1),new ResponsePatch.SetPartitionError(other,0,KafkaErrorCode.of(5)))))));
+        for(int i=0;i<3;i++)actions.add(new WireMetadata("wire",other,12,0,List.of(new MetadataPartition(0,5,OptionalInt.of(-1),List.of(),List.of())),List.of(1),15000));
+        steps.add(new Step.AwaitFaultApplied(md,Duration.ofSeconds(10)));directoryWrite(topic,"a-during");
+        boundary("restore",false,directoryTopology("topology-during",other),directoryOffsets("during",q),new Step.DisarmFault(md));
+        actions.add(new WireMetadata("wire",other,12,0,List.of(new MetadataPartition(0,0,OptionalInt.of(1),List.of(),List.of())),List.of(),15000));directoryWrite(other,"b-after");actions.add(new Close("writer"));actions.add(new Close("wire"));
+        actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.of("a-before","a-during"),20000,Set.of(),"healthy-log",topic));actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.of("b-before","b-after"),20000,Set.of(),"omitted-log",other));
+        boundary("done",false,directoryTopology("topology-after",other),directoryOffsets("after",q),new Step.Witness("healthy-log",StateRequest.unordered(new StateQuery.LogRead(p,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED),new Step.Witness("omitted-log",StateRequest.unordered(new StateQuery.LogRead(q,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
+        var inv=new ArrayList<StateInvariant>();for(String w:List.of("topology-before","topology-during","topology-after")){inv.add(new StateInvariant.LeaderIs(w,p,0));inv.add(new StateInvariant.LeaderIs(w,q,1));}inv.add(new StateInvariant.TopicIdentityUnchanged("topology-before","topology-after",topic));inv.add(new StateInvariant.TopicIdentityUnchanged("topology-before","topology-after",other));inv.add(new StateInvariant.EndOffset("during",p,Comparison.EXACTLY,2));inv.add(new StateInvariant.EndOffset("during",q,Comparison.EXACTLY,1));inv.add(new StateInvariant.EndOffset("after",q,Comparison.EXACTLY,2));
+        assertions.add(new StateInvariantOracle("directory omission leaves actual topology and healthy writes intact",inv));assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),p,"before","during",1,Integer.MAX_VALUE,OptionalInt.of(0),true,Set.of(0)));assertions.add(new PartitionTrafficOracle(KafkaApiKey.of(0),q,"during","after",1,Integer.MAX_VALUE,OptionalInt.of(1),true,Set.of(0)));assertions.add(new LogValuesOracle("healthy-log",p,List.of("a-before","a-during"),Set.of()));assertions.add(new LogValuesOracle("omitted-log",q,List.of("b-before","b-after"),Set.of()));
+        String description="Three exact Metadata v12 responses omit a broker and advertise its partition without a leader. The same plain native producer writes to the healthy topic while the persistent response patch is armed, then writes to the omitted broker's topic after withdrawal. Independent unchanged leaders and exact logs distinguish directory omission from actual broker retirement.";
+        var scenario=new Scenario(DIRECTORY,new ClusterSpecification(2,List.of(new TopicSpec(topic,1),new TopicSpec(other,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));return new Catalogue.Entry(DIRECTORY,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+    }
+    private void directoryWrite(String name,String value){actions.add(new ProduceAttempt("writer",new ActorWorkload.Record(new Fixed(0),value),AttemptOutcome.SUCCESS,Set.of(),60000,0,name));}
+    private Step.Witness directoryTopology(String name,String other){return new Step.Witness(name, new StateRequest(new StateQuery.Topology(Set.of(topic,other),Set.of()),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
+    private Step.Witness directoryOffsets(String name,TopicPartition other){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p,other)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
     private Catalogue.Entry build(String id){
+        if(id.equals(DIRECTORY))return directory();
         steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));
         if(id.equals(OFFSET)) {
             steps.add(new Step.PrepareObservation(new RuleId("first-fetch"),RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER))));

@@ -247,6 +247,12 @@ public sealed interface Step {
         }
     }
 
+    /** Wait for exact durable extent and, optionally, a positive observed routed request after an earlier witness. */
+    record AwaitPartitionProgress(String name,String priorWitness,studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition partition,long expectedEnd,java.util.OptionalInt api,java.util.OptionalInt broker,Duration timeout) implements Step {
+        public AwaitPartitionProgress {Steps.segment("partition progress witness",name);Steps.segment("prior partition witness",priorWitness);Objects.requireNonNull(partition);Objects.requireNonNull(api);Objects.requireNonNull(broker);Objects.requireNonNull(timeout);if(name.equals(priorWitness)||expectedEnd<0||api.isPresent()!=broker.isPresent()||api.orElse(0)<0||api.orElse(0)>Short.MAX_VALUE||broker.orElse(0)<0||timeout.isZero()||timeout.isNegative()||timeout.compareTo(Duration.ofMinutes(2))>0||!timeout.equals(Duration.ofMillis(timeout.toMillis())))throw new IllegalArgumentException("invalid partition progress wait");}
+        public StateRequest request(){return studio.goodlabs.kafka.kestrel.domain.state.PartitionProgress.request(partition);}
+        @Override public Set<CapabilityId> requiredCapabilities(){var caps=new java.util.HashSet<>(request().requiredCapabilities());if(api.isPresent()){caps.add(CoreCapabilities.OBSERVATION);caps.add(ObservationCapabilities.REQUEST_OBSERVED);if(api.getAsInt()==0){caps.add(ObservationCapabilities.RESPONSE_WRITTEN);caps.add(ObservationCapabilities.RESPONSE_ERRORS);}}return Set.copyOf(caps);}
+    }
     /** Retain a broker counter read only after new connection refusals are independently observed. */
     record AwaitConnectionRejection(String name,String priorWitness,int broker,long minimum,Duration timeout) implements Step {
         public AwaitConnectionRejection {

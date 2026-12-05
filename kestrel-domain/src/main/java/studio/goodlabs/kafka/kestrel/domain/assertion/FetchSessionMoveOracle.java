@@ -27,7 +27,7 @@ public record FetchSessionMoveOracle(TopicPartition partition,int oldBroker,int 
         if(arms.size()!=1 || applied.size()!=1)return fail("missing single arm/application");
         var a=applied.get(0);var armed=arms.get(0);
         var r=requests.stream().filter(q->q.requestId().equals(a.requestId())).findFirst();
-        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || (r.get().sequence()<=armed.sequence() && answeredBefore(e,r.get(),armed.sequence())) || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || !establishedBefore(requests,r.get(),lo.frontier()))return fail("fault did not affect an established incremental Fetch on the old broker");
+        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || (r.get().sequence()<=armed.sequence() && answeredBefore(e,r.get(),armed.sequence())) || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || !establishedBefore(requests,r.get(),lo.frontier(),new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition())))return fail("fault did not affect an established incremental Fetch on the old broker");
         var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());
         var responses=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(q->q.requestId().equals(a.requestId()) && q.sequence()<=end.frontier()).toList();
         if(responses.size()!=1 || responses.get(0).sequence()<=a.sequence())return fail("missing attributable response to rejected Fetch");
@@ -43,10 +43,21 @@ public record FetchSessionMoveOracle(TopicPartition partition,int oldBroker,int 
      * connection preceded the witness, or the rejected request is itself the first incremental one (observed before the witness, so the session was in
      * use before the fault could act) and an initial request on the same connection created the session.
      */
-    private static boolean establishedBefore(List<ScenarioEvent.RequestObserved> requests,ScenarioEvent.RequestObserved r,long frontier){
-        if(requests.stream().anyMatch(p->p.sequence()<=frontier && FetchContinuityEvidence.sameSession(p,r)))return true;
-        return r.sequence()<=frontier && FetchSessionEvidence.incremental(r) && r.connection().isPresent() && !r.responseAttributionUnknown()
-                && requests.stream().anyMatch(q->q.sequence()<r.sequence() && FetchSessionEvidence.initial(q) && q.broker()==r.broker() && q.connection().equals(r.connection()) && !q.responseAttributionUnknown());
+    private static boolean establishedBefore(List<ScenarioEvent.RequestObserved> requests,ScenarioEvent.RequestObserved r,long frontier,PartitionReference target){
+        if(!FetchSessionEvidence.incremental(r) || r.connection().isEmpty() || r.responseAttributionUnknown())return false;
+        // A named partition in a prior incremental request is positive membership evidence; a full request is
+        // a premise only on this connection, before the witnessed established session. Do not infer membership
+        // from topology alone or from an unrelated session. The forgotten count has no entity identities.
+        var sameConnection=requests.stream().filter(q->q.sequence()<r.sequence() && q.broker()==r.broker() && q.connection().equals(r.connection())).toList();
+        long lastFull=sameConnection.stream().filter(FetchSessionEvidence::fullFetch).mapToLong(ScenarioEvent.RequestObserved::sequence).max().orElse(0);
+        var prior=sameConnection.stream().filter(q->q.sequence()>=lastFull && q.sequence()<=frontier && FetchContinuityEvidence.sameSession(q,r)).toList();
+        boolean established=!prior.isEmpty() || r.sequence()<=frontier && sameConnection.stream().anyMatch(q->q.sequence()==lastFull && FetchSessionEvidence.initial(q) && !q.responseAttributionUnknown());
+        if(!established || r.fetchSession().orElseThrow().forgottenPartitions()!=0)return false;
+        long named=prior.stream().filter(q->q.partitions().contains(target)).mapToLong(ScenarioEvent.RequestObserved::sequence).max().orElse(0);
+        if(named==0)named=sameConnection.stream().filter(q->q.sequence()==lastFull && q.sequence()<=frontier && FetchSessionEvidence.initial(q) && !q.responseAttributionUnknown() && q.partitions().contains(target)).mapToLong(ScenarioEvent.RequestObserved::sequence).max().orElse(0);
+        if(named==0)return false;
+        final long membership=named;
+        return sameConnection.stream().filter(q->q.sequence()>=membership).allMatch(q->!q.responseAttributionUnknown() && q.fetchSession().orElseThrow().forgottenPartitions()==0 && (q.sequence()==lastFull || FetchContinuityEvidence.sameSession(q,r)));
     }
     /** A request that was already answered when the rule was armed cannot have been rejected by it; one still parked is the pending long poll the rule explicitly took. */
     private static boolean answeredBefore(Evidence e,ScenarioEvent.RequestObserved request,long armedSequence){

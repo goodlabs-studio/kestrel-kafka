@@ -596,8 +596,17 @@ final class Fingerprint {
                 case COORDINATOR_ROUTE:
                     assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
                     break;
+                case CONTROLLER_CREATE: assertions.add("controller-create:"+framed(assertion.getControllerCreate().toString()));break;
+                case NEGOTIATED_VERSIONS: assertions.add("negotiated-versions:"+framed(assertion.getNegotiatedVersions().toString()));break;
+                case METADATA_PIPELINE: assertions.add("metadata-pipeline:"+framed(assertion.getMetadataPipeline().toString()));break;
+                case WIRE_ACKS: assertions.add("wire-acks:"+framed(assertion.getWireAcks().toString()));break;
+                case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(assertion.getTransactionResolution().toString()));break;
+                case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(assertion.getGroupMoveTrigger().toString()));break;
+                case TRANSACTION_CLOSED: assertions.add("transaction-closed:"+framed(assertion.getTransactionClosed().toString()));break;
                 case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(assertion.getAppliedResponse().toString()));break;
                 case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(assertion.getBatchProduce().toString()));break;
+                case KEYED_LOG: assertions.add("keyed-log:"+framed(assertion.getKeyedLog().toString()));break;
+                case BROKER_LIFECYCLE: assertions.add("broker-lifecycle:"+framed(assertion.getBrokerLifecycle().toString()));break;
                 case CONNECTION_REJECTION: assertions.add("connection-rejection:"+framed(assertion.getConnectionRejection().toString()));break;
                 case FAULT_RESULT: assertions.add("fault-result:"+framed(assertion.getFaultResult().toString()));break;
                 case GROUP_RESPONSE: assertions.add("group-response:"+framed(assertion.getGroupResponse().toString()));break;
@@ -792,6 +801,7 @@ final class Fingerprint {
                 one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
             case PLACE_GROUP_COORDINATOR:
                 one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
+            case AWAIT_PARTITION_PROGRESS: one.append("await-partition-progress\n");field(one,"parameters",step.getAwaitPartitionProgress().toString());break;
             case AWAIT_CONNECTION_REJECTION: one.append("await-connection-rejection\n");field(one,"parameters",step.getAwaitConnectionRejection().toString());break;
             case AWAIT_GROUP_EMPTY:
                 one.append("await-group-empty\n");field(one,"name",step.getAwaitGroupEmpty().getName());field(one,"prior",step.getAwaitGroupEmpty().getPriorWitness());field(one,"group",step.getAwaitGroupEmpty().getGroup());field(one,"timeout",Integer.toString(step.getAwaitGroupEmpty().getTimeoutMillis()));break;

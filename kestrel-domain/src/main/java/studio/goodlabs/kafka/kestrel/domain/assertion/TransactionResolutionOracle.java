@@ -1,0 +1,23 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.assertion;
+import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.state.*;
+/** One actual client resolution selects one common verdict across every declared partition and optional group offset. */
+public record TransactionResolutionOracle(String actor,int ordinal,List<Log> logs,Optional<Offset> offset) implements EvidenceAssertion {
+    public record Log(String witness,TopicPartition partition,List<String> committed,List<String> uncommitted){public Log{Objects.requireNonNull(partition);committed=List.copyOf(committed);uncommitted=List.copyOf(uncommitted);if(witness.isBlank() || new HashSet<>(committed).size()!=committed.size() || new HashSet<>(uncommitted).size()!=uncommitted.size())throw new IllegalArgumentException("invalid branch log");}}
+    public record Offset(String witness,String group,TopicPartition partition,long committedOffset){public Offset{Objects.requireNonNull(partition);if(witness.isBlank() || group.isBlank() || committedOffset<1)throw new IllegalArgumentException("invalid branch offset");}}
+    public TransactionResolutionOracle{logs=List.copyOf(logs);Objects.requireNonNull(offset);if(actor.isBlank() || ordinal<1 || ordinal>256 || logs.isEmpty() || logs.stream().map(Log::witness).distinct().count()!=logs.size() || offset.isPresent() && logs.stream().map(Log::witness).toList().contains(offset.get().witness()))throw new IllegalArgumentException("invalid resolution oracle");}
+    @Override public String name(){return "transaction resolution "+actor+"/"+ordinal+" "+logs.get(0).witness();}
+    @Override public boolean requiresWorkload(){return true;}
+    @Override public List<WitnessRequirement> witnesses(){var w=new ArrayList<WitnessRequirement>();for(var log:logs)w.add(WitnessRequirement.unordered(log.witness(),"log"));offset.ifPresent(o->w.add(WitnessRequirement.unordered(o.witness(),"committed-offsets")));return List.copyOf(w);}
+    @Override public AssertionResult evaluate(Evidence e){var report=e.workload(TransactionResolutionReport.class);boolean committed=report.receipt(actor,ordinal).committed();
+        for(var log:logs){var snapshot=e.witness(log.witness());if(!(snapshot.query() instanceof StateQuery.LogRead q) || q.isolation()!=ReadIsolation.READ_COMMITTED)throw new AssertionEvidenceException("resolution requires read-committed log");var expected=committed?log.committed():log.uncommitted();var result=new LogValuesOracle(log.witness(),log.partition(),expected,Set.of()).evaluate(e);if(!result.passed())return AssertionResult.fail(name(),"independent log disagrees with resolution: "+log.witness());var read=report.reads().get(log.witness());if(read==null)throw new AssertionEvidenceException("missing client read for "+log.witness());if(!read.equals(expected))return AssertionResult.fail(name(),"client read disagrees with resolution: "+log.witness());}
+        if(offset.isPresent()){var o=offset.get();var s=e.witness(o.witness());if(!(s.query() instanceof StateQuery.CommittedOffsets q) || !q.group().equals(o.group()) || !q.partitions().contains(o.partition()) || !(s.answer() instanceof StateAnswer.Present p) || !(p.value() instanceof StateValue.CommittedOffsetsValue v))throw new AssertionEvidenceException("missing scoped committed-offset witness");var actual=v.offsets().get(o.partition());if(committed?!Objects.equals(actual,o.committedOffset()):actual!=null && actual!=0)return AssertionResult.fail(name(),"group offset disagrees with resolution");}
+        return AssertionResult.pass(name());
+    }
+}

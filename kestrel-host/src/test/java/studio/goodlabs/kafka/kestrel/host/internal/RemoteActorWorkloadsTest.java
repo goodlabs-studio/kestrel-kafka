@@ -11,6 +11,57 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 class RemoteActorWorkloadsTest {
+    @Test void everyPublishedCatalogueDefinitionEncodesAndDecodesWithoutLosingActorPlan(){
+        for(var entry:Catalogue.list()){
+            var label=entry.id()+"@"+entry.revision();
+            var d=assertDoesNotThrow(()->RemoteCatalogue.definition(entry),label);
+            var plan=assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true),label);
+            assertEquals(entry.scenario().cluster().target(),plan.scenario().cluster().target(),label);
+            if(entry.actorWorkload().isPresent())assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()),label);
+        }
+    }
+    @Test void controllerAndCapacityDefinitionsRoundTripWithoutLosingStimuli(){
+        for(String id:java.util.List.of("consumer.group-capacity-retained","metadata.controller-advertisement-follow","metadata.broker-directory-omission")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            var plan=RemoteScenarios.toPlan(d,true);assertEquals(entry.scenario().cluster().target(),plan.scenario().cluster().target());
+            if(id.startsWith("consumer")){
+                assertEquals("1",d.getCluster().getBrokerSettingsMap().get("group.max.size"));
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setCluster(d.getCluster().toBuilder().clearBrokerSettings()).build()));
+            }else if(id.contains("controller")){
+                assertEquals(entry.scenario().steps(),plan.scenario().steps());
+                var b=d.toBuilder();var a=b.getActorWorkloadBuilder().getActionsBuilderList().stream().filter(RemoteProto.ActorAction.Builder::hasControllerExchange).findFirst().orElseThrow();
+                a.getControllerExchangeBuilder().setBroker(2);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+                var assertions=d.toBuilder();assertions.getAssertionsBuilderList().stream().filter(RemoteProto.ScenarioAssertion.Builder::hasControllerCreate).findFirst().orElseThrow().getControllerCreateBuilder().setReceiving(2);
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(assertions.build()));
+            }
+        }
+    }
+    @Test void resolutionAndAckDefinitionsRoundTripAndBindContracts(){
+        for(String id:java.util.List.of("transaction.leader-crash-atomicity","transaction.coordinator-restart-atomicity","transaction.coordinator-restart-abort","transaction.unknown-producer-recovery","transaction.group-coordinator-move-atomicity","produce.acknowledgment-modes","metadata.broker-directory-omission")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);if(a.hasResolveTransaction()){a.getResolveTransactionBuilder().setCommitMillis(11000);found=true;break;}if(a.hasWireAcksProduce()){a.getWireAcksProduceBuilder().setTimeoutMillis(21000);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);if(a.hasTransactionResolution()){a.getTransactionResolutionBuilder().getLogsBuilder(0).addCommitted("different");found=true;break;}if(a.hasTransactionClosed()){a.getTransactionClosedBuilder().setTransactionalId("other");found=true;break;}if(a.hasWireAcks()){a.getWireAcksBuilder().setVersion(8);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+    @Test void liveTopologyDefinitionsRoundTripAndBindProfiles(){
+        for(String id:java.util.List.of("client.broker-incarnation-recovery","client.broker-retirement-recovery","client.new-broker-discovery","metadata.partition-growth-live-clients")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);if(a.hasOpenKeyedProducer()){a.getOpenKeyedProducerBuilder().setMetadataMaxAgeMillis(2500);found=true;break;}if(a.hasOpenDirectConsumer()){a.getOpenDirectConsumerBuilder().setMetadataMaxAgeMillis(2500);found=true;break;}}
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;
+            for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);if(a.hasBrokerLifecycle()){a.getBrokerLifecycleBuilder().setTerminal("other");found=true;break;}if(a.hasKeyedLog()){a.getKeyedLogBuilder().setLogWitnesses(0,"other");found=true;break;}}
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+
     @Test void outageWireDefinitionsRoundTripAndBindNewContracts(){
         for(String id:java.util.List.of("produce.crash-after-apply-election","produce.leader-outage-bootstrap-up","produce.mixed-topic-outcomes","client.throttle-response-and-recovery","fetch.abandoned-native-poll")){
             var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);

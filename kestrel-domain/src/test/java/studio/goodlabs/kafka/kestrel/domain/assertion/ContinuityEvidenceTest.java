@@ -52,6 +52,13 @@ class ContinuityEvidenceTest {
   check(o.evaluate(new Evidence(first,firstWitnesses,Optional.empty())).passed());
   var orphan=new ArrayList<>(first);orphan.set(0,req(1,1,0,7,1,0,"other",List.of(REF)));
   check(!o.evaluate(new Evidence(orphan,firstWitnesses,Optional.empty())).passed());
+  // An unrelated partition in the initial request must not be inferred to include the moved partition.
+  var wrongTopic=new ArrayList<>(first);wrongTopic.set(0,req(1,1,0,0,0,0,"c",List.of(new PartitionReference(new TopicReference.Resolved("t"),1))));
+  check(!o.evaluate(new Evidence(wrongTopic,firstWitnesses,Optional.empty())).passed());
+  var forgotten=new ArrayList<>(first);forgotten.set(1,req(2,1,0,7,1,1,"c",List.of()));
+  check(!o.evaluate(new Evidence(forgotten,firstWitnesses,Optional.empty())).passed());
+  var unbound=new ArrayList<>(events);unbound.set(0,req(1,1,0,7,1,0,"c",List.of()));
+  check(!o.evaluate(new Evidence(unbound,witnesses,Optional.empty())).passed());
  }
 @Test void epoch(){
   var o=new LeaderEpochHistoryOracle("wire",P,2,3,"before","after","through",0,2);

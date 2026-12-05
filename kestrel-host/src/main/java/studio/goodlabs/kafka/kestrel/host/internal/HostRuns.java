@@ -707,8 +707,13 @@ final class HostRuns {
                 var claims=new java.util.ArrayList<WorkloadObservations>();
                 if(workloadReport!=null)claims.add(workloadReport);
                 if(!observations.isEmpty())claims.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations));
+                ControllerReports.domain(actorReport).ifPresent(claims::add);
+                ExternalNativeReports.domain(actorReport).ifPresent(claims::add);
                 CoordinatorReports.domain(actorReport).ifPresent(claims::add);
+                WireAcksReports.domain(actorReport).ifPresent(claims::add);
+                TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);
+                KeyedReports.domain(actorReport).ifPresent(claims::add);
                 LeaderEpochReports.domain(actorReport).ifPresent(claims::add);
                 TopicLifecycleReports.domain(actorReport).ifPresent(claims::add);
                 BatchOffsetReports.domain(actorReport).ifPresent(claims::add);
