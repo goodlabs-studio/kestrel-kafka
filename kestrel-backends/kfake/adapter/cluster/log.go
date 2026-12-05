@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"runtime"
 	"sort"
 
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -140,7 +141,9 @@ func (c *Cluster) ReadLog(ctx context.Context, p Partition, maxRecords int, comm
 func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.FetchResponseTopicPartition) (LogRead, error) {
 	out := LogRead{Start: start, End: end, Complete: true}
 	bad := func() (LogRead, error) {
-		return LogRead{}, fmt.Errorf("%w: incomplete or unsupported physical log coverage", ErrUnavailable)
+		// The line names which structural check of the physical log refused it.
+		_, _, line, _ := runtime.Caller(1)
+		return LogRead{}, fmt.Errorf("%w: incomplete or unsupported physical log coverage (log.go:%d)", ErrUnavailable, line)
 	}
 	if len(fetch.RecordBatches) > maxLogFetchBytes || maxRecords < 1 {
 		return bad()
@@ -156,6 +159,7 @@ func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.Fet
 			sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
 		}
 	}
+	openData := map[int64]bool{}
 	cursor := start
 	remaining := maxLogFetchBytes
 	raw := fetch.RecordBatches
@@ -225,13 +229,23 @@ func decodeLog(start, end int64, maxRecords int, committed bool, fetch *kmsg.Fet
 					return bad()
 				}
 				marker := binary.BigEndian.Uint16(r.Key[2:])
-				if marker > 1 || (committed && ((marker == 0) != aborting)) {
+				// An abort marker closes a transaction that wrote nothing here as legitimately as one that did (a
+				// transaction enrols the partition before its first record, and a producer whose only Produce was
+				// refused still aborts): it is listed as aborted only when its data was read between its first
+				// offset and this marker, and data read since the producer's last marker that is not so listed is
+				// refused rather than reported as committed.
+				dataSeen := openData[batch.ProducerID]
+				delete(openData, batch.ProducerID)
+				if marker > 1 || (committed && ((marker == 0 && !aborting && dataSeen) || (marker == 1 && aborting))) {
 					return bad()
 				}
 				if committed && aborting {
 					aborted[batch.ProducerID] = queue[1:]
 				}
 				continue
+			}
+			if txn {
+				openData[batch.ProducerID] = true
 			}
 			if committed && txn && aborting {
 				continue
