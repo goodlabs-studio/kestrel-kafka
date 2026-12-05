@@ -96,3 +96,24 @@ func TestABrokerPredicateOnAnApiWithoutItsCellIsRefusedNamingTheExactId(t *testi
 		t.Fatalf("a broker id that does not fit an int32: %v, want InvalidArgument", err)
 	}
 }
+
+// A Heartbeat rule may select the serving broker: the heartbeat goes to the group's coordinator, and a scenario that moves one group's
+// coordinator must be able to fault the old coordinator's answer without touching the others (ORKA: G-19, G-10). The cell is advertised for
+// API 12, so arming such a rule is not refused for a missing broker cell.
+func TestAHeartbeatRuleMayNameABrokerWithoutBeingRefusedForAMissingBrokerCell(t *testing.T) {
+	h := newHarness(t, control.Options{})
+	h.start("s1", spec(3, nil))
+	one := uint32(1)
+	rule := &wire.FaultRule{RuleId: "hb", Selector: &wire.RequestSelector{ApiKey: int32(kmsg.Heartbeat), BrokerId: &one, OccurrenceNth: 1,
+		OccurrenceScope: wire.OccurrenceScope_OCCURRENCE_SCOPE_CLUSTER},
+		Phase: wire.RequestPhase_REQUEST_PHASE_BEFORE_APPLY, Action: returnError(16)}
+	var trailer metadata.MD
+	_, err := h.client.ArmRule(context.Background(), &wire.ArmRuleRequest{SessionId: "s1", Rule: rule}, grpc.Trailer(&trailer))
+	if status.Code(err) == codes.FailedPrecondition {
+		for _, id := range typed(t, err, trailer).MissingCapabilityIds {
+			if id == "fault.match.api-12.broker" {
+				t.Fatalf("the Heartbeat broker cell is advertised: %v", err)
+			}
+		}
+	}
+}

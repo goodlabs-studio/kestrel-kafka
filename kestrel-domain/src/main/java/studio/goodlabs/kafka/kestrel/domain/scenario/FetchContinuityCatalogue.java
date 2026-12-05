@@ -35,7 +35,8 @@ final class FetchContinuityCatalogue {
             actions.add(new SetFetchPaused("reader",List.of(1),false));actions.add(new PollRecords("reader",List.of(new OffsetValue(1,1,"b1")),0,30000));
             assertions.add(new FetchForgottenOracle(q,0,"before","forgotten",1));
         }else{
-            var rule=new RuleId("stale-fetch");var selector=RequestSelector.of(KafkaApiKey.of(1),topic,0,new Occurrence(1,OccurrenceScope.CLUSTER)).onBroker(0);
+            var rule=new RuleId("stale-fetch");// An incremental Fetch names no partitions, so the rule scopes the established session by broker and may take the parked long poll; the oracle requires the response to identify partition 0.
+            var selector=new RequestSelector(KafkaApiKey.of(1),Optional.empty(),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)).onBroker(0).includingPending();
             steps.add(new Step.Inject(new FaultRule(rule,selector,RequestPhase.BEFORE_APPLY,new RuleAction.ReturnError(KafkaErrorCode.of(6)))));
             steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(1)),Step.MutationTiming.DURING_WORKLOAD));steps.add(topology("moved",topic));steps.add(new Step.ResumeWorkload("established"));
             actions.add(write(0,"p0-after"));actions.add(write(1,"p1-after"));actions.add(new Checkpoint("produced"));steps.add(new Step.AwaitWorkloadCheckpoint("produced",Step.CheckpointMode.LIVE_CONTROL_LANE));steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));steps.add(new Step.ResumeWorkload("produced"));
