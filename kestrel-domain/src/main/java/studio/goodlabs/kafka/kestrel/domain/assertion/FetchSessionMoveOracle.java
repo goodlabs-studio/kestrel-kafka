@@ -27,14 +27,20 @@ public record FetchSessionMoveOracle(TopicPartition partition,int oldBroker,int 
         if(arms.size()!=1 || applied.size()!=1)return fail("missing single arm/application");
         var a=applied.get(0);var armed=arms.get(0);
         var r=requests.stream().filter(q->q.requestId().equals(a.requestId())).findFirst();
-        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || r.get().sequence()<=armed.sequence() || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || requests.stream().noneMatch(p->p.sequence()<=lo.frontier() && FetchContinuityEvidence.sameSession(p,r.get())))return fail("fault did not affect an established incremental Fetch on the old broker");
+        if(r.isEmpty() || a.phase()!=RequestPhase.BEFORE_APPLY || armed.sequence()<=lo.frontier() || (r.get().sequence()<=armed.sequence() && answeredBefore(e,r.get(),armed.sequence())) || a.sequence()<=r.get().sequence() || r.get().broker()!=oldBroker || requests.stream().noneMatch(p->p.sequence()<=lo.frontier() && FetchContinuityEvidence.sameSession(p,r.get())))return fail("fault did not affect an established incremental Fetch on the old broker");
         var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());
         var responses=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(q->q.requestId().equals(a.requestId()) && q.sequence()<=end.frontier()).toList();
         if(responses.size()!=1 || responses.get(0).sequence()<=a.sequence())return fail("missing attributable response to rejected Fetch");
-        var entities=responses.get(0).errors().flatMap(ResponseErrors::completeEntities).orElseThrow(()->new AssertionEvidenceException("missing complete Fetch response entities"));
-        if(entities.stream().filter(x->x.group().isEmpty() && x.entity().equals(new ResponseErrors.Entity.Partition(target)) && x.error().value()==6).count()!=1)return fail("not-leader response does not identify the moved partition");
+        // The injected answer of an incremental Fetch carries its error in the envelope: the response names no partition entity (an incremental answer lists
+        // only changed partitions), so the rule's own error code is the attribution, and the partition is bound by the established session and the topology witnesses.
+        if(responses.get(0).error().map(c->c.value()!=6).orElse(true))return fail("rejected Fetch response does not carry the not-leader error");
+        if(responses.get(0).errors().flatMap(ResponseErrors::completeEntities).stream().flatMap(List::stream).anyMatch(x->x.group().isEmpty() && x.entity().equals(new ResponseErrors.Entity.Partition(target)) && x.error().value()!=6 && x.error().value()!=0))return fail("rejected Fetch response reports another error for the moved partition");
         if(requests.stream().noneMatch(q->q.sequence()>hi.frontier() && q.broker()==newBroker && q.partitions().contains(target)))return fail("no successor request for moved partition after witnessed transition");
         return AssertionResult.pass(name());
+    }
+    /** A request that was already answered when the rule was armed cannot have been rejected by it; one still parked is the pending long poll the rule explicitly took. */
+    private static boolean answeredBefore(Evidence e,ScenarioEvent.RequestObserved request,long armedSequence){
+        return e.trace().stream().anyMatch(x->x instanceof ScenarioEvent.ResponseWritten w && w.requestId().equals(request.requestId()) && w.sequence()<armedSequence);
     }
     private AssertionResult fail(String why){return AssertionResult.fail(name(),why);}
 }

@@ -46,6 +46,14 @@ func entitiesOf(c *kfake.Cluster, r kmsg.Request, learn func(id [16]byte, name s
 			}
 		}
 		return entities, true
+	case *kmsg.OffsetForLeaderEpochRequest:
+		// Every version names its topics by name; the partitions are the ones whose epoch end offset is asked.
+		for _, t := range req.Topics {
+			for _, p := range t.Partitions {
+				entities = append(entities, entityOf(t.Topic, "", p.Partition))
+			}
+		}
+		return entities, true
 	case *kmsg.AddPartitionsToTxnRequest:
 		// Only the classic client form has one transaction's unambiguous partitions.
 		if req.Version > 3 {

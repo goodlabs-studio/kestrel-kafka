@@ -212,3 +212,25 @@ func TestClassicEnrollmentPartitionEvidence(t *testing.T) {
 		t.Fatalf("broker enrollment conflated with client enrollment: %v", got)
 	}
 }
+
+// An OffsetForLeaderEpoch request names the partitions whose epoch end offset it asks, so an exact-version epoch query is attributable to
+// its partition in the observed trace (ORKA EPOCH-01), and a request naming no partition names none.
+func TestAnOffsetForLeaderEpochRequestNamesItsTopicsAndPartitions(t *testing.T) {
+	req := kmsg.NewPtrOffsetForLeaderEpochRequest()
+	req.Version = 4
+	topic := kmsg.NewOffsetForLeaderEpochRequestTopic()
+	topic.Topic = "orders"
+	for _, partition := range []int32{0, 2} {
+		p := kmsg.NewOffsetForLeaderEpochRequestTopicPartition()
+		p.Partition = partition
+		topic.Partitions = append(topic.Partitions, p)
+	}
+	req.Topics = append(req.Topics, topic)
+	got, ok := entitiesOf(nil, req, nil)
+	if !ok || len(got) != 2 || got[0].Topic != "orders" || got[0].Partition != 0 || got[1].Partition != 2 {
+		t.Fatalf("the request names orders-0 and orders-2: %+v (known %v)", got, ok)
+	}
+	if got, ok := entitiesOf(nil, kmsg.NewPtrOffsetForLeaderEpochRequest(), nil); !ok || len(got) != 0 {
+		t.Fatalf("a request without topics names no partition: %+v (known %v)", got, ok)
+	}
+}
