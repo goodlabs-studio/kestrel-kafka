@@ -50,10 +50,11 @@ public interface TopologyContract extends BackendContractFixture {
     CapabilityId TOPOLOGY = StateQuery.capabilityOf("topology");
     CapabilityId LEADER_EPOCH = new CapabilityId("state.field.topology.leader-epoch");
     CapabilityId TRANSACTION_COORDINATOR = new CapabilityId("state.field.topology.transaction-coordinator");
+    CapabilityId SHARE_COORDINATOR = new CapabilityId("state.field.topology.share-coordinator");
 
     /** Whether this contract applies to a capability. */
     static boolean isTopologyId(CapabilityId id) {
-        return id.equals(TOPOLOGY) || id.equals(LEADER_EPOCH) || id.equals(TRANSACTION_COORDINATOR);
+        return id.equals(TOPOLOGY) || id.equals(LEADER_EPOCH) || id.equals(TRANSACTION_COORDINATOR) || id.equals(SHARE_COORDINATOR);
     }
 
     private boolean advertised(CapabilityId id) {
@@ -187,6 +188,26 @@ public interface TopologyContract extends BackendContractFixture {
                 assertThat(after.coordinators().get(0).coordinator()).as("the group of the same spelling did not move").isEqualTo(group);
                 assertThat(view.coordinatorOfTransaction(session, "same-name")).as("and a client is told so").isEqualTo(target);
             }
+        }
+    }
+
+    @Test
+    default void aSharePartitionsCoordinatorIsABrokerAndTheOneAClientIsToldUnderTheFullKey() {
+        assumeAdvertised(SHARE_COORDINATOR);
+        CoordinatorRehashContract.CoordinatorView view = topologyCoordinatorView().orElseThrow(() -> new AssertionError(
+                "the backend advertises the share coordinator witness but its test class supplies no CoordinatorView to show it is true"));
+        try (ClusterSession session = createBackend().start(new ClusterSpecification(3, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(4, 1)))) {
+            StateValue.TopicTopology topic = topic(read(session, "contract-topic"), "contract-topic");
+            var key = new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey("share-group", "contract-topic", 0);
+            StateValue.TopologyValue value = (StateValue.TopologyValue) ((StateAnswer.Present) session.state().snapshot(
+                    new StateRequest(new StateQuery.Topology(Set.of("contract-topic"), Set.of(), Set.of(), Set.of(key)), ConsistencyGuarantee.AT_LEAST_FRONTIER)).answer()).value();
+            assertThat(value.shareCoordinators()).extracting(StateValue.ShareCoordinator::key).containsExactly(key);
+            StateValue.ShareCoordinator share = value.shareCoordinators().get(0);
+            assertThat(share.topicId()).as("the witness names the incarnation the client sees").isEqualTo(topic.topicId());
+            assertThat(value.brokers()).contains(share.coordinator());
+            assertThat(view.coordinatorOfShare(session, key.wireKey(share.topicId())))
+                    .as("the share coordinator a client is told for the full key")
+                    .isEqualTo(share.coordinator());
         }
     }
 

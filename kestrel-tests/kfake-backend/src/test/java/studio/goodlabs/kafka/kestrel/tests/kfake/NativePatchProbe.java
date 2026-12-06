@@ -76,6 +76,15 @@ final class NativePatchProbe {
                 .orElseThrow(() -> new AssertionError("the answer has no entry for " + key)).nodeId();
     }
 
+    /** The broker the answer names as the coordinator of the share partition {@code key} (FindCoordinator v6, key type 2). */
+    static int findShareCoordinatorNode(String address, String key) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 2).setCoordinatorKeys(List.of(key));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, (short) 6, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), (short) 6);
+        return response.coordinators().stream().filter(c -> c.key().equals(key)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + key)).nodeId();
+    }
+
     /** The broker the answer names as the coordinator of {@code group}, and nothing else of it: no client follows or repairs it. */
     static int findCoordinatorNode(String address, String group) {
         FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 0).setCoordinatorKeys(List.of(group));

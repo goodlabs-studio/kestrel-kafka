@@ -1147,6 +1147,11 @@ final class KafkaTraffic
     }
 
     @Override
+    public int coordinatorOfShare(ClusterSession session, String wireKey) {
+        return NativePatchProbe.findShareCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), wireKey);
+    }
+
+    @Override
     public int coordinatorOfTransaction(ClusterSession session, String transactionalId) {
         return NativePatchProbe.findTransactionCoordinatorNode(session.bootstrapEndpoints().addresses().get(0), transactionalId);
     }
