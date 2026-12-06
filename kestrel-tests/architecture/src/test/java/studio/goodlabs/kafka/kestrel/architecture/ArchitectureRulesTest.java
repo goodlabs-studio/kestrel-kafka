@@ -200,6 +200,17 @@ class ArchitectureRulesTest {
                     "org.opentest4j..",
                     "java..");
 
+    /** Native actor I/O is an optional driving adapter, not a second scenario engine. */
+    @ArchTest
+    static final ArchRule native_actor_adapter_depends_only_on_the_consumer_contract_and_kafka_client = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.adapters.kafkaactors..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage("studio.goodlabs.kafka.kestrel.adapters.kafkaactors..",
+                    "studio.goodlabs.kafka.kestrel.domain..", "studio.goodlabs.kafka.kestrel.api..",
+                    "org.apache.kafka..", "java..");
+
     @ArchTest
     static final ArchRule core_never_references_a_specific_simulator = noClasses()
             .that()

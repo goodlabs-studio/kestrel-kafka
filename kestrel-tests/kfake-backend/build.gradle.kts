@@ -9,6 +9,7 @@
 dependencies {
     testImplementation(project(":kestrel-adapters:grpc"))
     testImplementation(project(":kestrel-bootstrap"))
+    testImplementation(project(":kestrel-adapters:kafka-actors"))
     testImplementation(project(":kestrel-tests:backend-contract"))
     // The comparison model and the real-Kafka reference fixture (#26); the differential test is opt-in, see realKafkaConformance.
     testImplementation(project(":kestrel-tests:simulator-conformance"))

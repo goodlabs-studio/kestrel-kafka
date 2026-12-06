@@ -619,21 +619,24 @@ final class HostRuns {
 
         private WorkloadObservations projectReport(KafkaWorkloadReport workloadReport, RemoteProto.ActorCompletionReport actorReport) {
             if(actorReport!=null) {
-                var observations=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation>();
-                for(var actor:actorReport.getActorsList())for(var id:actor.getNativeProducerIdentitiesList())observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation(actor.getActor(),id.getActionOrdinal(),id.getProducerId(),id.getProducerEpoch()));
                 var claims=new java.util.ArrayList<WorkloadObservations>();
                 if(workloadReport!=null)claims.add(workloadReport);
-                if(!observations.isEmpty())claims.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport(observations));
+                ProducerOutcomeReports.identities(actorReport).ifPresent(claims::add);
+                ProducerOutcomeReports.domain(actorReport).ifPresent(claims::add);
+                NativeConsumerReports.domain(actorReport).ifPresent(claims::add);
                 OutstandingRequestReports.domain(actorReport).ifPresent(claims::add);
                 ControllerReports.domain(actorReport).ifPresent(claims::add);
                 ExternalNativeReports.domain(actorReport).ifPresent(claims::add);
+                ExternalNativeReports.runtimeDomain(actorReport).ifPresent(claims::add);
                 CoordinatorReports.domain(actorReport).ifPresent(claims::add);
                 WireAcksReports.domain(actorReport).ifPresent(claims::add);
                 TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
+                NamedLogReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ControlLaneReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);
                 KeyedReports.domain(actorReport).ifPresent(claims::add);
                 LeaderEpochReports.domain(actorReport).ifPresent(claims::add);
-                TopicLifecycleReports.domain(actorReport).ifPresent(claims::add);
+                ProtocolExchangeReports.domain(launch.actorWorkload(),actorReport).ifPresent(r->{claims.add(r);r.topology().ifPresent(claims::add);});
                 TopicIncarnationReports.domain(actorReport).ifPresent(claims::add);
                 ScopedTopicReports.domain(actorReport).ifPresent(claims::add);
                 ProtocolProbeReports.domain(actorReport).ifPresent(claims::add);

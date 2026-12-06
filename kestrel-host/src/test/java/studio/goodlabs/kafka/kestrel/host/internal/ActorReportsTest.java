@@ -11,11 +11,15 @@ import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 
 class ActorReportsTest {
     @Test void conditionalResolutionRequiresActualBranchAndSettlement(){
-        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResolveTransaction(ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(1000).setRetryCommit(false).setAbortMillis(1000).setRequireAbort(true))).addActions(ActorAction.newBuilder().setSettleTransaction(ActorSettleTransaction.newBuilder().setActor("writer").setPriorOrdinal(1))).addActions(ActorAction.newBuilder().setRecoverTransaction(ActorRecoverTransaction.newBuilder().setActor("replacement").setPriorActor("writer").setPriorOrdinal(1).setTimeoutMillis(1000))).build();
+        var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResolveTransaction(ActorResolveTransaction.newBuilder().setActor("writer").setCommitMillis(1000).setRetryCommit(false).setAbortMillis(1000).setRequireAbort(true))).addActions(ActorAction.newBuilder().setSettleTransaction(ActorSettleTransaction.newBuilder().setActor("writer").setPriorOrdinal(1))).addActions(ActorAction.newBuilder().setRecoverTransaction(ActorRecoverTransaction.newBuilder().setActor("replacement").setPriorActor("writer").setPriorOrdinal(1).setInput("input").setOutput("output").setTimeoutMillis(1000))).build();
         var resolved=ActorTransactionResolutionObservation.newBuilder().setActionOrdinal(1).setProduced(false).setCommitAttempted(true).setCommitted(true).setAbortAttempted(false).setSettlementOrdinal(2).build();
         var recovered=ActorTransactionRecoveryObservation.newBuilder().setActionOrdinal(3).setPriorOrdinal(1).setSkipped(true).setCommitted(false).build();
         var a=ActorObservation.newBuilder().setActor("writer").addTransactionResolutions(resolved).build();var b=ActorObservation.newBuilder().setActor("replacement").addTransactionRecoveries(recovered).build();var report=ActorCompletionReport.newBuilder().addActors(a).addActors(b).build();
         assertDoesNotThrow(()->TransactionResolutionReports.validate(w,report));
+        var projected=TransactionResolutionReports.domain(report).orElseThrow();
+        assertEquals(2,projected.resolutions().get(0).settlementOrdinal());
+        assertEquals(1,projected.recoveries().get(0).priorOrdinal());
+        assertTrue(projected.recoveries().get(0).skipped());
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().clearTransactionResolutions()).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().clearCommitted())).build()));
         assertThrows(RuntimeException.class,()->TransactionResolutionReports.validate(w,report.toBuilder().setActors(0,a.toBuilder().setTransactionResolutions(0,resolved.toBuilder().setSettlementOrdinal(0))).build()));
@@ -32,12 +36,12 @@ class ActorReportsTest {
         var w=ActorWorkload.newBuilder().setTopic("t").addActions(ActorAction.newBuilder().setResetAbandonablePoll(ActorWait.newBuilder().setActor("reader").setTimeoutMillis(15000))).build();
         var r=ActorResetPollObservation.newBuilder().setActionOrdinal(1).setSocketsReset(1).setPollPending(true).setJoined(true).build();
         var obs=ActorObservation.newBuilder().setActor("reader").addResetPolls(r).build();
-        assertDoesNotThrow(()->ResetPollReports.validate(w,obs));
-        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().clearResetPolls().build()));
-        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().addResetPolls(r).build()));
-        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setSocketsReset(0)).build()));
-        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setPollPending(false)).build()));
-        assertThrows(RuntimeException.class,()->ResetPollReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setJoined(false)).build()));
+        assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearResetPolls().build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addResetPolls(r).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setSocketsReset(0)).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setPollPending(false)).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setResetPolls(0,r.toBuilder().setJoined(false)).build()));
     }
     @Test void batchProduceReceiptsMustMatchCompleteDeclaredEntityVerdicts(){
         var p=TopicPartitionRef.newBuilder().setTopic("t").setPartition(0).build();var q=p.toBuilder().setTopic("u").build();
@@ -68,14 +72,14 @@ class ActorReportsTest {
         var e=ActorConsumerError.newBuilder().setMessage("fenced").setKafkaCode(82).setRetriable(false).build();
         var receipt=ActorConsumerErrorObservation.newBuilder().setActionOrdinal(1).addErrors(e).build();
         var obs=ActorObservation.newBuilder().setActor("member").addErrors("fenced").addConsumerErrors(receipt).build();
-        assertDoesNotThrow(()->ConsumerErrorReports.validate(w,obs));
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().clearConsumerErrors().build()));
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().clearErrors().build()));
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().setRetriable(true))).build()));
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().clearRetriable())).build()));
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(w,obs.toBuilder().addConsumerErrors(receipt).build()));
+        assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearConsumerErrors().build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearErrors().build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().setRetriable(true))).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setConsumerErrors(0,receipt.toBuilder().setErrors(0,e.toBuilder().clearRetriable())).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addConsumerErrors(receipt).build()));
         var none=w.toBuilder().setActions(0,ActorAction.newBuilder().setCheckConsumerErrors(check.clearExpectedError().setNonRetriable(false))).build();
-        assertThrows(RuntimeException.class,()->ConsumerErrorReports.validate(none,obs));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(none,obs));
     }
     private static ActorWorkload workload() {
         return ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("wire").setRole(WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
@@ -83,20 +87,25 @@ class ActorReportsTest {
     }
     @Test void multiTopicPollReceiptsRejectMissingOrWrongTopicAndUnexpectedErrors(){
         var a=TopicOffsetValue.newBuilder().setTopic("a").setPartition(0).setOffset(0).setValue("a0").build();var b=a.toBuilder().setTopic("b").setValue("b0").build();
-        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setPollTopicRecords(ActorPollTopicRecords.newBuilder().setActor("reader").addRecords(a).addRecords(b))).build();
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setPollTopicRecords(ActorPollTopicRecords.newBuilder().setActor("reader").setTimeoutMillis(1000).addRecords(a).addRecords(b))).build();
         var receipt=ActorTopicPollObservation.newBuilder().setActionOrdinal(1).addRecords(b).addRecords(a).build();var obs=ActorObservation.newBuilder().setActor("reader").addTopicPolls(receipt).build();
-        assertDoesNotThrow(()->TopicPollReports.validate(w,obs));
-        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().clearTopicPolls().build()));
-        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().addTopicPolls(receipt).build()));
-        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().setTopic("c"))).build()));
-        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().addErrors("unexpected")).build()));
-        assertThrows(RuntimeException.class,()->TopicPollReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().clearOffset())).build()));
+        assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearTopicPolls().build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addTopicPolls(receipt).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().setTopic("c"))).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().addErrors("unexpected")).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setTopicPolls(0,receipt.toBuilder().setRecords(0,b.toBuilder().clearOffset())).build()));
     }
     @Test void epochLookupRequiresActualBoundEpochsAndIndependentDirectAnswer(){
-        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setActor("wire"))).addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setActor("wire").setPriorOrdinal(1).setIncrement(1))).addActions(ActorAction.newBuilder().setEpochEndOffset(ActorEpochEndOffset.newBuilder().setActor("wire").setCurrentOrdinal(2).setRequestedOrdinal(1).setExpectedEndOffset(3))).build();
+        var w=ActorWorkload.newBuilder().setTopic("a").addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire"))).addActions(ActorAction.newBuilder().setCaptureLeaderEpoch(ActorCaptureLeaderEpoch.newBuilder().setTimeoutMillis(1000).setActor("wire").setPriorOrdinal(1).setIncrement(1))).addActions(ActorAction.newBuilder().setEpochEndOffset(ActorEpochEndOffset.newBuilder().setTimeoutMillis(1000).setActor("wire").setCurrentOrdinal(2).setRequestedOrdinal(1).setExpectedEndOffset(3))).build();
         var first=ActorLeaderEpochCapture.newBuilder().setActionOrdinal(1).setBroker(0).setEpoch(5).setTopicId("0123456789abcdef0123456789abcdef").build();var second=first.toBuilder().setActionOrdinal(2).setEpoch(6).build();
         var result=EpochEndOffsetResult.newBuilder().setErrorCode(0).setEpoch(5).setEndOffset(3).build();var query=ActorEpochEndOffsetObservation.newBuilder().setActionOrdinal(3).setCurrentEpoch(6).setRequestedEpoch(5).setSelected(result).setDirect(result).build();var obs=ActorObservation.newBuilder().setActor("wire").addLeaderEpochs(first).addLeaderEpochs(second).addEpochEndOffsets(query).build();
         assertDoesNotThrow(()->LeaderEpochReports.validate(w,obs));
+        var projected=LeaderEpochReports.domain(ActorCompletionReport.newBuilder().addActors(obs).build()).orElseThrow();
+        assertEquals(6,projected.queries().get(0).currentEpoch());
+        assertEquals(5,projected.queries().get(0).requestedEpoch());
+        assertEquals(3L,projected.queries().get(0).selected().endOffset());
+        assertEquals(projected.queries().get(0).selected(),projected.queries().get(0).direct());
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().clearLeaderEpochs().build()));
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setLeaderEpochs(1,second.toBuilder().setEpoch(7)).build()));
         assertThrows(RuntimeException.class,()->LeaderEpochReports.validate(w,obs.toBuilder().setEpochEndOffsets(0,query.toBuilder().clearDirect()).build()));
@@ -108,12 +117,12 @@ class ActorReportsTest {
         var w=ActorWorkload.newBuilder().setTopic("future").addActions(ActorAction.newBuilder().setAwaitDiscovery(ActorAwaitDiscovery.newBuilder().setActor("writer").setRequirePendingProduce(true).setTimeoutMillis(1000))).build();
         var r=ActorDiscoveryObservation.newBuilder().setActionOrdinal(1).setMetadataReads(1).setPendingProduce(true).build();
         var obs=ActorObservation.newBuilder().setActor("writer").addDiscovery(r).build();
-        assertDoesNotThrow(()->TopicLifecycleReports.validate(w,obs));
-        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().clearDiscovery().build()));
-        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().addDiscovery(r).build()));
-        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setMetadataReads(0)).build()));
-        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setPendingProduce(false)).build()));
-        assertThrows(RuntimeException.class,()->TopicLifecycleReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().clearPendingProduce()).build()));
+        assertDoesNotThrow(()->NativeConsumerReports.validate(w,obs));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().clearDiscovery().build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().addDiscovery(r).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setMetadataReads(0)).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().setPendingProduce(false)).build()));
+        assertThrows(RuntimeException.class,()->NativeConsumerReports.validate(w,obs.toBuilder().setDiscovery(0,r.toBuilder().clearPendingProduce()).build()));
     }
 
     @Test void batchOffsetReceiptsMustPreserveEveryOrderedGroupAndOffset(){
@@ -226,7 +235,7 @@ class ActorReportsTest {
         var admin=ActorTopicAdmin.newBuilder().setActor("wire").setOperation(TopicAdminKind.TOPIC_ADMIN_KIND_DELETE)
                 .addResources(ActorTopicAdminResource.newBuilder().setTopic("existing").setExpectedError(0))
                 .addResources(ActorTopicAdminResource.newBuilder().setTopic("missing").setExpectedError(3));
-        var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setTopicAdmin(admin)).build();
+        var w=workload().toBuilder().clearActions().addActions(ActorAction.newBuilder().setTopicAdmin(admin.setTimeoutMillis(1000))).build();
         var results=ActorTopicAdminObservation.newBuilder().setActionOrdinal(1)
                 .addVerdicts(ActorTopicVerdict.newBuilder().setTopic("existing").setErrorCode(0))
                 .addVerdicts(ActorTopicVerdict.newBuilder().setTopic("missing").setErrorCode(3));
@@ -266,6 +275,19 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setNativeCallback(false))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setTopic("other"))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,observation.clone().setProduceAttempts(0,result.clone().setSucceeded(true).clearError())).build()));
+    }
+
+    @Test void fixedPrimaryTopicAttemptRequiresActualRetainedOutcome() {
+        var attempt=ActorProduceAttempt.newBuilder().setActor("writer").setRecord(ActorRecordInput.newBuilder().setPartition(WorkloadPartition.newBuilder().setFixed(0)).setValue("v"))
+                .setOutcome(ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_SUCCESS).setTimeoutMillis(1000);
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActors(WorkloadActor.newBuilder().setId("writer"))
+                .addActions(ActorAction.newBuilder().setProduceAttempt(attempt)).build();
+        var result=ActorProduceAttemptObservation.newBuilder().setActionOrdinal(1).setTopic("orders").setPartition(0).setSucceeded(true);
+        var report=ActorCompletionReport.newBuilder().addCompletedActions(1).addActors(ActorObservation.newBuilder().setActor("writer").addProduceAttempts(result)).build();
+        assertDoesNotThrow(()->ActorReports.report(w,report));
+        assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,report.getActors(0).toBuilder().clearProduceAttempts()).build()));
+        var retained=ProducerOutcomeReports.domain(report).orElseThrow().receipts().get(0);
+        assertEquals(new studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport.Attempt("writer",1,"orders",0,true,"",java.util.OptionalInt.empty(),false),retained);
     }
 
     @Test void failedCommitRequiresAnAttributedNativeRefusalBeforeDeadline() {

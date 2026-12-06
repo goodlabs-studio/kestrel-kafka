@@ -200,7 +200,7 @@ final class RemoteActorWorkloads {
         },a.getGroup(),a.getCooperative(),a.getMaxInflight(),a.getTransactionalId(),a.getInputTopic(),a.getCompression(),a.getInstanceId(),a.getSessionTimeoutMillis(),a.getHeartbeatMillis(),a.hasProducerProfile()?java.util.Optional.of(new ProducerProfile(a.getProducerProfile().getDeliveryMillis(),a.getProducerProfile().getRequestMillis(),a.getProducerProfile().getOverheadMillis(),a.getProducerProfile().getRecordRetries())):java.util.Optional.empty(),a.getMetadataMinAgeMillis(),a.getTransactionTimeoutMillis(),a.getIdempotentDeliveryMillis(),a.getRetryFirstReadEof(),a.getMetadataMaxAgeMillis())).toList();
         return new ActorWorkload(wire.getTopic(),actors,wire.getActionsList().stream().map(RemoteActorWorkloads::action).toList(),wire.getInterventionCheckpointsList(),wire.getInitiallyAbsentPartitions());
     }
-    private static Action action(RemoteProto.ActorAction w) {
+    static Action action(RemoteProto.ActorAction w) {
         return switch(w.getKindCase()) {
             case OPEN -> new Open(w.getOpen().getActor());
             case POLL_NATIVE -> { var a=w.getPollNative(); if(a.getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_UNSPECIFIED || a.getMode()==RemoteProto.ActorPollMode.UNRECOGNIZED) throw new IllegalArgumentException("missing native poll mode"); yield new PollNative(a.getActor(),PollMode.valueOf(a.getMode().name().substring("ACTOR_POLL_MODE_".length())),a.getValue(),a.getTolerateErrors(),a.getTimeoutMillis()); }

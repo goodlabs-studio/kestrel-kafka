@@ -8,9 +8,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 class OffsetDepartureReportsTest {
     @Test void requiresActualJoinedDepartureAndExactFreshOffset(){
-        var start=RemoteProto.ActorOffsetRequest.newBuilder().setActor("old").setGroup("a").setMode(RemoteProto.OffsetMode.OFFSET_MODE_START_COMMIT).setOffset(7).setErrorCode(0);
-        var depart=RemoteProto.ActorOffsetRequest.newBuilder().setActor("old").setGroup("a").setMode(RemoteProto.OffsetMode.OFFSET_MODE_DEPART).setStartOrdinal(1).setErrorCode(0);
-        var fetch=RemoteProto.ActorOffsetRequest.newBuilder().setActor("fresh").setGroup("b").setMode(RemoteProto.OffsetMode.OFFSET_MODE_FETCH).setOffset(-1).setErrorCode(0);
+        var start=RemoteProto.ActorOffsetRequest.newBuilder().setTimeoutMillis(1000).setActor("old").setGroup("a").setMode(RemoteProto.OffsetMode.OFFSET_MODE_START_COMMIT).setOffset(7).setErrorCode(0);
+        var depart=RemoteProto.ActorOffsetRequest.newBuilder().setTimeoutMillis(1000).setActor("old").setGroup("a").setMode(RemoteProto.OffsetMode.OFFSET_MODE_DEPART).setStartOrdinal(1).setErrorCode(0);
+        var fetch=RemoteProto.ActorOffsetRequest.newBuilder().setTimeoutMillis(1000).setActor("fresh").setGroup("b").setMode(RemoteProto.OffsetMode.OFFSET_MODE_FETCH).setOffset(-1).setErrorCode(0);
         var plan=RemoteProto.ActorWorkload.newBuilder().addActions(RemoteProto.ActorAction.newBuilder().setOffsetRequest(start)).addActions(RemoteProto.ActorAction.newBuilder().setOffsetRequest(depart)).addActions(RemoteProto.ActorAction.newBuilder().setOffsetRequest(fetch)).build();
         var close=RemoteProto.ActorOffsetReceipt.newBuilder().setActionOrdinal(2).setGroup("a").setDepartedStartOrdinal(1);
         var absent=RemoteProto.ActorOffsetReceipt.newBuilder().setActionOrdinal(3).setGroup("b").setErrorCode(69).setOffset(-1);

@@ -15,19 +15,19 @@ class TopicIncarnationReportsTest {
     @Test void retiredIdentityComesFromActualPrecedingMetadata(){
         byte[] old=new byte[16];old[15]=1;byte[] fresh=new byte[16];fresh[15]=2;
         var plan=RemoteProto.ActorWorkload.newBuilder().setTopic("orders")
-            .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("old").setTopic("orders").setVersion(12)))
-            .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("fresh").setTopic("orders").setVersion(12)))
-            .addActions(RemoteProto.ActorAction.newBuilder().setWirePartitionRead(RemoteProto.ActorWirePartitionRead.newBuilder().setActor("fresh").setPartition(0).setVersion(13).setMetadataOrdinal(1).setExpectedError(100))).build();
+            .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("old").setTopic("orders").setVersion(12).setTimeoutMillis(1000).setExpectedTopicError(0)))
+            .addActions(RemoteProto.ActorAction.newBuilder().setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("fresh").setTopic("orders").setVersion(12).setTimeoutMillis(1000).setExpectedTopicError(0)))
+            .addActions(RemoteProto.ActorAction.newBuilder().setWirePartitionRead(RemoteProto.ActorWirePartitionRead.newBuilder().setActor("fresh").setPartition(0).setVersion(13).setCurrentEpoch(-1).setOperation(RemoteProto.PartitionReadOperation.PARTITION_READ_OPERATION_FETCH).setTimeoutMillis(1000).setMetadataOrdinal(1).setExpectedError(100))).build();
         var metadata=RemoteProto.ActorWireMetadataObservation.newBuilder().setActionOrdinal(1).setTopic("orders").setTopicError(0).setTopicId(HexFormat.of().formatHex(old));
         var receipt=RemoteProto.ActorWireFetchObservation.newBuilder().setActionOrdinal(3).setTopicId(ByteString.copyFrom(old)).setPartition(0).setErrorCode(100).setHighWatermark(-1).setRecordBytes(0).build();
         var owner=RemoteProto.ActorObservation.newBuilder().setActor("fresh").addWireFetches(receipt).build();
         var report=RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("old").addWireMetadata(metadata)).addActors(owner).build();
-        assertDoesNotThrow(()->TopicIncarnationReports.validateFetch(plan,report,owner,receipt));
-        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validateFetch(plan,report,owner,receipt.toBuilder().setTopicId(ByteString.copyFrom(fresh)).build()));
-        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validateFetch(plan,report,owner,receipt.toBuilder().clearHighWatermark().build()));
-        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validateFetch(plan,report,owner,receipt.toBuilder().clearRecordBytes().build()));
-        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validateFetch(plan,report,owner,receipt.toBuilder().setErrorCode(0).build()));
-        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validateFetch(plan,report.toBuilder().removeActors(0).build(),owner,receipt));
+        assertDoesNotThrow(()->TopicIncarnationReports.validate(plan,report));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().setTopicId(ByteString.copyFrom(fresh)))).build()));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().clearHighWatermark())).build()));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().clearRecordBytes())).build()));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().setActors(1,owner.toBuilder().setWireFetches(0,receipt.toBuilder().setErrorCode(0))).build()));
+        assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().removeActors(0).build()));
     }
     @Test void definitionRoundTripsAndFingerprintBindsExtentAndIdentity(){
         var entry=Catalogue.instantiate("metadata.topic-incarnation","1",Map.of());var d=RemoteCatalogue.definition(entry);

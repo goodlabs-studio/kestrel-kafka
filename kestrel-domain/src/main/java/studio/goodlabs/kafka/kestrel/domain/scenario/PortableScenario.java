@@ -65,6 +65,13 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
         var assertions = scenario.assertions();
         if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(scenario.steps())))
             throw new IllegalArgumentException("actor workload checkpoints differ from scenario steps");
+        var indexed=new java.util.LinkedHashMap<Integer,ActorWorkload.Action>();
+        for(int i=0;i<actorWorkload.actions().size();i++)indexed.put(i+1,actorWorkload.actions().get(i));
+        for(var entry:NamedLogReadAdmission.expected(indexed).entrySet()){
+            var w=entry.getValue();
+            var witnesses=Steps.flatten(scenario.steps()).stream().filter(s->s instanceof Step.Witness v && v.name().equals(entry.getKey())).map(s->(Step.Witness)s).toList();
+            if(witnesses.size()!=1 || !(witnesses.get(0).request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.LogRead q) || !q.partition().equals(NamedLogReadAdmission.partition(actorWorkload.topic(),w)) || q.isolation()!=w.isolation())throw new IllegalArgumentException("named read has no matching log witness: "+entry.getKey());
+        }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
         for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}

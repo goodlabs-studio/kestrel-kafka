@@ -4079,12 +4079,38 @@ message ActorObservation {
 }
 message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
 message ActorLogObservation { string witness = 1; repeated string values = 2; }
+message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
+message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
+message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
+message ActorAssignedMember { string actor = 1; repeated int32 partitions = 2; }
+message ActorAssignmentSnapshot { repeated ActorAssignedMember members = 1; }
+message ActorPartitionBindingSnapshot { string actor = 1; string name = 2; repeated int32 owned = 3; }
+message ActorValuesSnapshot { string actor = 1; repeated string values = 2; repeated string errors = 3; }
+message ActorRevocationSnapshot { string actor = 1; repeated ActorRevocationObservation events = 2; }
+message ActorFinalizedFeatureObservation { string name = 1; optional int32 level = 2; }
+message ActorProcessedPosition { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; }
+message ActorProcessedRecord { string actor = 1; string input_topic = 2; ActorProcessedPosition input = 3; string output_topic = 4; ActorProcessedPosition output = 5; }
+// Observations at the actual action boundary, not reconstructed from final actor state.
+message ActorControlReceipt {
+  uint32 action_ordinal = 1;
+  oneof observation {
+    ActorQueuedCallbacks acknowledged = 2;
+    ActorQuietCallbacks quiet = 3;
+    ActorAssignmentSnapshot assignment = 4;
+    ActorPartitionBindingSnapshot partition_binding = 5;
+    ActorValuesSnapshot values = 6;
+    ActorRevocationSnapshot revocations = 7;
+    ActorFinalizedFeatureObservation feature = 8;
+    ActorProcessedRecord processed = 9;
+  }
+}
 message ActorCompletionReport {
   // Actual completed action ordinals (1-based), in the current control-lane order.
   repeated uint32 completed_actions = 1;
   repeated ActorObservation actors = 2;
   repeated ActorCoordinatorObservation coordinators = 3;
   repeated ActorLogObservation logs = 4;
+  repeated ActorControlReceipt control_receipts = 5;
 }
 message SignalWorkloadRequest {
   string run_id = 1;

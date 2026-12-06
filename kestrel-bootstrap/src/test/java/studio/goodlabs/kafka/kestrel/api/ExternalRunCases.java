@@ -109,12 +109,10 @@ final class ExternalRunCases {
                 reject(()->run.arrive("cut",RECEIPT));reject(()->run.complete(complete(true)));
                 check(run.completion().isEmpty()&&run.state().terminal(),"cancelled run accepted report");
             }
-            var unsupported=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()&&!ActorReportContract.supportsJava(e.actorWorkload().orElseThrow())).findFirst().orElseThrow().definition();
-            var seams=unsupported.actorWorkload().orElseThrow().interventionCheckpoints().stream().map(c->new ActorBinding.Intervention(c,ActorBinding.Mode.DIRECT_CONTROL,"")).toList();
             int before=provider.created.get(), startsBefore=provider.started.get();
-            try(var run=kestrel.scenarios().startExternal(unsupported,options,ExternalWorkloadBinding.actors(unsupported.scenario().compatibility().client(),new ActorBinding("test-adapter",seams)))){
-                check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Unsupported,"unsupported plan not refused");
-                check(run.state().terminal()&&run.state().bootstrapServers().isEmpty(),"unsupported plan published endpoints");
+            try(var run=kestrel.scenarios().startExternal(definition(),options,ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of())))){
+                check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"missing intervention binding not refused");
+                check(run.state().terminal()&&run.state().bootstrapServers().isEmpty(),"invalid plan published endpoints");
             }
             try(var run=kestrel.scenarios().startExternal(definition(),options,ExternalWorkloadBinding.untyped(CLIENT))){
                 check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"missing binding not refused");
@@ -146,5 +144,70 @@ final class ExternalRunCases {
         check(supported.containsAll(List.of("authorization.scoped-topic-batch","protocol.unknown-tag-equivalence","coordinator.share-partition-isolation","metadata.controller-advertisement-follow")),"expected families not supported: "+supported);
         System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);
     }
-    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");}
+    private static PortableScenario managedDefinition(){
+        var scenario=new Scenario("managed-control",definition().scenario().cluster(),Set.of(),
+                List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload()),
+                List.of(new ProtocolProbeOracle(PAIR.expectation(),3)),Duration.ofSeconds(20));
+        var plan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of());
+        return new PortableScenario(scenario,true,Optional.of(plan));
+    }
+    private static final class ManagedExecutor implements ActorExecutor {
+        final List<Integer> calls=new CopyOnWriteArrayList<>();
+        final AtomicInteger opened=new AtomicInteger(),closed=new AtomicInteger();
+        final CountDownLatch entered=new CountDownLatch(1);
+        final boolean equivalent,missing,cleanupFailure,blocked,unsupported;
+        ManagedExecutor(boolean equivalent,boolean missing,boolean cleanupFailure,boolean blocked,boolean unsupported){
+            this.equivalent=equivalent;this.missing=missing;this.cleanupFailure=cleanupFailure;this.blocked=blocked;this.unsupported=unsupported;
+        }
+        public ClientProfile clientProfile(){return CLIENT;}
+        public Optional<String> unsupported(PortableScenario d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
+        public Session open(ActorWorkload plan,BootstrapEndpoints endpoints){
+            check(endpoints.asBootstrapServers().equals("test-double:9092"),"managed endpoint differs");opened.incrementAndGet();
+            return new Session(){
+                public void execute(int ordinal,Action action) throws InterruptedException {
+                    calls.add(ordinal);entered.countDown();if(blocked)new CountDownLatch(1).await();
+                }
+                public List<WorkloadObservations> reports(){return missing?List.of():List.of(new ProtocolProbeReport(List.of(receipt(equivalent))));}
+                public void close(){closed.incrementAndGet();if(cleanupFailure)throw new IllegalStateException("native cleanup failed");}
+            };
+        }
+    }
+    static void managedExecution() throws Exception {
+        var provider=new Provider();var target=ExecutionTarget.of(provider.name());
+        var options=new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
+            for(boolean equivalent:List.of(true,false)){
+                var executor=new ManagedExecutor(equivalent,false,false,false,false);
+                check(kestrel.scenarios().validateActors(managedDefinition(),options,executor).isEmpty(),"managed preflight failed");
+                var result=kestrel.scenarios().runActors(managedDefinition(),options,executor,BOUND);
+                check(equivalent?result.scenario().outcome() instanceof ScenarioOutcome.Passed:result.scenario().outcome() instanceof ScenarioOutcome.Failed,"unexpected managed verdict "+result.scenario().outcome());
+                check(executor.calls.equals(List.of(1,3,4)),"engine did not own checkpoint and action order");
+                check(executor.opened.get()==1&&executor.closed.get()==1,"managed client cleanup differs");
+                check(result.report().isPresent()&&result.judgedEvidence().isPresent(),"managed evidence missing");
+            }
+            for(boolean missing:List.of(true,false)){
+                var executor=new ManagedExecutor(true,missing,!missing,false,false);
+                var result=kestrel.scenarios().runActors(managedDefinition(),options,executor,BOUND);
+                check(!(result.scenario().outcome() instanceof ScenarioOutcome.Passed)&&result.report().isEmpty(),"invalid or unclean client report accepted");
+                check(executor.closed.get()==1,"failed executor was not cleaned");
+            }
+            var blocked=new ManagedExecutor(true,false,false,true,false);
+            try(var run=kestrel.scenarios().startActors(managedDefinition(),options,blocked)){
+                check(blocked.entered.await(BOUND.toMillis(),TimeUnit.MILLISECONDS),"managed action did not start");
+                run.cancel();var result=run.await(BOUND);
+                check(result.scenario().outcome() instanceof ScenarioOutcome.Cancelled,"managed cancellation differs: "+result.scenario().outcome());
+                check(result.report().isEmpty()&&blocked.calls.equals(List.of(1))&&blocked.closed.get()==1,"cancelled client retained claims or executed subsequent action");
+            }
+            int before=provider.created.get(),starts=provider.started.get();
+            var unsupported=new ManagedExecutor(true,false,false,false,true);
+            var refused=kestrel.scenarios().runActors(managedDefinition(),options,unsupported,BOUND);
+            check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"unsupported adapter admitted");
+            var external=new ManagedExecutor(true,false,false,false,false);
+            refused=kestrel.scenarios().runActors(definition(),options,external,BOUND);
+            check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"external intervention admitted through managed path");
+            check(provider.created.get()==before&&provider.started.get()==starts&&unsupported.opened.get()==0&&external.opened.get()==0,"refused managed run provisioned resources");
+            check(provider.closed.get()==5,"managed backend cleanup count differs");
+        }
+    }
+    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
 }

@@ -32,6 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -1640,6 +1642,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     return new ScenarioOutcome.Invalid("assertion " + assertion.name() + " returned no result");
                 }
                 results.add(result);
+            }
+            try {
+                Optional<NamedLogReadReport> reads=observations instanceof NamedLogReadReport r?Optional.of(r):observations instanceof WorkloadObservationBundle b?b.find(NamedLogReadReport.class):Optional.empty();
+                if(reads.isPresent())results.addAll(reads.orElseThrow().compare(new Evidence(trace,witnesses,Optional.of(observations))));
+            } catch(AssertionEvidenceException invalid) {
+                return new ScenarioOutcome.Invalid("named read evidence cannot decide: "+invalid.getMessage());
             }
             List<String> failed = new ArrayList<>();
             for (AssertionResult result : results) {

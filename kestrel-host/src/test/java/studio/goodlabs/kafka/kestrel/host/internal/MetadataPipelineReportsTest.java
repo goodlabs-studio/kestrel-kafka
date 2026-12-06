@@ -15,11 +15,11 @@ class MetadataPipelineReportsTest {
         var quiet=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setActionOrdinal(2).setQuiet(true).build();
         var drain=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setActionOrdinal(3).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(3).setTopic("a")).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(4).setTopic("b")).build();
         var obs=RemoteProto.ActorObservation.newBuilder().setActor("wire").addMetadataPipelines(send).addMetadataPipelines(quiet).addMetadataPipelines(drain).build();
-        assertDoesNotThrow(()->MetadataPipelineReports.validate(plan.build(),obs));
-        assertThrows(RuntimeException.class,()->MetadataPipelineReports.validate(plan.build(),obs.toBuilder().clearMetadataPipelines().addMetadataPipelines(send).build()));
-        assertThrows(RuntimeException.class,()->MetadataPipelineReports.validate(plan.build(),obs.toBuilder().addMetadataPipelines(send).build()));
-        assertThrows(RuntimeException.class,()->MetadataPipelineReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(1,quiet.toBuilder().setQuiet(false)).build()));
-        assertThrows(RuntimeException.class,()->MetadataPipelineReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(1))).build()));
-        assertThrows(RuntimeException.class,()->MetadataPipelineReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(0).toBuilder().setTopic("b"))).build()));
+        assertDoesNotThrow(()->ProtocolExchangeReports.validate(plan.build(),obs));
+        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().clearMetadataPipelines().addMetadataPipelines(send).build()));
+        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().addMetadataPipelines(send).build()));
+        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(1,quiet.toBuilder().setQuiet(false)).build()));
+        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(1))).build()));
+        assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().setMetadataPipelines(2,drain.toBuilder().setResponses(0,drain.getResponses(0).toBuilder().setTopic("b"))).build()));
     }
 }

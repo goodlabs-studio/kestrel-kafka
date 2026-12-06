@@ -11,14 +11,17 @@ import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 class ExternalNativeReportsTest {
     @Test void successfulInputIsNotAnAcknowledgmentUnlessRequiredAndReported() {
         var plan=ActorWorkload.newBuilder()
-            .addActions(ActorAction.newBuilder().setExternalOpen(ActorExternalOpen.newBuilder().setActor("writer").setRuntime("sarama:3.6-profile")))
-            .addActions(ActorAction.newBuilder().setExternalSend(ActorExternalSend.newBuilder().setActor("writer").addValues("r0").setRequireAcknowledgments(true)))
-            .addActions(ActorAction.newBuilder().setExternalFinish(ActorExternalFinish.newBuilder().setActor("writer"))).build();
+            .addActions(ActorAction.newBuilder().setExternalOpen(ActorExternalOpen.newBuilder().setTimeoutMillis(1000).setRole(ExternalNativeRole.EXTERNAL_NATIVE_ROLE_PRODUCER).setActor("writer").setRuntime("sarama:3.6-profile")))
+            .addActions(ActorAction.newBuilder().setExternalSend(ActorExternalSend.newBuilder().setTimeoutMillis(1000).setActor("writer").addValues("r0").setRequireAcknowledgments(true)))
+            .addActions(ActorAction.newBuilder().setExternalFinish(ActorExternalFinish.newBuilder().setTimeoutMillis(1000).setActor("writer"))).build();
         var opened=ActorExternalObservation.newBuilder().setActionOrdinal(1).setRuntime("sarama:3.6-profile").setCompleted(true).build();
         var sent=opened.toBuilder().setActionOrdinal(2).addValues("r0").addAcknowledgedValues("r0").build();
         var finished=opened.toBuilder().setActionOrdinal(3).build();
         var observation=ActorObservation.newBuilder().setActor("writer").addExternalActions(opened).addExternalActions(sent).addExternalActions(finished).build();
         assertDoesNotThrow(()->ExternalNativeReports.validate(plan,observation));
+        var projected=ExternalNativeReports.runtimeDomain(ActorCompletionReport.newBuilder().addActors(observation).build()).orElseThrow();
+        assertEquals(java.util.List.of("r0"),projected.receipts().get(1).acknowledgedValues());
+        assertEquals("sarama:3.6-profile",projected.receipts().get(1).runtime());
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(plan,observation.toBuilder().setExternalActions(1,sent.toBuilder().clearAcknowledgedValues()).build()));
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(plan,observation.toBuilder().setExternalActions(1,sent.toBuilder().clearCompleted()).build()));
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(plan,observation.toBuilder().setExternalActions(1,sent.toBuilder().setRuntime("other")).build()));
@@ -30,7 +33,7 @@ class ExternalNativeReportsTest {
         assertThrows(RuntimeException.class,()->ExternalNativeReports.validate(submissionOnly,observation));
     }
     @Test void versionReceiptsRequireEveryDeclaredRange() {
-        var plan=ActorWorkload.newBuilder().addActions(ActorAction.newBuilder().setProbeApiVersions(ActorProbeApiVersions.newBuilder().setActor("wire").addApis(0))).build();
+        var plan=ActorWorkload.newBuilder().addActions(ActorAction.newBuilder().setProbeApiVersions(ActorProbeApiVersions.newBuilder().setTimeoutMillis(1000).setActor("wire").addApis(0))).build();
         var range=ApiVersionRangeObservation.newBuilder().setApi(0).setMinimum(0).setMaximum(12).build();
         var probe=ActorApiVersionsObservation.newBuilder().setActionOrdinal(1).addRanges(range).build();
         var observation=ActorObservation.newBuilder().setActor("wire").addApiVersions(probe).build();

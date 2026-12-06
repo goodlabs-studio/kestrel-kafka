@@ -4587,11 +4587,11 @@ class HostContractTest {
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
         var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("transaction.end-abort-response-loss").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE);
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.transaction-actors.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1");
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE);
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.transaction-actors.v1").build());
@@ -4602,12 +4602,12 @@ class HostContractTest {
     @Test
     void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
         var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("consumer.subscription-all-partitions").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.direct-consumer.v1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.direct-consumer.v1")
                 .addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1")
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE)
                 .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4619,11 +4619,11 @@ class HostContractTest {
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
         var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("produce.delivery-timeout-outage").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.producer-outcomes.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
         var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition())
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.producer-outcomes.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();

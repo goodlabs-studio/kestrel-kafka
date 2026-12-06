@@ -1,0 +1,383 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.NativeConsumerAdmission;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ProducerOutcomeAdmission;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+
+/** All native clients are owned by the run's workload thread; producer callbacks have their own
+ * synchronized receipt buffer and may run while the control lane is paused. */
+public final class KafkaActorSession implements ActorExecutor.Session {
+    private static final Duration CLOSE = Duration.ofSeconds(2);
+    private static final int DEFAULT_SEND_MILLIS = 120_000;
+    private static final int MAX_RECORDS = 4096;
+    private final ActorWorkload plan;
+    private final String seeds;
+    private final Map<String, Actor> declarations = new LinkedHashMap<>();
+    private final Map<String, Writer> writers = new LinkedHashMap<>();
+    private final Map<String, KafkaConsumer<byte[],byte[]>> readers = new LinkedHashMap<>();
+    private final Set<String> closed = new HashSet<>();
+    private final List<ControlLaneReport.Receipt> controls = new ArrayList<>();
+    private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
+    private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
+    private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
+
+    public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
+        this.plan = Objects.requireNonNull(plan);
+        seeds = endpoints.asBootstrapServers();
+        for (var actor : plan.actors()) declarations.put(actor.id(), actor);
+    }
+
+    private static final class Deadline {
+        private final long started = System.nanoTime();
+        private final long budget;
+        Deadline(int millis) { budget = TimeUnit.MILLISECONDS.toNanos(millis); }
+        long left() { return Math.max(0, budget - (System.nanoTime() - started)); }
+        Duration remaining() throws TimeoutException, InterruptedException {
+            interrupted();
+            long left = left();
+            if (left == 0) throw new TimeoutException("native operation deadline expired");
+            return Duration.ofNanos(left);
+        }
+    }
+    private static void interrupted() throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("native actor interrupted");
+    }
+    private static void require(boolean ok, String reason) {
+        if (!ok) throw new IllegalStateException(reason);
+    }
+    private static byte[] bytes(String value) { return value == null ? null : value.getBytes(StandardCharsets.UTF_8); }
+    private static String text(byte[] value) {
+        Objects.requireNonNull(value, "null record value");
+        var decoded = new String(value, StandardCharsets.UTF_8);
+        require(Arrays.equals(value, bytes(decoded)), "record is not exact UTF-8");
+        return decoded;
+    }
+    private static int fixed(ActorWorkload.Record r) { return ((Fixed)r.partition()).partition(); }
+
+    /** Actual callback order, not submission-order future iteration. */
+    private static final class Writer {
+        final KafkaProducer<byte[],byte[]> producer;
+        final List<ControlLaneReport.Ack> callbacks = new ArrayList<>();
+        final List<ActorWorkload.Record> submitted = new ArrayList<>();
+        int pending;
+        Writer(KafkaProducer<byte[],byte[]> producer) { this.producer = producer; }
+        void queue(String topic, ActorWorkload.Record record) {
+            synchronized (this) { pending++; submitted.add(record); }
+            producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
+                synchronized (this) {
+                    // Failed callbacks are retained as failures; a successful callback must refer to the submitted entity.
+                    boolean valid = metadata != null && topic.equals(metadata.topic()) && fixed(record) == metadata.partition();
+                    callbacks.add(new ControlLaneReport.Ack(valid ? metadata.partition() : fixed(record),
+                            valid ? metadata.offset() : -1, record.value(), error != null ? error.getClass().getName()
+                                    : valid ? "" : "callback entity differs"));
+                    notifyAll();
+                }
+            });
+        }
+        synchronized List<ControlLaneReport.Ack> await(int millis) throws Exception {
+            require(pending > 0, "no queued operations");
+            var deadline = new Deadline(millis);
+            while (callbacks.size() < pending) TimeUnit.NANOSECONDS.timedWait(this, deadline.remaining().toNanos());
+            interrupted();
+            require(callbacks.size() == pending && callbacks.stream().allMatch(a -> a.error().isEmpty()), "queued callbacks failed or differ");
+            for (int i=0;i<submitted.size();i++) {
+                var expected=submitted.get(i);var actual=callbacks.get(i);
+                require(actual.partition()==fixed(expected)&&actual.value().equals(expected.value()),"callback order or entity differs");
+            }
+            var result = List.copyOf(callbacks);
+            callbacks.clear(); submitted.clear(); pending = 0;
+            return result;
+        }
+        synchronized ControlLaneReport.Quiet quiet(int ordinal, String actor, int millis) throws InterruptedException {
+            require(pending > 0, "quiet interval requires queued operations");
+            long start = System.nanoTime(), budget = TimeUnit.MILLISECONDS.toNanos(millis);
+            while (true) {
+                interrupted();
+                require(callbacks.isEmpty(), "unexpected early callback");
+                long remaining = budget - (System.nanoTime() - start);
+                if (remaining <= 0) return new ControlLaneReport.Quiet(ordinal, actor, System.nanoTime()-start, callbacks.size());
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            }
+        }
+        synchronized boolean drained() { return pending == 0 && callbacks.isEmpty(); }
+    }
+
+    private Map<String,Object> common(String id) {
+        var config = new HashMap<String,Object>();
+        config.put("bootstrap.servers", seeds);
+        config.put("client.id", id);
+        config.put("security.protocol", "PLAINTEXT");
+        return config;
+    }
+    private KafkaProducer<byte[],byte[]> producer(Actor actor) {
+        var config = common(actor.id());
+        config.put("acks", "all");
+        config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER);
+        config.put("max.in.flight.requests.per.connection", actor.maxInflight());
+        config.put("linger.ms", 0);
+        config.put("batch.size", 0);
+        config.put("compression.type", switch (actor.compression()) {
+            case 0 -> "none"; case 1 -> "gzip"; case 2 -> "snappy"; case 3 -> "lz4"; case 4 -> "zstd";
+            default -> throw new IllegalArgumentException("unknown compression");
+        });
+        if (actor.metadataMaxAgeMillis() != 0) config.put("metadata.max.age.ms", actor.metadataMaxAgeMillis());
+        // Bound synchronous submission as well as the returned future. The explicit operation
+        // deadline remains a wait bound, not an assertion of a Kafka rejection.
+        config.put("max.block.ms", submissionBound(actor.id()));
+        return new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer());
+    }
+    private int submissionBound(String id) {
+        int millis = DEFAULT_SEND_MILLIS;
+        for (var a : plan.actions()) {
+            if (a instanceof Produce p && id.equals(p.actor()) && p.timeoutMillis() != 0) millis = Math.min(millis, p.timeoutMillis());
+            if (a instanceof ProduceAttempt p && id.equals(p.actor())) millis = Math.min(millis, p.timeoutMillis());
+            if (a instanceof AwaitAcks p && id.equals(p.actor())) millis = Math.min(millis, p.timeoutMillis());
+        }
+        return millis;
+    }
+    private KafkaConsumer<byte[],byte[]> consumer(String id, ReadIsolation isolation, ResetPolicy reset, int bytes, int metadataMaxAge) {
+        var config = common(id);
+        config.put("enable.auto.commit", false);
+        config.put("allow.auto.create.topics", false);
+        config.put("isolation.level", isolation == ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
+        config.put("auto.offset.reset", reset.name().toLowerCase(Locale.ROOT));
+        config.put("fetch.max.wait.ms", 500);
+        if (bytes != 0) config.put("max.partition.fetch.bytes", bytes);
+        if (metadataMaxAge != 0) config.put("metadata.max.age.ms", metadataMaxAge);
+        return new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer());
+    }
+    private Writer writer(String id) { return Objects.requireNonNull(writers.get(id), "producer not open: " + id); }
+    private KafkaConsumer<byte[],byte[]> reader(String id) { return Objects.requireNonNull(readers.get(id), "consumer not open: " + id); }
+    private void open(String id) {
+        var actor = Objects.requireNonNull(declarations.get(id));
+        require(!writers.containsKey(id) && !readers.containsKey(id) && !closed.contains(id), "actor already opened");
+        require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER, "unsupported Open role");
+        writers.put(id, new Writer(producer(actor)));
+    }
+    private void openDirect(OpenDirectConsumer d) {
+        var actor = Objects.requireNonNull(declarations.get(d.actor()));
+        require(actor.role() == Role.DIRECT_CONSUMER && !readers.containsKey(d.actor()) && !closed.contains(d.actor()), "invalid direct Open");
+        var client = consumer(d.actor(), ReadIsolation.READ_UNCOMMITTED, d.reset(), d.maxPartitionBytes(), d.metadataMaxAgeMillis());
+        // Register ownership before any operation that can throw.
+        readers.put(d.actor(), client);
+        client.assign(d.partitions().stream().map(p -> tp(plan.topic(),p.partition())).toList());
+        for (var p : d.partitions()) {
+            var entity = tp(plan.topic(), p.partition());
+            if (p.offset() == -2) client.seekToBeginning(List.of(entity));
+            else if (p.offset() == -1) client.seekToEnd(List.of(entity));
+            else client.seek(entity, p.offset());
+        }
+    }
+    private static TopicPartition tp(String topic,int partition) { return new TopicPartition(topic,partition); }
+
+    private RecordMetadata send(Writer writer, String topic, ActorWorkload.Record record, Deadline deadline) throws Exception {
+        deadline.remaining();
+        var future = writer.producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())));
+        var meta = future.get(deadline.remaining().toNanos(), TimeUnit.NANOSECONDS);
+        require(topic.equals(meta.topic()) && fixed(record) == meta.partition(), "native acknowledgment entity differs");
+        return meta;
+    }
+    private void attempt(int ordinal, ProduceAttempt a) throws Exception {
+        var deadline = new Deadline(a.timeoutMillis());
+        String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
+        String error = "";
+        try { send(writer(a.actor()), topic, a.record(), deadline); }
+        catch (ExecutionException failure) {
+            if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw failure;
+            deadline.remaining(); // a late or caller-side timeout is not a native outcome
+            error = nativeError.getClass().getName();
+        } catch (KafkaException nativeError) {
+            if (nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw nativeError;
+            deadline.remaining();
+            error = nativeError.getClass().getName();
+        }
+        // The Java exception class alone does not establish the wire error code.
+        var receipt = new ProducerOutcomeReport.Attempt(a.actor(),ordinal,topic,fixed(a.record()),error.isEmpty(),error,OptionalInt.empty(),false);
+        ProducerOutcomeAdmission.validate(plan.topic(),Map.of(ordinal,a),Optional.of(new ProducerOutcomeReport(List.of(receipt))),List.of());
+        outcomes.add(receipt);
+    }
+
+    private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
+            java.util.function.Predicate<List<NativeConsumerReport.Record>> done) throws Exception {
+        var result = new ArrayList<NativeConsumerReport.Record>();
+        do {
+            var batch = reader.poll(deadline.remaining());
+            interrupted();
+            for (var record : batch) {
+                require(record.topic().equals(plan.topic()), "foreign poll topic for " + actor);
+                result.add(new NativeConsumerReport.Record(record.partition(), record.offset(),text(record.value())));
+                require(result.size() <= MAX_RECORDS, "native poll receipt overflow");
+            }
+        } while (!done.test(result));
+        return List.copyOf(result);
+    }
+    private void pollRecords(int ordinal, PollRecords a) throws Exception {
+        var records = poll(reader(a.actor()), a.actor(), new Deadline(a.timeoutMillis()), got -> got.size() >= a.records().size());
+        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,List.of(),List.of()));
+    }
+    private void pollNative(int ordinal, PollNative a) throws Exception {
+        var records = poll(reader(a.actor()),a.actor(),new Deadline(a.timeoutMillis()),got -> switch (a.mode()) {
+            case ONE_CALL, EMPTY_CALL -> true;
+            case NONEMPTY -> !got.isEmpty();
+            case CONTAINS_VALUE -> got.stream().anyMatch(r -> r.value().equals(a.value()));
+        });
+        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,List.of(),List.of()));
+    }
+    private void listOffset(int ordinal, NativeListOffset a) throws Exception {
+        var entity = tp(plan.topic(),a.partition());
+        var client = reader(a.actor()); var bound = Duration.ofMillis(a.timeoutMillis());
+        var offsets = a.timestamp() == -2 ? client.beginningOffsets(List.of(entity),bound) : client.endOffsets(List.of(entity),bound);
+        long offset = Objects.requireNonNull(offsets.get(entity),"missing native offset");
+        admitPoll(ordinal,a,new NativeConsumerReport.ListOffset(a.actor(),ordinal,a.partition(),offset));
+    }
+
+    private void admitPoll(int ordinal, Action action, NativeConsumerReport.Receipt receipt) {
+        NativeConsumerAdmission.validate(Map.of(ordinal,action),Optional.of(new NativeConsumerReport(List.of(receipt),Map.of())));
+        polls.add(receipt);
+    }
+
+    private void readback(Readback a) throws Exception {
+        var expected = new LinkedHashMap<TopicPartition,Deque<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>>();
+        for (var record : a.records()) expected.computeIfAbsent(tp(plan.topic(),record.partition()),ignored -> new ArrayDeque<>()).add(record);
+        var client = consumer("readback",a.isolation(),ResetPolicy.EARLIEST,0,0);
+        try {
+            client.assign(expected.keySet()); for (var p : expected.keySet()) client.seek(p,0);
+            var deadline = new Deadline(30_000);
+            while (expected.values().stream().anyMatch(q -> !q.isEmpty())) {
+                for (ConsumerRecord<byte[],byte[]> got : client.poll(deadline.remaining())) {
+                    var queue = expected.get(tp(got.topic(),got.partition()));
+                    require(queue != null && !queue.isEmpty(), "unexpected readback record");
+                    var want = queue.remove();
+                    require(want.offset() == got.offset() && Arrays.equals(bytes(want.key()),got.key())
+                            && Arrays.equals(bytes(want.value()),got.value()), "readback record differs");
+                }
+                interrupted();
+            }
+        } finally { closeConsumer(client,CLOSE); }
+    }
+    private void window(ReadValuesWindow a) throws Exception {
+        String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
+        var entity = tp(topic,a.partition());
+        var got = new ArrayList<String>(); var seen = new HashSet<String>();
+        var client = consumer("read-window",a.isolation(),ResetPolicy.EARLIEST,0,0);
+        try {
+            client.assign(List.of(entity)); client.seek(entity,0);
+            var deadline = new Deadline(a.durationMillis());
+            while (deadline.left() > 0) {
+                interrupted();
+                long remaining = deadline.left(); if (remaining == 0) break;
+                for (var record : client.poll(Duration.ofNanos(remaining))) {
+                    require(topic.equals(record.topic()) && a.partition() == record.partition(), "foreign read-window entity");
+                    var value = text(record.value());
+                    require(seen.add(value) && got.size() < MAX_RECORDS, "duplicate or excessive window record");
+                    got.add(value);
+                }
+                var required = got.stream().filter(v -> !a.optionalValues().contains(v)).toList();
+                require(required.size() <= a.values().size() && required.equals(a.values().subList(0,required.size())), "unexpected window values");
+            }
+            interrupted();
+            require(got.stream().filter(v -> !a.optionalValues().contains(v)).toList().equals(a.values()), "missing required window values");
+            if (!a.logWitness().isEmpty()) reads.add(new NamedLogReadReport.Read(a.logWitness(),
+                    new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic,a.partition()),a.isolation(),got));
+        } finally { closeConsumer(client,CLOSE); }
+    }
+    private static void interval(int millis) throws InterruptedException {
+        long start = System.nanoTime(), bound = TimeUnit.MILLISECONDS.toNanos(millis);
+        long remaining; while ((remaining = bound - (System.nanoTime()-start)) > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+        interrupted();
+    }
+    @Override public void execute(int ordinal, Action action) throws Exception {
+        interrupted();
+        if (action instanceof Open a) open(a.actor());
+        else if (action instanceof OpenDirectConsumer a) openDirect(a);
+        else if (action instanceof Close a) closeActor(a.actor());
+        else if (action instanceof Produce a) {
+            var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
+            for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);
+        } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
+        else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),writer(a.actor()).await(a.timeoutMillis())));
+        else if (action instanceof NoAcks a) controls.add(writer(a.actor()).quiet(ordinal,a.actor(),a.durationMillis()));
+        else if (action instanceof ProduceAttempt a) attempt(ordinal,a);
+        else if (action instanceof PollRecords a) pollRecords(ordinal,a);
+        else if (action instanceof PollNative a) pollNative(ordinal,a);
+        else if (action instanceof NativeListOffset a) listOffset(ordinal,a);
+        else if (action instanceof SetFetchPaused a) {
+            var client = reader(a.actor()); var partitions = a.partitions().stream().map(p -> tp(plan.topic(),p)).toList();
+            require(client.assignment().containsAll(partitions),"cannot pause or resume unassigned partitions");
+            if (a.paused()) client.pause(partitions); else client.resume(partitions);
+        } else if (action instanceof Readback a) readback(a);
+        else if (action instanceof ReadValuesWindow a) window(a);
+        else if (action instanceof NoCommittedRecords a) window(new ReadValuesWindow(a.partition(),ReadIsolation.READ_COMMITTED,List.of(),a.durationMillis()));
+        else if (action instanceof WaitInterval a) interval(a.durationMillis());
+        else throw new IllegalArgumentException("unsupported native action " + action.getClass().getSimpleName());
+        interrupted();
+    }
+    @Override public List<WorkloadObservations> reports() {
+        require(writers.isEmpty() && readers.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        var result = new ArrayList<WorkloadObservations>();
+        if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
+        if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
+        if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls,Map.of()));
+        if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
+        return List.copyOf(result);
+    }
+    private void closeActor(String id) {
+        var w = writers.get(id);
+        if (w != null) {
+            require(w.drained(), "actor closed with outstanding callbacks");
+            closeProducer(w.producer,CLOSE); writers.remove(id);
+        } else {
+            var r = reader(id); closeConsumer(r,CLOSE); readers.remove(id);
+        }
+        require(closed.add(id), "actor closed twice");
+    }
+    private static void closeProducer(KafkaProducer<byte[],byte[]> producer, Duration bound) {
+        boolean interrupted = Thread.interrupted();
+        try { producer.close(bound); } finally { if (interrupted) Thread.currentThread().interrupt(); }
+    }
+    private static void closeConsumer(KafkaConsumer<byte[],byte[]> consumer, Duration bound) {
+        boolean interrupted = Thread.interrupted();
+        try { consumer.close(bound); } finally { if (interrupted) Thread.currentThread().interrupt(); }
+    }
+    @Override public void close() {
+        long start = System.nanoTime();
+        RuntimeException failure = null;
+        // One cleanup budget for all clients, not a new multi-second budget for every actor.
+        for (var w : writers.values()) {
+            try { closeProducer(w.producer,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
+            catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
+        }
+        for (var r : readers.values()) {
+            try { closeConsumer(r,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
+            catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
+        }
+        writers.clear(); readers.clear();
+        if (failure != null) throw failure;
+    }
+}

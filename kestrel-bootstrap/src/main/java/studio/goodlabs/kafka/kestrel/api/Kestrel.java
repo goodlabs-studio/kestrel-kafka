@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
 import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
@@ -148,6 +149,47 @@ public final class Kestrel implements AutoCloseable {
             submit(run);
             return new ExternalRun(monitor, control, run, definition, binding);
         }
+        /** Check whether a managed native executor can run this portable definition. External
+         * product interventions and barriers still require the explicit external control API. */
+        public Optional<ScenarioOutcome> validateActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
+            Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(executor);
+            var invalid = ScenarioValidation.validate(definition);
+            if (invalid.isPresent()) return invalid;
+            if (definition.actorWorkload().isEmpty())
+                return Optional.of(new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"));
+            var plan = definition.actorWorkload().orElseThrow();
+            if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
+                return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
+                        "managed actor execution requires a plan without external interventions or barriers"));
+            if (!ActorReportContract.supportsJava(plan))
+                return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
+                        "Java typed receipt vocabulary does not cover this actor plan"));
+            var refusal = executor.unsupported(definition, options.target());
+            if (refusal.isPresent()) return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, refusal.orElseThrow()));
+            final Scenario bound;
+            try { bound = definition.bindTarget(options.target().bind(definition.scenario().cluster())); }
+            catch (IllegalArgumentException malformed) { return Optional.of(new ScenarioOutcome.Invalid(malformed.getMessage())); }
+            var targetInvalid = ScenarioValidation.validateTarget(bound);
+            if (targetInvalid.isPresent()) return targetInvalid;
+            return ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(actorDriver(plan, executor, new AtomicReference<>())));
+        }
+        /** Execute a declared actor plan with native clients on the scenario runner's owned workload
+         * thread. No consumer-owned checkpoint loop or manual completion signal is required. */
+        public RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
+            var report = new AtomicReference<WorkloadObservations>();
+            return submit(new RunHandle<>(progress -> {
+                var invalid = validateActors(definition, options, executor);
+                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
+                var target = options.target();
+                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
+                var driver = actorDriver(definition.actorWorkload().orElseThrow(), executor, report);
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, progress);
+            }, report::get, options.evidenceRetention()));
+        }
+        public RunHandle.Result<WorkloadObservations> runActors(PortableScenario definition, RunOptions options,
+                ActorExecutor executor, Duration awaitBound) throws InterruptedException, TimeoutException {
+            try (var run = startActors(definition, options, executor)) { return run.await(awaitBound); }
+        }
         public <R extends WorkloadObservations> Optional<ScenarioOutcome> validateBinding(NativeDefinition<R> def, Workload<R> workload) {
             return ScenarioValidation.validate(def.scenario(), StepScenarioRunner.withWorkload(driver(def, workload, new AtomicReference<>())));
         }
@@ -195,6 +237,34 @@ public final class Kestrel implements AutoCloseable {
         public <R extends WorkloadObservations> RunHandle.Result<R> run(NativeDefinition<R> def, RunOptions options, Workload<R> workload, Duration awaitBound) throws InterruptedException, TimeoutException {
             try (var run = start(def, options, workload)) { return run.await(awaitBound); }
         }
+    }
+    private static WorkloadDriver.Cooperative actorDriver(ActorWorkload plan, ActorExecutor executor,
+            AtomicReference<WorkloadObservations> retained) {
+        return new WorkloadDriver.Cooperative() {
+            @Override public ClientProfile clientProfile() { return executor.clientProfile(); }
+            @Override public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
+                    Checkpoints checkpoints) throws Exception {
+                if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
+                final WorkloadObservations observations;
+                var completed = new ArrayList<Integer>();
+                try (var session = executor.open(plan, endpoints)) {
+                    for (int i = 0; i < plan.actions().size(); i++) {
+                        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted");
+                        var action = plan.actions().get(i);
+                        if (action instanceof ActorWorkload.Checkpoint checkpoint) checkpoints.checkpoint(checkpoint.name());
+                        else session.execute(i + 1, action);
+                        completed.add(i + 1);
+                    }
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
+                    var completion = new ActorReportContract.Completion(completed, plan.actors().stream().map(ActorWorkload.Actor::id).toList(), session.reports());
+                    ActorReportContract.validateJava(plan, completion);
+                    observations = completion.observations().orElseGet(ExternalWorkloadControl.Done::new);
+                }
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted during cleanup");
+                retained.set(observations);
+                return observations;
+            }
+        };
     }
     private static Scenario bind(Scenario scenario, ExecutionTarget target) {
         return scenario.withCluster(target.bind(scenario.cluster()));
