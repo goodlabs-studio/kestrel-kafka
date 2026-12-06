@@ -53,6 +53,12 @@ class TransactionResolutionOracleTest {
   check(!o.evaluate(ack(List.of(produceAt(1),answerAt(2,0),produceAt(3),answerAt(4,0)),OptionalInt.of(0),"",true)).passed());
   check(!o.evaluate(ack(List.of(produceAt(1),answerAt(2,6)),OptionalInt.of(0),"",true)).passed());
  }
+ static ScenarioEvent.RequestObserved produceAtBroker(long n,int broker){return new ScenarioEvent.RequestObserved(e(n),n,Instant.EPOCH,r(n),KafkaApiKey.of(0),(short)7,broker,List.of(REF),false,Optional.empty(),Optional.empty(),Optional.empty(),OptionalInt.empty(),false,Optional.of(new ConnectionId("c"+n)),OptionalInt.of(1),Optional.empty());}
+ @org.junit.jupiter.api.Test void aNoLeaderRefusalMayComeFromAnotherBrokerThanTheAdmittedWrite(){
+  var o=new WireAcksOracle("wire",2,"before","after",P,0,7,1,false);
+  check(o.evaluate(ack(List.of(produceAtBroker(1,1),answerAt(2,6),produceAt(3),answerAt(4,0)),OptionalInt.of(0),"",true)).passed());
+  check(!o.evaluate(ack(List.of(produceAt(1),answerAt(2,6),produceAtBroker(3,1),answerAt(4,0)),OptionalInt.of(0),"",true)).passed());
+ }
  @org.junit.jupiter.api.Test void resolutionBranches(){branches();}
  @org.junit.jupiter.api.Test void scopedMoveEvidence(){groupMove();}
  @org.junit.jupiter.api.Test void actualAcknowledgmentModes(){acknowledgments();}

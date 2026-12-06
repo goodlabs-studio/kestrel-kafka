@@ -78,6 +78,30 @@ func TestATopicIDIsNamedByTheResolverOrReportedUnresolved(t *testing.T) {
 	}
 }
 
+// A retired incarnation's id may still be known to the resolver (it was learned while the topic existed). A partition the backend
+// refused with UNKNOWN_TOPIC_ID names no topic, so it stays unresolved; a refusal of another kind is still named.
+func TestAnUnknownTopicIDAnswerIsNeverNamedByTheResolver(t *testing.T) {
+	id := [16]byte{9, 9, 9}
+	named := func(got [16]byte) (string, bool) { return "orders", got == id }
+	for _, c := range []struct {
+		code     int16
+		resolved string
+	}{{100, ""}, {1, "orders"}} {
+		resp := kmsg.NewPtrFetchResponse()
+		resp.Version = 13
+		top := kmsg.NewFetchResponseTopic()
+		top.TopicID = id
+		p := kmsg.NewFetchResponseTopicPartition()
+		p.ErrorCode = c.code
+		top.Partitions = append(top.Partitions, p)
+		resp.Topics = append(resp.Topics, top)
+		got, err := decodeResponse(1, 13, frameOf(resp, true), named)
+		if err != nil || got.Entities[0].Topic != c.resolved || (c.resolved == "") != (got.Entities[0].UnresolvedTopicID != "") {
+			t.Fatalf("code %d: %+v, %v", c.code, got, err)
+		}
+	}
+}
+
 // A top-level Fetch code exists from version 7. Before it the decoded struct holds a zero that was
 // never on the wire.
 func TestAFetchTopLevelCodeIsOnlyReportedWhereTheVersionCarriesIt(t *testing.T) {

@@ -81,7 +81,7 @@ public final class OutstandingRequestChecks {
     }
     private static void acknowledgments(){
         var o=new WireAcksOracle("writer",1,"before","after",P,0,7,1,false);var w=Map.of("before",extent(0),"after",extent(4));var p=new WireAcksReport(List.of(new WireAcksReport.Receipt("writer",1,true,OptionalInt.of(0),"")));
-        var t=List.<ScenarioEvent>of(produce(1,0,7,1,"a"),partitionAnswer(2,1,6,"a"),produce(3,0,7,1,"b"),partitionAnswer(4,3,0,"b"));check(o.evaluate(evidence(t,w,p)).passed());fails(o,evidence(replace(t,0,produce(1,1,7,1,"a")),w,p));fails(o,evidence(replace(t,0,produce(1,0,8,1,"a")),w,p));fails(o,evidence(replace(t,0,produce(1,0,7,-1,"a")),w,p));fails(o,evidence(List.of(t.get(0),t.get(2),partitionAnswer(3,1,6,"a"),t.get(3)),w,p));
+        var t=List.<ScenarioEvent>of(produce(1,0,7,1,"a"),partitionAnswer(2,1,6,"a"),produce(3,0,7,1,"b"),partitionAnswer(4,3,0,"b"));check(o.evaluate(evidence(t,w,p)).passed());check(o.evaluate(evidence(replace(t,0,produce(1,1,7,1,"a")),w,p)).passed());/* a NOT_LEADER refusal comes from a broker that is not the leader: observed on the real run, attempt on broker 1, admitted write on broker 0 */fails(o,evidence(replace(t,2,produce(3,1,7,1,"b")),w,p));fails(o,evidence(replace(t,0,produce(1,0,8,1,"a")),w,p));fails(o,evidence(replace(t,0,produce(1,0,7,-1,"a")),w,p));fails(o,evidence(List.of(t.get(0),t.get(2),partitionAnswer(3,1,6,"a"),t.get(3)),w,p));
     }
     public static void main(String[] args){checks=0;held(false);held(true);memberChecks();rawChecks();lifecycle();acknowledgments();System.out.println(checks+" outstanding request and acknowledgment checks passed");}
 }

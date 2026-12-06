@@ -37,7 +37,8 @@ public record WireAcksOracle(String actor,int ordinal,String before,String after
         return codes.topLevel().isEmpty() && entities.size()==1 && entities.get(0).group().isEmpty() && entities.get(0).entity() instanceof ResponseErrors.Entity.Partition p && p.partition().equals(ref) && entities.get(0).error().value()==0?AssertionResult.pass(name()):fail("wrong backend partition outcome");
     }
     private boolean refusedWithoutLeader(Evidence e,ScenarioEvent.RequestObserved attempt,PartitionReference ref,long next){
-        if(attempt.broker()!=broker || attempt.version()!=version || attempt.produceAcks().orElse(Integer.MIN_VALUE)!=acks || !attempt.partitions().equals(List.of(ref)))return false;
+        // A NOT_LEADER refusal comes from a broker that is not the leader, so the attempt is not required to reach the broker of the admitted write.
+        if(attempt.version()!=version || attempt.produceAcks().orElse(Integer.MIN_VALUE)!=acks || !attempt.partitions().equals(List.of(ref)))return false;
         var answers=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(v->v.requestId().equals(attempt.requestId())).toList();
         if(answers.size()!=1 || attempt.responseAttributionUnknown() || answers.get(0).sequence()<=attempt.sequence() || answers.get(0).sequence()>=next || answers.get(0).errors().isEmpty())return false;
         var codes=answers.get(0).errors().get();var entities=codes.completeEntities();

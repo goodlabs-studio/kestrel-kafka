@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/twmb/franz-go/pkg/kbin"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -127,6 +128,16 @@ func topicOf(resolve TopicResolver, name string, id [16]byte) (resolved, unresol
 	return "", hex.EncodeToString(id[:])
 }
 
+// topicOfAnswered names the topic of a partition answer. A partition the backend refused with UNKNOWN_TOPIC_ID names no topic
+// now, so its id stays unresolved even if a name was once learned for it: a retired incarnation must not be read as the current
+// topic of the same name.
+func topicOfAnswered(resolve TopicResolver, name string, id [16]byte, code int16) (resolved, unresolved string) {
+	if name == "" && code == kerr.UnknownTopicID.Code {
+		return "", hex.EncodeToString(id[:])
+	}
+	return topicOf(resolve, name, id)
+}
+
 func partitionError(topic, unresolved string, partition int32, code int16) EntityError {
 	return EntityError{Kind: EntityPartition, Topic: topic, UnresolvedTopicID: unresolved, Partition: partition, Code: code}
 }
@@ -144,8 +155,8 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 	switch r := resp.(type) {
 	case *kmsg.ProduceResponse:
 		for _, t := range r.Topics {
-			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
+				name, unresolved := topicOfAnswered(resolve, t.Topic, t.TopicID, p.ErrorCode)
 				out.add(partitionError(name, unresolved, p.Partition, p.ErrorCode))
 			}
 		}
@@ -154,8 +165,8 @@ func errorsOf(resp kmsg.Response, v int16, resolve TopicResolver) *ResponseError
 			out.TopLevel = top(r.ErrorCode)
 		}
 		for _, t := range r.Topics {
-			name, unresolved := topicOf(resolve, t.Topic, t.TopicID)
 			for _, p := range t.Partitions {
+				name, unresolved := topicOfAnswered(resolve, t.Topic, t.TopicID, p.ErrorCode)
 				out.add(partitionError(name, unresolved, p.Partition, p.ErrorCode))
 			}
 		}
