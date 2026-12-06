@@ -19,6 +19,11 @@ import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterOpening;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
+import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
+import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
+import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -37,6 +42,7 @@ public final class Kestrel implements AutoCloseable {
     private final Set<RunHandle<?>> runs = new LinkedHashSet<>();
     private final Set<ClusterHandle> clusters = new LinkedHashSet<>();
     private boolean closed;
+    private int openingClusters;
 
     private Kestrel(BackendRegistry registry, boolean ownsRegistry, ExecutionTarget target) {
         this.registry = registry; this.ownsRegistry = ownsRegistry; this.defaultTarget = target;
@@ -60,21 +66,31 @@ public final class Kestrel implements AutoCloseable {
         public Catalogue.Entry bind(String id, String revision, Map<String, String> args) { return Catalogue.instantiate(id, revision, args); }
     }
     private ExecutionTarget target() { return Objects.requireNonNull(defaultTarget, "no default execution target configured"); }
+    /** True once admission is sealed, even if cleanup still needs to finish. */
+    public synchronized boolean isClosed() { return closed; }
     private void ensureOpen() { if (closed) throw new IllegalStateException("KESTREL environment is closed"); }
 
     public final class ClusterAccess {
         public ClusterOpening tryOpen(ClusterRequest request) { return tryOpen(request, target()); }
         public ClusterOpening tryOpen(ClusterRequest request, ExecutionTarget target) {
-            synchronized (Kestrel.this) { ensureOpen(); }
-            var opening = KestrelBootstrap.openCluster(registry, target.backend(), target.options()).open(
-                    new ClusterRequest(target.bind(request.cluster()), request.requirements(), request.compatibility()));
-            if (opening instanceof ClusterOpening.Opened opened) {
-                synchronized (Kestrel.this) {
-                    if (closed) { opened.handle().close(); return new ClusterOpening.Cancelled("environment closed during opening"); }
-                    clusters.add(opened.handle());
+            synchronized (Kestrel.this) { ensureOpen(); openingClusters++; }
+            try {
+                var opening = KestrelBootstrap.openCluster(registry, target.backend(), target.options()).open(
+                        new ClusterRequest(target.bind(request.cluster()), request.requirements(), request.compatibility()));
+                if (opening instanceof ClusterOpening.Opened opened) {
+                    synchronized (Kestrel.this) {
+                        // Retain ownership even if the late handle's first close fails.
+                        clusters.add(opened.handle());
+                        if (!closed) return opening;
+                    }
+                    opened.handle().close();
+                    synchronized (Kestrel.this) { clusters.remove(opened.handle()); }
+                    return new ClusterOpening.Cancelled("environment closed during opening");
                 }
+                return opening;
+            } finally {
+                synchronized (Kestrel.this) { openingClusters--; Kestrel.this.notifyAll(); }
             }
-            return opening;
         }
         public ClusterHandle open(ClusterRequest request) { return open(request, target()); }
         public ClusterHandle open(ClusterRequest request, ExecutionTarget target) {
@@ -90,21 +106,82 @@ public final class Kestrel implements AutoCloseable {
     }
 
     public final class ScenarioAccess {
-        public Optional<ScenarioOutcome> validate(Scenario scenario) { return validateWith(scenario, StepScenarioRunner.withoutWorkload()); }
+        public Optional<ScenarioOutcome> validate(Scenario scenario) { return ScenarioValidation.validate(scenario, StepScenarioRunner.withoutWorkload()); }
+        /** Pure validation of a portable experiment, not proof that a consumer can execute its actors. */
+        public Optional<ScenarioOutcome> validate(PortableScenario definition) {
+            return ScenarioValidation.validate(definition);
+        }
+        /** Validate the actual Java external binding; unsupported typed vocabularies fail before provisioning. */
+        public Optional<ScenarioOutcome> validateBinding(PortableScenario definition, ExternalWorkloadBinding binding) {
+            var invalid = ScenarioValidation.validate(definition);
+            if (invalid.isPresent()) return invalid;
+            if (!definition.externalWorkload() || definition.actorWorkload().isPresent() != binding.actors().isPresent())
+                return Optional.of(new ScenarioOutcome.Invalid("external workload and actor binding must match the portable definition"));
+            if (definition.actorWorkload().isPresent()) {
+                var plan = definition.actorWorkload().orElseThrow();
+                try { binding.actors().orElseThrow().validate(plan.interventionCheckpoints()); }
+                catch (IllegalArgumentException malformed) { return Optional.of(new ScenarioOutcome.Invalid(malformed.getMessage())); }
+                if (!ActorReportContract.supportsJava(plan)) return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
+                        "Java typed receipt vocabulary does not cover this actor plan"));
+            }
+            var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), change -> {});
+            return ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withWorkload(control).withSignals(control));
+        }
+        public RunHandle<WorkloadObservations> start(PortableScenario definition, RunOptions options) {
+            if (definition.externalWorkload()) throw new IllegalArgumentException("external portable definition requires an explicit external binding");
+            return start(definition.scenario(), options);
+        }
+        /** The Java caller drives the declared operations through native clients, using the same control lane as remote execution. */
+        public ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding) {
+            Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(binding);
+            var target = options.target();
+            var monitor = new Object();
+            var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), change -> {});
+            var run = new RunHandle<WorkloadObservations>(progress -> {
+                var invalid = validateBinding(definition, binding);
+                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
+                final Scenario bound;
+                try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
+                catch (IllegalArgumentException malformed) { return new ScenarioResult(new ScenarioOutcome.Invalid(malformed.getMessage()), Optional.empty()); }
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control).run(bound, progress);
+            }, () -> control.observations().orElse(null), options.evidenceRetention(), control::cancel, control::terminate);
+            submit(run);
+            return new ExternalRun(monitor, control, run, definition, binding);
+        }
         public <R extends WorkloadObservations> Optional<ScenarioOutcome> validateBinding(NativeDefinition<R> def, Workload<R> workload) {
-            return validateWith(def.scenario(), StepScenarioRunner.withWorkload(driver(def, workload, new AtomicReference<>())));
+            return ScenarioValidation.validate(def.scenario(), StepScenarioRunner.withWorkload(driver(def, workload, new AtomicReference<>())));
         }
         public RunHandle<WorkloadObservations> start(Scenario scenario) { return start(scenario, target()); }
         public RunHandle<WorkloadObservations> start(Scenario scenario, ExecutionTarget target) {
+            return start(scenario, new RunOptions(target));
+        }
+        public RunHandle<WorkloadObservations> start(Scenario scenario, RunOptions options) {
+            var target = options.target();
             var bound = bind(scenario, target);
-            return submit(new RunHandle<>(p -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options()).run(bound, p), () -> null));
+            return submit(new RunHandle<>(p -> {
+                var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withoutWorkload());
+                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
+                var targetInvalid = ScenarioValidation.validateTarget(bound);
+                if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options()).run(bound, p);
+            }, () -> null, options.evidenceRetention()));
         }
         public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, Workload<R> workload) { return start(definition, target(), workload); }
         public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, ExecutionTarget target, Workload<R> workload) {
+            return start(definition, new RunOptions(target), workload);
+        }
+        public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, RunOptions options, Workload<R> workload) {
+            var target = options.target();
             var report = new AtomicReference<R>();
             var bound = bind(definition.scenario(), target);
             var driver = driver(definition, workload, report);
-            return submit(new RunHandle<>(p -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, p), report::get));
+            return submit(new RunHandle<>(p -> {
+                var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver));
+                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
+                var targetInvalid = ScenarioValidation.validateTarget(bound);
+                if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, p);
+            }, report::get, options.evidenceRetention()));
         }
         public ScenarioResult run(Scenario scenario, ExecutionTarget target, Duration awaitBound) throws InterruptedException, TimeoutException {
             try (var run = start(scenario, target)) { return run.await(awaitBound).scenario(); }
@@ -112,19 +189,15 @@ public final class Kestrel implements AutoCloseable {
         public <R extends WorkloadObservations> RunHandle.Result<R> run(NativeDefinition<R> def, ExecutionTarget target, Workload<R> workload, Duration awaitBound) throws InterruptedException, TimeoutException {
             try (var run = start(def, target, workload)) { return run.await(awaitBound); }
         }
-    }
-    private static Optional<ScenarioOutcome> validateWith(Scenario scenario, StepScenarioRunner runner) {
-        if (scenario.isResolved()) return Optional.of(new ScenarioOutcome.Invalid("submit all variants, not a resolved scenario"));
-        if (!scenario.hasVariants()) return runner.validate(scenario);
-        for (var v : scenario.variants()) {
-            var invalid = runner.validate(scenario.resolve(v));
-            if (invalid.isPresent()) return invalid;
+        public RunHandle.Result<WorkloadObservations> run(Scenario scenario, RunOptions options, Duration awaitBound) throws InterruptedException, TimeoutException {
+            try (var run = start(scenario, options)) { return run.await(awaitBound); }
         }
-        return Optional.empty();
+        public <R extends WorkloadObservations> RunHandle.Result<R> run(NativeDefinition<R> def, RunOptions options, Workload<R> workload, Duration awaitBound) throws InterruptedException, TimeoutException {
+            try (var run = start(def, options, workload)) { return run.await(awaitBound); }
+        }
     }
     private static Scenario bind(Scenario scenario, ExecutionTarget target) {
-        return new Scenario(scenario.name(), target.bind(scenario.cluster()), scenario.requirements(), scenario.steps(), scenario.assertions(),
-                scenario.deadline(), scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom());
+        return scenario.withCluster(target.bind(scenario.cluster()));
     }
     private static <R extends WorkloadObservations> WorkloadDriver.Cooperative driver(NativeDefinition<R> def, Workload<R> workload, AtomicReference<R> report) {
         Objects.requireNonNull(workload);
@@ -138,20 +211,58 @@ public final class Kestrel implements AutoCloseable {
         };
     }
     private synchronized <R extends WorkloadObservations> RunHandle<R> submit(RunHandle<R> run) {
-        ensureOpen(); runs.removeIf(r -> r.state() == RunHandle.State.TERMINAL); runs.add(run); run.start(); return run;
+        ensureOpen(); runs.removeIf(r -> r.state() == RunHandle.State.TERMINAL);
+        runs.add(run);
+        try { run.start(); return run; }
+        catch (RuntimeException | Error failed) { runs.remove(run); throw failed; }
     }
     public static void assertPassed(ScenarioResult result) {
         if (!(result.outcome() instanceof ScenarioOutcome.Passed)) throw new AssertionError(result.outcome());
     }
     @Override public void close() {
         List<RunHandle<?>> active;
-        List<ClusterHandle> handles;
-        synchronized (this) { closed = true; active = new ArrayList<>(runs); handles = new ArrayList<>(clusters); }
+        synchronized (this) { closed = true; active = new ArrayList<>(runs); }
         active.forEach(RunHandle::cancel);
         var failures = new ArrayList<RuntimeException>();
-        for (var run : active) { try { run.close(); synchronized (this) { runs.remove(run); } } catch (RuntimeException e) { failures.add(e); } }
-        for (var cluster : handles) { try { cluster.close(); synchronized (this) { clusters.remove(cluster); } } catch (RuntimeException e) { failures.add(e); } }
-        if (ownsRegistry) { try { registry.close(); } catch (RuntimeException e) { failures.add(e); } }
-        if (!failures.isEmpty()) { var failure = new IllegalStateException("environment cleanup incomplete"); failures.forEach(failure::addSuppressed); throw failure; }
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (var run : active) {
+                try { run.close(); synchronized (this) { runs.remove(run); } }
+                catch (RuntimeException e) { failures.add(e); }
+                interrupted |= Thread.interrupted();
+            }
+            // Borrowed registry or owned, do not report completed cleanup while a facade-owned
+            // opening can still publish a session. An opening that finishes late closes its own handle.
+            List<ClusterHandle> handles;
+            long started = System.nanoTime();
+            synchronized (this) {
+                while (openingClusters != 0) {
+                    long remaining = RunHandle.CLOSE_BOUND.toNanos() - (System.nanoTime() - started);
+                    if (remaining <= 0) {
+                        failures.add(new IllegalStateException("cluster openings did not finish: " + openingClusters));
+                        break;
+                    }
+                    try { java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this, remaining); }
+                    catch (InterruptedException e) { interrupted = true; }
+                }
+                handles = new ArrayList<>(clusters);
+            }
+            for (var cluster : handles) {
+                try { cluster.close(); synchronized (this) { clusters.remove(cluster); } }
+                catch (RuntimeException e) { failures.add(e); }
+                interrupted |= Thread.interrupted();
+            }
+            if (ownsRegistry) {
+                try { registry.close(); }
+                catch (RuntimeException e) { failures.add(e); }
+            }
+            if (!failures.isEmpty()) {
+                var failure = new IllegalStateException("environment cleanup incomplete");
+                failures.forEach(failure::addSuppressed);
+                throw failure;
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 }

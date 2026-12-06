@@ -18,10 +18,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario;
 import studio.goodlabs.kafka.kestrel.application.port.in.StepProgress;
-import studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals;
+import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
-import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
@@ -305,31 +304,8 @@ final class HostRuns {
         }
         ScenarioResult result;
         try {
-            WorkloadDriver driver = new WorkloadDriver.Cooperative() {
-                @Override
-                public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() {
-                    // The client the caller declared: a claim, which a client requirement is evaluated against and never evidence.
-                    return run.plan.scenario().compatibility().client();
-                }
-
-                @Override
-                public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
-                        WorkloadDriver.Checkpoints checkpoints) throws Exception {
-                    run.publish(endpoints.addresses(), checkpoints.names());
-                    for (String checkpoint : checkpoints.names()) {
-                        run.awaitCheckpointArrival(checkpoint);
-                        checkpoints.checkpoint(checkpoint);
-                        run.resumeCheckpoint(checkpoint);
-                    }
-                    run.awaitSignal();
-                    // What the caller reported, if it reported: client reported evidence, never a broker witness.
-                    WorkloadObservations reported = run.workloadReport();
-                    return reported != null ? reported : new ExternalWorkloadDone();
-                }
-            };
-            ExternalSignals signals = (name, max) -> run.awaitBarrier(name, max);
             ExecuteScenario executing = run.plan.externalWorkload()
-                    ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), driver, signals)
+                    ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control)
                     : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
             result = executing.run(run.launch.scenario(), run.progress);
         } catch (IllegalArgumentException refused) {
@@ -348,8 +324,7 @@ final class HostRuns {
         }
     }
 
-    /** What an external workload reports: nothing but that the caller said it finished. It is a claim, not evidence. */
-    private record ExternalWorkloadDone() implements WorkloadObservations {}
+    private record FinalClaim(RemoteProto.WorkloadReport legacy, RemoteProto.ActorCompletionReport actors) {}
 
     /** Stops admission without affecting reconciliation of already recorded creation keys. */
     void seal() {
@@ -400,19 +375,13 @@ final class HostRuns {
         final RemoteScenarios.Plan plan;
         final RemoteScenarios.Launch launch;
         private RemoteProto.RunState state = RemoteProto.RunState.RUN_STATE_CREATED;
-        private List<String> endpoints = List.of();
         private RemoteProto.RunOutcome outcome;
-        private boolean signalled;
         private boolean cancellationRequested;
-        private List<String> checkpoints = List.of();
-        private final List<String> arrivedCheckpoints = new java.util.ArrayList<>();
-        private final List<String> resumedCheckpoints = new java.util.ArrayList<>();
-        /** The report given with the final signal, as sent and as the domain reads it: a claim, recorded once. */
+        private final ExternalWorkloadControl<FinalClaim> control;
+        /** Retained wire representations for export only; the shared control owns completion admission. */
         private RemoteProto.WorkloadReport report;
-        private KafkaWorkloadReport workloadReport;
         private RemoteProto.ActorCompletionReport actorReport;
         private final Map<String, RemoteProto.InterventionReceipt> interventionReceipts = new LinkedHashMap<>();
-        private final java.util.TreeSet<String> barriers = new java.util.TreeSet<>();
         private Thread thread;
         /** The retained window of the run's events, oldest first; the sequence of the last one issued. Guarded by this monitor. */
         private final List<RemoteProto.RunEvent> events = new java.util.ArrayList<>();
@@ -431,6 +400,14 @@ final class HostRuns {
             this.id = id;
             this.launch = launch;
             this.plan = launch.plan();
+            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), change -> {
+                if (change instanceof ExternalWorkloadControl.CheckpointChanged checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
+                            RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint.name()).setResumed(checkpoint.resumed())));
+                } else if (change instanceof ExternalWorkloadControl.BarrierSignalled barrier) {
+                    append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(barrier.name())));
+                }
+            });
             progress.onChange(step -> publishStepChanges());
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
@@ -551,18 +528,19 @@ final class HostRuns {
         }
 
         synchronized RemoteProto.Run snapshot() {
-            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(signalled)
+            var lane = control.snapshot();
+            RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(lane.completed())
                     .setProvenance(plan.provenance()).setExecution(launch.provenance())
-                    .addAllSignalledBarriers(barriers)
-                    .addAllWorkloadCheckpoints(checkpoints)
-                    .addAllArrivedWorkloadCheckpoints(arrivedCheckpoints)
-                    .addAllResumedWorkloadCheckpoints(resumedCheckpoints)
+                    .addAllSignalledBarriers(lane.barriers())
+                    .addAllWorkloadCheckpoints(lane.checkpoints())
+                    .addAllArrivedWorkloadCheckpoints(lane.arrived())
+                    .addAllResumedWorkloadCheckpoints(lane.resumed())
                     .addAllSteps(RemoteScenarios.stepsToWire(state == RemoteProto.RunState.RUN_STATE_TERMINAL ? finalSteps : progress.snapshot()));
             if (launch.actorBinding() != null) run.setActorBinding(launch.actorBinding()).setBindingDigest(launch.bindingDigest())
                     .addAllInterventionReceipts(interventionReceipts.values());
             if (actorReport != null) run.setActorReport(actorReport);
             if (state == RemoteProto.RunState.RUN_STATE_RUNNING) {
-                run.addAllBootstrapServers(endpoints);
+                run.addAllBootstrapServers(lane.addresses());
             }
             if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) {
                 run.setOutcome(outcome);
@@ -588,119 +566,58 @@ final class HostRuns {
             return true;
         }
 
-        synchronized void publish(List<String> addresses, List<String> selectedCheckpoints) {
-            if (state == RemoteProto.RunState.RUN_STATE_RUNNING && !cancellationRequested) {
-                endpoints = List.copyOf(addresses);
-                checkpoints = List.copyOf(selectedCheckpoints);
-            }
+        /** Translate transport refusal categories without keeping a second checkpoint state machine. */
+        private RuntimeException refusal(ExternalWorkloadControl.Rejected bad) {
+            var kind = switch (bad.reason()) {
+                case INVALID -> RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT;
+                case CONFLICT -> RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS;
+                case CANCELLED -> RemoteProto.ErrorKind.ERROR_KIND_CANCELLED;
+            };
+            return RemoteErrors.refusal(kind, bad.getMessage());
         }
 
-        /** Only the next selected checkpoint can arrive; acknowledged arrivals are idempotent. */
         synchronized void arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
             ActorReports.receipt(launch.actorBinding(), name, receipt);
-            if (arrivedCheckpoints.contains(name)) return;
-            if (state != RemoteProto.RunState.RUN_STATE_RUNNING || cancellationRequested || endpoints.isEmpty()
-                    || resumedCheckpoints.size() >= checkpoints.size()
-                    || !checkpoints.get(resumedCheckpoints.size()).equals(name)) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "checkpoint is not the next active workload checkpoint: " + name);
-            }
-            if (receipt != null) interventionReceipts.put(name, receipt);
-            arrivedCheckpoints.add(name);
-            append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
-                    RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(name).setResumed(false)));
-        }
-
-        synchronized void awaitCheckpointArrival(String name) throws InterruptedException {
-            while (!arrivedCheckpoints.contains(name)) wait();
-        }
-
-        /** Called only after the shared Java gate issued permission. */
-        synchronized void resumeCheckpoint(String name) throws InterruptedException {
-            if (Thread.currentThread().isInterrupted() || state != RemoteProto.RunState.RUN_STATE_RUNNING
-                    || cancellationRequested) {
-                throw new InterruptedException("run cancelled before checkpoint publication");
-            }
-            resumedCheckpoints.add(name);
-            append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
-                    RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(name).setResumed(true)));
-        }
-
-        /** Blocks until the caller signals, or the thread is interrupted (cancellation, the end of the run, the deadline). */
-        synchronized void awaitSignal() throws InterruptedException {
-            while (!signalled) {
-                wait();
+            try {
+                if (control.arrive(name) && receipt != null) interventionReceipts.put(name, receipt);
+            } catch (ExternalWorkloadControl.Rejected bad) {
+                // Preserve the existing checkpoint-arrival refusal category on cancellation.
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
             }
         }
 
-        /** Gives the external barrier {@code name}; given once, it stays given. */
         synchronized void signalBarrier(String name) {
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && cancellationRequested && !barriers.contains(name)) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "run cancellation was already requested");
-            }
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && barriers.add(name)) {
-                append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(name)));
-                notifyAll();
-            }
+            // A legacy late barrier is a no-op; it cannot alter retained evidence.
+            if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return;
+            try { control.signalBarrier(name); }
+            catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        /** Waits at most {@code max} for the barrier; true once it has been given. An interrupt ends the wait. */
-        synchronized boolean awaitBarrier(String name, java.time.Duration max) throws InterruptedException {
-            long limit = System.nanoTime() + max.toNanos();
-            while (!barriers.contains(name)) {
-                long remaining = limit - System.nanoTime();
-                if (remaining <= 0) {
-                    return false;
-                }
-                TimeUnit.NANOSECONDS.timedWait(this, remaining);
-            }
-            return true;
-        }
-
-        /**
-         * The final signal, with the workload's report if it gave one. A signal and its report are recorded together and once:
-         * the same again is idempotent, a different report (or one that comes after a signal given without it) is refused.
-         */
         synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain, RemoteProto.ActorCompletionReport actors) {
             if (launch.actorBinding() != null) {
                 ActorReports.report(launch.actorWorkload(), actors);
                 if (given != null) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor and legacy reports cannot be combined");
-                if (signalled && !java.util.Objects.equals(actorReport, actors)) {
-                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, "actor report differs from retained final signal");
-                }
-                if (state == RemoteProto.RunState.RUN_STATE_TERMINAL && !signalled) {
-                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "cannot report after terminal outcome");
-                }
             } else if (actors != null) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report requires bound run");
+            } else if (given == null && (control.snapshot().completed() || state == RemoteProto.RunState.RUN_STATE_TERMINAL)) {
+                // An unbound legacy signal without a report is also used as an acknowledgement.
+                return;
             }
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && cancellationRequested && !signalled) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_CANCELLED, "run cancellation was already requested");
+            // Decode and validate the entire claim before committing completion. No failed projection can mark a run complete.
+            WorkloadObservations projected;
+            try { projected = projectReport(domain, actors); }
+            catch (IllegalArgumentException malformed) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "invalid workload report projection");
             }
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && endpoints.isEmpty()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "the workload has not been activated; await publication of its bootstrap servers before signalling completion");
-            }
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && resumedCheckpoints.size() != checkpoints.size()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "workload completion requires all mandatory checkpoints to resume");
-            }
-            if (given != null) {
-                if (report != null ? !report.equals(given) : signalled) {
-                    throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS, report != null
-                            ? "the run already recorded a different workload report; a report is recorded once"
-                            : "the final signal was already given without a report; a report cannot be added after it");
-                }
-                if (report == null && state != RemoteProto.RunState.RUN_STATE_TERMINAL) {
+            try {
+                if (control.complete(new FinalClaim(given, actors), projected)) {
                     report = given;
-                    workloadReport = domain;
+                    actorReport = actors;
                 }
-            }
-            if (actors != null && !signalled && state != RemoteProto.RunState.RUN_STATE_TERMINAL) actorReport = actors;
-            signal();
+            } catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        synchronized WorkloadObservations workloadReport() {
+        private WorkloadObservations projectReport(KafkaWorkloadReport workloadReport, RemoteProto.ActorCompletionReport actorReport) {
             if(actorReport!=null) {
                 var observations=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation>();
                 for(var actor:actorReport.getActorsList())for(var id:actor.getNativeProducerIdentitiesList())observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport.Observation(actor.getActor(),id.getActionOrdinal(),id.getProducerId(),id.getProducerEpoch()));
@@ -718,6 +635,8 @@ final class HostRuns {
                 LeaderEpochReports.domain(actorReport).ifPresent(claims::add);
                 TopicLifecycleReports.domain(actorReport).ifPresent(claims::add);
                 TopicIncarnationReports.domain(actorReport).ifPresent(claims::add);
+                ScopedTopicReports.domain(actorReport).ifPresent(claims::add);
+                ProtocolProbeReports.domain(actorReport).ifPresent(claims::add);
                 ShareCoordinatorReports.domain(actorReport).ifPresent(claims::add);
                 OverlappingInitReports.domain(actorReport).ifPresent(claims::add);
                 OffsetDepartureReports.domain(actorReport).ifPresent(claims::add);
@@ -726,13 +645,6 @@ final class HostRuns {
                 if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }
             return workloadReport;
-        }
-
-        synchronized void signal() {
-            if (state != RemoteProto.RunState.RUN_STATE_TERMINAL && !signalled) {
-                signalled = true;
-                notifyAll();
-            }
         }
 
         /** Ends the run once, with its result (the outcome and the variant it took, if any); a second call changes nothing. */
@@ -788,7 +700,7 @@ final class HostRuns {
                 terminal.setSelection(finalSelection);
             }
             append(RemoteProto.RunEvent.newBuilder().setTerminal(terminal));
-            endpoints = List.of();
+            control.terminate();
             thread = null;
             state = RemoteProto.RunState.RUN_STATE_TERMINAL;
             notifyAll();
@@ -805,6 +717,7 @@ final class HostRuns {
                         // Interrupted under the monitor, so it can never reach a thread that went back to the pool.
                         if (!cancellationRequested) {
                             cancellationRequested = true;
+                            control.cancel();
                             thread.interrupt();
                         }
                     } else if (state == RemoteProto.RunState.RUN_STATE_CREATED) {

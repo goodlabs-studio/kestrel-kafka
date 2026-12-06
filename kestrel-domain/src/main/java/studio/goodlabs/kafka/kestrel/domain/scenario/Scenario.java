@@ -124,6 +124,12 @@ public record Scenario(
         }
     }
 
+    /** Replace only the cluster specification, retaining all scenario and selection semantics. */
+    public Scenario withCluster(ClusterSpecification specification) {
+        return new Scenario(name, specification, requirements, steps, assertions, deadline,
+                compatibility, variants, premises, resolvedFrom);
+    }
+
     /**
      * Whether this is the product of {@link #resolve}: the plan of one selected variant, which no
      * longer carries the other variants. It can be run only as part of the scenario it came from,

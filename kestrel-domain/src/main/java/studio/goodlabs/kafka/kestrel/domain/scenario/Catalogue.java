@@ -100,24 +100,33 @@ public final class Catalogue {
             this(operation,records,checkpoint,readback,offset,topic,List.of());
         }
     }
-    public record Entry(String id, String revision, String description, Scenario scenario,
+    public record Entry(String id, String revision, String description, PortableScenario definition,
                         List<Fragment.Parameter> parameters, Map<String,String> arguments,
-                        String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
+                        String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
         public Entry(String id, String revision, String description, Scenario scenario,
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
                      List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
             this(id,revision,description,scenario,parameters,arguments,topic,group,phases,instructions,nonIdempotentProducer,maxClientTarget,Optional.empty());
         }
+        public Entry(String id, String revision, String description, Scenario scenario,
+                     List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
+                     List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer,
+                     Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
+            this(id, revision, description, new PortableScenario(scenario, true, actorWorkload), parameters,
+                    arguments, topic, group, phases, instructions, nonIdempotentProducer, maxClientTarget);
+        }
         public Entry {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
             phases = List.copyOf(phases); instructions = List.copyOf(instructions);
-            Objects.requireNonNull(maxClientTarget); Objects.requireNonNull(actorWorkload);
-            if (actorWorkload.isPresent() && (!phases.isEmpty() || !actorWorkload.get().topic().equals(topic)
-                    || !actorWorkload.get().checkpoints().equals(Steps.workloadCheckpoints(scenario.steps()))))
-                throw new IllegalArgumentException("actor workload must match the scenario checkpoints and replace linear phases");
+            Objects.requireNonNull(maxClientTarget); Objects.requireNonNull(definition);
+            if (!definition.externalWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
+            if (definition.actorWorkload().isPresent() && (!phases.isEmpty() || !definition.actorWorkload().orElseThrow().topic().equals(topic)))
+                throw new IllegalArgumentException("actor workload must match the recipe topic and replace linear phases");
             if (nonIdempotentProducer && phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION))
                 throw new IllegalArgumentException("transactional producer must be idempotent");
         }
+        public Scenario scenario() { return definition.scenario(); }
+        public Optional<ActorWorkload> actorWorkload() { return definition.actorWorkload(); }
         public boolean transactionalProducer() {
             return phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION);
         }
@@ -169,6 +178,8 @@ public final class Catalogue {
         entries.add(instantiate(MultiTopicCatalogue.DELETE,"1",Map.of()));
         entries.add(instantiate(ControllerCatalogue.ID,"1",Map.of()));
         entries.add(instantiate(GroupCapacityCatalogue.ID,"1",Map.of()));
+        entries.add(instantiate(ScopedAuthorizationCatalogue.ID,"1",Map.of()));
+        entries.add(instantiate(TaggedProtocolCatalogue.ID,"1",Map.of()));
         entries.add(instantiate(ShareCoordinatorCatalogue.ID,"1",Map.of()));
         entries.add(instantiate(OverlappingInitCatalogue.ID,"1",Map.of()));
         entries.add(instantiate(DepartedCommitCatalogue.ID,"1",Map.of()));
@@ -193,12 +204,14 @@ public final class Catalogue {
         return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
                 || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
                 || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || LeaderEpochCatalogue.ID.equals(id) || MultiTopicCatalogue.DELETE.equals(id) || ControllerCatalogue.ID.equals(id) || GroupCapacityCatalogue.ID.equals(id) || ShareCoordinatorCatalogue.ID.equals(id) || OverlappingInitCatalogue.ID.equals(id) || DepartedCommitCatalogue.ID.equals(id) || TopicIncarnationCatalogue.ID.equals(id) || OutstandingRequestCatalogue.IDS.contains(id) || ExternalNativeCatalogue.IDS.contains(id) || MetadataPipelineCatalogue.IDS.contains(id) || AtomicRecoveryCatalogue.IDS.contains(id) || BrokerLifecycleCatalogue.IDS.contains(id) || PartitionGrowthCatalogue.ID.equals(id) || OutageCatalogue.IDS.contains(id) || ClientRecoveryCatalogue.IDS.contains(id) || GroupIsolationCatalogue.IDS.contains(id) || FetchContinuityCatalogue.IDS.contains(id) || TopicLifecycleCatalogue.IDS.contains(id) || AdminExchangeCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id) || NativeIdentityCatalogue.ID.equals(id) || TransactionalOffsetCatalogue.ID.equals(id) || TransactionExpiryCatalogue.ID.equals(id) || AbortableTransactionCatalogue.IDS.contains(id) || TransactionCoordinatorCatalogue.ID.equals(id) || CoordinatorDiscoveryCatalogue.ID.equals(id) || MixedCoordinatorCatalogue.ID.equals(id) || BatchOffsetCatalogue.ID.equals(id) || CoordinatorDirectoryCatalogue.ID.equals(id));
+                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || LeaderEpochCatalogue.ID.equals(id) || MultiTopicCatalogue.DELETE.equals(id) || ControllerCatalogue.ID.equals(id) || GroupCapacityCatalogue.ID.equals(id) || ScopedAuthorizationCatalogue.ID.equals(id) || TaggedProtocolCatalogue.ID.equals(id) || ShareCoordinatorCatalogue.ID.equals(id) || OverlappingInitCatalogue.ID.equals(id) || DepartedCommitCatalogue.ID.equals(id) || TopicIncarnationCatalogue.ID.equals(id) || OutstandingRequestCatalogue.IDS.contains(id) || ExternalNativeCatalogue.IDS.contains(id) || MetadataPipelineCatalogue.IDS.contains(id) || AtomicRecoveryCatalogue.IDS.contains(id) || BrokerLifecycleCatalogue.IDS.contains(id) || PartitionGrowthCatalogue.ID.equals(id) || OutageCatalogue.IDS.contains(id) || ClientRecoveryCatalogue.IDS.contains(id) || GroupIsolationCatalogue.IDS.contains(id) || FetchContinuityCatalogue.IDS.contains(id) || TopicLifecycleCatalogue.IDS.contains(id) || AdminExchangeCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id) || NativeIdentityCatalogue.ID.equals(id) || TransactionalOffsetCatalogue.ID.equals(id) || TransactionExpiryCatalogue.ID.equals(id) || AbortableTransactionCatalogue.IDS.contains(id) || TransactionCoordinatorCatalogue.ID.equals(id) || CoordinatorDiscoveryCatalogue.ID.equals(id) || MixedCoordinatorCatalogue.ID.equals(id) || BatchOffsetCatalogue.ID.equals(id) || CoordinatorDirectoryCatalogue.ID.equals(id));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (ControllerCatalogue.ID.equals(id)) return ControllerCatalogue.instantiate(id,arguments);
+        if (ScopedAuthorizationCatalogue.ID.equals(id)) return ScopedAuthorizationCatalogue.instantiate(arguments);
+        if (TaggedProtocolCatalogue.ID.equals(id)) return TaggedProtocolCatalogue.instantiate(arguments);
         if (ShareCoordinatorCatalogue.ID.equals(id)) return ShareCoordinatorCatalogue.instantiate(arguments);
         if (OverlappingInitCatalogue.ID.equals(id)) return OverlappingInitCatalogue.instantiate(arguments);
         if (DepartedCommitCatalogue.ID.equals(id)) return DepartedCommitCatalogue.instantiate(arguments);

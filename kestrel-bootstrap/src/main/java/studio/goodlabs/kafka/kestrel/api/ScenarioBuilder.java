@@ -15,6 +15,11 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import java.util.Optional;
 
 /** Author canonical steps, not a second orchestration engine. Validation uses the runner. */
 public final class ScenarioBuilder {
@@ -22,6 +27,7 @@ public final class ScenarioBuilder {
     private ClusterSpecification cluster;
     private final List<Step> steps = new ArrayList<>();
     private final List<Assertion> assertions = new ArrayList<>();
+    private final List<ScenarioVariant> variants = new ArrayList<>();
     private Duration deadline;
     private Set<CapabilityRequirement> requirements = Set.of();
     private ScenarioCompatibility compatibility = ScenarioCompatibility.none();
@@ -33,5 +39,13 @@ public final class ScenarioBuilder {
     public ScenarioBuilder deadline(Duration value) { deadline = value; return this; }
     public ScenarioBuilder requiring(Set<CapabilityRequirement> value) { requirements = Set.copyOf(value); return this; }
     public ScenarioBuilder compatibility(ScenarioCompatibility value) { compatibility = value; return this; }
-    public Scenario build() { return new Scenario(name, cluster, requirements, steps, assertions, deadline, compatibility); }
+    public ScenarioBuilder variants(ScenarioVariant... value) { variants.addAll(List.of(value)); return this; }
+    public Scenario build() { return new Scenario(name, cluster, requirements, steps, assertions, deadline, compatibility, variants); }
+    public <R extends WorkloadObservations> NativeDefinition<R> buildNative(Class<R> reportType) {
+        return new NativeDefinition<>(build(), reportType);
+    }
+    public PortableScenario buildPortable() { return new PortableScenario(build(), false, Optional.empty()); }
+    public PortableScenario buildPortable(ActorWorkload actors) {
+        return new PortableScenario(build(), true, Optional.of(actors));
+    }
 }

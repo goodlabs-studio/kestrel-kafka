@@ -2062,6 +2062,8 @@ message CatalogueScenario {
   repeated string workload_instructions = 7;
   // Declarations and canonical bound values also appear in the concrete definition's provenance.
   CatalogueWorkload workload = 8;
+  // Sorted unique remote extensions required by the concrete definition, not backend capability IDs.
+  repeated string required_feature_ids = 9;
 }
 
 // The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
@@ -2387,7 +2389,25 @@ enum ClassicGroupOperation {
   CLASSIC_GROUP_OPERATION_FETCH = 10;
 }
 enum OffsetMode { OFFSET_MODE_UNSPECIFIED = 0; OFFSET_MODE_START_COMMIT = 1; OFFSET_MODE_DEPART = 2; OFFSET_MODE_COMMIT = 3; OFFSET_MODE_FETCH = 4; }
-// An outstanding initial transaction identity exchange and a conditional probe of a superseded tuple.
+// Exact paired flexible request probes.
+enum ProbeRoute { PROBE_ROUTE_UNSPECIFIED = 0; PROBE_ROUTE_ANY_BROKER = 1; PROBE_ROUTE_LEADER = 2; PROBE_ROUTE_GROUP_COORDINATOR = 3; PROBE_ROUTE_TRANSACTION_COORDINATOR = 4; PROBE_ROUTE_CONNECTION_LOCAL = 5; }
+message ProtocolBodyTag { optional uint32 id = 1; bytes payload = 2; }
+message ActorProtocolProbePair {
+  string actor = 1; optional int32 api = 2; optional int32 version = 3; ProbeRoute route = 4;
+  string plain_topic = 5; string tagged_topic = 6; ProtocolBodyTag tag = 7; uint32 timeout_millis = 8;
+}
+message ProtocolProbeLeg {
+  optional int32 api = 1; optional int32 version = 2; string topic = 3; string topic_id = 4;
+  optional int64 producer_id = 5; optional int32 producer_epoch = 6; optional int32 broker = 7; string endpoint = 8;
+  ProtocolBodyTag tag = 9; string request_digest = 10;
+  repeated int32 commit_codes = 11; repeated int32 enrol_codes = 12; repeated int32 response_codes = 13;
+}
+message ActorProtocolProbeReceipt { uint32 action_ordinal = 1; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3; }
+message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; uint32 ordinal = 2; }
+message ActorScopedTopicExchange { string actor = 1; map<string,string> values = 2; uint32 metadata_timeout_millis = 3; uint32 timeout_millis = 4; }
+message ScopedTopicVerdict { string topic = 1; optional int32 error_code = 2; }
+message ActorScopedTopicReceipt { uint32 action_ordinal = 1; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3; }
+message ScopedTopicAssertion { string actor = 1; uint32 ordinal = 2; repeated ScopedTopicVerdict expected = 3; }
 message ActorShareCoordinatorLookup { string actor = 1; ShareCoordinatorKey key = 2; uint32 timeout_millis = 3; }
 message ActorShareCoordinatorReceipt { uint32 action_ordinal = 1; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5; }
 message ShareCoordinatorAssertion { string actor = 1; uint32 ordinal = 2; ShareCoordinatorKey key = 3; string before = 4; string after = 5; }
@@ -2716,6 +2736,8 @@ message ActorAction {
     ActorAwaitTransactionInit await_transaction_init = 104;
     ActorProbeSupersededTransaction probe_superseded_transaction = 105;
     ActorShareCoordinatorLookup share_coordinator_lookup = 106;
+    ActorScopedTopicExchange scoped_topic_exchange = 107;
+    ActorProtocolProbePair protocol_probe_pair = 108;
     ActorOffsetRequest offset_request = 102; // scenario.offset-departure.v1
     ActorMetadataPipeline metadata_pipeline = 90; // scenario.metadata-pipeline.v1
     ActorWireAcksProduce wire_acks_produce = 70; // scenario.wire-acknowledgments.v1
@@ -3386,6 +3408,8 @@ message ScenarioAssertion {
     MemberRequestAssertion member_request = 93;
     HeldMemberResponseAssertion held_member_response = 94;
     RawDisconnectAssertion raw_disconnect = 95;
+    ScopedTopicAssertion scoped_topic = 100;
+    ProtocolProbeAssertion protocol_probe = 101;
     ShareCoordinatorAssertion share_coordinator = 99; // scenario.share-coordinator.v1
     OverlappingInitAssertion overlapping_init = 98; // scenario.overlapping-init.v1
     DepartedCommitAssertion departed_commit = 97; // scenario.offset-departure.v1
@@ -3821,6 +3845,8 @@ message ValidateScenarioResponse {
   // The definition digest a run of it would carry in `provenance.digest` (#205): of the portable definition alone, so it is the
   // same whatever backend and target the run is created with. Validation needs no backend and provisions nothing.
   string definition_digest = 3;
+  // Same definition-derived remote extensions as catalogue discovery. Independent of the target and caller.
+  repeated string required_feature_ids = 4;
 }
 
 message VariantCapabilities {
@@ -4002,6 +4028,8 @@ message ActorOffsetReceipt { uint32 action_ordinal = 1; string group = 2; option
 message ActorObservation {
   repeated ActorTransactionInitReceipt transaction_init_receipts = 97;
   repeated ActorSupersededTransactionReceipt superseded_transaction_receipts = 98;
+  repeated ActorScopedTopicReceipt scoped_topic_receipts = 100;
+  repeated ActorProtocolProbeReceipt protocol_probe_receipts = 101;
   repeated ActorShareCoordinatorReceipt share_coordinator_receipts = 99;
   repeated ActorOffsetReceipt offset_receipts = 96;
   repeated ActorKeyedBatchObservation keyed_batches = 81;

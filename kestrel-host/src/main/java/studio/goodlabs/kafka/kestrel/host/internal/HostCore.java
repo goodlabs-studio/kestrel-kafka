@@ -239,6 +239,8 @@ public final class HostCore {
             all.add("scenario.native-admin.v1");
             all.add(OutstandingRequestReports.FEATURE);
             all.add(TopicIncarnationReports.FEATURE);
+            all.add(ScopedTopicReports.FEATURE);
+            all.add(ProtocolProbeReports.FEATURE);
             all.add(ShareCoordinatorReports.FEATURE);
             all.add(OverlappingInitReports.FEATURE);
             all.add(OffsetDepartureReports.FEATURE);
@@ -296,6 +298,7 @@ public final class HostCore {
             all.add("scenario.assert.group-churn.v1");
             all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
+            all.add("scenario.definition-features.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");
             all.add("scenario.assert.retry-identity.v2");
@@ -1574,167 +1577,22 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
-    private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(!features.contains("scenario.transaction-coordinator-placement.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionPlacement()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator-placement.v1"));
-        if(!features.contains("scenario.batch-offset-fetch.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasBatchOffsetFetch()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBatchOffsetFetch())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.batch-offset-fetch.v1"));
-        if(!features.containsAll(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"))&&(definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasShareCoordinatorLookup())||definition.getAssertionsList().stream().anyMatch(a->a.hasShareCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"));
-        if(!features.contains(OverlappingInitReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(OverlappingInitReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasOverlappingInit())))throw RemoteErrors.unsupportedFeatures(List.of(OverlappingInitReports.FEATURE));
-        if(!features.contains(OffsetDepartureReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOffsetRequest()) || definition.getAssertionsList().stream().anyMatch(a->a.hasDepartedCommit())))throw RemoteErrors.unsupportedFeatures(List.of(OffsetDepartureReports.FEATURE));
-        if(!features.contains(TopicIncarnationReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(TopicIncarnationReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasTopicIdFetch())))throw RemoteErrors.unsupportedFeatures(List.of(TopicIncarnationReports.FEATURE));
-        if(!features.contains(OutstandingRequestReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(OutstandingRequestReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasMemberRequest() || a.hasHeldMemberResponse() || a.hasRawDisconnect())))throw RemoteErrors.unsupportedFeatures(List.of(OutstandingRequestReports.FEATURE));
-        if(!features.contains("scenario.controller-exchange.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasControllerExchange()) || definition.getAssertionsList().stream().anyMatch(a->a.hasControllerCreate())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.controller-exchange.v1"));
-        if(!features.contains("scenario.external-native-client.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(ExternalNativeReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasNegotiatedVersions())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-native-client.v1"));
-        if(!features.contains("scenario.metadata-pipeline.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasMetadataPipeline()) || definition.getAssertionsList().stream().anyMatch(a->a.hasMetadataPipeline())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.metadata-pipeline.v1"));
-        if(!features.contains("scenario.wire-acknowledgments.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireAcksProduce()) || definition.getAssertionsList().stream().anyMatch(a->a.hasWireAcks())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-acknowledgments.v1"));
-        if(!features.contains("scenario.transaction-resolution.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasResolveTransaction() || a.hasSettleTransaction() || a.hasRecoverTransaction()) || definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionResolution() || a.hasGroupMoveTrigger() || a.hasTransactionClosed())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-resolution.v1"));
-        if(!features.contains("scenario.abandoned-poll.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.abandoned-poll.v1"));
-        if(!features.contains("scenario.throttle-exchange.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasAppliedResponse()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireThrottleProbe() || a.hasNativeTimedProduce())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.throttle-exchange.v1"));
-        if(!features.contains("scenario.wire-batch-produce.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasBatchProduce()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireBatchProduce() || !a.getWireConnect().getRouteTopic().isEmpty())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-batch-produce.v1"));
-        if(!features.contains("scenario.broker-lifecycle.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasBrokerLifecycle()) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMaxAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.getOpenDirectConsumer().getMetadataMaxAgeMillis()!=0)))throw RemoteErrors.unsupportedFeatures(List.of("scenario.broker-lifecycle.v1"));
-        if(!features.contains("scenario.native-keyed-routing.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasKeyedLog()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOpenKeyedProducer() || a.hasProduceKeyed() || a.hasPollProduced() || a.getOpenGroupConsumer().getMetadataMinAgeMillis()!=0 || a.getOpenGroupConsumer().getMetadataMaxAgeMillis()!=0)))throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-keyed-routing.v1"));
-        if(!features.contains("scenario.outage-recovery.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasConnectionRejection()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.getWireMetadata().getRetryFreshTransport())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.outage-recovery.v1"));
-        if(!features.contains("scenario.native-client-recovery.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getIdempotentDeliveryMillis()!=0 || a.getRetryFirstReadEof()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.getOpenDirectConsumer().getMetadataMinAgeMillis()!=0 || a.getPollRecords().getErrorPolicyValue()!=0) || definition.getAssertionsList().stream().anyMatch(a->a.hasFaultResult() || a.getProducerReinitialization().getCold())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-client-recovery.v1"));
-        if(!features.contains("scenario.native-group-isolation.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasCheckConsumerErrors()) || definition.getAssertionsList().stream().anyMatch(a->a.hasGroupResponse() || a.hasGroupOutage())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-group-isolation.v1"));
-        if(!features.contains("scenario.leader-epoch-history.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset()) || definition.getAssertionsList().stream().anyMatch(a->a.hasLeaderEpochHistory())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.leader-epoch-history.v1"));
-        if(!features.contains("scenario.multi-topic-subscription.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOpenSubscription() || a.hasPollTopicRecords()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-subscription.v1"));
-        if(!features.contains("scenario.fetch-session-continuity.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasSetFetchPaused()) || definition.getAssertionsList().stream().anyMatch(a->a.hasFetchForgotten() || a.hasFetchSessionMove())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-continuity.v1"));
-        if(!features.contains("scenario.topic-lifecycle.v1") && (definition.getActorWorkload().getInitiallyAbsentPartitions()!=0 || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasWireMetadata() && a.getWireMetadata().getAllowAutoCreation() || a.hasPollRecords() && a.getPollRecords().getUnorderedValues() || a.hasPollNative() && a.getPollNative().getMode()==RemoteProto.ActorPollMode.ACTOR_POLL_MODE_EMPTY_CALL) || definition.getAssertionsList().stream().anyMatch(a->a.hasMetadataTopology() || a.hasRequestApiAllowlist() || a.hasLogValues() && a.getLogValues().getUnorderedRequired())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.topic-lifecycle.v1"));
-        if(!features.contains("scenario.admin-exchange.v1") && definition.getActorWorkload().getActionsList().stream().filter(a->a.hasTopicAdmin()).map(a->a.getTopicAdmin()).anyMatch(a->a.hasVersion() || a.getValidateOnly() || a.getRoute()!=RemoteProto.AdminRoute.ADMIN_ROUTE_UNSPECIFIED || a.getOperation()==RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_CREATE || a.getOperation()==RemoteProto.TopicAdminKind.TOPIC_ADMIN_KIND_DESCRIBE_CONFIG))throw RemoteErrors.unsupportedFeatures(List.of("scenario.admin-exchange.v1"));
-        if(!features.contains("scenario.assert.fault-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFaultApplicationWindow()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.fault-window.v1"));
-        if(!features.contains("scenario.group-coordinator-binding.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasGroupBinding() || a.hasGroupPlacement()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBindGroupCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
-        if(!features.contains("scenario.coordinator-discovery.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasCoordinatorLookup() || a.hasCoordinatorInit() || a.hasCoordinatorMoved()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasLookupCoordinator() || a.hasInitAtCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.coordinator-discovery.v1"));
-        if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
-        if(!features.contains("scenario.multi-topic-readback.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasReadTopics()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-readback.v1"));
-        if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
-        if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && (a.getWirePartitionRead().getVersion()==16 || a.getWirePartitionRead().getVersion()==13)) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
-        if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
-        if(!features.contains("scenario.transaction-recovery.v1")) {
-            var w=definition.getActorWorkload(); var failed=new java.util.HashSet<String>();
-            boolean recovery=definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionRequest() && a.getTransactionRequest().hasFaultError());
-            for(var a:w.getActionsList()) {
-                if(a.hasFailedCommit()) { failed.add(a.getFailedCommit().getActor()); recovery|=a.getFailedCommit().hasExpectedError(); }
-                if(a.hasEndTransaction() && !a.getEndTransaction().getCommit() && failed.remove(a.getEndTransaction().getActor())) recovery=true;
-                if(a.hasProduceAttempt() && !a.getProduceAttempt().getTopic().isEmpty() && w.getActorsList().stream().anyMatch(x->x.getId().equals(a.getProduceAttempt().getActor()) && x.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER)) recovery=true;
-            }
-            if(recovery) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-recovery.v1"));
-        }
-        if(!features.contains("scenario.transaction-expiry.v1") && definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getTransactionTimeoutMillis()!=0)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-expiry.v1"));
-        if(!features.contains("scenario.transactional-offset-stability.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasTransactionExchange() && (a.getTransactionExchange().hasVersion() || a.getTransactionExchange().hasTransactionTimeoutMillis())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transactional-offset-stability.v1"));
-        if(!features.contains("scenario.native-producer-identity.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasNativeProducerIdentity()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasObserveProducerIdentity()) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER && a.getMaxInflight()!=0))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-producer-identity.v1"));
-        if(!features.contains("scenario.fetch-session-windows.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchSessionWindows())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-windows.v1"));
-        if(!features.contains("scenario.fetch-leader-transition.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchLeaderTransition())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-leader-transition.v1"));
-        if(!features.contains("scenario.fetch-session-evidence.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasFetchSession())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-evidence.v1"));
-        if(!features.contains("scenario.assert.partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.partition-response-window.v1"));
-        if(!features.contains("scenario.assert.connection-count.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasOpenConnections()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.connection-count.v1"));
-        if(!features.contains("scenario.assert.named-topic-count.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getNamedTopic().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.named-topic-count.v1"));
-        if(!features.contains("scenario.assert.closed-count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getThroughWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.closed-count-window.v1"));
-        if(!features.contains("scenario.assert.count-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasCount() && !a.getCount().getAfterWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.count-window.v1"));
-        if(!features.contains("scenario.native-admin.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasTopicLayout()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-admin.v1"));
-        var w=definition.getActorWorkload();
-        if(!features.contains("scenario.direct-fetch-ready.v1") && w.getActionsList().stream().anyMatch(a->a.hasAwaitDirectFetch())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-fetch-ready.v1"));
-        if(!features.contains("scenario.wire-metadata.v1") && w.getActionsList().stream().anyMatch(a->a.hasWireMetadata())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-metadata.v1"));
-        if(w.getActionsList().stream().anyMatch(a->a.getProduce().getRecordsList().stream().anyMatch(RemoteProto.ActorRecordInput::hasKey) || a.getQueueProduce().getRecordsList().stream().anyMatch(RemoteProto.ActorRecordInput::hasKey) || a.getProduceAttempt().getRecord().hasKey()) && !features.contains("scenario.keyed-actor-records.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.keyed-actor-records.v1"));
-        if(w.getActionsList().stream().anyMatch(a->a.hasNativeListOffset() && w.getActorsList().stream().anyMatch(x->x.getId().equals(a.getNativeListOffset().getActor()) && x.getRole()!=RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER)) && !features.contains("scenario.native-consumer-offsets.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-consumer-offsets.v1"));
-        if(!features.contains("scenario.manual-group-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasOpenGroupConsumer() || a.hasCommitRecord() || a.hasPollRecords() && a.getPollRecords().getAllowTrailing()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.manual-group-consumer.v1"));
-        if(!features.contains("scenario.native-producer.v1") && (w.getActorsList().stream().anyMatch(a->a.hasProducerProfile()) || w.getActionsList().stream().anyMatch(a->a.hasProduceAttempt() && (!a.getProduceAttempt().getTopic().isEmpty() || a.getProduceAttempt().getOutcome()==RemoteProto.ProducerAttemptOutcome.PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE) || a.hasReadValuesWindow() && !a.getReadValuesWindow().getTopic().isEmpty()) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasTopicIdentityUnchanged())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-producer.v1"));
-        if(!features.contains("scenario.native-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasCommitConsumed() || a.hasStartPollWindow() || a.hasJoinPollWindow() || a.hasPollNative()) || definition.getAssertionsList().stream().anyMatch(a->a.hasGroupTraffic() && (a.getGroupTraffic().getJoinBeforeSync() || a.getGroupTraffic().getExpectationsList().stream().anyMatch(e->e.getSelectCoordinator()))))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-consumer.v1"));
-        if(w.getActionsList().stream().anyMatch(a->a.hasEstablishRouting() || a.hasCreateTopics() || a.hasTopicAdmin()) && !features.contains("scenario.native-admin.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-admin.v1"));
-        if(w.getActionsList().stream().anyMatch(a->a.hasWireInitProducerId()) && !features.contains("scenario.wire-identity.v1")) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-identity.v1"));
-        if(!features.contains("scenario.direct-consumer.v1") && (w.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER) || w.getActionsList().stream().anyMatch(a->a.hasOpenDirectConsumer() || a.hasPollRecords() || a.hasWireListOffset()))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.direct-consumer.v1"));
-    }
-    private static void requireExternalInterventionFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if((definition.getActorWorkload().getInterventionCheckpointsCount()!=0 || definition.getActorWorkload().getActorsList().stream().anyMatch(a->!a.getInstanceId().isEmpty() || a.getSessionTimeoutMillis()!=0 || a.getHeartbeatMillis()!=0) || definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionTraffic() && a.getPartitionTraffic().getSelectBroker())) && !features.contains("scenario.external-intervention.v1"))
-            throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-intervention.v1"));
-    }
-    private static void requirePartitionRecoveryFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(features.contains("scenario.partition-recovery.v1")) return;
-        var workload=definition.getActorWorkload();
-        if(workload.getActorsList().stream().anyMatch(a->a.getCompression()!=0) || workload.getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() || a.hasQueueProduce() && workload.getActorsList().stream().anyMatch(x->x.getId().equals(a.getQueueProduce().getActor()) && x.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER)) || definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionTraffic() || a.hasProducerReinitialization() || a.hasCoordinatorRoute() || a.hasCompressionRetry())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.partition-recovery.v1"));
-    }
-    private static void requireTransactionProtocolFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(features.contains("scenario.transaction-protocol.v1")) return;
-        if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION)
-                || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasSeedRecord() || a.hasProcessOne() || a.hasFinalizedFeature()) || definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionProtocol())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-protocol.v1"));
-    }
-    private static void requireClassicTransactionWireFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(features.contains("scenario.classic-transaction-wire.v1")) return;
-        if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE)
-                || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasTransactionExchange())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.classic-transaction-wire.v1"));
-    }
-    private static void requireOutcomesFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(features.contains("scenario.producer-outcomes.v1")) return;
-        if(definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProduceAttempt() || a.hasFailedCommit() || a.hasAbandonTransaction() || a.hasReadValuesWindow()) || definition.getAssertionsList().stream().anyMatch(a->a.hasLogValues() || a.hasTransactionRequest() && !a.getTransactionRequest().getAfterWitness().isEmpty())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.producer-outcomes.v1"));
-    }
-    private static void requireGroupWireFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
-        if(features.contains("scenario.classic-group-wire.v1")) return;
-        if(definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE)
-                || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasGroupExchange() || a.hasAwaitValues() && a.getAwaitValues().getExact())
-                || definition.getAssertionsList().stream().anyMatch(a->a.hasGroupTraffic() || a.hasGroupMembership())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.classic-group-wire.v1"));
-    }
-    private static void requireProtocolActorsFeature(RemoteProto.ScenarioDefinition definition, List<String> features) {
-        if(features.contains("scenario.protocol-actors.v1")) return;
-        var workload=definition.getActorWorkload();
-        if(workload.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER
-                || a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE)
-                || workload.getActionsList().stream().anyMatch(a->a.hasWireProduce() || a.hasWireConnect())
-                || definition.getAssertionsList().stream().anyMatch(a->a.hasRetryIdentity() && (a.getRetryIdentity().getBeforeApply() || a.getRetryIdentity().getNonIdempotent())))
-            throw RemoteErrors.unsupportedFeatures(List.of("scenario.protocol-actors.v1"));
-    }
+    private record AdmittedScenario(RemoteScenarios.Plan plan, List<String> requiredFeatures) {}
 
-    private static void requireTransactionActorsFeature(RemoteProto.ScenarioDefinition definition, List<String> features) {
-        if(features.contains("scenario.transaction-actors.v1")) return;
-        var workload=definition.getActorWorkload();
-        if((definition.hasActorWorkload() && (workload.getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER)
-                || workload.getActionsList().stream().anyMatch(a->a.hasBeginTransaction() || a.hasEndTransaction() || a.hasNoCommittedRecords()
-                    || a.hasProduce() && a.getProduce().getTimeoutMillis()!=0
-                    || a.hasReadback() && a.getReadback().getIsolation()==RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED)))
-                || definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionRequest()))
-            throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-actors.v1"));
-    }
-
-    private static void requireLiveCheckpointFeature(RemoteScenarios.Plan plan,List<String> features) {
-        var scenario=plan.scenario();
-        var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
-        scenario.variants().forEach(v->steps.addAll(v.steps()));
-        if(!features.containsAll(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"))&&studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceGroupAwayFromShare || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.shareKeys().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"));
-        if(!features.contains(OffsetDepartureReports.FEATURE) && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.ReleaseHold r && r.peerCloseTimeout().isPresent()))throw RemoteErrors.unsupportedFeatures(List.of(OffsetDepartureReports.FEATURE));
-        if(!features.contains("scenario.transaction-coordinator-placement.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceTransactionCoordinator.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator-placement.v1"));
-        if(!features.contains("scenario.group-coordinator-binding.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceGroupCoordinator.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
-        if(!features.contains("scenario.transaction-coordinator.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.transactionalIds().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
-        if(!features.contains("fault.hold.answer-error.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject i && i.rule().action() instanceof studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.HoldRequest h && h.answerOnRelease().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("fault.hold.answer-error.v1"));
-        if(!features.contains("scenario.disarm-fault.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.DisarmFault)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.disarm-fault.v1"));
-        if(!features.contains("scenario.fetch-leader-transition.v1") && (studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitHold h && h.responseWithheldTimeout().isPresent()) || studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLiveBrokerFetchHold(scenario.steps()) || scenario.variants().stream().anyMatch(v->studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLiveBrokerFetchHold(v.steps())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-leader-transition.v1"));
-        if(!features.contains("scenario.fetch-session-continuity.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitIncrementalFetch f && (f.minimumForgotten()!=0 || f.afterWitness().isPresent())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-continuity.v1"));
-        if(!features.contains("scenario.fetch-session-windows.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitIncrementalFetch f && f.minimumConnections()>1)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-windows.v1"));
-        if(!features.contains("scenario.external-native-client.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitPartitionProgress.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-native-client.v1"));
-        if(!features.contains("scenario.outage-recovery.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitConnectionRejection.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.outage-recovery.v1"));
-        if(!features.contains("scenario.native-client-recovery.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitFaultMatched || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject i && i.liveBrokerFetchPatch()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-client-recovery.v1"));
-        if(!features.contains("scenario.native-group-isolation.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitGroupEmpty.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-group-isolation.v1"));
-        if(!features.contains("scenario.transaction-expiry.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitTransactionExpiry.class::isInstance)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-expiry.v1"));
-        if(!features.contains("scenario.fetch-session-evidence.v1") && (studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitIncrementalFetch) || studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLivePendingFetch(scenario.steps()) || scenario.variants().stream().anyMatch(v->studio.goodlabs.kafka.kestrel.domain.scenario.Steps.hasLivePendingFetch(v.steps())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.fetch-session-evidence.v1"));
-        if(!features.contains("scenario.native-consumer.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitObservation a && a.timeout().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.native-consumer.v1"));
-        if(!features.contains("scenario.sever-held-response.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.ReleaseHold r && r.severCoordinatorWitness().isPresent())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.sever-held-response.v1"));
-        if(features.contains("scenario.live-checkpoint.v1")) return;
-        if(studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitFaultApplied || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitFaultMatched || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkloadCheckpoint cp && cp.mode()==studio.goodlabs.kafka.kestrel.domain.scenario.Step.CheckpointMode.LIVE_CONTROL_LANE)) throw RemoteErrors.unsupportedFeatures(List.of("scenario.live-checkpoint.v1"));
+    private AdmittedScenario admitScenario(RemoteProto.ScenarioDefinition definition, List<String> declared) {
+        RemoteScenarios.Plan plan = plan(definition);
+        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.actorWorkload());
+        List<String> missing = ScenarioFeatureRequirements.missing(required, declared);
+        if (!missing.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(missing);
+        return new AdmittedScenario(plan, required);
     }
 
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
-        if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
-            throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
-        requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireDirectConsumerFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        RemoteScenarios.Plan plan = plan(request.getDefinition());
-        requireLiveCheckpointFeature(plan,request.getRequiredFeaturesList());
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var plan = admitted.plan();
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
-                .setDefinitionDigest(plan.provenance().getDigest());
+                .setDefinitionDigest(plan.provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
         return response.build();
     }
 
@@ -1744,19 +1602,8 @@ public final class HostCore {
         }
         // The definition and the target are both validated before anything exists; the capabilities and the compatibility are
         // negotiated when the run starts, so a backend that cannot run the definition is an UNSUPPORTED run, never an invalid one.
-        if (request.getDefinition().hasActorWorkload() && !request.getRequiredFeaturesList().contains("scenario.actor-workload.v1"))
-            throw RemoteErrors.unsupportedFeatures(List.of("scenario.actor-workload.v1"));
-        requireTransactionActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireProtocolActorsFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireGroupWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireClassicTransactionWireFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requirePartitionRecoveryFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireDirectConsumerFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireExternalInterventionFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireTransactionProtocolFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        requireOutcomesFeature(request.getDefinition(),request.getRequiredFeaturesList());
-        RemoteScenarios.Plan plan = plan(request.getDefinition());
-        requireLiveCheckpointFeature(plan,request.getRequiredFeaturesList());
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var plan = admitted.plan();
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));
     }

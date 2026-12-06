@@ -188,8 +188,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return definition;
         }
         if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
-            return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
-                    + "an assertion is decided on the observed trace, so it cannot be evaluated");
+            return Optional.of(new ScenarioOutcome.Invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
+                    + "an assertion is decided on the observed trace, so it cannot be evaluated"));
         }
         return Optional.empty();
     }
@@ -201,68 +201,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
      */
     @Override
     public Optional<ScenarioOutcome> validate(Scenario scenario) {
-        Objects.requireNonNull(scenario, "scenario");
-        if (scenario.hasVariants()) {
-            return invalid("scenario " + scenario.name() + " still has variants; the runner runs the selected one");
-        }
-        if (scenario.assertions().isEmpty()) {
-            return invalid("scenario " + scenario.name() + " has no assertions: a run that asserts nothing "
-                    + "proves nothing, so it cannot pass");
-        }
-        java.util.Set<String> witnessNames = new java.util.HashSet<>();
-        for (Step step : Steps.flatten(scenario.steps())) {
-            if (step instanceof Step.AwaitPartitionProgress progress && !witnessNames.add(progress.name())) return invalid("duplicate partition progress witness " + progress.name());
-            if (step instanceof Step.AwaitConnectionRejection rejection && !witnessNames.add(rejection.name())) return invalid("duplicate connection rejection witness " + rejection.name());
-            if (step instanceof Step.AwaitGroupEmpty empty && !witnessNames.add(empty.name())) return invalid("duplicate empty group witness " + empty.name());
-            if (step instanceof Step.AwaitTransactionExpiry expiry && !witnessNames.add(expiry.name())) return invalid("duplicate transaction expiry witness " + expiry.name());
-            if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
-                return invalid("witness " + witness.name() + " is taken twice: the later record would hide the "
-                        + "earlier one, so an assertion could not say which state it read");
-            }
-        }
-        Optional<String> composition = Steps.problem(scenario.steps());
-        if (composition.isPresent()) {
-            return invalid("scenario " + scenario.name() + ": " + composition.get());
-        }
-        Optional<String> lifecycle = Steps.workloadProblem(scenario.steps(), workload != null);
-        if (lifecycle.isPresent()) return invalid(lifecycle.get());
-        if (!Steps.workloadCheckpoints(scenario.steps()).isEmpty() && !(workload instanceof WorkloadDriver.Cooperative)) {
-            return invalid("workload checkpoints require a cooperative workload driver");
-        }
-        if (signals == null) {
-            for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitSignal await) {
-                    return invalid("step AwaitSignal " + await.name() + " waits for an external signal and the run has no source "
-                            + "of signals, so it could never be satisfied");
-                }
-            }
-        }
-        if (workload == null) {
-            for (Assertion assertion : scenario.assertions()) {
-                if (assertion instanceof ApplicationAssertion
-                        || assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload()) {
-                    return invalid("assertion " + assertion.name() + " reads what the workload reports and the run has "
-                            + "no workload to observe (no workload)");
-                }
-            }
-            for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitObservation || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.AwaitHold || step instanceof Step.ReleaseHold) {
-                    return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
-                            + "could never be satisfied");
-                }
-            }
-        } else {
-            ClientProfile declared = scenario.compatibility().client();
-            if (declared.declared() && !declared.equals(workload.clientProfile())) {
-                return invalid("the scenario's compatibility was settled against client profile " + declared
-                        + " but the workload declares " + workload.clientProfile());
-            }
-        }
-        return Optional.empty();
-    }
-
-    private static Optional<ScenarioOutcome> invalid(String detail) {
-        return Optional.of(new ScenarioOutcome.Invalid(detail));
+        return ScenarioValidation.resolved(scenario, workload != null, workload instanceof WorkloadDriver.Cooperative,
+                signals != null, workload == null ? ClientProfile.undeclared() : workload.clientProfile());
     }
 
     /** Ends a run with an outcome from wherever it is detected. */

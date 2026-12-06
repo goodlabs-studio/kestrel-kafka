@@ -90,7 +90,7 @@ func (f *fixture) signalBarrier(t *testing.T, id, barrier string) (*remotev1.Run
 }
 
 func (f *fixture) validate(d *remotev1.ScenarioDefinition) (*remotev1.ValidateScenarioResponse, error) {
-	return f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d})
+	return f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: []string{"scenario.assert.group-recovery.v1"}})
 }
 
 func withSteps(steps ...*remotev1.ScenarioStep) *remotev1.ScenarioDefinition {

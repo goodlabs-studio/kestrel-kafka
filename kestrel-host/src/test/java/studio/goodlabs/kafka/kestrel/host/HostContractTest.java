@@ -3981,7 +3981,8 @@ class HostContractTest {
 
     private RemoteProto.Operation createRun(String key, RemoteProto.ScenarioDefinition definition, RemoteProto.ExecutionTarget target) {
         return principal.scenarios.createRun(
-                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target).build());
+                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target)
+                        .addRequiredFeatures("scenario.assert.group-recovery.v1").build());
     }
 
     private String runIdOf(RemoteProto.Operation operation) {
@@ -4037,7 +4038,8 @@ class HostContractTest {
     }
 
     private RemoteProto.ValidateScenarioRequest validating(RemoteProto.ScenarioDefinition definition) {
-        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).build();
+        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition)
+                .addRequiredFeatures("scenario.assert.group-recovery.v1").build();
     }
 
     @Test
@@ -4065,6 +4067,8 @@ class HostContractTest {
         invalid.put("external workload without lifecycle", definition("n").build());
         invalid.put("start without completion", definition("n").addSteps(startWorkloadStep()).build());
         invalid.put("completion before start", definition("n").addSteps(awaitWorkloadStep()).addSteps(startWorkloadStep()).build());
+        invalid.put("duplicate named witness", definition("n").addSteps(witnessStep("duplicate", "t", 0))
+                .addSteps(witnessStep("duplicate", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(prepare).addSteps(await).build());
         invalid.put("await without preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(awaitWorkloadStep()).build());
         invalid.put("await before preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(prepare).addSteps(awaitWorkloadStep()).build());
@@ -4545,6 +4549,38 @@ class HostContractTest {
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(() -> session.catalogue.describeScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void catalogueManifestAgreesWithValidationAndRefusesUndeclaredFeaturesBeforeProvisioning() {
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).contains("scenario.definition-features.v1");
+        var listed = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(features).build());
+        assertThat(listed.getScenariosList()).hasSize(178);
+        for (var entry : listed.getScenariosList()) {
+            var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
+            var instance = principal.catalogue.instantiateScenario(request.clone().addAllRequiredFeatures(features).build());
+            var validation = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(instance.getDefinition());
+            assertThat(instance.getRequiredFeatureIdsList()).containsExactlyElementsOf(entry.getRequiredFeatureIdsList());
+            assertThat(principal.scenarios.validateScenario(validation.clone().addAllRequiredFeatures(features).build()).getRequiredFeatureIdsList())
+                    .containsExactlyElementsOf(instance.getRequiredFeatureIdsList());
+            if (!entry.getRequiredFeatureIdsList().isEmpty()) {
+                var omitted = entry.getRequiredFeatureIds(0);
+                var reduced = features.stream().filter(f -> !f.equals(omitted)).toList();
+                assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().addAllRequiredFeatures(reduced).build())))
+                        .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+                var refused = refusal(() -> principal.scenarios.validateScenario(validation.clone().addAllRequiredFeatures(reduced).build()));
+                assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly(omitted);
+                assertThat(refusedWith(() -> principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
+                        .setIdempotencyKey("undeclared-" + entry.getId()).setDefinition(instance.getDefinition())
+                        .setTarget(target("scripted")).addAllRequiredFeatures(reduced).build())))
+                        .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+            }
+        }
+        var reduced = features.stream().filter(f -> !f.equals("scenario.actor-workload.v1")).toList();
+        assertThat(principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(reduced).build()).getScenariosList())
+                .allMatch(e -> !e.getDefinition().hasActorWorkload());
         assertThat(backend.sessions).isEmpty();
     }
 
@@ -6260,6 +6296,14 @@ class HostContractTest {
         signal(bare);
         assertThat(awaitTerminal(bare).getOutcome().getKind()).as("no report to read").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         assertThat(refusedWith(() -> signalWith(bare, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+
+        // Cancellation without a final claim cannot later acquire client evidence.
+        String cancelled = runIdOf(createRun("cancelled-c102", effective));
+        awaitPublished(cancelled);
+        cancel(cancelled);
+        RemoteProto.Run cancelledResult = awaitTerminal(cancelled);
+        assertThat(refusedWith(() -> signalWith(cancelled, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(cancelled)).isEqualTo(cancelledResult);
 
         // The oracles over a log the backend cannot serve are unsupported, not judged.
         scriptPartitionEnd(1);

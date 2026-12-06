@@ -90,7 +90,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup {}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair {}
     /** A retained all-topics Metadata v12 probe, or a native controller-routed CreateTopics operation.
      * Create retries use distinct topic names, never replay an uncertain creation. */
     public record ControllerExchange(String actor,boolean create,int broker,String topicPrefix,int attempts,boolean refresh,int timeoutMillis) implements Action {
@@ -516,8 +516,24 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
      * ENROL, PRODUCE and END reuse the current tuple; only successful Produce advances its sequence. */
     public enum TransactionOperation { DISCOVER, INIT, ENROL, PRODUCE, END }
     public enum WireOutcome { EXACT, NONZERO, ANY }
-    /** Start one exact classic InitProducerID v3 with a fresh (-1/-1) identity. */
+    /** Route of a native exact-version probe, independently resolved before the exchange. */
+    public enum ProbeRoute { ANY_BROKER, LEADER, GROUP_COORDINATOR, TRANSACTION_COORDINATOR, CONNECTION_LOCAL }
+    /** The same minimal protocol operation on two independent, initially unused single-partition namespaces.
+     * Each leg establishes its own group and transactional identity, then opens a fresh handshaken wire connection.
+     * Only the tagged leg includes the declared unknown body tag. No retry of the measured exchange. */
+    public record ProtocolProbePair(String actor,int api,int version,ProbeRoute route,String plainTopic,String taggedTopic,studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag tag,int timeoutMillis) implements Action {
+        public ProtocolProbePair {
+            name(actor); timeout(timeoutMillis); Objects.requireNonNull(route); Objects.requireNonNull(tag);
+            if(api<0 || api>Short.MAX_VALUE || version<0 || version>Short.MAX_VALUE || plainTopic==null || taggedTopic==null || !plainTopic.matches("[A-Za-z][A-Za-z0-9_-]{0,63}") || !taggedTopic.matches("[A-Za-z][A-Za-z0-9_-]{0,63}") || plainTopic.equals(taggedTopic)) throw new IllegalArgumentException("invalid protocol probe pair");
+        }
+    }
+    /** One native client issues a multi-topic Metadata request, then one ProduceSync batch.
+     * The adapter reports actual per-topic results; no expected verdict is passed to it. */
+    public record ScopedTopicExchange(String actor,Map<String,String> values,int metadataTimeoutMillis,int timeoutMillis) implements Action {
+        public ScopedTopicExchange {name(actor);timeout(metadataTimeoutMillis);timeout(timeoutMillis);values=Map.copyOf(values);if(values.size()<2||values.size()>64||values.keySet().stream().anyMatch(String::isBlank)||values.values().stream().anyMatch(String::isEmpty))throw new IllegalArgumentException("invalid scoped topic exchange");}
+    }
     public record ShareCoordinatorLookup(String actor,studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key,int timeoutMillis) implements Action {public ShareCoordinatorLookup{name(actor);Objects.requireNonNull(key);timeout(timeoutMillis);}}
+    /** Start one exact classic InitProducerID v3 with a fresh (-1/-1) identity. */
     public record StartTransactionInit(String actor,int timeoutMillis) implements Action { public StartTransactionInit{name(actor);timeout(timeoutMillis);} }
     /** Await the named outstanding operation; a rejected response adopts no identity. */
     public record AwaitTransactionInit(String actor,int startOrdinal,boolean requireSuccess) implements Action { public AwaitTransactionInit{name(actor);if(startOrdinal<1||startOrdinal>256)throw new IllegalArgumentException("invalid init reference");} }
@@ -600,7 +616,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         int ordinal=0;
         for(var action:actions) {
             ordinal++;
-            if(action instanceof ShareCoordinatorLookup a){active(declarations,opened,closed,a.actor(),Role.WIRE);if(!a.key().topic().equals(topic))throw new IllegalArgumentException("share lookup requires primary topic");}
+            if(action instanceof ProtocolProbePair a){active(declarations,opened,closed,a.actor(),Role.WIRE);}
+            else if(action instanceof ScopedTopicExchange a){active(declarations,opened,closed,a.actor(),Role.PRODUCER);}
+            else if(action instanceof ShareCoordinatorLookup a){active(declarations,opened,closed,a.actor(),Role.WIRE);if(!a.key().topic().equals(topic))throw new IllegalArgumentException("share lookup requires primary topic");}
             else if(action instanceof StartTransactionInit a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
                 if(!txnConnections.contains(a.actor())||txnIdentities.contains(a.actor())||completedInits.containsKey(a.actor())||initPending.putIfAbsent(a.actor(),ordinal)!=null)throw new IllegalArgumentException("init requires an unused idle transaction actor");
@@ -1033,7 +1051,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         var counts=new HashMap<String,Integer>(); topics.forEach(t->counts.put(t.name(),t.partitions()));
         int primary=partitionCount(topics); counts.put(topic,primary);
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
+        Set<String> probeTopics=new HashSet<>();
         for(var a:actions) {
+            if(a instanceof ProtocolProbePair p && (counts.getOrDefault(p.plainTopic(),0)!=1 || counts.getOrDefault(p.taggedTopic(),0)!=1 || !probeTopics.add(p.plainTopic()) || !probeTopics.add(p.taggedTopic())))throw new IllegalArgumentException("each protocol probe leg requires its own declared single-partition topic");
+            if(a instanceof ScopedTopicExchange x && x.values().keySet().stream().anyMatch(t->counts.getOrDefault(t,0)!=1))throw new IllegalArgumentException("scoped topic exchange requires declared single-partition topics");
             if(a instanceof ShareCoordinatorLookup s && s.key().partition()>=counts.getOrDefault(s.key().topic(),0))throw new IllegalArgumentException("share partition outside declared topic");
             if(a instanceof MetadataPipeline p && p.topics().stream().anyMatch(t->!counts.containsKey(t)))throw new IllegalArgumentException("pipeline topic not declared");
             if(a instanceof WireConnect c && !c.routeTopic().isEmpty() && c.partition()>=counts.getOrDefault(c.routeTopic(),0))throw new IllegalArgumentException("wire route outside declared topic");

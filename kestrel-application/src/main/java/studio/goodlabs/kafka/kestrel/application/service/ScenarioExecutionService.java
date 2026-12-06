@@ -82,18 +82,12 @@ public final class ScenarioExecutionService implements ExecuteScenario {
     @Override
     public ScenarioResult run(Scenario scenario, StepProgress progress) {
         try {
-            if (scenario.isResolved()) {
-                // Selection needs every variant to know none other applies; a resolved plan has lost them.
-                return new ScenarioResult(
-                        new ScenarioOutcome.Invalid("scenario " + scenario.name() + " is already resolved to a variant ("
-                                + scenario.resolvedFrom().orElseThrow() + "); submit the scenario with all its variants, "
-                                + "so that exactly one is selected"),
-                        Optional.empty());
-            }
-            Optional<ScenarioOutcome> invalid = invalidDefinition(scenario);
+            Optional<ScenarioOutcome> invalid = ScenarioValidation.validate(scenario, runner);
             if (invalid.isPresent()) {
                 return new ScenarioResult(invalid.get(), Optional.empty());
             }
+            var targetInvalid = ScenarioValidation.validateTarget(scenario);
+            if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
             AtomicReference<VariantSelection> selected = new AtomicReference<>();
             ScenarioOutcome outcome = execute(scenario, selected, progress);
             progress.finish();
@@ -101,24 +95,6 @@ public final class ScenarioExecutionService implements ExecuteScenario {
         } finally {
             progress.finish();
         }
-    }
-
-    /**
-     * A definition the runner cannot run as described is {@code Invalid} before any backend is asked (DEC-D16): it
-     * takes precedence over {@code Inapplicable} and {@code Unsupported}. Every variant is checked, because a variant
-     * that is invalid is a defect of the definition whichever one a target would select.
-     */
-    private Optional<ScenarioOutcome> invalidDefinition(Scenario scenario) {
-        if (!scenario.hasVariants()) {
-            return runner.validate(scenario);
-        }
-        for (var variant : scenario.variants()) {
-            Optional<ScenarioOutcome> invalid = runner.validate(scenario.resolve(variant));
-            if (invalid.isPresent() && invalid.get() instanceof ScenarioOutcome.Invalid detail) {
-                return Optional.of(new ScenarioOutcome.Invalid("variant " + variant.name() + ": " + detail.detail()));
-            }
-        }
-        return Optional.empty();
     }
 
     private ScenarioOutcome execute(Scenario scenario, AtomicReference<VariantSelection> selected, StepProgress progress) {

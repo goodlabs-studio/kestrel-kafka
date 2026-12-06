@@ -1,0 +1,150 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.api;
+
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.Predicate;
+import studio.goodlabs.kafka.kestrel.application.port.out.*;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.capability.*;
+import studio.goodlabs.kafka.kestrel.domain.cluster.*;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.*;
+import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
+import studio.goodlabs.kafka.kestrel.domain.kafka.*;
+import studio.goodlabs.kafka.kestrel.domain.outcome.*;
+import studio.goodlabs.kafka.kestrel.domain.scenario.*;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+
+/** Executable control and receipt contract tests; the backend below is only a lifecycle test double. */
+final class ExternalRunCases {
+    private static final Duration BOUND=Duration.ofSeconds(5);
+    private static final ClientProfile CLIENT=ClientProfile.undeclared();
+    private static void check(boolean b,String why){if(!b)throw new AssertionError(why);}
+    private static void reject(Runnable body){try{body.run();}catch(IllegalArgumentException expected){return;}throw new AssertionError("invalid claim admitted");}
+    private static ExternalRun.State await(ExternalRun run, Predicate<ExternalRun.State> ready) throws Exception {
+        long start=System.nanoTime(); var s=run.state();
+        while(!ready.test(s)){
+            check(!s.terminal()&&!s.cancelled(),"run ended before expected control state: "+run.outcome());
+            long remaining=BOUND.toNanos()-(System.nanoTime()-start);check(remaining>0,"control wait expired");
+            s=run.awaitChange(s,Duration.ofNanos(remaining));
+        }
+        return s;
+    }
+    private static final ProtocolProbePair PAIR=new ProtocolProbePair("wire",18,3,ProbeRoute.CONNECTION_LOCAL,"plain","tagged",new UnknownBodyTag(65000,new byte[]{1,2}),1000);
+    private static final ActorBinding.Intervention RECEIPT=new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"test-intervention");
+    private static final ActorBinding ACTORS=new ActorBinding("test-adapter",List.of(RECEIPT));
+    private static PortableScenario definition(){
+        var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",1),new TopicSpec("tagged",1)),KafkaTarget.of(4,1));
+        var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitSignal("ready"),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload());
+        var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR,3)),Duration.ofSeconds(20));
+        var plan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of("cut"));
+        return new PortableScenario(scenario,true,Optional.of(plan));
+    }
+    private static ProtocolProbeReport.Receipt receipt(boolean equivalent){
+        var a=new ProtocolProbeReport.Leg(18,3,"plain","1".repeat(32),1,0,-1,"plain:9092",Optional.empty(),"1".repeat(64),List.of(0),List.of(0),List.of(0));
+        var b=new ProtocolProbeReport.Leg(18,3,"tagged","2".repeat(32),2,0,-1,"tagged:9092",Optional.of(PAIR.tag()),"2".repeat(64),List.of(0),List.of(0),List.of(equivalent?0:42));
+        return new ProtocolProbeReport.Receipt("wire",3,a,b);
+    }
+    private static ExternalRun.Actors complete(boolean equivalent){return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(equivalent))))));}
+    private static final class Provider implements BackendProvider {
+        final AtomicInteger created=new AtomicInteger(),started=new AtomicInteger(),closed=new AtomicInteger();
+        @Override public String name(){return "external-control-double";}
+        @Override public ClusterBackend create(Map<String,String> options){
+            created.incrementAndGet(); return new ClusterBackend(){
+                final BackendCapabilities caps=BackendCapabilities.of(CoreCapabilities.OBSERVATION);
+                public BackendCapabilities capabilities(){return caps;}
+                public PreflightResult preflight(ClusterSpecification spec,Set<CapabilityRequirement> required){var missing=caps.missing(required);return missing.isEmpty()?new PreflightResult.Supported():new PreflightResult.Unsupported(missing,"test double lacks capability");}
+                public ClusterSession start(ClusterSpecification spec){started.incrementAndGet();return new ClusterSession(){
+                    private final AtomicBoolean done=new AtomicBoolean(); private Flow.Subscriber<? super ScenarioEvent> subscriber;
+                    public ClusterSessionId id(){return new ClusterSessionId("external-control-double");}
+                    public BootstrapEndpoints bootstrapEndpoints(){return new BootstrapEndpoints(List.of("test-double:9092"));}
+                    public BackendCapabilities runtimeCapabilities(){return caps;}
+                    public FaultInjectionPort faults(){throw new AssertionError("unexpected fault");}
+                    public ClusterMutationPort mutations(){throw new AssertionError("unexpected mutation");}
+                    public StateInspectionPort state(){throw new AssertionError("unexpected witness");}
+                    public ClusterObservationPort observations(){return pos -> sub -> {subscriber=sub;sub.onSubscribe(new Flow.Subscription(){public void request(long n){}public void cancel(){}});};}
+                    public void close(){if(done.compareAndSet(false,true)){closed.incrementAndGet();if(subscriber!=null)subscriber.onComplete();}}
+                };}
+            };}
+    }
+    static void execution() throws Exception {
+        var provider=new Provider();
+        var target=ExecutionTarget.of(provider.name());
+        var options=new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var binding=ExternalWorkloadBinding.actors(CLIENT,ACTORS);
+        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
+            for(boolean equivalent:List.of(true,false)){
+                try(var run=kestrel.scenarios().startExternal(definition(),options,binding)){
+                    await(run,s->!s.bootstrapServers().isEmpty());
+                    reject(()->run.complete(complete(equivalent))); // Mandatory checkpoint not resumed.
+                    reject(()->run.signalBarrier("foreign"));
+                    reject(()->run.arrive("cut"));
+                    reject(()->run.arrive("cut",new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"wrong")));
+                    run.signalBarrier("ready");run.signalBarrier("ready");
+                    run.arrive("cut",RECEIPT);run.arrive("cut",RECEIPT);
+                    await(run,s->s.resumed().equals(List.of("cut")));
+                    reject(()->run.complete(new ExternalRun.Bare()));
+                    reject(()->run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of()))));
+                    check(!run.state().completed()&&run.completion().isEmpty(),"refused report mutated completion");
+                    var claim=complete(equivalent);run.complete(claim);run.complete(claim);
+                    var outcome=run.await(BOUND);
+                    check(equivalent?outcome.scenario().outcome() instanceof ScenarioOutcome.Passed:outcome.scenario().outcome() instanceof ScenarioOutcome.Failed,"unexpected verdict "+outcome.scenario().outcome());
+                    check(run.state().terminal()&&run.state().bootstrapServers().isEmpty()&&run.state().completed(),"terminal control state inconsistent");
+                    check(run.interventionReceipts().equals(Map.of("cut",RECEIPT)),"receipt replay mutated evidence");
+                    check(outcome.report().isPresent()&&outcome.judgedEvidence().isPresent(),"missing report/judged evidence");
+                    run.complete(claim);reject(()->run.complete(complete(!equivalent)));
+                    check(run.completion().orElseThrow().equals(claim),"conflicting replay changed report");
+                }
+            }
+            try(var run=kestrel.scenarios().startExternal(definition(),options,binding)){
+                await(run,s->!s.bootstrapServers().isEmpty());run.cancel();run.cancel();
+                check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Cancelled,"cancel was not retained");
+                reject(()->run.arrive("cut",RECEIPT));reject(()->run.complete(complete(true)));
+                check(run.completion().isEmpty()&&run.state().terminal(),"cancelled run accepted report");
+            }
+            var unsupported=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()&&!ActorReportContract.supportsJava(e.actorWorkload().orElseThrow())).findFirst().orElseThrow().definition();
+            var seams=unsupported.actorWorkload().orElseThrow().interventionCheckpoints().stream().map(c->new ActorBinding.Intervention(c,ActorBinding.Mode.DIRECT_CONTROL,"")).toList();
+            int before=provider.created.get(), startsBefore=provider.started.get();
+            try(var run=kestrel.scenarios().startExternal(unsupported,options,ExternalWorkloadBinding.actors(unsupported.scenario().compatibility().client(),new ActorBinding("test-adapter",seams)))){
+                check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Unsupported,"unsupported plan not refused");
+                check(run.state().terminal()&&run.state().bootstrapServers().isEmpty(),"unsupported plan published endpoints");
+            }
+            try(var run=kestrel.scenarios().startExternal(definition(),options,ExternalWorkloadBinding.untyped(CLIENT))){
+                check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"missing binding not refused");
+            }
+            check(provider.created.get()==before&&provider.started.get()==startsBefore,"invalid binding provisioned a backend or session");
+            check(provider.closed.get()==3,"owned session cleanup count differs: "+provider.closed.get());
+        }
+    }
+    static void receipts(){
+        var plan=definition().actorWorkload().orElseThrow();
+        ActorReportContract.validateJava(plan,complete(true).report());
+        reject(()->ActorReportContract.validateJava(plan,new ActorReportContract.Completion(List.of(1,3,2,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(true)))))));
+        reject(()->ActorReportContract.validateJava(plan,new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wrong"),List.of(new ProtocolProbeReport(List.of(receipt(true)))))));
+        reject(()->ActorReportContract.validateJava(plan,new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(new ProtocolProbeReport.Receipt("wire",2,receipt(true).plain(),receipt(true).tagged())))))));
+        var scoped=new ScopedTopicExchange("writer",Map.of("a","x","b","y"),1000,1000);
+        ActorReportContract.validateScoped(scoped,new ScopedTopicReport.Receipt("writer",1,Map.of("a",0,"b",29),Map.of("a",0,"b",29)));
+        reject(()->ActorReportContract.validateScoped(scoped,new ScopedTopicReport.Receipt("writer",1,Map.of("a",0),Map.of("a",0,"b",29))));
+        var key=new ShareCoordinatorKey("g","t",0);String uuid="1".repeat(32);
+        var share=new ShareCoordinatorReport.Receipt("wire",1,key,uuid,new CoordinatorDiscoveryReport.Key(key.wireKey(uuid),0,1,"one:9092"),new CoordinatorDiscoveryReport.Key("g",0,0,"zero:9092"));
+        ActorReportContract.validateShare("wire",key,share);reject(()->ActorReportContract.validateShare("other",key,share));
+        var controller=new ControllerExchangeReport.Receipt("wire",1,1,"t-2",2);
+        ActorReportContract.validateController("wire",true,1,"t",2,controller);reject(()->ActorReportContract.validateController("wire",true,0,"t",2,controller));
+        var acks=new WireAcksReport.Receipt("wire",1,true,OptionalInt.empty(),"");
+        ActorReportContract.validateAcks("wire",AcksMode.SEND_ONLY,acks);reject(()->ActorReportContract.validateAcks("wire",AcksMode.ACKED,acks));
+        var p=new TopicPartition("t",0);var q=new TopicPartition("u",0);var batch=new BatchProduceReport.Receipt("wire",1,Map.of(p,0,q,6));
+        var entities=List.of(new ProduceEntity(p,"x",Set.of(0)),new ProduceEntity(q,"x",Set.of(6)));
+        ActorReportContract.validateBatchProduce("wire",entities,batch);reject(()->ActorReportContract.validateBatchProduce("wire",entities,new BatchProduceReport.Receipt("wire",1,Map.of(p,0,q,0))));
+        var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).map(Catalogue.Entry::id).toList();
+        check(supported.containsAll(List.of("authorization.scoped-topic-batch","protocol.unknown-tag-equivalence","coordinator.share-partition-isolation","metadata.controller-advertisement-follow")),"expected families not supported: "+supported);
+        System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);
+    }
+    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");}
+}

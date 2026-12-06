@@ -6,15 +6,14 @@
 package studio.goodlabs.kafka.kestrel.host.internal;
 
 import java.util.HashSet;
-import java.util.Set;
-import java.util.regex.Pattern;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /** Validates the opt-in control-lane binding and bounded client claims. No Kafka witness is inferred. */
 final class ActorReports {
     static final String FEATURE = "scenario.actor-report.v1";
     static final int MAX_REPORT_BYTES = 128 * 1024;
-    private static final Pattern ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}");
 
     private ActorReports() {}
 
@@ -36,62 +35,60 @@ final class ActorReports {
     static RemoteProto.ActorBinding binding(RemoteProto.CreateRunRequest request) {
         boolean negotiated = request.getRequiredFeaturesList().contains(FEATURE);
         var definition = request.getDefinition();
-        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasShareCoordinatorLookup() || OverlappingInitReports.typedAction(a) || OutstandingRequestReports.typedAction(a) || a.hasControllerExchange() || ExternalNativeReports.typedAction(a) || a.hasMetadataPipeline() || a.getPollRecords().getErrorPolicyValue()!=0 || a.hasProduceKeyed() || a.hasPollProduced() || a.hasWireAcksProduce() || a.hasResolveTransaction() || a.hasSettleTransaction() || a.hasRecoverTransaction() || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
+        if(!negotiated && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProtocolProbePair() || a.hasScopedTopicExchange() || a.hasShareCoordinatorLookup() || OverlappingInitReports.typedAction(a) || OutstandingRequestReports.typedAction(a) || a.hasControllerExchange() || ExternalNativeReports.typedAction(a) || a.hasMetadataPipeline() || a.getPollRecords().getErrorPolicyValue()!=0 || a.hasProduceKeyed() || a.hasPollProduced() || a.hasWireAcksProduce() || a.hasResolveTransaction() || a.hasSettleTransaction() || a.hasRecoverTransaction() || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasProduceAttempt() && typedAttempt(a.getProduceAttempt()))) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (request.hasActorBinding() && !negotiated) throw RemoteErrors.unsupportedFeatures(java.util.List.of(FEATURE));
         if (!request.hasActorBinding()) {
-            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasShareCoordinatorLookup() || OverlappingInitReports.typedAction(a) || OutstandingRequestReports.typedAction(a) || a.hasControllerExchange() || ExternalNativeReports.typedAction(a) || a.hasProduceKeyed() || a.hasPollProduced() || a.hasMetadataPipeline() || a.getPollRecords().getErrorPolicyValue()!=0 || a.hasWireAcksProduce() || a.hasResolveTransaction() || a.hasSettleTransaction() || a.hasRecoverTransaction() || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && (a.getWirePartitionRead().getVersion()==16 || a.getWirePartitionRead().getVersion()==13)) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
+            if(definition.hasActorWorkload() && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasProtocolProbePair() || a.hasScopedTopicExchange() || a.hasShareCoordinatorLookup() || OverlappingInitReports.typedAction(a) || OutstandingRequestReports.typedAction(a) || a.hasControllerExchange() || ExternalNativeReports.typedAction(a) || a.hasProduceKeyed() || a.hasPollProduced() || a.hasMetadataPipeline() || a.getPollRecords().getErrorPolicyValue()!=0 || a.hasWireAcksProduce() || a.hasResolveTransaction() || a.hasSettleTransaction() || a.hasRecoverTransaction() || a.hasOpenAbandonablePoll() || a.hasResetAbandonablePoll() || a.hasWireThrottleProbe() || a.hasNativeTimedProduce() || a.hasWireBatchProduce() || a.hasCheckConsumerErrors() || a.hasCaptureLeaderEpoch() || a.hasEpochEndOffset() || a.hasOpenSubscription() || a.hasPollTopicRecords() || a.hasSetFetchPaused() || a.hasOpenDiscovery() || a.hasAwaitDiscovery() || a.hasWaitInterval() || a.hasBatchOffsetFetch() || a.hasBindGroupCoordinator() || a.hasLookupCoordinator() || a.hasInitAtCoordinator() || a.hasFailedCommit() || a.hasStageTransactionalOffset() || a.hasStableOffsetFetch() || a.hasObserveProducerIdentity() || a.hasPollRecords() || a.hasNativeListOffset() || a.hasAwaitDirectFetch() || a.hasWireMetadata() || a.hasWirePartitionRead() && (a.getWirePartitionRead().getVersion()==16 || a.getWirePartitionRead().getVersion()==13)) || definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getRole()==RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER))) throw invalid("new native/wire operations require a typed actor report binding");
             if (negotiated && definition.hasActorWorkload()) throw invalid("actor binding is required");
             return null;
         }
         var binding = request.getActorBinding();
-        if (!definition.hasActorWorkload() || !ID.matcher(binding.getClientProfile()).matches()
-                || hasUnknown(binding) || binding.getSerializedSize() > 8192) {
+        if (!definition.hasActorWorkload() || hasUnknown(binding) || binding.getSerializedSize() > 8192) {
             throw invalid("invalid actor binding");
         }
-        var slots = definition.getActorWorkload().getInterventionCheckpointsList();
-        if (binding.getInterventionsCount() != slots.size()) throw invalid("each intervention needs an explicit binding");
-        for (int i = 0; i < slots.size(); i++) {
-            var b = binding.getInterventions(i);
-            if (!b.getCheckpoint().equals(slots.get(i)) || !b.getUnknownFields().asMap().isEmpty()) throw invalid("intervention order or identity differs");
-            switch (b.getMode()) {
-                case INTERVENTION_MODE_DIRECT_CONTROL -> {
-                    if (!b.getActionId().isEmpty()) throw invalid("direct control has no external action");
-                }
-                case INTERVENTION_MODE_EXTERNAL -> {
-                    if (!ID.matcher(b.getActionId()).matches()) throw invalid("external action identity required");
-                }
-                default -> throw invalid("unknown intervention mode");
-            }
-        }
+        try { domainBinding(binding).validate(definition.getActorWorkload().getInterventionCheckpointsList()); }
+        catch (IllegalArgumentException malformed) { throw invalid(malformed.getMessage()); }
         return binding;
     }
 
+    private static ActorBinding.Intervention intervention(RemoteProto.InterventionBinding binding) {
+        var mode = switch (binding.getMode()) {
+            case INTERVENTION_MODE_DIRECT_CONTROL -> ActorBinding.Mode.DIRECT_CONTROL;
+            case INTERVENTION_MODE_EXTERNAL -> ActorBinding.Mode.EXTERNAL;
+            default -> throw new IllegalArgumentException("unknown intervention mode");
+        };
+        return new ActorBinding.Intervention(binding.getCheckpoint(), mode, binding.getActionId());
+    }
+
+    private static ActorBinding domainBinding(RemoteProto.ActorBinding binding) {
+        return new ActorBinding(binding.getClientProfile(), binding.getInterventionsList().stream().map(ActorReports::intervention).toList());
+    }
+
     static void receipt(RemoteProto.ActorBinding binding, String checkpoint, RemoteProto.InterventionReceipt receipt) {
-        var expected = binding == null ? null : binding.getInterventionsList().stream()
-                .filter(b -> b.getCheckpoint().equals(checkpoint)).findFirst().orElse(null);
-        if (expected == null ? receipt != null : receipt == null || !receipt.hasBinding()
-                || !expected.equals(receipt.getBinding()) || hasUnknown(receipt)) {
-            throw invalid("intervention receipt must match the bound checkpoint");
-        }
+        try {
+            if (receipt != null && (!receipt.hasBinding() || hasUnknown(receipt))) throw new IllegalArgumentException("invalid intervention receipt");
+            if (binding == null) {
+                if (receipt != null) throw new IllegalArgumentException("receipt requires actor binding");
+            } else domainBinding(binding).validateReceipt(checkpoint, receipt == null ? null : intervention(receipt.getBinding()));
+        } catch (IllegalArgumentException bad) { throw invalid(bad.getMessage()); }
     }
 
     static void report(RemoteProto.ActorWorkload workload, RemoteProto.ActorCompletionReport report) {
         if (report == null || report.getSerializedSize() > MAX_REPORT_BYTES || hasUnknown(report)) {
             throw invalid("actor report missing, unknown or exceeds the report bound");
         }
-        if (report.getCompletedActionsCount() != workload.getActionsCount()) throw invalid("incomplete actor action report");
-        for (int i = 0; i < workload.getActionsCount(); i++) {
-            if (report.getCompletedActions(i) != i + 1) throw invalid("actor action ordinal differs");
-        }
-        Set<String> actors = new HashSet<>();
-        workload.getActorsList().forEach(a -> actors.add(a.getId()));
+        try {
+            ActorReportContract.validateEnvelope(workload.getActionsCount(), workload.getActorsList().stream().map(a -> a.getId()).toList(),
+                    report.getCompletedActionsList(), report.getActorsList().stream().map(a -> a.getActor()).toList());
+        } catch (IllegalArgumentException bad) { throw invalid(bad.getMessage()); }
         for (var observation : report.getActorsList()) {
-            if (!actors.remove(observation.getActor())) throw invalid("unknown or duplicate actor report");
             CoordinatorReports.validate(workload,observation);
             ConsumerErrorReports.validate(workload,observation);
             ResetPollReports.validate(workload,observation);
             ThrottleReports.validate(workload,observation);
             OutstandingRequestReports.validate(workload,observation);
+            ScopedTopicReports.validate(workload,observation);
+            ProtocolProbeReports.validate(workload,observation);
             ShareCoordinatorReports.validate(workload,observation);
             OverlappingInitReports.validate(workload,observation);
             OffsetDepartureReports.validate(workload,observation);
@@ -268,7 +265,6 @@ final class ActorReports {
             }
         }
         TransactionResolutionReports.validate(workload,report);
-        if (!actors.isEmpty()) throw invalid("missing actor observations");
         KeyedReports.validate(workload,report);
         CoordinatorReports.validateBindings(workload,report);
         for (var c : report.getCoordinatorsList()) {

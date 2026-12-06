@@ -1,0 +1,132 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+
+import java.util.Objects;
+import java.util.Optional;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.KeyedLogOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.MetadataTopologyOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.OverlappingInitOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ScopedTopicOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchOracle;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
+
+/** Bound, transport-independent experiment and its declared workload contract. No target or client implementation. */
+public record PortableScenario(Scenario scenario, boolean externalWorkload, Optional<ActorWorkload> actorWorkload) {
+    public PortableScenario {
+        Objects.requireNonNull(scenario, "scenario");
+        Objects.requireNonNull(actorWorkload, "actorWorkload");
+        if (scenario.isResolved()) throw new IllegalArgumentException("submit all variants, not a resolved scenario");
+        if (!scenario.cluster().endpoints().isDefault() || !scenario.cluster().security().equals(ClusterSecurity.NONE)) {
+            throw new IllegalArgumentException("portable definitions cannot carry target endpoints or security");
+        }
+        if (scenario.assertions().isEmpty()) throw new IllegalArgumentException("a scenario with no assertions proves nothing");
+        if (!externalWorkload && scenario.compatibility().client().declared()) throw new IllegalArgumentException("a client profile requires an external workload");
+        if (actorWorkload.isPresent()) {
+            if (!externalWorkload || scenario.hasVariants()) throw new IllegalArgumentException("actor workload v1 requires a concrete external scenario");
+            validateActor(scenario, actorWorkload.orElseThrow());
+        }
+        for (Assertion assertion : scenario.assertions()) {
+            if (actorWorkload.isEmpty() && needsActorContract(assertion))
+                throw new IllegalArgumentException("'" + assertion.name() + "' requires a typed actor workload");
+            if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !externalWorkload)
+                throw new IllegalArgumentException("'" + assertion.name() + "' reads a workload report but no workload is declared");
+        }
+    }
+
+    /** External barriers are declared over every alternative, not inferred from the selected workload. */
+    public java.util.Set<String> externalBarriers() {
+        var names = new java.util.TreeSet<String>();
+        var steps = new java.util.ArrayList<>(scenario.steps());
+        scenario.variants().forEach(v -> steps.addAll(v.steps()));
+        for (var step : Steps.flatten(steps)) if (step instanceof Step.AwaitSignal await) names.add(await.name());
+        return java.util.Set.copyOf(names);
+    }
+
+    private static boolean needsActorContract(Assertion assertion) {
+        return assertion instanceof ProtocolProbeOracle || assertion instanceof ScopedTopicOracle
+                || assertion instanceof ShareCoordinatorOracle || assertion instanceof OverlappingInitOracle
+                || assertion instanceof DepartedCommitOracle || assertion instanceof TopicIdFetchOracle
+                || assertion instanceof KeyedLogOracle || assertion instanceof MetadataTopologyOracle
+                || assertion instanceof NativeProducerIdentityOracle;
+    }
+
+    private static void validateActor(Scenario scenario, ActorWorkload actorWorkload) {
+        var assertions = scenario.assertions();
+        if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(scenario.steps())))
+            throw new IllegalArgumentException("actor workload checkpoints differ from scenario steps");
+        actorWorkload.validateTopics(scenario.cluster().topics());
+        actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
+        for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(x.ordinal()>actorWorkload.actions().size()||!x.exchange().equals(actorWorkload.actions().get(x.ordinal()-1)))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
+        for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}
+        for(var assertion:assertions) if(assertion instanceof ShareCoordinatorOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ShareCoordinatorLookup a)||!a.actor().equals(x.actor())||!a.key().equals(x.key()))throw new IllegalArgumentException("share assertion requires matching typed lookup");}
+        for(var assertion:assertions) if(assertion instanceof OverlappingInitOracle x){
+            var actions=actorWorkload.actions();
+            if(x.probeOrdinal()>actions.size() || !(actions.get(x.oldOrdinal()-1) instanceof ActorWorkload.AwaitTransactionInit old) || old.requireSuccess() || !old.actor().equals(x.oldActor()) || !(actions.get(x.newOrdinal()-1) instanceof ActorWorkload.AwaitTransactionInit newer) || !newer.requireSuccess() || !newer.actor().equals(x.newActor()) || !(actions.get(x.probeOrdinal()-1) instanceof ActorWorkload.ProbeSupersededTransaction probe) || !probe.actor().equals(x.oldActor()) || !probe.peerActor().equals(x.newActor()) || !actorWorkload.topic().equals(x.partition().topic()) || x.partition().partition()!=0 || actorWorkload.actors().stream().filter(a->a.id().equals(x.oldActor())||a.id().equals(x.newActor())).anyMatch(a->!a.transactionalId().equals(x.transactionalId())))throw new IllegalArgumentException("overlapping init assertion requires matching typed actor, tuple and probe actions");
+        }
+        for (var assertion : assertions) if (assertion instanceof DepartedCommitOracle d) {
+            var actions = actorWorkload.actions();
+            if (!actorWorkload.topic().equals(d.partition().topic()) || d.partition().partition() != 0
+                    || !offsetAction(actions, d.departedOrdinal(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.DEPART, 0, null)
+                    || !offsetAction(actions, d.fetchAOrdinal(), d.freshActor(), d.groupA(), ActorWorkload.OffsetMode.FETCH, 0, d.committed())
+                    || !offsetAction(actions, d.fetchBOrdinal(), d.freshActor(), d.groupB(), ActorWorkload.OffsetMode.FETCH, 0, -1L)
+                    || d.rejectOrdinal() > actions.size()
+                    || !(actions.get(d.rejectOrdinal() - 1) instanceof ActorWorkload.OffsetRequest rejected)
+                    || !rejected.actor().equals(d.freshActor()) || !rejected.group().equals(d.groupB())
+                    || rejected.mode() != ActorWorkload.OffsetMode.COMMIT || rejected.error() != 22) {
+                throw new IllegalArgumentException("departed commit assertion requires matching typed offset actions");
+            }
+            var departure = (ActorWorkload.OffsetRequest) actions.get(d.departedOrdinal() - 1);
+            if (!offsetAction(actions, departure.startOrdinal(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.START_COMMIT, 0, d.committed()))
+                throw new IllegalArgumentException("departed commit assertion requires matching outstanding commit");
+        }
+        for(var assertion:assertions) if(assertion instanceof KeyedLogOracle k){
+            if(!k.topic().equals(actorWorkload.topic()) || k.produceOrdinals().stream().anyMatch(i->i>actorWorkload.actions().size() || !(actorWorkload.actions().get(i-1) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
+        }
+        for(var assertion:assertions) if(assertion instanceof MetadataTopologyOracle m) {
+            if(m.ordinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(m.ordinal()-1) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || observation.expectedTopicError()!=0 || observation.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
+        }
+        for(var assertion:assertions) if(assertion instanceof TopicIdFetchOracle f){
+            if(f.ordinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(f.ordinal()-1) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition() || f.error()!=a.expectedError() || !f.watermark().equals(a.expectedHighWatermark()) || f.requireRecords()!=a.requireRecords() || !f.token().equals(a.requiredToken()))throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
+        }
+        for(var assertion: assertions) if(assertion instanceof NativeProducerIdentityOracle n) {
+            if(n.actionOrdinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(n.actionOrdinal()-1) instanceof ActorWorkload.ObserveProducerIdentity observation) || !observation.actor().equals(n.actor()) || actorWorkload.actors().stream().noneMatch(a->a.id().equals(n.actor()) && a.transactionalId().equals(n.transactionalId()) && a.role()==ActorWorkload.Role.TRANSACTIONAL_PRODUCER))throw new IllegalArgumentException("native identity assertion has no matching producer observation action");
+        }
+    }
+
+    private static boolean offsetAction(java.util.List<ActorWorkload.Action> actions, int ordinal, String actor,
+            String group, ActorWorkload.OffsetMode mode, int error, Long offset) {
+        return ordinal > 0 && ordinal <= actions.size()
+                && actions.get(ordinal - 1) instanceof ActorWorkload.OffsetRequest request
+                && request.actor().equals(actor) && request.group().equals(group) && request.mode() == mode
+                && request.error() == error && (offset == null ? request.offset().isEmpty()
+                        : request.offset().isPresent() && request.offset().getAsLong() == offset);
+    }
+
+    /** Apply target settings without mutating the definition; validate genuine security prerequisites. */
+    public Scenario bindTarget(ClusterSpecification cluster) {
+        if (!scenario.cluster().withEndpoints(cluster.endpoints()).withSecurity(cluster.security()).equals(cluster))
+            throw new IllegalArgumentException("target may change endpoints and security, not logical topology");
+        validateTarget(scenario, cluster);
+        return scenario.withCluster(cluster);
+    }
+
+    /** Required even for native executions: authorization errors must be backed by a real limited principal. */
+    public static void validateTarget(Scenario scenario, ClusterSpecification cluster) {
+        if (scenario.assertions().stream().anyMatch(a -> a instanceof ScopedTopicOracle x && x.expected().containsValue(29))) {
+            var sasl = cluster.security().sasl().orElseThrow(() -> new IllegalArgumentException("scoped authorization requires a real SASL target"));
+            if (!sasl.authorisation() || sasl.users().stream().noneMatch(u -> !u.superuser() && !u.acls().isEmpty()))
+                throw new IllegalArgumentException("scoped authorization requires enabled ACLs and a limited principal");
+        }
+    }
+}
