@@ -32,7 +32,7 @@ public final class ActorReportContract {
                 || !action.values().keySet().equals(receipt.produce().keySet())) throw new IllegalArgumentException("invalid scoped topic receipt");
     }
     public static void validateProbe(ProtocolProbePair action, ProtocolProbeReport.Receipt receipt) {
-        if (!receipt.matches(action)) throw new IllegalArgumentException("invalid exact protocol pair receipt");
+        if (!receipt.matches(action.expectation())) throw new IllegalArgumentException("invalid exact protocol pair receipt");
     }
     public static void validateShare(String actor, studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key, ShareCoordinatorReport.Receipt receipt) {
         if (!actor.equals(receipt.actor()) || !key.equals(receipt.key())) throw new IllegalArgumentException("invalid share coordinator receipt");

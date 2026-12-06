@@ -526,6 +526,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             name(actor); timeout(timeoutMillis); Objects.requireNonNull(route); Objects.requireNonNull(tag);
             if(api<0 || api>Short.MAX_VALUE || version<0 || version>Short.MAX_VALUE || plainTopic==null || taggedTopic==null || !plainTopic.matches("[A-Za-z][A-Za-z0-9_-]{0,63}") || !taggedTopic.matches("[A-Za-z][A-Za-z0-9_-]{0,63}") || plainTopic.equals(taggedTopic)) throw new IllegalArgumentException("invalid protocol probe pair");
         }
+        public studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle.Expectation expectation(){return new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle.Expectation(actor,api,version,studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle.Route.valueOf(route.name()),plainTopic,taggedTopic,tag,timeoutMillis);}
     }
     /** One native client issues a multi-topic Metadata request, then one ProduceSync batch.
      * The adapter reports actual per-topic results; no expected verdict is passed to it. */

@@ -30,7 +30,7 @@ final class TaggedProtocolCatalogue {
             String plain=prefix+"-"+i+"-plain",tagged=prefix+"-"+i+"-tagged";i++;
             topics.add(new TopicSpec(plain,1));topics.add(new TopicSpec(tagged,1));
             var op=new ProtocolProbePair("probe",api,version,ProbeRoute.valueOf(f[2]),plain,tagged,new UnknownBodyTag(65000,"unknown-extension".getBytes(java.nio.charset.StandardCharsets.UTF_8)),20000);
-            actions.add(op);assertions.add(new ProtocolProbeOracle(op,actions.size()));
+            actions.add(op);assertions.add(new ProtocolProbeOracle(op.expectation(),actions.size()));
         }
         actions.add(new Close("probe"));String topic=topics.get(0).name();
         var steps=new ArrayList<Step>();

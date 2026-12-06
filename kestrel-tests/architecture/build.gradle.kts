@@ -78,3 +78,9 @@ tasks.test {
 tasks.test {
     inputs.dir(rootProject.layout.projectDirectory.dir(".github/workflows")).withPropertyName("workflows")
 }
+
+// ArchUnit imports every enrolled production module's classes at once; the default 512 MB test heap
+// was exhausted once the consumer lifecycle and external-run API classes were added.
+tasks.test {
+    maxHeapSize = "1g"
+}

@@ -43,7 +43,7 @@ final class ExternalRunCases {
     private static PortableScenario definition(){
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",1),new TopicSpec("tagged",1)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitSignal("ready"),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload());
-        var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR,3)),Duration.ofSeconds(20));
+        var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR.expectation(),3)),Duration.ofSeconds(20));
         var plan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of("cut"));
         return new PortableScenario(scenario,true,Optional.of(plan));
     }

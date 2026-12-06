@@ -164,8 +164,7 @@ class ArchitectureRulesTest {
             .that()
             .resideInAPackage("studio.goodlabs.kafka.kestrel.host..")
             .should()
-            .onlyDependOnClassesThat()
-            .resideInAnyPackage(
+            .onlyDependOnClassesThat(JavaClass.Predicates.resideInAnyPackage(
                     "studio.goodlabs.kafka.kestrel.host..",
                     "studio.goodlabs.kafka.kestrel.domain..",
                     "studio.goodlabs.kafka.kestrel.application.port..",
@@ -178,6 +177,11 @@ class ArchitectureRulesTest {
                     // The JDK's own cryptography: the keyed digest a write-only secret is reduced to in a request identity.
                     "javax.crypto..",
                     "java..")
+            .or(JavaClass.Predicates.belongToAnyOf(
+                    // The two backend-free application classes the host shares with the Java API instead of re-implementing:
+                    // the external-run lifecycle and the definition validation. Nothing else of application.service is open.
+                    studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl.class,
+                    studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.class)))
             .allowEmptyShould(true);
 
     /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */

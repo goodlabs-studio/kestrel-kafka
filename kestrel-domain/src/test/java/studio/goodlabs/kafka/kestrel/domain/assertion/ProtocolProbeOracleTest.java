@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ProtocolProbeOracleTest {
     private final ProtocolProbePair action = new ProtocolProbePair("probe",0,9,ProbeRoute.LEADER,"plain","tagged",new UnknownBodyTag(65000,new byte[]{0,-1,3}),20000);
-    private final ProtocolProbeOracle oracle = new ProtocolProbeOracle(action,2);
+    private final ProtocolProbeOracle oracle = new ProtocolProbeOracle(action.expectation(),2);
     private ProtocolProbeReport.Leg leg(boolean tagged,List<Integer> codes,List<Integer> setup){
         return new ProtocolProbeReport.Leg(0,9,tagged?"tagged":"plain",tagged?"2".repeat(32):"1".repeat(32),tagged?2:1,0,0,"localhost:9000",tagged?Optional.of(action.tag()):Optional.empty(),tagged?"b".repeat(64):"a".repeat(64),setup,List.of(0,0),codes);
     }
