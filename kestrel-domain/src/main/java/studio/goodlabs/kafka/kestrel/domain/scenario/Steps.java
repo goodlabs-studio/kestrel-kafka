@@ -140,6 +140,8 @@ public final class Steps {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
             return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
+        } else if(step instanceof Step.PlaceGroupAwayFromShare){
+            return "place-group-away-from-share";
         } else if (step instanceof Step.PlaceTransactionCoordinator) {
             return "place-transaction-coordinator";
         } else if (step instanceof Step.PlaceGroupCoordinator) {
@@ -199,6 +201,7 @@ public final class Steps {
                     || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
                 checker.holdIds.add(inject.rule().id().value());
                 if(inject.rule().action() instanceof RuleAction.WithholdResponse) checker.responseHoldIds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse retained && retained.releaseAfter().isEmpty() && retained.retainOnPeerClose().isPresent() && retained.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1)checker.retainedResponseHolds.add(inject.rule().id().value());
                 if(inject.rule().action() instanceof RuleAction.WithholdResponse withhold && withhold.releaseAfter().isEmpty() && withhold.retainOnPeerClose().isEmpty() && withhold.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1) checker.discardableResponseHolds.add(inject.rule().id().value());
             }
         }
@@ -268,7 +271,7 @@ public final class Steps {
         final Set<String> holdIds = new HashSet<>();
         final Set<String> responseHoldIds = new HashSet<>();
         final Set<String> disarmed = new HashSet<>();
-        final Set<String> discardableResponseHolds = new HashSet<>();
+        final Set<String> discardableResponseHolds = new HashSet<>(),retainedResponseHolds=new HashSet<>();
 
         void fail(String text) {
             if (problem == null) {
@@ -333,6 +336,7 @@ public final class Steps {
                     fail("disarm requires a definitely armed ordinary fault, once on the top-level path: " + id);
                 return path;
             } else if (step instanceof Step.ReleaseHold release) {
+                if(release.peerCloseTimeout().isPresent() && !retainedResponseHolds.contains(release.rule().value()))fail("peer-close release requires one signal-held response with peer-close retention");
                 if (release.severCoordinatorWitness().isPresent() && !discardableResponseHolds.contains(release.rule().value())) fail("broker severance requires one signal-held response without retention or replacement");
                 if (release.severCoordinatorWitness().isPresent() && !path.witnesses().contains(release.severCoordinatorWitness().get()))
                     fail("broker severance requires a causally preceding coordinator witness");
@@ -482,9 +486,11 @@ public final class Steps {
         } else if (step instanceof Step.AwaitHold await) {
             return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())),await.responseWithheldTimeout());
         } else if (step instanceof Step.ReleaseHold release) {
-            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text));
+            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text),release.peerCloseTimeout());
         } else if (step instanceof Step.Mutate mutate) {
             return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
+        } else if(step instanceof Step.PlaceGroupAwayFromShare place){
+            var key=place.key();return new Step.PlaceGroupAwayFromShare(new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(text.apply(key.group()),text.apply(key.topic()),key.partition()));
         } else if (step instanceof Step.PlaceTransactionCoordinator place) {
             return new Step.PlaceTransactionCoordinator(text.apply(place.transactionalId()),place.broker());
         } else if (step instanceof Step.PlaceGroupCoordinator place) {
@@ -562,6 +568,8 @@ public final class Steps {
                     read.maxRecords(), read.isolation());
         } else if (query instanceof StateQuery.TransactionState txn) {
             return new StateQuery.TransactionState(text.apply(txn.transactionalId()));
+        } else if(query instanceof StateQuery.Topology t && !t.shareKeys().isEmpty()){
+            return new StateQuery.Topology(t.topics().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.groups().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.transactionalIds().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.shareKeys().stream().map(x->new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(text.apply(x.group()),text.apply(x.topic()),x.partition())).collect(java.util.stream.Collectors.toSet()));
         } else if (query instanceof StateQuery.GroupState group) {
             return new StateQuery.GroupState(text.apply(group.group()));
         }

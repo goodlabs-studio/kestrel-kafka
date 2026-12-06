@@ -104,6 +104,7 @@ const (
 	// StateLeaderEpoch is the leader epoch of each partition in it (D5b-12): how many times kfake moved the partition.
 	StateTopology               = "state.read.topology"
 	StateTransactionCoordinator = "state.field.topology.transaction-coordinator"
+	StateShareCoordinator       = "state.field.topology.share-coordinator"
 	StateLeaderEpoch            = "state.field.topology.leader-epoch"
 
 	// StateGroupProtocol says which protocol a group uses, classic or consumer, as kfake holds it for the group (D4-16, KESTREL
@@ -536,7 +537,7 @@ var AdminErrorCodes = map[int16][]int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateTransactionCoordinator, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateTransactionCoordinator, StateShareCoordinator, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,

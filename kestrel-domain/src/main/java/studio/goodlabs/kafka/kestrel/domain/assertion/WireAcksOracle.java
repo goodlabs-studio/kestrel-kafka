@@ -27,7 +27,7 @@ public record WireAcksOracle(String actor,int ordinal,String before,String after
         // earlier attempt must then carry its own answer naming exactly NOT_LEADER or LEADER_NOT_AVAILABLE for the partition, so it was
         // never applied, and the last one is the single admitted write.
         if(matches.isEmpty() || !receipt.sent() || !receipt.transport().isEmpty())return fail("expected one admitted exact write");
-        for(int i=0;i<matches.size()-1;i++)if(!refusedWithoutLeader(e,matches.get(i),ref))return fail("an earlier attempt was not a definite no-leader refusal");
+        for(int i=0;i<matches.size()-1;i++)if(!refusedWithoutLeader(e,matches.get(i),ref,matches.get(i+1).sequence()))return fail("an earlier attempt was not a definite no-leader refusal");
         var r=matches.get(matches.size()-1);
         if(r.responseAttributionUnknown() || r.broker()!=broker || r.version()!=version || r.produceAcks().orElse(Integer.MIN_VALUE)!=acks || !r.partitions().equals(List.of(ref)))return fail("wrong acknowledgment mode, route or request scope");
         var responses=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(v->v.requestId().equals(r.requestId())).toList();
@@ -36,11 +36,12 @@ public record WireAcksOracle(String actor,int ordinal,String before,String after
         var codes=responses.get(0).errors().orElseThrow(()->new AssertionEvidenceException("missing acknowledgment response errors"));var entities=codes.completeEntities().orElseThrow(()->new AssertionEvidenceException("incomplete acknowledgment response"));
         return codes.topLevel().isEmpty() && entities.size()==1 && entities.get(0).group().isEmpty() && entities.get(0).entity() instanceof ResponseErrors.Entity.Partition p && p.partition().equals(ref) && entities.get(0).error().value()==0?AssertionResult.pass(name()):fail("wrong backend partition outcome");
     }
-    private static boolean refusedWithoutLeader(Evidence e,ScenarioEvent.RequestObserved attempt,PartitionReference ref){
+    private boolean refusedWithoutLeader(Evidence e,ScenarioEvent.RequestObserved attempt,PartitionReference ref,long next){
+        if(attempt.broker()!=broker || attempt.version()!=version || attempt.produceAcks().orElse(Integer.MIN_VALUE)!=acks || !attempt.partitions().equals(List.of(ref)))return false;
         var answers=e.trace().stream().filter(ScenarioEvent.ResponseWritten.class::isInstance).map(ScenarioEvent.ResponseWritten.class::cast).filter(v->v.requestId().equals(attempt.requestId())).toList();
-        if(answers.size()!=1 || attempt.responseAttributionUnknown() || answers.get(0).errors().isEmpty())return false;
+        if(answers.size()!=1 || attempt.responseAttributionUnknown() || answers.get(0).sequence()<=attempt.sequence() || answers.get(0).sequence()>=next || answers.get(0).errors().isEmpty())return false;
         var codes=answers.get(0).errors().get();var entities=codes.completeEntities();
-        return codes.topLevel().isEmpty() && entities.isPresent() && entities.get().size()==1 && entities.get().get(0).entity() instanceof ResponseErrors.Entity.Partition p && p.partition().equals(ref) && (entities.get().get(0).error().value()==5 || entities.get().get(0).error().value()==6);
+        return codes.topLevel().isEmpty() && entities.isPresent() && entities.get().size()==1 && entities.get().get(0).group().isEmpty() && entities.get().get(0).entity() instanceof ResponseErrors.Entity.Partition p && p.partition().equals(ref) && (entities.get().get(0).error().value()==5 || entities.get().get(0).error().value()==6);
     }
     private AssertionResult fail(String why){return AssertionResult.fail(name(),why);}
 }

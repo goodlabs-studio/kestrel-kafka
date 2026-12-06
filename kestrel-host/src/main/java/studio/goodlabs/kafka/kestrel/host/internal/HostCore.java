@@ -78,7 +78,7 @@ public final class HostCore {
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
             "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1",
-            "witness.query.transaction-state.v1");
+            "witness.query.transaction-state.v1", "witness.query.share-coordinator.v1");
     /**
      * What a host that serves cluster mutations adds: the service and one feature per kind, so a consumer states
      * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
@@ -237,6 +237,11 @@ public final class HostCore {
             all.add("scenario.direct-consumer.v1");
             all.add("scenario.wire-identity.v1");
             all.add("scenario.native-admin.v1");
+            all.add(OutstandingRequestReports.FEATURE);
+            all.add(TopicIncarnationReports.FEATURE);
+            all.add(ShareCoordinatorReports.FEATURE);
+            all.add(OverlappingInitReports.FEATURE);
+            all.add(OffsetDepartureReports.FEATURE);
             all.add("scenario.controller-exchange.v1");
             all.add("scenario.external-native-client.v1");
             all.add("scenario.metadata-pipeline.v1");
@@ -1572,6 +1577,11 @@ public final class HostCore {
     private static void requireDirectConsumerFeature(RemoteProto.ScenarioDefinition definition,List<String> features) {
         if(!features.contains("scenario.transaction-coordinator-placement.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionPlacement()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator-placement.v1"));
         if(!features.contains("scenario.batch-offset-fetch.v1") && (definition.getAssertionsList().stream().anyMatch(a->a.hasBatchOffsetFetch()) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasBatchOffsetFetch())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.batch-offset-fetch.v1"));
+        if(!features.containsAll(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"))&&(definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasShareCoordinatorLookup())||definition.getAssertionsList().stream().anyMatch(a->a.hasShareCoordinator())))throw RemoteErrors.unsupportedFeatures(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"));
+        if(!features.contains(OverlappingInitReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(OverlappingInitReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasOverlappingInit())))throw RemoteErrors.unsupportedFeatures(List.of(OverlappingInitReports.FEATURE));
+        if(!features.contains(OffsetDepartureReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasOffsetRequest()) || definition.getAssertionsList().stream().anyMatch(a->a.hasDepartedCommit())))throw RemoteErrors.unsupportedFeatures(List.of(OffsetDepartureReports.FEATURE));
+        if(!features.contains(TopicIncarnationReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(TopicIncarnationReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasTopicIdFetch())))throw RemoteErrors.unsupportedFeatures(List.of(TopicIncarnationReports.FEATURE));
+        if(!features.contains(OutstandingRequestReports.FEATURE) && (definition.getActorWorkload().getActionsList().stream().anyMatch(OutstandingRequestReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasMemberRequest() || a.hasHeldMemberResponse() || a.hasRawDisconnect())))throw RemoteErrors.unsupportedFeatures(List.of(OutstandingRequestReports.FEATURE));
         if(!features.contains("scenario.controller-exchange.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasControllerExchange()) || definition.getAssertionsList().stream().anyMatch(a->a.hasControllerCreate())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.controller-exchange.v1"));
         if(!features.contains("scenario.external-native-client.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(ExternalNativeReports::typedAction) || definition.getAssertionsList().stream().anyMatch(a->a.hasNegotiatedVersions())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.external-native-client.v1"));
         if(!features.contains("scenario.metadata-pipeline.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasMetadataPipeline()) || definition.getAssertionsList().stream().anyMatch(a->a.hasMetadataPipeline())))throw RemoteErrors.unsupportedFeatures(List.of("scenario.metadata-pipeline.v1"));
@@ -1596,7 +1606,7 @@ public final class HostCore {
         if(!features.contains("scenario.transaction-coordinator.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasTransactionCoordinatorRecovery() || a.hasCoordinatorRoute() && a.getCoordinatorRoute().getTransactional()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));
         if(!features.contains("scenario.multi-topic-readback.v1") && definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasReadTopics()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.multi-topic-readback.v1"));
         if(!features.contains("scenario.produce-recovery-profile.v1") && (definition.getActorWorkload().getActorsList().stream().anyMatch(a->a.getMetadataMinAgeMillis()!=0) || definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWireProduce() && a.getWireProduce().getVersion()==10))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.produce-recovery-profile.v1"));
-        if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==16) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
+        if(!features.contains("scenario.wire-topic-id-fetch.v1") && (definition.getActorWorkload().getActionsList().stream().anyMatch(a->a.hasWirePartitionRead() && (a.getWirePartitionRead().getVersion()==16 || a.getWirePartitionRead().getVersion()==13)) || definition.getAssertionsList().stream().anyMatch(a->a.hasStateInvariant() && a.getStateInvariant().getInvariantsList().stream().anyMatch(i->i.hasLeaderIs())))) throw RemoteErrors.unsupportedFeatures(List.of("scenario.wire-topic-id-fetch.v1"));
         if(!features.contains("scenario.assert.group-partition-response-window.v1") && definition.getAssertionsList().stream().anyMatch(a->a.hasPartitionResponseWindow() && a.getPartitionResponseWindow().hasGroup())) throw RemoteErrors.unsupportedFeatures(List.of("scenario.assert.group-partition-response-window.v1"));
         if(!features.contains("scenario.transaction-recovery.v1")) {
             var w=definition.getActorWorkload(); var failed=new java.util.HashSet<String>();
@@ -1686,6 +1696,8 @@ public final class HostCore {
         var scenario=plan.scenario();
         var steps=new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.Step>(scenario.steps());
         scenario.variants().forEach(v->steps.addAll(v.steps()));
+        if(!features.containsAll(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"))&&studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceGroupAwayFromShare || s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.shareKeys().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of(ShareCoordinatorReports.FEATURE,"witness.query.share-coordinator.v1"));
+        if(!features.contains(OffsetDepartureReports.FEATURE) && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.ReleaseHold r && r.peerCloseTimeout().isPresent()))throw RemoteErrors.unsupportedFeatures(List.of(OffsetDepartureReports.FEATURE));
         if(!features.contains("scenario.transaction-coordinator-placement.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceTransactionCoordinator.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator-placement.v1"));
         if(!features.contains("scenario.group-coordinator-binding.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.Step.PlaceGroupCoordinator.class::isInstance))throw RemoteErrors.unsupportedFeatures(List.of("scenario.group-coordinator-binding.v1"));
         if(!features.contains("scenario.transaction-coordinator.v1") && studio.goodlabs.kafka.kestrel.domain.scenario.Steps.flatten(steps).stream().anyMatch(s->s instanceof studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness w && w.request().query() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology t && !t.transactionalIds().isEmpty()))throw RemoteErrors.unsupportedFeatures(List.of("scenario.transaction-coordinator.v1"));

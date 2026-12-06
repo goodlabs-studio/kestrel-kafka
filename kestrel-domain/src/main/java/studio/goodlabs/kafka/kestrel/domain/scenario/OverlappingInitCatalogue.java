@@ -1,0 +1,37 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+import java.time.Duration;
+import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.cluster.*;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.fault.*;
+import studio.goodlabs.kafka.kestrel.domain.kafka.*;
+import studio.goodlabs.kafka.kestrel.domain.state.*;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.TransactionOperation.*;
+final class OverlappingInitCatalogue {
+    static final String ID="transaction.overlapping-init-fencing";
+    private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
+    private final String topic,txn;private final TopicPartition p;private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();
+    private OverlappingInitCatalogue(String topic){this.topic=topic;txn="txn-"+topic;p=new TopicPartition(topic,0);}
+    static Catalogue.Entry instantiate(Map<String,String> args){return new OverlappingInitCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build();}
+    private Catalogue.Entry build(){var rule=new RuleId("older-init");steps.add(new Step.StartWorkload());open("old");open("newer");
+        at("armed",false,new Step.Inject(new FaultRule(rule,new RequestSelector(KafkaApiKey.of(22),Optional.empty(),Optional.empty(),new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.WithholdResponse())));
+        actions.add(new StartTransactionInit("old",90000));int oldStart=actions.size();at("held",true,new Step.AwaitHold(rule,Optional.of(Duration.ofSeconds(20))),state("old-state"));
+        actions.add(new StartTransactionInit("newer",20000));int newStart=actions.size();actions.add(new AwaitTransactionInit("newer",newStart,true));int newAwait=actions.size();at("new-init",true,state("new-state"));
+        write("newer-owner");at("first-commit",true,log("first-log"));at("release",true,new Step.ReleaseHold(rule));actions.add(new AwaitTransactionInit("old",oldStart,false));int oldAwait=actions.size();at("late",false);
+        actions.add(new ProbeSupersededTransaction("old","newer","stale-init-must-not-produce",10000));int probe=actions.size();at("probed",false);write("newer-still-owner");actions.add(new Close("old"));actions.add(new Close("newer"));actions.add(new ReadValuesWindow(0,ReadIsolation.READ_COMMITTED,List.of("newer-owner","newer-still-owner"),4000));at("final",false,log("final-log"));steps.add(new Step.AwaitWorkload());
+        String desc="A genuinely held initial producer identity is delivered only after a separate connection acquires the same transaction ID and commits. An older success cannot authorize the newer tuple or admit a write or commit; the newer actor remains usable.";
+        var assertions=List.<Assertion>of(new OverlappingInitOracle(rule,txn,p,"old",oldAwait,"newer",newAwait,probe,"held","new-init","first-commit","late","probed","final","old-state","new-state"),new LogValuesOracle("first-log",p,List.of("newer-owner"),Set.of()),new LogValuesOracle("final-log",p,List.of("newer-owner","newer-still-owner"),Set.of()));
+        var scenario=new Scenario(ID,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));return new Catalogue.Entry(ID,"1",desc,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(desc),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.classicTransactionWire("old",txn),Actor.classicTransactionWire("newer",txn)),actions)));}
+    private void open(String actor){actions.add(new Open(actor));actions.add(new TransactionExchange(actor,DISCOVER,WireOutcome.EXACT,0,"",Optional.empty(),0,false,20000));}
+    private void write(String value){actions.add(new TransactionExchange("newer",ENROL,WireOutcome.EXACT,0,"",Optional.empty(),0,false,20000));actions.add(new TransactionExchange("newer",PRODUCE,WireOutcome.EXACT,0,value,Optional.empty(),0,false,20000));actions.add(new TransactionExchange("newer",END,WireOutcome.EXACT,0,"",Optional.of(true),0,false,20000));}
+    private Step.Witness state(String name){return new Step.Witness(name,StateRequest.unordered(new StateQuery.TransactionState(txn)),Step.WitnessTiming.WHEN_REACHED);}
+    private Step.Witness log(String name){return new Step.Witness(name,StateRequest.unordered(new StateQuery.LogRead(p,32,ReadIsolation.READ_COMMITTED)),Step.WitnessTiming.WHEN_REACHED);}
+    private void at(String name,boolean live,Step... extra){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.add(new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED));steps.addAll(List.of(extra));steps.add(new Step.ResumeWorkload(name));}
+}

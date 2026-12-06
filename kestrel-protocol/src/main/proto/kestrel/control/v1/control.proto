@@ -1411,7 +1411,11 @@ message TopologyQuery {
   repeated string topics = 1;
   repeated string groups = 2;
   repeated string transactional_ids = 3;
+  // Resolve each logical share partition using the actual current topic UUID.
+  repeated ShareCoordinatorKey share_keys = 4;
 }
+message ShareCoordinatorKey { string group = 1; string topic = 2; int32 partition = 3; }
+message ShareCoordinatorEntry { ShareCoordinatorKey key = 1; string topic_id = 2; optional int32 coordinator = 3; }
 
 message GroupStateQuery {
   string group = 1;
@@ -1515,6 +1519,7 @@ message TopologyValue {
   // One entry per group asked for, in name order.
   repeated GroupCoordinatorEntry coordinators = 3;
   repeated TransactionCoordinatorEntry transaction_coordinators = 4;
+  repeated ShareCoordinatorEntry share_coordinators = 5;
 }
 
 message TransactionCoordinatorEntry {

@@ -185,11 +185,14 @@ public sealed interface Step {
      * was already discarded (the connection was lost) returns the discard and is not an error: the trace and the
      * assertions say what happened.
      */
-    record ReleaseHold(RuleId rule, Optional<String> severCoordinatorWitness) implements Step {
-        public ReleaseHold(RuleId rule) { this(rule, Optional.empty()); }
+    record ReleaseHold(RuleId rule, Optional<String> severCoordinatorWitness, Optional<Duration> peerCloseTimeout) implements Step {
+        public ReleaseHold(RuleId rule) { this(rule, Optional.empty(),Optional.empty()); }
+        public ReleaseHold(RuleId rule,Optional<String> witness){this(rule,witness,Optional.empty());}
         public ReleaseHold {
             Objects.requireNonNull(rule, "rule");
             Objects.requireNonNull(severCoordinatorWitness, "severCoordinatorWitness");
+            Objects.requireNonNull(peerCloseTimeout);
+            if(peerCloseTimeout.isPresent() && severCoordinatorWitness.isPresent() || peerCloseTimeout.filter(x->x.isNegative() || x.isZero() || x.compareTo(Duration.ofMinutes(2))>0 || x.toMillis()==0).isPresent())throw new IllegalArgumentException("invalid peer close wait");
             severCoordinatorWitness.ifPresent(name -> Steps.segment("coordinator witness", name));
         }
 
@@ -199,6 +202,7 @@ public sealed interface Step {
             var required = new java.util.HashSet<>(Set.of(
                     CoreCapabilities.FAULT_ARMING, CoreCapabilities.OBSERVATION,
                     ObservationCapabilities.REQUEST_OBSERVED, ObservationCapabilities.FAULT_APPLIED));
+            if(peerCloseTimeout.isPresent())required.addAll(Set.of(ObservationCapabilities.REQUEST_CONNECTION,ObservationCapabilities.CONNECTION_CLOSED,ObservationCapabilities.CONNECTION_CLOSED_CONNECTION,ObservationCapabilities.RESPONSE_WITHHELD,ObservationCapabilities.RESPONSE_RELEASED,ObservationCapabilities.RESPONSE_RELEASED_DELIVERY));
             if (severCoordinatorWitness.isPresent()) {
                 required.addAll(new ClusterMutation.CloseBrokerConnections(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0)).requiredCapabilities());
                 required.add(ObservationCapabilities.RESPONSE_WITHHELD);
@@ -220,6 +224,14 @@ public sealed interface Step {
         @Override public Set<CapabilityId> requiredCapabilities() {
             var required=new java.util.HashSet<>(request().requiredCapabilities());required.addAll(move().requiredCapabilities());return Set.copyOf(required);
         }
+    }
+
+    /** Establish an isolated group placement without moving the share partition or changing its incarnation. */
+    record PlaceGroupAwayFromShare(studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key) implements Step {
+        public PlaceGroupAwayFromShare{Objects.requireNonNull(key);}
+        public StateRequest request(){return studio.goodlabs.kafka.kestrel.domain.state.SharePlacement.request(key,studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.UNORDERED);}
+        public ClusterMutation.MoveGroupCoordinator move(int node){return new ClusterMutation.MoveGroupCoordinator(key.group(),Optional.of(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(node)));}
+        @Override public Set<CapabilityId> requiredCapabilities(){var r=new java.util.HashSet<>(request().requiredCapabilities());r.addAll(move(0).requiredCapabilities());return Set.copyOf(r);}
     }
 
     /** Establish transaction coordinator placement during mandatory setup, independently of group placement. */

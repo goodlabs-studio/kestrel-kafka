@@ -88,7 +88,7 @@ final class ScenarioCausality {
                 throw new Invalid("disarm requires a mandatory cooperative workload checkpoint");
             } else if (step instanceof Step.ReleaseHold release && release.severCoordinatorWitness().isPresent() && phase != Phase.RUNNING && phase != Phase.LIVE_PAUSED) {
                 throw new Invalid("broker severance requires an active workload");
-            } else if (step instanceof Step.PlaceGroupCoordinator || step instanceof Step.PlaceTransactionCoordinator) {
+            } else if (step instanceof Step.PlaceGroupAwayFromShare || step instanceof Step.PlaceGroupCoordinator || step instanceof Step.PlaceTransactionCoordinator) {
                 if(phase!=Phase.PREPARING || optional)throw new Invalid("coordinator placement requires mandatory pre-workload setup");
             } else if (step instanceof Step.Mutate mutate) {
                 if ((phase == Phase.RUNNING || phase == Phase.LIVE_PAUSED) && mutate.timing() == Step.MutationTiming.QUIESCENT) {
@@ -107,7 +107,7 @@ final class ScenarioCausality {
                 throw new Invalid("transaction expiry requires a mandatory quiescent workload checkpoint");
             } else if (step instanceof Step.AwaitIncrementalFetch && phase == Phase.COMPLETED) {
                 throw new Invalid("incremental Fetch wait requires an active workload");
-            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitFaultMatched || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PAUSED) {
+            } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitFaultMatched || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold r && r.peerCloseTimeout().isEmpty()) && phase == Phase.PAUSED) {
                 throw new Invalid(Steps.kind(step) + " cannot wait for traffic inside a quiescent workload checkpoint");
             } else if ((step instanceof Step.AwaitObservation || step instanceof Step.AwaitHold || step instanceof Step.AwaitFaultApplied || step instanceof Step.AwaitFaultMatched || step instanceof Step.AwaitIncrementalFetch || step instanceof Step.ReleaseHold) && phase == Phase.PREPARING) {
                 throw new Invalid(Steps.kind(step) + " requires a causal predecessor StartWorkload; awaiting traffic never starts a workload");
@@ -127,12 +127,12 @@ final class ScenarioCausality {
         Set<Effect> effects = EnumSet.noneOf(Effect.class);
         for (Step leaf : Steps.flatten(List.of(step))) {
             if (leaf instanceof Step.Inject || leaf instanceof Step.PrepareObservation) effects.add(Effect.ARM);
-            if (leaf instanceof Step.Mutate || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator || leaf instanceof Step.DisarmFault) effects.add(Effect.MUTATE);
+            if (leaf instanceof Step.Mutate || leaf instanceof Step.PlaceGroupAwayFromShare || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator || leaf instanceof Step.DisarmFault) effects.add(Effect.MUTATE);
             if (leaf instanceof Step.ReleaseHold release) {
                 effects.add(Effect.RELEASE);
                 if (release.severCoordinatorWitness().isPresent()) { effects.add(Effect.MUTATE); effects.add(Effect.READ); }
             }
-            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry || leaf instanceof Step.AwaitGroupEmpty || leaf instanceof Step.AwaitConnectionRejection || leaf instanceof Step.AwaitPartitionProgress || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator) effects.add(Effect.READ);
+            if (leaf instanceof Step.Witness w && w.timing() == Step.WitnessTiming.WHEN_REACHED || leaf instanceof Step.AwaitTransactionExpiry || leaf instanceof Step.AwaitGroupEmpty || leaf instanceof Step.AwaitConnectionRejection || leaf instanceof Step.AwaitPartitionProgress || leaf instanceof Step.PlaceGroupAwayFromShare || leaf instanceof Step.PlaceGroupCoordinator || leaf instanceof Step.PlaceTransactionCoordinator) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitObservation || leaf instanceof Step.AwaitHold || leaf instanceof Step.AwaitFaultApplied || leaf instanceof Step.AwaitFaultMatched || leaf instanceof Step.AwaitIncrementalFetch) effects.add(Effect.READ);
             if (leaf instanceof Step.AwaitSignal) effects.add(Effect.SIGNAL);
             if (leaf instanceof Step.StartWorkload) effects.add(Effect.START);

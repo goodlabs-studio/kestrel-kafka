@@ -914,6 +914,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 armed.remove(disarm.rule());
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
+            } else if(step instanceof Step.PlaceGroupAwayFromShare place){
+                placeGroupAwayFromShare(place);
             } else if (step instanceof Step.PlaceTransactionCoordinator place) {
                 placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.currentTransaction(snapshot,place.transactionalId(),place.broker()));
             } else if (step instanceof Step.PlaceGroupCoordinator place) {
@@ -1201,6 +1203,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
         }
 
+        private void placeGroupAwayFromShare(Step.PlaceGroupAwayFromShare place){
+            try{
+                var before=studio.goodlabs.kafka.kestrel.domain.state.SharePlacement.from(place.key(),session.state().snapshot(place.request()));
+                int destination=before.distinctDestination();requireRunning("share placement");failIfUnreliable();
+                if(destination!=before.group())session.mutations().execute(place.move(destination));
+                requireRunning("share placement confirmation");failIfUnreliable();
+                before.confirm(studio.goodlabs.kafka.kestrel.domain.state.SharePlacement.from(place.key(),session.state().snapshot(place.request())),destination);
+            }catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("share placement: "+invalid.getMessage()));}
+        }
+
         private void placeGroupCoordinator(Step.PlaceGroupCoordinator place) {
             placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(snapshot,place.group(),place.broker()));
         }
@@ -1372,6 +1384,16 @@ public final class StepScenarioRunner implements ScenarioRunner {
          */
         private void releaseHold(String number, Step.ReleaseHold release) {
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
+            if(release.peerCloseTimeout().isPresent()){
+                long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),release.peerCloseTimeout().get().toNanos());
+                var held=await("step "+number+" (retained response)",()->trace.events().stream().filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast).filter(x->x.ruleId().equals(release.rule())).findFirst().orElse(null),limit);
+                var request=await("step "+number+" (held request)",()->trace.events().stream().filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast).filter(x->x.requestId().equals(held.requestId())).findFirst().orElse(null),limit);
+                if(request.connection().isEmpty() || request.responseAttributionUnknown())throw new Abort(new ScenarioOutcome.InfrastructureError("retained response has no attributable connection"));
+                await("step "+number+" (held peer departure)",()->trace.events().stream().filter(ScenarioEvent.ConnectionClosed.class::isInstance).map(ScenarioEvent.ConnectionClosed.class::cast).filter(x->x.sequence()>held.sequence() && x.reason()==studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.PEER && x.connection().equals(request.connection())).findFirst().orElse(null),limit);
+                var outcomes=session.faults().release(release.rule());
+                if(outcomes==null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId()) || !outcomes.get(0).request().equals(held.requestId()) || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.RELEASED || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.RELEASE_REQUESTED || outcomes.get(0).delivery().filter(x->x.outcome()==studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED).isEmpty())throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"retained answer must resolve after observed peer departure, without delivery"));
+                return;
+            }
             if (release.severCoordinatorWitness().isEmpty()) {
                 session.faults().release(release.rule());
                 return;

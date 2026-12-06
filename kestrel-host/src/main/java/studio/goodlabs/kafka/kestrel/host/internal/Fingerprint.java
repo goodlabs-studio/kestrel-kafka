@@ -599,6 +599,13 @@ final class Fingerprint {
                 case CONTROLLER_CREATE: assertions.add("controller-create:"+framed(assertion.getControllerCreate().toString()));break;
                 case NEGOTIATED_VERSIONS: assertions.add("negotiated-versions:"+framed(assertion.getNegotiatedVersions().toString()));break;
                 case METADATA_PIPELINE: assertions.add("metadata-pipeline:"+framed(assertion.getMetadataPipeline().toString()));break;
+                case MEMBER_REQUEST: assertions.add("member-request:"+framed(assertion.getMemberRequest().toString()));break;
+                case HELD_MEMBER_RESPONSE: assertions.add("held-member-response:"+framed(assertion.getHeldMemberResponse().toString()));break;
+                case SHARE_COORDINATOR: assertions.add("share-coordinator:"+framed(assertion.getShareCoordinator().toString()));break;
+                case OVERLAPPING_INIT: assertions.add("overlapping-init:"+framed(assertion.getOverlappingInit().toString()));break;
+                case DEPARTED_COMMIT: assertions.add("departed-commit:"+framed(assertion.getDepartedCommit().toString()));break;
+                case TOPIC_ID_FETCH: assertions.add("topic-id-fetch:"+framed(assertion.getTopicIdFetch().toString()));break;
+                case RAW_DISCONNECT: assertions.add("raw-disconnect:"+framed(assertion.getRawDisconnect().toString()));break;
                 case WIRE_ACKS: assertions.add("wire-acks:"+framed(assertion.getWireAcks().toString()));break;
                 case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(assertion.getTransactionResolution().toString()));break;
                 case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(assertion.getGroupMoveTrigger().toString()));break;
@@ -797,6 +804,7 @@ final class Fingerprint {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
+            case PLACE_GROUP_AWAY_FROM_SHARE: one.append("place-group-away-from-share\n");field(one,"key",step.getPlaceGroupAwayFromShare().toString());break;
             case PLACE_TRANSACTION_COORDINATOR:
                 one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
             case PLACE_GROUP_COORDINATOR:
@@ -841,6 +849,7 @@ final class Fingerprint {
                 one.append("release-hold\n");
                 field(one, "rule", step.getReleaseHold().getRuleId());
                 if(step.getReleaseHold().hasSeverCoordinatorWitness()) field(one,"sever-coordinator-witness",step.getReleaseHold().getSeverCoordinatorWitness());
+                if(step.getReleaseHold().hasPeerCloseTimeoutMillis())field(one,"peer-close-timeout",Integer.toUnsignedString(step.getReleaseHold().getPeerCloseTimeoutMillis()));
                 break;
             case PARALLEL:
                 one.append("parallel\n");
