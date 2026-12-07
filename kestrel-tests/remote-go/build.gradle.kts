@@ -299,4 +299,28 @@ val goTestRealKafka by tasks.registering(Exec::class) {
     }
 }
 
+// What a host and its clusters cost a consumer (conformance/perf_lifecycle_test.go), run on demand: wall-clock numbers depend on the machine
+// and on what else runs on it, so this is neither part of `check` nor ever served from a cache. Read docs/development/performance.md first.
+// -Pkestrel.goBench=<regexp> selects the benchmarks (default: all of them), -Pkestrel.goBenchtime=<Nx|duration> sets -benchtime (default 3x:
+// a cold host is seconds, so a few repetitions say more than many).
+val goBench by tasks.registering(Exec::class) {
+    mustRunAfter(generateRemoteBindings)
+    description = "Runs the lifecycle benchmarks (cold host, warm session, concurrent sessions, workload) against a real host (opt-in; reports, asserts no time)."
+    group = "verification"
+    dependsOn(buildSidecar, hostClasspath)
+    workingDir = goDir.asFile
+    inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(hostClasspath).withNormalizer(ClasspathNormalizer::class)
+    outputs.upToDateWhen { false }
+    doFirst {
+        environment("KESTREL_JAVA", javaBinary)
+        environment("KESTREL_HOST_CLASSPATH", hostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
+        environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
+        commandLine(
+            "go", "test", "-count=1", "-run", "^$", "-bench", providers.gradleProperty("kestrel.goBench").orElse("Lifecycle").get(),
+            "-benchtime", providers.gradleProperty("kestrel.goBenchtime").orElse("3x").get(), "-timeout", "30m", "./conformance/",
+        )
+    }
+}
+
 tasks.named("check") { dependsOn(checkRemoteBindings, goVet, goTest) }

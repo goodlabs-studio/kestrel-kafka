@@ -27,7 +27,7 @@ Rules that follow:
 - A rule is scoped to its own cluster; there is no global fault state to reset between tests.
 - Sequential steps run in declaration order. Parallel branches have structured actor scopes and barriers establish causal order. Workload activation occurs only at `StartWorkload`; `AwaitWorkload` joins its completion. Cooperative checkpoint arrival/resume is the only supported boundary for late rule arming. A normal mutation requires quiescence; explicit active-workload mutation does not guarantee ordering relative to individual requests.
 - Using the cluster handle directly has its own concurrency and closed-state rules ([ADR-0014](../../adr/0014-cluster-handle.md)).
-- Remote hosts limit sessions and runs, and shared hosting is not built ([ADR-0017](../../adr/0017-remote-control-api.md)).
+- Remote hosts limit sessions and runs. Hosting for several principals, or beyond loopback, is not built ([ADR-0017](../../adr/0017-remote-control-api.md)); one process sharing its own child host between concurrent scenarios is the supported shape, and [Run many scenarios efficiently](../using/efficient-hosts.md) says what that costs, what to account for and how to bound it.
 
 ## When something goes wrong in the lifecycle
 
