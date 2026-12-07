@@ -1,0 +1,84 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
+
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.Objects;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.requests.ResponseHeader;
+
+/**
+ * An exact-wire connection: one plaintext socket carrying exactly the request fields the plan states, one request in flight,
+ * and the response read back without interpretation by a client library's retry, routing or metadata logic. It is deliberately
+ * not a Kafka client: a native operation (a producer, a consumer, group membership) means a client's own behavior and is a
+ * different obligation, never substituted by this class.
+ */
+final class WireConnection implements AutoCloseable {
+    private static final int MAX_FRAME = 16 * 1024 * 1024;
+    private final Socket socket;
+    private final DataInputStream in;
+    private final OutputStream out;
+    private int correlation;
+
+    private WireConnection(Socket socket) throws IOException {
+        this.socket = socket;
+        this.in = new DataInputStream(socket.getInputStream());
+        this.out = socket.getOutputStream();
+    }
+
+    /** Connect to the first published bootstrap address (a retained bootstrap connection). */
+    static WireConnection open(String bootstrapServers, int timeoutMillis) throws IOException {
+        var first = bootstrapServers.split(",")[0].trim();
+        int colon = first.lastIndexOf(':');
+        if (colon <= 0) throw new IOException("malformed bootstrap address");
+        var socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(first.substring(0, colon), Integer.parseInt(first.substring(colon + 1))), timeoutMillis);
+            socket.setTcpNoDelay(true);
+            return new WireConnection(socket);
+        } catch (IOException | RuntimeException failed) {
+            try { socket.close(); } catch (IOException ignored) { failed.addSuppressed(ignored); }
+            throw failed;
+        }
+    }
+
+    /** Send one request at {@code version} and return the correlated response, or fail; never retry or reinterpret. */
+    synchronized <R extends AbstractResponse> R call(Class<R> type, ApiKeys api, short version, AbstractRequest.Builder<?> builder,
+            String clientId, int timeoutMillis) throws IOException {
+        Objects.requireNonNull(type);
+        var header = new RequestHeader(api, version, clientId, ++correlation);
+        var request = builder.build(version);
+        ByteBuffer payload = request.serializeWithHeader(header);
+        socket.setSoTimeout(timeoutMillis);
+        var frame = new byte[payload.remaining()];
+        payload.get(frame);
+        out.write(new byte[] {(byte) (frame.length >>> 24), (byte) (frame.length >>> 16), (byte) (frame.length >>> 8), (byte) frame.length});
+        out.write(frame);
+        out.flush();
+        int length = in.readInt();
+        if (length < 4 || length > MAX_FRAME) throw new IOException("response frame length out of bounds: " + length);
+        var body = new byte[length];
+        in.readFully(body);
+        var buffer = ByteBuffer.wrap(body);
+        var responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
+        if (responseHeader.correlationId() != header.correlationId()) throw new IOException("response correlation differs from the request");
+        var response = AbstractResponse.parseResponse(api, buffer, version);
+        if (!type.isInstance(response)) throw new IOException("unexpected response type " + response.getClass().getSimpleName());
+        return type.cast(response);
+    }
+
+    @Override public void close() {
+        try { socket.close(); } catch (IOException ignored) { /* closing a failed exact-wire socket has nothing to report */ }
+    }
+}

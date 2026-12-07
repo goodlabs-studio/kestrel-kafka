@@ -35,6 +35,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 public final class KafkaActorSession implements ActorExecutor.Session {
     private static final Duration CLOSE = Duration.ofSeconds(2);
     private static final int DEFAULT_SEND_MILLIS = 120_000;
+    private static final int DEFAULT_WIRE_CONNECT_MILLIS = 10_000;
     private static final int MAX_RECORDS = 4096;
     private final ActorWorkload plan;
     private final String seeds;
@@ -46,6 +47,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
     private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
     private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
+    // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
+    private final Map<String, WireConnection> wires = new LinkedHashMap<>();
+    private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -176,9 +180,41 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaConsumer<byte[],byte[]> reader(String id) { return Objects.requireNonNull(readers.get(id), "consumer not open: " + id); }
     private void open(String id) {
         var actor = Objects.requireNonNull(declarations.get(id));
-        require(!writers.containsKey(id) && !readers.containsKey(id) && !closed.contains(id), "actor already opened");
+        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !closed.contains(id), "actor already opened");
+        if (actor.role() == Role.WIRE) {
+            try { wires.put(id, WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS)); }
+            catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
+            return;
+        }
         require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER, "unsupported Open role");
         writers.put(id, new Writer(producer(actor)));
+    }
+    /** FindCoordinator v4 exactly as stated: one request naming every key, one response, answers in request order. */
+    private void lookup(int ordinal, LookupCoordinator a) throws Exception {
+        var wire = Objects.requireNonNull(wires.get(a.actor()), "wire actor not open: " + a.actor());
+        require(a.version() == 4 && !a.retryRetriable(), "only unretried FindCoordinator v4 is executed");
+        var data = new org.apache.kafka.common.message.FindCoordinatorRequestData()
+                .setKeyType(a.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
+                        ? org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP.id()
+                        : org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION.id())
+                .setCoordinatorKeys(a.keys().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey::key).toList());
+        var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class,
+                org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR, (short) 4,
+                new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
+        var answers = response.coordinators();
+        require(answers.size() == a.keys().size(), "coordinator answers differ in number from the keys named");
+        var keys = new ArrayList<CoordinatorDiscoveryReport.Key>();
+        for (int i = 0; i < answers.size(); i++) {
+            var want = a.keys().get(i);
+            var got = answers.get(i);
+            require(got.key().equals(want.key()), "coordinator answers are not in request order");
+            require(got.errorCode() == want.expectedError(), "coordinator key " + want.key() + " answered error " + got.errorCode()
+                    + ", expected " + want.expectedError());
+            keys.add(got.errorCode() == 0
+                    ? new CoordinatorDiscoveryReport.Key(got.key(), 0, got.nodeId(), got.host() + ":" + got.port())
+                    : new CoordinatorDiscoveryReport.Key(got.key(), got.errorCode(), -1, ""));
+        }
+        lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), a.version(), 1, List.of(), keys));
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -317,6 +353,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (action instanceof Open a) open(a.actor());
         else if (action instanceof OpenDirectConsumer a) openDirect(a);
         else if (action instanceof Close a) closeActor(a.actor());
+        else if (action instanceof LookupCoordinator a) lookup(ordinal, a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);
@@ -339,15 +376,22 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         interrupted();
     }
     @Override public List<WorkloadObservations> reports() {
-        require(writers.isEmpty() && readers.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls,Map.of()));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
+        if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
         return List.copyOf(result);
     }
     private void closeActor(String id) {
+        var wire = wires.remove(id);
+        if (wire != null) {
+            wire.close();
+            require(closed.add(id), "actor closed twice");
+            return;
+        }
         var w = writers.get(id);
         if (w != null) {
             require(w.drained(), "actor closed with outstanding callbacks");
@@ -378,6 +422,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
         }
         writers.clear(); readers.clear();
+        wires.values().forEach(WireConnection::close);
+        wires.clear();
         if (failure != null) throw failure;
     }
 }

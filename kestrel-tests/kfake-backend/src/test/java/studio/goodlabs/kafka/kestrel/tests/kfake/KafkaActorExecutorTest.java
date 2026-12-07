@@ -40,4 +40,5 @@ class KafkaActorExecutorTest {
     @Test void idempotentBeforeApplyDisconnect() throws Exception { run("produce.before-apply-disconnect-idempotent"); }
     @Test void plainBeforeApplyDisconnect() throws Exception { run("produce.before-apply-disconnect-plain"); }
     @Test void compactedOffsets() throws Exception { run("fetch.compaction-offset-gaps"); }
+    @Test void exactWireCoordinatorDirectoryBatches() throws Exception { run("coordinator.ordered-directory-batches"); }
 }
