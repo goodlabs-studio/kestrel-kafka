@@ -41,6 +41,35 @@ Recommended: option 3, because it keeps today's behaviour for every existing def
 - **Bounded either way.** A window that never completes still ends at its duration and fails, never hangs.
 - **Documented.** The semantics of `ReadValuesWindow` are, today, only the behaviour of its one implementation; they should be written in `portable-workload-contract.md` whichever option is chosen.
 
+## Three kinds of completion, and what a window may not do
+
+Establishing that something happened and establishing that something did not happen are different obligations, and one early-completion rule cannot serve both. A window therefore has to say which it is:
+
+| Completion | The window ends when | Fits |
+| --- | --- | --- |
+| Eventual satisfaction | the expected values have been read, exactly | a wait for visibility before the recipe advances |
+| Bounded observation | its time is up, or at once on a violation | showing that something stays absent (a record behind an aborted transaction) |
+| Authoritative completion | an independently justified boundary shows that no further relevant write can land | an absence or exactness obligation that should not cost a fixed time |
+
+Rules, whichever representation is chosen: a bounded observation never succeeds early because nothing has appeared; exact-sequence and cardinality obligations, duplicate detection and every negative observation are kept; reaching the current high watermark alone is not a boundary (a delayed or retried write can still arrive); and `FULL_WINDOW` stays the default, so nothing changes for a definition that does not opt in.
+
+## Which catalogue windows could end earlier
+
+A static read of every window of 10 s or longer in the catalogue recipes (intent, what is still in flight when the window opens, where the independent witness is taken). It has not been executed, and it is the recipe owners' to confirm.
+
+| Class | Windows (declared time) | What the read found |
+| --- | --- | --- |
+| Eventual satisfaction | 17 windows, about 400 s declared: transaction.abortable, the abort-after window of the atomic recipe, the metadata-continuation pair, the native-producer helper (6 windows of 30 s), the outage ACKS loop and its final window, the plain-epoch, raw-disconnect and replicas windows | every write is acknowledged or terminally failed client-side and the writers are closed before the window opens, so no write is in flight; the named witness exists independently of the window |
+| Bounded observation | none at 10 s or longer. Every window of 3 to 6 s that shows an absence (`NoCommittedRecords`, a read behind an aborted or uncommitted transaction) | these must stay as they are, and none of them is long |
+| Authoritative completion needed | the atomic recipe's leader, coordinator and unique-producer-id windows, 120 s declared | their required values depend on the transaction's outcome (commit or abort), so "exactly the expected values" is not defined until the outcome is known; a boundary would have to include that the transaction's markers are complete |
+
+Two things this changes in what the proposal claimed earlier:
+
+- In most of the long recipes the named log witness is taken **before** the window, at a quiescent checkpoint, so the window is an extra read after the witness, not the evidence for the absence. That strengthens the case for a declared completion, and it also means the claim above that a witnessed window's time "adds nothing" holds only where nothing can still be written; a mutation test must show that, per recipe.
+- Realizable savings are smaller than declared time. The figures are aggregate declared seconds; the suite runs three tests at once, so wall-clock saved is roughly a third of aggregate, less the second or two each window still needs to see its values. A measured figure needs the implementation.
+
+Unverified in the read, to settle with the owners before anything is built: whether the atomic recipes' settle and recover actions already guarantee marker completion before their window, and the raw-disconnect and plain-epoch classifications, which rest on "optional values stay optional and nothing is held".
+
 ## Not decided here
 
-Which recipes' windows are visibility waits is a review of each recipe's intent and belongs to the recipes' owners; the table above only bounds what is at stake (332 s of declared time in the windows that name a witness). No recipe, definition digest or wire field changes with this document.
+Whether to add `completion` to `ActorReadValuesWindow`, how the three kinds are represented on the Java and the remote surfaces, and each recipe's choice. No recipe, definition digest or wire field changes with this document.
