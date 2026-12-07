@@ -72,8 +72,8 @@ final class TopicLifecycleCatalogue {
             actions.add(new WaitInterval(3000));mark("quiet-end",false,offsets("quiet-end",new TopicPartition(anchor,0)),layout("quiet-absent",topic));
             assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.EXACTLY,0,"quiet-start","quiet-end",topic));
             // No application actor remains. All data and resource-mutating traffic is forbidden in this isolated run;
-            // unrelated seed discovery (ApiVersions or all-topics Metadata) is not treated as missing-topic traffic.
-            assertions.add(new RequestApiAllowlistOracle("quiet-start","quiet-end",List.of(KafkaApiKey.of(3),KafkaApiKey.of(18))));
+            // unrelated cluster discovery (ApiVersions, all-topics Metadata or DescribeCluster) is not treated as missing-topic traffic.
+            assertions.add(new RequestApiAllowlistOracle("quiet-start","quiet-end",List.of(KafkaApiKey.of(3),KafkaApiKey.of(18),KafkaApiKey.of(60))));
             description="Exact named Metadata v12 refuses a missing topic without creation. A native producer with three unknown-topic retries gets the same Kafka error within 45 seconds and 2–12 named requests. After both clients close and any external resource-release overlay completes, a full three-second interval has no named discovery or application data/resource requests; independent topology still shows absence.";
         }else if(id.equals(TRANSIENT)){
             actors.add(Actor.wire("wire"));actions.add(new Open("wire"));
