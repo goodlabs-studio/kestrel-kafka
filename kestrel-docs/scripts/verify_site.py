@@ -39,6 +39,7 @@ ENTRY_POINTS = [
     "guide/concepts/index.html",
     "guide/concepts/synchronization.html",
     "guide/using/imperative.html",
+    "guide/using/managed-actors.html",
     "guide/using/catalogue.html",
     "generated/inventory/capabilities.html",
     "generated/inventory/catalogue.html",

@@ -11,9 +11,9 @@ producer retried, that the sends were acknowledged, and that the cluster saw the
 when your claim is about durable record contents.
 
 !!! warning "Experimental"
-    KESTREL is pre-1.0 and experimental. It is not published to Maven Central; you consume it as a pinned archive.
-    The remote API (`kestrel.remote.v1`) is an accepted experimental contract: its wire may still change by a
-    reviewed decision, and its host is not published. The backend implements a broad set of faults, holds, witnesses
+    KESTREL is pre-1.0 and experimental. Consume a verified [release archive](RELEASING.md) or a development pin;
+    it is not published to Maven Central. The remote API (`kestrel.remote.v1`) is an accepted experimental contract:
+    its wire may still change by a reviewed decision, and its host is included in the distribution. The backends implement capability-scoped faults, holds, witnesses
     and cluster changes, with guide examples at several levels of complexity. [What can I test?](guide/what-can-i-test.md)
     says exactly which. See [system verification](development/system-verification.md) for determinism guarantees and verification boundaries.
 
@@ -28,6 +28,7 @@ when your claim is about durable record contents.
 | understand how KESTREL works and choose an execution model | [The programming model](guide/concepts/index.md) |
 | drive my own harness | [Imperative cluster control](guide/using/imperative.md) |
 | reuse an existing scenario | [Use the scenario catalogue](guide/using/catalogue.md) |
+| execute declared actors from Java | [Managed actor execution](guide/using/managed-actors.md) |
 | look up a class, method or message | [API reference](reference/index.md) |
 
 ## Why use it, and how it differs from a real cluster
@@ -42,14 +43,17 @@ when your claim is about durable record contents.
 * **Your real client.** The application under test is an ordinary Kafka client. KESTREL changes the cluster, not your
   code.
 
+The reusable catalogue and portable definitions share one execution and evidence engine across Java and remote consumers.
+Choose a managed actor executor for supported Java workloads, an external workload binding for your own clients
+and interventions, or imperative control for a caller-owned experiment. See [the programming model](guide/concepts/index.md).
+
 A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL has two backends. The packaged one is a Kafka
 *protocol simulator* ([kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake)): it shows how your client
 reacts to the responses a cluster could give, not whether a real broker would give them. The other runs real Apache
-Kafka behind a protocol-aware interposer ([Running against real Apache Kafka](guide/real-kafka-backend.md)). Two
-fault-free baselines and two fault scenarios (a lost acknowledgment followed by an idempotent retry, and a connection
-closed before a Produce is applied) have been reproduced against Apache Kafka 3.9.0 with `kafka-clients` 3.9.0; no
-other fault behaviour, release or client has been compared with real Kafka, and the pages above state limits wherever
-they matter.
+Kafka behind a protocol-aware interposer ([Running against real Apache Kafka](guide/real-kafka-backend.md)). The
+[fidelity catalogue](conformance/fidelity-catalogue.tsv) records the exact scenario variants, releases, clients
+and evidence for comparisons against real Kafka. Backend support and reusable scenario availability do not establish
+real-Kafka conformance.
 
 ## What kinds of tests it enables
 

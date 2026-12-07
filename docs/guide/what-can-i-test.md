@@ -17,7 +17,7 @@ Only `Passed` is a pass. Unsupported, invalid or inconclusive results are never 
 
 ## Reusable scenario library
 
-The built-in [catalogue](using/catalogue.md) exposes versioned producer response-loss, final transaction visibility, ambiguous OffsetCommit and quiescent topology recovery recipes. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
+The built-in [catalogue](using/catalogue.md) exposes versioned experiments across producer recovery, transactions, consumer groups, offsets, protocol and metadata operations, connection lifecycle and authorization. Browse the [generated catalogue](../generated/inventory/catalogue.md) for the actual default definitions, rather than treating this page as an exhaustive list. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
 
 ## Producer errors and retries
 
@@ -70,7 +70,7 @@ What you can verify: that an application using a transactional producer, or an i
 | --- | --- |
 | Committed transactional records are visible to a `read_committed` consumer and aborted ones are not | **Reproduced against real Apache Kafka as a baseline** (catalogue row `txn.commit-abort-visibility`: one partition, one producer, three transactions; no coordinator failure or fencing). See the [exact-log catalogue entry](using/catalogue.md); the [transaction witness recipe](recipes/transaction-witness.md) illustrates the weaker offset-only claim. |
 | Lose the acknowledgment of an EndTxn that was applied (an ambiguous commit or abort) | **Implemented, no developer-facing example yet.** Declared in `capability.go`. |
-| Fencing, coordinator failure during a transaction | **Not claimed.** The catalogue row states it excludes both. |
+| Fencing, coordinator failure during a transaction | **Conditional.** The [generated scenario catalogue](../generated/inventory/catalogue.md) lists simulated scenarios for these behaviors. The real-Kafka visibility baseline excludes both; no general real-Kafka fidelity claim follows. |
 
 ## Fault application, observation and recovery verification
 
@@ -80,7 +80,7 @@ What you can verify: that the fault you injected was really applied, that the cl
 | --- | --- |
 | Assert the fault was applied once, caused by its match, and a Produce followed | **Verified, with example**: [verify the fault was applied](recipes/verify-fault-applied.md). |
 | Application assertion on the final outcome (every record acknowledged) | **Verified, with example**: [producer recovers](recipes/producer-recovers.md). |
-| The same checks driven over the remote API (request observed, fault applied, recovery assertions) | **Experimental**: [a complete remote-control scenario](recipes/remote-scenario.md). `kestrel.remote.v1` was accepted as experimental on 2026-11-23 (its extensions on 2026-11-27), and its host is not published ([ADR-0017](../adr/0017-remote-control-api.md)). |
+| The same checks driven over the remote API (request observed, fault applied, recovery assertions) | **Experimental**: [a complete remote-control scenario](recipes/remote-scenario.md). `kestrel.remote.v1` was accepted as experimental on 2026-11-23 (its extensions on 2026-11-27), and its host is distributed in the release or development pin ([ADR-0017](../adr/0017-remote-control-api.md)). |
 
 ## Unsupported capabilities and scenarios that cannot execute
 

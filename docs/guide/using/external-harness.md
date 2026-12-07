@@ -2,6 +2,13 @@
 
 This is imperative control for a system you already manage (for example a proxy running in a container). Start the remote host using the [remote quickstart](../getting-started/remote.md); the Kafka workload need not use the same language as the control client.
 
+When the desired behavior is already described by a portable scenario, prefer runner-owned execution rather than
+reimplementing the experiment here. Java `startExternal` and remote `CreateRun`/`SignalWorkload` use the shared
+external workload control lane. Drive declared operations through the system under test, submit actual typed
+receipts, and wait for explicit resume permission after checkpoint arrival. Supply declared intervention receipts
+where needed; do not infer an earlier checkpoint from a terminal snapshot. Keep application-specific verdicts
+separate from the engine verdict. See [catalogue usage](catalogue.md) and [managed actor execution](managed-actors.md).
+
 ## Arrange the endpoints and lifetimes
 
 ```text

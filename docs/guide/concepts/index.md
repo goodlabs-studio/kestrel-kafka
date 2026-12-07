@@ -34,7 +34,7 @@ For example, a Given/When/Then test of a lost acknowledgement needs more than a 
 
 | | Imperative control | Scenario execution |
 |---|---|---|
-| Entry point | Java `OpenCluster` / remote `Sessions` | Java `ExecuteScenario` or JUnit `Scenarios` / remote `Scenarios` |
+| Entry point | Java `Kestrel.clusters()` or `OpenCluster` / remote `Sessions` | Java `Kestrel.scenarios()`, `ExecuteScenario` or JUnit `Scenarios` / remote `Scenarios` |
 | Cluster lifetime | Caller owns an open handle/session | Runner owns the cluster |
 | Stimulus and sequencing | Caller invokes operations | Definition declares steps |
 | Workload | Caller drives and synchronizes it | Runner coordinates a supplied or external workload |
@@ -42,6 +42,12 @@ For example, a Given/When/Then test of a lost acknowledgement needs more than a 
 | Best for | Existing harness, application-specific coordination | Repeatable, validated, reusable experiments |
 
 The [catalogue](../using/catalogue.md) is a source of versioned scenario definitions, not a third execution engine. You may also author portable definitions yourself. The control transport does not dictate the orchestration model: both Java and the remote API support imperative and scenario workflows.
+
+For runner-owned execution, choose the workload binding independently of the backend. The Java managed actor API
+executes a declared plan with an `ActorExecutor`; the Java external API and remote workload signals let a caller
+perform native operations and interventions at explicit boundaries. A supplied native workload is also supported
+for Java-authored scenarios. These are access modes over one runner, not separate engines.
+See [managed actor execution](../using/managed-actors.md) and [scenario execution](../using/scenarios.md).
 
 ## Learn the abstractions
 

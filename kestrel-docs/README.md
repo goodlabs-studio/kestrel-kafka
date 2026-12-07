@@ -48,7 +48,7 @@ cannot skip the tests that run the examples: the CI job `docs-examples-gate` req
 | `site/` | the static site; open `site/index.html`, no server or hosting needed (the search also works from a file system) |
 | `generated/java/{java-api,backend-spi,remote-host}/` | the three Javadoc trees, one per surface, never merged |
 | `generated/proto/{remote-v1,control-v1}/` | Markdown, JSON and the `.proto` of each versioned schema |
-| `generated/inventory/` | capability matrix and scenario catalogue, executed from canonical Go and Java declarations without starting a broker |
+| `generated/inventory/` | capability matrix and scenario catalogue (typed actor-action inventories or legacy phases), executed from canonical Go and Java declarations without starting a broker |
 | `reports/javadoc-gaps.txt` | public Java elements without a comment: a gap in the source, reported and never invented |
 | `site-manifest.txt` | SHA-256 of every file of the site |
 
@@ -73,7 +73,7 @@ Publication is not configured here: the site is built and uploaded as a CI artif
 
 ## Developer learning path and review criteria
 
-The guide teaches the programming model before advanced mechanisms: first open a cluster and send a record, then introduce a fault and evidence, then compose scenarios, synchronize phases, use catalogue definitions and integrate an external harness. Explain semantic distinctions (before/after apply, observation vs witness, imperative vs runner ownership) in conceptual pages; put complete experiments in recipes and signatures in generated references.
+The guide teaches the programming model before advanced mechanisms: first open a cluster and send a record, then introduce a fault and evidence, then compose scenarios, synchronize phases, use catalogue definitions, execute managed actors and integrate an external harness. Distinguish executor preflight, backend negotiation and actual behavioral qualification; source-only adapters must not be presented as installed release artifacts. Explain semantic distinctions (before/after apply, observation vs witness, imperative vs runner ownership) in conceptual pages; put complete experiments in recipes and signatures in generated references.
 
 Before treating a new guide as complete, a reader unfamiliar with the project should be able to choose an execution mode, run the first example, express a new behavioral requirement, establish a fault boundary without sleeps, choose evidence for the claim, find the relevant API and understand the result's scope. Have someone follow the guide without reading ADRs or source implementations. Record API ergonomics friction in [documentation usability findings](../docs/development/docs-usability-findings.md), rather than inventing a convenience API in a snippet. Clearly label fixture-based conformance walkthroughs; prefer standalone consumer examples for entry points. Maintain the explicit distinction between contract acceptance, capability support and real-Kafka fidelity.
 

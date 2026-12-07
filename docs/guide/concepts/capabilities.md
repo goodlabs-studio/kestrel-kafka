@@ -55,6 +55,7 @@ The test fails with a message that names the stage (`unsupported at PREFLIGHT`) 
 | Dimension | How to check |
 |---|---|
 | API vocabulary | Java/remote API references |
+| Managed executor support | `validateActors` with the bound definition, executor and target; unsupported actions or profiles are refused before provisioning |
 | Backend advertisement | [Generated capability matrix](../../generated/inventory/capabilities.md) and session capabilities |
 | Applicability | Target Kafka release and compatibility requirements |
 | Acceptance | Contract implementation status in the ADR index |
