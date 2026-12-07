@@ -119,6 +119,8 @@ public final class HostCore {
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
+    static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
+    private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
     static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
     static final String FEATURE_PREPARED_OBSERVATION = "scenario.prepared-observation.v1";
@@ -164,6 +166,14 @@ public final class HostCore {
     public HostCore(
             BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds,
             boolean scenarios, RunLimits runLimits) {
+        this(registry, principal, limits, witnesses, faults, holds, scenarios, runLimits,
+                studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.empty());
+    }
+
+    public HostCore(
+            BackendRegistry registry, Verifier principal, HostLimits limits, boolean witnesses, boolean faults, boolean holds,
+            boolean scenarios, RunLimits runLimits, studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed) {
+        this.managed = Objects.requireNonNull(managed, "managed");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.principal = Objects.requireNonNull(principal, "principal");
         this.limits = Objects.requireNonNull(limits, "limits");
@@ -171,7 +181,7 @@ public final class HostCore {
         this.faults = faults;
         this.holds = faults && holds;
         this.runLimits = Objects.requireNonNull(runLimits, "runLimits");
-        this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds) : null;
+        this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds, managed) : null;
     }
 
     /** Whether this host serves scenario runs (D9). A host that does not is exactly the surface before them. */
@@ -300,6 +310,8 @@ public final class HostCore {
             all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
+            // Advertised only when this host actually has a locally installed provider to run on.
+            if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");
@@ -1596,6 +1608,108 @@ public final class HostCore {
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
                 .setDefinitionDigest(plan.provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
         return response.build();
+    }
+
+
+    // ---- managed execution (feature scenario.managed-execution.v1) ---------------------------------------------------------
+
+    /** Largest provider snapshot returned; a larger one is refused RESOURCE_EXHAUSTED, never truncated. */
+    private static final int MAX_EXECUTOR_BYTES = 1024 * 1024;
+
+    private studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Reference managedReference(RemoteProto.ManagedExecutorReference wire) {
+        try {
+            return new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Reference(wire.getId(), wire.getRevision());
+        } catch (IllegalArgumentException blank) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an exact executor id and revision are required");
+        }
+    }
+
+    private studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor managedDescriptor(
+            studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Reference reference) {
+        try {
+            return managed.descriptor(reference);
+        } catch (java.util.NoSuchElementException unknown) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "unknown managed executor " + reference.id() + "@" + reference.revision());
+        }
+    }
+
+    /** A bounded deterministic snapshot of the locally installed providers, sorted by reference. A declaration, not per-plan support. */
+    public RemoteProto.ListManagedExecutorsResponse listManagedExecutors() {
+        var response = RemoteProto.ListManagedExecutorsResponse.newBuilder();
+        managed.descriptors().forEach(d -> response.addExecutors(RemoteScenarios.managedExecutor(d)));
+        if (response.build().getSerializedSize() > MAX_EXECUTOR_BYTES)
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED, "the executor snapshot exceeds " + MAX_EXECUTOR_BYTES + " bytes");
+        return response.build();
+    }
+
+    private RemoteScenarios.Target managedTarget(boolean has, RemoteProto.ExecutionTarget target) {
+        return RemoteScenarios.toTarget(has, target, registry.names());
+    }
+
+    private studio.goodlabs.kafka.kestrel.api.RunOptions managedOptions(RemoteScenarios.Target target) {
+        return new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), java.util.Optional.of(target.endpoints()), target.security()));
+    }
+
+    /**
+     * Pure preflight of the complete plan against an exact installed provider, through the same admission the Java API uses. No
+     * client or backend session is opened and nothing is recorded. Ready is admission only: not a verdict, not backend
+     * qualification. An invalid definition or target is INVALID_ARGUMENT, an unknown provider NOT_FOUND, and a well-formed plan
+     * the provider cannot execute is an UNSUPPORTED result at the PREFLIGHT stage.
+     */
+    public RemoteProto.ValidateManagedRunResponse validateManagedRun(RemoteProto.ValidateManagedRunRequest request) {
+        var reference = managedReference(request.getExecutor());
+        var descriptor = managedDescriptor(reference);
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var target = managedTarget(request.hasTarget(), request.getTarget());
+        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
+        try { executor = managed.create(reference); }
+        catch (IllegalStateException mismatch) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
+        }
+        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        if (refusal.isPresent()) {
+            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported unsupported) {
+                var wire = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
+                        .setStage(RemoteProto.UnsupportedStage.valueOf("UNSUPPORTED_STAGE_" + unsupported.stage().name()));
+                unsupported.missing().stream().map(c -> c.value()).sorted().forEach(wire::addMissingCapabilityIds);
+                return RemoteProto.ValidateManagedRunResponse.newBuilder().setUnsupported(wire).build();
+            }
+            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "managed preflight returned an unexpected outcome");
+        }
+        var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
+                .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
+                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
+        return RemoteProto.ValidateManagedRunResponse.newBuilder().setReady(RemoteProto.ManagedRunReady.newBuilder()
+                .setInspection(inspection).setExecutor(RemoteScenarios.managedExecutor(descriptor))).build();
+    }
+
+    /**
+     * Creates a run executed by an exact installed provider, once per key, on the same run lifecycle as CreateRun. A separate
+     * operation so an older host cannot ignore the provider and start the external lane. The request identity includes the
+     * execution mode and exact provider; a replay returns the original operation, and the same key with a different mode or
+     * provider is a conflict. Invalid input, an unknown provider and an unnegotiated feature are refused before any record
+     * exists; a well-formed plan the provider cannot execute becomes a terminal UNSUPPORTED run without provisioning.
+     */
+    public RemoteProto.Operation createManagedRun(RemoteProto.CreateManagedRunRequest request) {
+        if (request.getIdempotencyKey().isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        var reference = managedReference(request.getExecutor());
+        var descriptor = managedDescriptor(reference);
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var target = managedTarget(request.hasTarget(), request.getTarget());
+        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
+        try { executor = managed.create(reference); }
+        catch (IllegalStateException mismatch) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
+        }
+        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
+        return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchManaged(request, admitted.plan(), target, descriptor));
     }
 
     public RemoteProto.Operation createRun(RemoteProto.CreateRunRequest request) {

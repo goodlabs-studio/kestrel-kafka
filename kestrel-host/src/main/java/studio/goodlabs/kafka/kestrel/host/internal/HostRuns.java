@@ -46,6 +46,7 @@ final class HostRuns {
     private final BackendRegistry registry;
     private final RunLimits limits;
     private final boolean holds;
+    private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, Run> runs = new LinkedHashMap<>();
@@ -56,6 +57,11 @@ final class HostRuns {
     private boolean shutdown;
 
     HostRuns(BackendRegistry registry, RunLimits limits, boolean holds) {
+        this(registry, limits, holds, studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.empty());
+    }
+
+    HostRuns(BackendRegistry registry, RunLimits limits, boolean holds, studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed) {
+        this.managed = managed;
         this.registry = registry;
         this.limits = limits;
         this.holds = holds;
@@ -233,6 +239,10 @@ final class HostRuns {
     RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
             RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
         Run run = find(runId);
+        if (run.launch.managed().isPresent()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a managed run is executed by its provider and accepts no external signal, report or receipt");
+        }
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
@@ -304,10 +314,14 @@ final class HostRuns {
         }
         ScenarioResult result;
         try {
-            ExecuteScenario executing = run.plan.externalWorkload()
-                    ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control)
-                    : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
-            result = executing.run(run.launch.scenario(), run.progress);
+            if (run.launch.managed().isPresent()) {
+                result = executeManaged(run);
+            } else {
+                ExecuteScenario executing = run.plan.externalWorkload()
+                        ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control)
+                        : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
+                result = executing.run(run.launch.scenario(), run.progress);
+            }
         } catch (IllegalArgumentException refused) {
             // The registry or the backend refused its name or options: nothing ran, and the definition is what is wrong.
             result = new ScenarioResult(new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage()), Optional.empty());
@@ -322,6 +336,24 @@ final class HostRuns {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    /**
+     * The provider is the client: the same admission and driver as the Java API run the plan on the run's own thread, so order,
+     * checkpoints, receipt admission, independent witnesses and the verdict are the engine's. A plan the provider cannot execute
+     * ends the run UNSUPPORTED before any backend exists. No consumer completion is ever awaited.
+     */
+    private ScenarioResult executeManaged(Run run) {
+        var reference = run.launch.managed().orElseThrow().reference();
+        var target = run.launch.target();
+        var options = new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), Optional.of(target.endpoints()), target.security()));
+        var executor = managed.create(reference);
+        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(run.plan.definition(), options, executor);
+        if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());
+        var plan = run.plan.actorWorkload().orElseThrow();
+        var driver = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.driver(plan, executor, run::managedCompleted);
+        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(run.launch.scenario(), run.progress);
     }
 
     private record FinalClaim(RemoteProto.WorkloadReport legacy, RemoteProto.ActorCompletionReport actors) {}
@@ -412,6 +444,15 @@ final class HostRuns {
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
                     .setStateChanged(RemoteProto.RunStateChanged.newBuilder().setState(RemoteProto.RunState.RUN_STATE_CREATED)));
+        }
+
+        /**
+         * The typed completion the provider actually produced, retained for the terminal evidence path after the engine admitted
+         * it and the session closed cleanly. An unexportable receipt fails the run rather than being dropped or approximated.
+         */
+        void managedCompleted(studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract.Completion completion) {
+            var wire = ManagedCompletions.encode(plan.actorWorkload().orElseThrow(), completion);
+            synchronized (this) { actorReport = wire; }
         }
 
         private void capture(studio.goodlabs.kafka.kestrel.domain.assertion.Evidence evidence) {

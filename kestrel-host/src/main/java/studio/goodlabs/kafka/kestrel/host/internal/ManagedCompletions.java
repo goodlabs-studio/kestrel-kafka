@@ -1,0 +1,101 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+
+/**
+ * The wire form of the typed completion a managed executor actually produced, for the terminal evidence path. It is a
+ * representation of the one admitted claim, never a second validator or a verdict: the engine admitted the completion
+ * before it got here. A receipt family this encoding does not carry is refused outright rather than approximated or dropped,
+ * so an exported completion is always complete.
+ */
+final class ManagedCompletions {
+    private ManagedCompletions() {}
+
+    static ActorCompletionReport encode(ActorWorkload plan, ActorReportContract.Completion completion) {
+        var report = ActorCompletionReport.newBuilder().addAllCompletedActions(completion.completedActions());
+        Map<String, ActorObservation.Builder> actors = new LinkedHashMap<>();
+        for (var id : completion.actors()) actors.put(id, ActorObservation.newBuilder().setActor(id));
+        for (var claim : completion.reports()) {
+            if (claim instanceof ControlLaneReport control) {
+                for (var receipt : control.receipts()) report.addControlReceipts(control(receipt));
+            } else if (claim instanceof ProducerOutcomeReport outcomes) {
+                for (var receipt : outcomes.receipts()) {
+                    if (!(receipt instanceof ProducerOutcomeReport.Attempt attempt)) throw unsupported(receipt);
+                    var wire = ActorProduceAttemptObservation.newBuilder().setActionOrdinal(attempt.ordinal()).setTopic(attempt.topic())
+                            .setPartition(attempt.partition()).setSucceeded(attempt.succeeded()).setError(attempt.error())
+                            .setNativeCallback(attempt.nativeCallback());
+                    attempt.kafkaCode().ifPresent(wire::setKafkaErrorCode);
+                    actor(actors, attempt.actor()).addProduceAttempts(wire);
+                }
+            } else if (claim instanceof NativeConsumerReport consumer) {
+                for (var receipt : consumer.receipts()) {
+                    if (receipt instanceof NativeConsumerReport.Poll poll) {
+                        var wire = ActorNativePollObservation.newBuilder().setActionOrdinal(poll.ordinal()).addAllErrors(poll.errors())
+                                .addAllKafkaErrorCodes(poll.kafkaCodes());
+                        for (var r : poll.records()) wire.addRecords(ActorRecordObservation.newBuilder().setPartition(r.partition())
+                                .setOffset(r.offset()).setValue(r.value()));
+                        actor(actors, poll.actor()).addNativePolls(wire);
+                    } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
+                        actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
+                                .setActionOrdinal(list.ordinal()).setPartition(list.partition()).setOffset(list.offset()));
+                    } else throw unsupported(receipt);
+                }
+                if (!consumer.terminalErrors().isEmpty()) throw unsupported(consumer);
+            } else if (claim instanceof NamedLogReadReport reads) {
+                for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
+            } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
+                if (!coordinators.inits().isEmpty() || !coordinators.groupBindings().isEmpty()) throw unsupported(coordinators);
+                for (var lookup : coordinators.lookups()) {
+                    var wire = ActorCoordinatorLookupObservation.newBuilder().setActionOrdinal(lookup.ordinal())
+                            .setKind(lookup.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
+                                    ? CoordinatorKind.COORDINATOR_KIND_GROUP : CoordinatorKind.COORDINATOR_KIND_TRANSACTION)
+                            .setVersion(lookup.version()).setAttempts(lookup.attempts()).addAllPrecedingErrors(lookup.precedingErrors());
+                    for (var key : lookup.keys()) wire.addKeys(CoordinatorKeyObservation.newBuilder().setKey(key.key())
+                            .setErrorCode(key.error()).setNode(key.node()).setEndpoint(key.endpoint()));
+                    actor(actors, lookup.actor()).addCoordinatorLookups(wire);
+                }
+            } else throw unsupported(claim);
+        }
+        actors.values().forEach(report::addActors);
+        return report.build();
+    }
+
+    private static ActorObservation.Builder actor(Map<String, ActorObservation.Builder> actors, String id) {
+        var found = actors.get(id);
+        if (found == null) throw new IllegalStateException("a receipt names an actor the plan does not declare: " + id);
+        return found;
+    }
+
+    private static ActorControlReceipt.Builder control(ControlLaneReport.Receipt receipt) {
+        if (receipt instanceof ControlLaneReport.Acknowledged ack) {
+            var wire = ActorQueuedCallbacks.newBuilder().setActor(ack.actor());
+            for (var c : ack.callbacks()) wire.addCallbacks(ActorControlAck.newBuilder().setPartition(c.partition()).setOffset(c.offset())
+                    .setValue(c.value()).setError(c.error()));
+            return ActorControlReceipt.newBuilder().setActionOrdinal(ack.ordinal()).setAcknowledged(wire);
+        }
+        if (receipt instanceof ControlLaneReport.Quiet quiet) {
+            return ActorControlReceipt.newBuilder().setActionOrdinal(quiet.ordinal()).setQuiet(ActorQuietCallbacks.newBuilder()
+                    .setActor(quiet.actor()).setElapsedNanos(quiet.elapsedNanos()).setCompletions(quiet.completions()));
+        }
+        throw unsupported(receipt);
+    }
+
+    private static IllegalStateException unsupported(Object claim) {
+        return new IllegalStateException("the typed completion contains a receipt this host cannot export: " + claim.getClass().getSimpleName());
+    }
+}
