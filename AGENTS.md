@@ -46,7 +46,7 @@ Use targeted verification during development (a tier, a module or a `--tests` fi
 
 ## Read when relevant
 
-- `docs/policy/PROJECT_PRINCIPLES.md` — scope and principles.
+- `docs/policy/PROJECT_VISION.md` — product vision; `docs/policy/PROJECT_PRINCIPLES.md` — scope and principles.
 - `docs/policy/ARCHITECTURE.md` — ownership and dependency rules.
 - `docs/policy/API_DESIGN.md` — public API changes.
 - `docs/policy/DEVELOPMENT_METHOD.md` — BDD requirements.
