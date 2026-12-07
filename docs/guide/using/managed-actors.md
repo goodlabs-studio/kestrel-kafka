@@ -66,3 +66,7 @@ and report immutable typed claims only after the actions complete. Do not dispat
 expected values into observations, or reinterpret a local timeout as a Kafka response. The engine, not the adapter,
 coordinates checkpoints and evaluates the semantic report contract. External control remains available when an
 experiment needs caller-managed interventions.
+
+## Registered providers and the remote host
+
+`Kestrel.builder().actorExecutor(provider)` registers an exact `ActorExecutorProvider` (id and revision). `scenarios().managedExecutors()`, `validateManaged` and `startManaged` use it, and `startManaged(entry, ...)` records the exact catalogue revision and bound parameters in `run.provenance()`. The same registry is available to the host through `KestrelHost.start(options, providers)` or `HostMain --managed-executor CLASS`, which serves `ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [the four consumer workflows](consumer-workflows.md). `KafkaActorExecutorProvider` is the optional adapter's provider; it executes four native plans and one exact-wire plan today and refuses the rest with a reason.

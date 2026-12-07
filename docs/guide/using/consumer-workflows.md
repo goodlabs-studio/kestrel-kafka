@@ -1,0 +1,65 @@
+# The four consumer workflows
+
+Each workflow below is an example that CI compiles and runs against the real kfake sidecar, using only the public `Kestrel` facade. The code on this page is included from those tests, so it cannot drift. The consumer supplies no scenario interpreter, no Kafka oracle and no sidecar management; KESTREL judges from witnesses it takes itself, and only `Passed` is success.
+
+Java and the remote API express the same semantics. The remote equivalents are `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, `Scenarios.ValidateManagedRun` and `CreateManagedRun`, `Scenarios.ComposeScenario`, and the existing `CreateRun` and `SignalWorkload` for a consumer-owned client (see [the remote mapping](../../design/java-remote-mapping.md)). A Go consumer runs the same workflows in `consumer_workflow_test.go` and `managed_test.go`.
+
+## Reuse a catalogue scenario through a managed adapter
+
+Discover an exact revision, bind it, preflight the complete plan against an installed provider, and run it. A provider is registered explicitly (`Kestrel.builder().actorExecutor(...)`, or `KestrelHost.start(options, providers)`); nothing is discovered, selected or loaded implicitly. A plan the provider cannot execute is `Unsupported` at `PREFLIGHT`, before any cluster exists. The optional Kafka adapter is a source module, not a published artifact.
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ManagedReuseWorkflowTest.java:reuse"
+```
+
+## Test an implementation
+
+Your own client is the system under test. The harness drives the plan's declared operations with it, arrives at each declared pause and waits to be resumed, then says which operations it performed. The application is a small publisher; the defect of the defective variant is that it neither retries nor reports its failure.
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:system-under-test"
+```
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:checkpoint-handshake"
+```
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:drive-declared-workload"
+```
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:test-an-implementation"
+```
+
+A completion claim is the harness's own statement, never evidence. The defective publisher is judged `Failed` by the engine's retry-identity and state witnesses even though the harness reports completion.
+
+## Compose with your own interventions and assertions
+
+Extend an existing generic experiment at a named pause. The extension only adds: base steps, assertions and actor ordinals are preserved, the extension's assertions are conjunctive with the base's, and an extension step may not create or consume workload checkpoints or signals. A missing, ambiguous or nested anchor is refused atomically. `declareIntervention` adds an existing actor checkpoint to the plan's interventions; the binding's receipt is a claim, not proof that the intended effect occurred.
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:consumer-extension"
+```
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:compose"
+```
+
+Remotely, `ComposeScenario` returns a new concrete definition (new name, no catalogue revision, no recipe identity) with the digest of the base it was made from. A composed definition that the remote encoding cannot carry losslessly (for example one with variants) is refused `UNSUPPORTED`, never approximated.
+
+## Author a new experiment
+
+Use the existing domain types: a typed fragment for repeated steps, witnesses, and independent oracles. Validate before executing; an invalid definition, or one needing a capability the target does not advertise, is refused before anything is provisioned and names what is missing.
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:author-experiment"
+```
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:author-and-run"
+```
+
+## What these examples do not establish
+
+They run against kfake in this repository. They are not a claim of real-Kafka conformance, of qualification of the whole catalogue, or of a published distribution of the optional Kafka adapter.

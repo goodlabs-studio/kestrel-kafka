@@ -39,6 +39,7 @@ class ManagedReuseWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(provider).build()) {
             var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())),
                     RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+            // --8<-- [start:reuse]
             // Discover, without binding or running anything.
             var descriptor = kestrel.catalogue().describe(LOST_RESPONSE);
             assertThat(descriptor.workloadForm()).isEqualTo(Catalogue.WorkloadForm.ACTOR_PLAN);
@@ -60,6 +61,7 @@ class ManagedReuseWorkflowTest {
                 assertThat(provenance.backend()).isEqualTo("kfake");
                 assertThat(provenance.managedExecutor().orElseThrow().reference()).isEqualTo(KafkaActorExecutorProvider.REFERENCE);
                 assertThat(provenance.toString()).doesNotContain(sidecar.address());
+                // --8<-- [end:reuse]
             }
         }
     }

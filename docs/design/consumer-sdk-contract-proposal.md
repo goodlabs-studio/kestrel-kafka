@@ -1,6 +1,6 @@
 # Consumer SDK — contract-first implementation boundary
 
-**Status: Proposed; owner review required.** Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
+**Status: Proposed; owner review required. Implemented as described under Implementation status at the end; the contracts are not yet accepted.** Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
 
 ## Design decisions
 
@@ -170,3 +170,20 @@ The patch is intentionally contract-only: new method bodies refuse (or delegate 
 ```
 
 Use the repository-pinned toolchain and commit the generated Go sources alongside the schema when integrating. Until handlers exist new RPCs remain unimplemented. Run the relevant JVM contract tests, remote Go conformance, backend field/result contracts, distribution verification and applicable real Kafka checks as each slice is implemented. Follow repository verification levels and report exact commands, outcomes and unverified behavior. Do not claim qualification of this skeleton or infer it from compilation. If an owner-approved contract cannot be implemented faithfully, escalate rather than weakening the test or adding silent fallback.
+
+## Implementation status (what is delivered, verified and intentionally unavailable)
+
+The skeleton's contracts are implemented; owner acceptance of the proposal and of the ADR amendments is still required.
+
+| Contract | State | Verified by |
+| --- | --- | --- |
+| Catalogue descriptors, exact references, shared inspection, `include`, `buildExternalPortable` | Implemented (Java; remote `scenario.catalogue.descriptors.v1`) | `CatalogueDescriptorTest`, `CatalogueAndAuthoringTest`, `HostContractTest` |
+| Managed providers, registry, shared admission and driver, run provenance | Implemented | `ManagedProviderTest`, `ExternalRunTest`, `ManagedReuseWorkflowTest` |
+| Managed host (`scenario.managed-execution.v1`, `HostMain --managed-executor`) | Implemented | `ManagedHostWorkflowTest`, Go `managed_test.go` |
+| Optional Kafka adapter | 5 of 162 plans: four native (producer, direct consumer) and one exact-wire (`coordinator.ordered-directory-batches`); the rest refused with a reason | `NativeActorSupportCases`, `KafkaActorExecutorTest`; classification in the generated catalogue (`ActorObligations`) |
+| Additive composition (`scenario.additive-composition.v1`) | Implemented; the remote encoding refuses variants, premises, stated requirements and client profiles | `CompositionContractTest`, `ComposeScenarioTest`, Go `consumer_workflow_test.go` |
+| Four workflows | Executable examples | `ConsumerWorkflowsTest`, Go `consumer_workflow_test.go`, [workflows](../guide/using/consumer-workflows.md) |
+| Result-bearing mutations (`cluster.mutation.results.v1`, `cluster.mutation.result.<kind>`) | add-broker, remove-broker, create-topic, delete-topic, move-leader on kfake | Go `mutation_result_test.go`, `MutationResultContract`, `MutationResultTest`, `HostContractTest` |
+| `FaultApplied.mechanism` and `errorOrigin` | kfake reports mechanism always and origin only for rule-fabricated errors; real Kafka reports neither | Go `fault_mechanism_test.go`, `FaultMechanismContract`, wire tests |
+
+Intentionally unavailable: the ADR-0008 policy-default change (awaiting owner acceptance, so both existing defaults are unchanged); results for other mutation kinds; origin `BROKER` (no backend reports a broker-induced error as an injection yet); managed execution of the other 157 plans; a published distribution of the optional adapter; stated capability requirements on the remote definition (no wire field); real-Kafka support for any of the above.

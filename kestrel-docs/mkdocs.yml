@@ -90,6 +90,7 @@ nav:
 
   - Using KESTREL:
       - Write and execute scenarios: guide/using/scenarios.md
+      - The four consumer workflows: guide/using/consumer-workflows.md
       - Execute managed Java actors: guide/using/managed-actors.md
       - Integrate an external harness: guide/using/external-harness.md
       - Imperative cluster control: guide/using/imperative.md
