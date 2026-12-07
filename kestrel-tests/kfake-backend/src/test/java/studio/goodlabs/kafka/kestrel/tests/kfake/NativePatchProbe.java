@@ -18,6 +18,8 @@ import org.apache.kafka.common.message.FetchRequestData;
 import org.apache.kafka.common.message.FetchResponseData;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
 import org.apache.kafka.common.message.FindCoordinatorResponseData;
+import org.apache.kafka.common.message.HeartbeatRequestData;
+import org.apache.kafka.common.message.HeartbeatResponseData;
 import org.apache.kafka.common.message.MetadataRequestData;
 import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
@@ -37,6 +39,14 @@ final class NativePatchProbe {
     private static final short FETCH = 11;
 
     private NativePatchProbe() { }
+
+    /** The error code of one Heartbeat of an unknown member of {@code group}, read as encoded; the cluster's own answer is not 0. */
+    static int heartbeatError(String address, String group) {
+        short version = 3;
+        HeartbeatRequestData data = new HeartbeatRequestData().setGroupId(group).setGenerationId(1).setMemberId("contract-member");
+        ByteBuffer body = exchange(address, ApiKeys.HEARTBEAT, version, data);
+        return new HeartbeatResponseData(new ByteBufferAccessor(body), version).errorCode();
+    }
 
     /** The error code the answer reports for {@code group}, and nothing else of it. */
     static int findCoordinatorError(String address, String group) {
@@ -62,6 +72,15 @@ final class NativePatchProbe {
         FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 1).setCoordinatorKeys(List.of(key));
         ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, FIND_COORDINATOR, data);
         FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), FIND_COORDINATOR);
+        return response.coordinators().stream().filter(c -> c.key().equals(key)).findFirst()
+                .orElseThrow(() -> new AssertionError("the answer has no entry for " + key)).nodeId();
+    }
+
+    /** The broker the answer names as the coordinator of the share partition {@code key} (FindCoordinator v6, key type 2). */
+    static int findShareCoordinatorNode(String address, String key) {
+        FindCoordinatorRequestData data = new FindCoordinatorRequestData().setKeyType((byte) 2).setCoordinatorKeys(List.of(key));
+        ByteBuffer body = exchange(address, ApiKeys.FIND_COORDINATOR, (short) 6, data);
+        FindCoordinatorResponseData response = new FindCoordinatorResponseData(new ByteBufferAccessor(body), (short) 6);
         return response.coordinators().stream().filter(c -> c.key().equals(key)).findFirst()
                 .orElseThrow(() -> new AssertionError("the answer has no entry for " + key)).nodeId();
     }

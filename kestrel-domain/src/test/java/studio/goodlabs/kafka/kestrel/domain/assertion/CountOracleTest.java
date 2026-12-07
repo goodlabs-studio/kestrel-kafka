@@ -53,6 +53,14 @@ class CountOracleTest {
         return oracle.evaluate(new Evidence(trace, java.util.Map.of(), Optional.empty()));
     }
 
+    @Test void allowlistRefusesUnknownApisAndUsesOnlyClosedWindow(){
+        var oracle=new RequestApiAllowlistOracle("start","end",List.of(KafkaApiKey.of(3),KafkaApiKey.of(18)));
+        var events=List.of(request("old",KnownKafkaIds.PRODUCE,1),request("metadata",KafkaApiKey.of(3),2),request("unknown",KafkaApiKey.of(123),3));
+        assertThat(oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1),"end",frontier(2)),Optional.empty())).passed()).isTrue();
+        assertThat(oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1),"end",frontier(3)),Optional.empty())).passed()).isFalse();
+        assertThatThrownBy(()->oracle.evaluate(new Evidence(events,java.util.Map.of("start",frontier(1)),Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+    }
+
     @Test
     void requestsOfAnApiAreCountedExactlyAtLeastAndAtMostAndOtherApisAreNotCounted() {
         List<ScenarioEvent> trace = trace(3, 0, 2);
@@ -63,6 +71,24 @@ class CountOracleTest {
         AssertionResult failed = run(new CountOracle(KnownKafkaIds.FETCH, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 3), trace);
         assertThat(failed.passed()).isFalse();
         assertThat(failed.detail()).contains("2").contains("3");
+    }
+
+    @Test
+    void closedWindowCountsOnlyEventsStrictlyAfterStartThroughEndAndRejectsUnorderedEvidence() {
+        var oracle = new CountOracle(KnownKafkaIds.PRODUCE, CountOracle.Target.REQUESTS, Comparison.EXACTLY, 2, "start", "end");
+        var events = trace(4, 0, 0);
+        var start = frontier(1); var end = frontier(3);
+        assertThat(oracle.evaluate(new Evidence(events, java.util.Map.of("start",start,"end",end), Optional.empty())).passed()).isTrue();
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",end,"end",start), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",start), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+        assertThatThrownBy(() -> oracle.evaluate(new Evidence(events, java.util.Map.of("start",start,"end",frontier(5)), Optional.empty()))).isInstanceOf(AssertionEvidenceException.class);
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot frontier(long sequence) {
+        return new studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot(
+                new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets(java.util.Set.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t",0))),
+                new studio.goodlabs.kafka.kestrel.domain.state.StateAnswer.Present(new studio.goodlabs.kafka.kestrel.domain.state.StateValue.PartitionOffsetsValue(java.util.Map.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t",0),new studio.goodlabs.kafka.kestrel.domain.state.StateValue.PartitionOffset(0,0,java.util.OptionalLong.empty())))),
+                java.util.OptionalLong.of(sequence), studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee.AT_LEAST_FRONTIER, "test");
     }
 
     @Test

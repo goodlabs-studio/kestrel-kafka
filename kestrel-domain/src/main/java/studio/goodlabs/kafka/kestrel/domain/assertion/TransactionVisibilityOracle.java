@@ -46,6 +46,12 @@ public final class TransactionVisibilityOracle implements EvidenceAssertion {
         }
     }
 
+    public String during() { return during; }
+
+    public String after() { return after; }
+
+    public TopicPartition partition() { return partition; }
+
     @Override
     public String name() {
         return "transaction visible as offsets on " + partition + ": last stable offset behind the high watermark in " + during

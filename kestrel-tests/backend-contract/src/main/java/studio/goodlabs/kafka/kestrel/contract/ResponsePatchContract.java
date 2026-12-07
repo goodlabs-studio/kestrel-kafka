@@ -166,7 +166,7 @@ public interface ResponsePatchContract extends ObservationFixture {
     /** The cells whose effect is read as the named fields of {@link PatchTraffic#reported}, beside the ones with a read of their own. */
     private static boolean readAsFields(int api, String op) {
         switch (op) {
-            case "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-log-start-offset", "strip-records",
+            case "set-topic-error", "set-leader-epoch", "advance-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-log-start-offset", "strip-records",
                     "set-controller-id":
                 return true;
             case "set-partition-error":
@@ -186,6 +186,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                         "offline", "-");
             case "set-leader-epoch":
                 return Map.of("leaderEpoch", "77");
+            case "advance-leader-epoch":
+                return Map.of("leaderEpoch", Integer.toString(Math.addExact(Integer.parseInt(genuine.get("leaderEpoch")), 5)));
             case "append-partition-replicas":
                 return Map.of("replicas", genuine.get("replicas") + ",7");
             case "set-offline-replicas":
@@ -211,6 +213,8 @@ public interface ResponsePatchContract extends ObservationFixture {
                 return new ResponsePatch.SetTopicError(TOPIC, KafkaErrorCode.of(3));
             case "set-leader-epoch":
                 return new ResponsePatch.SetLeaderEpoch(TOPIC, 0, 77);
+            case "advance-leader-epoch":
+                return new ResponsePatch.AdvanceLeaderEpoch(TOPIC, 0, 5);
             case "append-partition-replicas":
                 return new ResponsePatch.AppendPartitionReplicas(TOPIC, 0, List.of(7));
             case "set-offline-replicas":

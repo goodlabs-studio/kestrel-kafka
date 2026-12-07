@@ -102,8 +102,10 @@ const (
 
 	// StateTopology is the brokers, the named topics (identity, partitions, leaders) and the named group coordinators (D1-11).
 	// StateLeaderEpoch is the leader epoch of each partition in it (D5b-12): how many times kfake moved the partition.
-	StateTopology    = "state.read.topology"
-	StateLeaderEpoch = "state.field.topology.leader-epoch"
+	StateTopology               = "state.read.topology"
+	StateTransactionCoordinator = "state.field.topology.transaction-coordinator"
+	StateShareCoordinator       = "state.field.topology.share-coordinator"
+	StateLeaderEpoch            = "state.field.topology.leader-epoch"
 
 	// StateGroupProtocol says which protocol a group uses, classic or consumer, as kfake holds it for the group (D4-16, KESTREL
 	// patch 7): never inferred from requests. A group kfake does not have has none, reported as unknown.
@@ -315,7 +317,7 @@ func NamesTopics(api int16) bool {
 }
 
 // MatchBrokerAPIs are the APIs whose rules may select the serving broker. Extend it together with its contract.
-var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI, FindCoordinatorAPI}
+var MatchBrokerAPIs = []int16{ProduceAPI, FetchAPI, HeartbeatAPI, FindCoordinatorAPI}
 
 // MatchPending is the predicate that makes a rule also act on a request already pending when it was armed (ADR-0005 amendment of #56):
 // a long-poll Fetch parked at the broker is answered when it completes, and a rule armed while it waited is given it then.
@@ -395,12 +397,12 @@ const (
 // each changes only what the answer reports. Each is driven through a request written by hand and read exactly as encoded, and
 // the cluster is shown unchanged, by the patch contract.
 var PatchOps = map[int16][]string{
-	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle", "set-controller-id"}, // Metadata
-	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "set-partition-error"},                                                                                                                                                                                                                                  // Produce
-	60: {"set-controller-id"},                                                                                                                                                                                                                                                                                                                               // DescribeCluster
-	19: {"set-throttle"},                                                                                                                                                                                                                                                                                                                                    // CreateTopics: an administrative answer whose throttle a quota changes
-	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                                                                    // FindCoordinator
-	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                                                               // Fetch
+	3:  {"drop-broker", "rewrite-broker", "set-leader", "set-partition-error", "set-partition-replicas", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "capture-response", "replay-response", "set-topic-error", "set-leader-epoch", "advance-leader-epoch", "append-partition-replicas", "set-offline-replicas", "set-throttle", "set-controller-id"}, // Metadata
+	0:  {"set-throttle", "wrong-correlation-id", "garbage-body", "truncate", "truncate.keep-bytes", "set-partition-error"},                                                                                                                                                                                                                                                          // Produce
+	60: {"set-controller-id"},                                                                                                                                                                                                                                                                                                                                                       // DescribeCluster
+	19: {"set-throttle"},                                                                                                                                                                                                                                                                                                                                                            // CreateTopics: an administrative answer whose throttle a quota changes
+	10: {"set-coordinator-error", "capture-response", "replay-response"},                                                                                                                                                                                                                                                                                                            // FindCoordinator
+	1:  {"set-high-watermark", "set-last-stable-offset", "set-preferred-read-replica", "capture-response", "replay-response", "set-partition-error", "set-log-start-offset", "strip-records", "set-throttle"},                                                                                                                                                                       // Fetch
 }
 
 // PatchID is the capability of a rule that applies the patch op to the response of api at phase.
@@ -535,7 +537,7 @@ var AdminErrorCodes = map[int16][]int16{
 func Advertised() []string {
 	ids := []string{
 		FaultArming, LifetimeCounted, LifetimePersistent, ClusterMutation, MoveLeader, Observation, Endpoints, TLS, SASLPlain, SASLScram256, SASLScram512, Authorisation,
-		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
+		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateTransactionCoordinator, StateShareCoordinator, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
 		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
@@ -545,6 +547,9 @@ func Advertised() []string {
 		RequestConnection, ResponseConnection, ConnectionClosedIdentity, RuleArming,
 		fmt.Sprintf("fault.observe.api-%d", ProduceAPI),
 		ObserveID(OffsetCommitAPI),
+		ObserveID(HeartbeatAPI),
+		// Observing the Fetch of a partition: counted and recorded as matched, nothing applied (the native-consumer first-Fetch witness).
+		ObserveID(FetchAPI),
 		// Matching an OffsetCommit by the group it carries; topic and partition stay under ADR-0005's extractor
 		// refusal and have no ids.
 		MatchID(OffsetCommitAPI, MatchGroup),

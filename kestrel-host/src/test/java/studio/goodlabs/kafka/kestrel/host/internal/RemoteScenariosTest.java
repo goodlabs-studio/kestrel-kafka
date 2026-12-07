@@ -145,6 +145,53 @@ class RemoteScenariosTest {
     }
 
     @Test
+    void multiConnectionFetchWaitRoundTripsAndFingerprintsItsCount() {
+        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.concurrent-reader-sessions","1",java.util.Map.of("topic","orders"));
+        var wire=RemoteCatalogue.definition(entry);
+        var decoded=RemoteScenarios.toPlan(wire,true).scenario();
+        int i=java.util.stream.IntStream.range(0,wire.getStepsCount()).filter(n->wire.getSteps(n).hasAwaitIncrementalFetch()).findFirst().orElseThrow();
+        var wait=wire.getSteps(i).getAwaitIncrementalFetch();
+        assertThat(wait.getMinimumConnections()).isEqualTo(2);
+        assertThat(decoded.steps()).contains(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitIncrementalFetch(0,java.time.Duration.ofSeconds(45),2));
+        assertThat(Fingerprint.ofDefinition(wire.toBuilder().setSteps(i,wire.getSteps(i).toBuilder().setAwaitIncrementalFetch(wait.toBuilder().setMinimumConnections(3))).build())).isNotEqualTo(Fingerprint.ofDefinition(wire));
+    }
+
+    @Test
+    void fetchLifetimesRoundTripAndFingerprintEveryWindow() {
+        var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("fetch.sequential-reader-sessions","1",java.util.Map.of("topic","orders"));
+        var wire=RemoteCatalogue.definition(entry);var decoded=RemoteScenarios.toPlan(wire,true).scenario();
+        assertThat(decoded.assertions()).containsAll(entry.scenario().assertions());
+        int i=java.util.stream.IntStream.range(0,wire.getAssertionsCount()).filter(n->wire.getAssertions(n).hasFetchSessionWindows()).findFirst().orElseThrow();
+        var original=wire.getAssertions(i).getFetchSessionWindows();
+        for(var changed:List.of(original.toBuilder().setBroker(1).build(),original.toBuilder().setWindows(0,original.getWindows(0).toBuilder().setMinimumConnections(2)).build(),original.toBuilder().setWindows(0,original.getWindows(0).toBuilder().setStart("other")).build(),original.toBuilder().setWindows(1,original.getWindows(1).toBuilder().setEnd("other")).build(),original.toBuilder().clearWindows().addWindows(original.getWindows(1)).addWindows(original.getWindows(0)).build())) {
+            assertThat(Fingerprint.ofDefinition(wire.toBuilder().setAssertions(i,wire.getAssertions(i).toBuilder().setFetchSessionWindows(changed)).build())).isNotEqualTo(Fingerprint.ofDefinition(wire));
+        }
+    }
+
+    @Test
+    void fetchLeaderTransitionsRoundTripAndFingerprintTheirEvidence() {
+        for (String id : List.of("fetch.successor-fresh-session", "fetch.held-response-leader-move")) {
+            var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(id, "1", java.util.Map.of("topic", "orders"));
+            var wire = RemoteCatalogue.definition(entry);
+            var decoded = RemoteScenarios.toPlan(wire, true).scenario();
+            var oracle = entry.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.FetchLeaderTransitionOracle.class::isInstance).findFirst().orElseThrow();
+            assertThat(decoded.assertions()).contains(oracle);
+            int i = java.util.stream.IntStream.range(0, wire.getAssertionsCount()).filter(n -> wire.getAssertions(n).hasFetchLeaderTransition()).findFirst().orElseThrow();
+            var original = wire.getAssertions(i).getFetchLeaderTransition();
+            for (var changed : List.of(original.toBuilder().setOldBroker(2).build(), original.toBuilder().setNewBroker(2).build(), original.toBuilder().setBefore("other").build(), original.toBuilder().setAfter("other").build(), original.toBuilder().setRequireFreshSuccessor(!original.getRequireFreshSuccessor()).build(), original.toBuilder().setHeldResponseRuleId("different").build())) {
+                assertThat(Fingerprint.ofDefinition(wire.toBuilder().setAssertions(i, wire.getAssertions(i).toBuilder().setFetchLeaderTransition(changed)).build())).isNotEqualTo(Fingerprint.ofDefinition(wire));
+            }
+            if (id.contains("held")) {
+                int n = java.util.stream.IntStream.range(0, wire.getStepsCount()).filter(j -> wire.getSteps(j).hasAwaitHold()).findFirst().orElseThrow();
+                var await = wire.getSteps(n).getAwaitHold();
+                assertThat(await.getResponseWithheldTimeoutMillis()).isEqualTo(20000L);
+                assertThat(decoded.steps()).contains(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitHold(new studio.goodlabs.kafka.kestrel.domain.fault.RuleId(await.getRuleId()), java.util.Optional.of(java.time.Duration.ofSeconds(20))));
+                assertThat(Fingerprint.ofDefinition(wire.toBuilder().setSteps(n, wire.getSteps(n).toBuilder().setAwaitHold(await.toBuilder().setResponseWithheldTimeoutMillis(21000))).build())).isNotEqualTo(Fingerprint.ofDefinition(wire));
+            }
+        }
+    }
+
+    @Test
     void theDefinitionDigestIsOfTheDefinitionAloneAndTheRunCreationIdentityAddsTheTargetInItsOwnDomain() {
         RemoteProto.ScenarioDefinition d = definition().build();
         RemoteProto.ExecutionTarget a = RemoteProto.ExecutionTarget.newBuilder().setBackend("a").build();

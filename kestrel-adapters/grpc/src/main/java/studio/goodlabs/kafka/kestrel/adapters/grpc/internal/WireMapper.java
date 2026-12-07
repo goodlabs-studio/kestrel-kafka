@@ -1093,6 +1093,9 @@ public final class WireMapper {
         } else if (patch instanceof ResponsePatch.SetLeaderEpoch p) {
             out.setSetLeaderEpoch(ControlProto.RuleAction.PatchResponse.SetLeaderEpoch.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).setEpoch(p.epoch()));
+        } else if (patch instanceof ResponsePatch.AdvanceLeaderEpoch p) {
+            out.setAdvanceLeaderEpoch(ControlProto.RuleAction.PatchResponse.AdvanceLeaderEpoch.newBuilder()
+                    .setTopic(p.topic()).setPartition(p.partition()).setDelta(p.delta()));
         } else if (patch instanceof ResponsePatch.AppendPartitionReplicas p) {
             out.setAppendPartitionReplicas(ControlProto.RuleAction.PatchResponse.AppendPartitionReplicas.newBuilder()
                     .setTopic(p.topic()).setPartition(p.partition()).addAllReplicas(p.replicas()));
@@ -1186,6 +1189,9 @@ public final class WireMapper {
             case SET_LEADER_EPOCH:
                 return new ResponsePatch.SetLeaderEpoch(patch.getSetLeaderEpoch().getTopic(),
                         patch.getSetLeaderEpoch().getPartition(), patch.getSetLeaderEpoch().getEpoch());
+            case ADVANCE_LEADER_EPOCH:
+                return new ResponsePatch.AdvanceLeaderEpoch(patch.getAdvanceLeaderEpoch().getTopic(),
+                        patch.getAdvanceLeaderEpoch().getPartition(), patch.getAdvanceLeaderEpoch().getDelta());
             case APPEND_PARTITION_REPLICAS:
                 return new ResponsePatch.AppendPartitionReplicas(patch.getAppendPartitionReplicas().getTopic(),
                         patch.getAppendPartitionReplicas().getPartition(), patch.getAppendPartitionReplicas().getReplicasList());
@@ -2102,7 +2108,7 @@ public final class WireMapper {
         if (query instanceof StateQuery.Topology topology) {
             return wire.setTopology(ControlProto.TopologyQuery.newBuilder()
                             .addAllTopics(new java.util.TreeSet<>(topology.topics()))
-                            .addAllGroups(new java.util.TreeSet<>(topology.groups())))
+                            .addAllGroups(new java.util.TreeSet<>(topology.groups())).addAllTransactionalIds(new java.util.TreeSet<>(topology.transactionalIds())).addAllShareKeys(topology.shareKeys().stream().sorted().map(WireMapper::shareKey).toList()))
                     .build();
         }
         if (query instanceof StateQuery.ConnectionStats stats) {
@@ -2122,10 +2128,13 @@ public final class WireMapper {
                 case TOPOLOGY: {
                     java.util.Set<String> topics = new java.util.HashSet<>(query.getTopology().getTopicsList());
                     java.util.Set<String> groups = new java.util.HashSet<>(query.getTopology().getGroupsList());
-                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount()) {
+                    var txns = new java.util.HashSet<>(query.getTopology().getTransactionalIdsList());
+                    if (topics.size() != query.getTopology().getTopicsCount() || groups.size() != query.getTopology().getGroupsCount() || txns.size()!=query.getTopology().getTransactionalIdsCount()) {
                         throw new IllegalArgumentException("a topology query names a topic or group twice");
                     }
-                    return new StateQuery.Topology(topics, groups);
+                    var shares=query.getTopology().getShareKeysList().stream().map(WireMapper::shareKey).collect(java.util.stream.Collectors.toSet());
+                    if(shares.size()!=query.getTopology().getShareKeysCount())throw new IllegalArgumentException("duplicate share partition");
+                    return new StateQuery.Topology(topics, groups, txns,shares);
                 }
                 case TRANSACTION_STATE:
                     return new StateQuery.TransactionState(query.getTransactionState().getTransactionalId());
@@ -2261,6 +2270,8 @@ public final class WireMapper {
                         .setGroup(coordinator.group())
                         .setCoordinator(coordinator.coordinator()));
             }
+            for (var c : topology.transactionCoordinators()) body.addTransactionCoordinators(ControlProto.TransactionCoordinatorEntry.newBuilder().setTransactionalId(c.transactionalId()).setCoordinator(c.coordinator()));
+            for(var c:topology.shareCoordinators().stream().sorted(java.util.Comparator.comparing(StateValue.ShareCoordinator::key)).toList())body.addShareCoordinators(ControlProto.ShareCoordinatorEntry.newBuilder().setKey(shareKey(c.key())).setTopicId(c.topicId()).setCoordinator(c.coordinator()));
             return wire.setTopology(body).build();
         }
         if (value instanceof StateValue.GroupStateValue group) {
@@ -2422,7 +2433,9 @@ public final class WireMapper {
                     }
                     coordinators.add(new StateValue.GroupCoordinator(entry.getGroup(), entry.getCoordinator()));
                 }
-                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators);
+                return new StateValue.TopologyValue(topology.getBrokersList(), topics, coordinators,
+                        topology.getTransactionCoordinatorsList().stream().map(c->new StateValue.TransactionCoordinator(c.getTransactionalId(),c.getCoordinator())).toList(),
+                        topology.getShareCoordinatorsList().stream().map(c->{if(!c.hasKey()||!c.hasCoordinator())throw new IllegalArgumentException("missing share placement");return new StateValue.ShareCoordinator(shareKey(c.getKey()),c.getTopicId(),c.getCoordinator());}).toList());
             }
             case GROUP_STATE: {
                 ControlProto.GroupStateValue group = value.getGroupState();
@@ -2469,4 +2482,6 @@ public final class WireMapper {
     private static java.util.OptionalLong arming(boolean present, long value) {
         return present ? java.util.OptionalLong.of(value) : java.util.OptionalLong.empty();
     }
+    private static ControlProto.ShareCoordinatorKey shareKey(studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key){return ControlProto.ShareCoordinatorKey.newBuilder().setGroup(key.group()).setTopic(key.topic()).setPartition(key.partition()).build();}
+    private static studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey shareKey(ControlProto.ShareCoordinatorKey key){return new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(key.getGroup(),key.getTopic(),key.getPartition());}
 }

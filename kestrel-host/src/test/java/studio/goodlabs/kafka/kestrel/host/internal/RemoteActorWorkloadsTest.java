@@ -1,0 +1,512 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import org.junit.jupiter.api.Test;
+import java.util.Map;
+import static org.junit.jupiter.api.Assertions.*;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+class RemoteActorWorkloadsTest {
+    @Test void everyPublishedCatalogueDefinitionEncodesAndDecodesWithoutLosingActorPlan(){
+        for(var entry:Catalogue.list()){
+            var label=entry.id()+"@"+entry.revision();
+            var d=assertDoesNotThrow(()->RemoteCatalogue.definition(entry),label);
+            var plan=assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true),label);
+            assertEquals(entry.scenario().cluster().target(),plan.scenario().cluster().target(),label);
+            if(entry.actorWorkload().isPresent())assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()),label);
+        }
+    }
+    @Test void controllerAndCapacityDefinitionsRoundTripWithoutLosingStimuli(){
+        for(String id:java.util.List.of("consumer.group-capacity-retained","metadata.controller-advertisement-follow","metadata.broker-directory-omission")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            var plan=RemoteScenarios.toPlan(d,true);assertEquals(entry.scenario().cluster().target(),plan.scenario().cluster().target());
+            if(id.startsWith("consumer")){
+                assertEquals("1",d.getCluster().getBrokerSettingsMap().get("group.max.size"));
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setCluster(d.getCluster().toBuilder().clearBrokerSettings()).build()));
+            }else if(id.contains("controller")){
+                assertEquals(entry.scenario().steps(),plan.scenario().steps());
+                var b=d.toBuilder();var a=b.getActorWorkloadBuilder().getActionsBuilderList().stream().filter(RemoteProto.ActorAction.Builder::hasControllerExchange).findFirst().orElseThrow();
+                a.getControllerExchangeBuilder().setBroker(2);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+                var assertions=d.toBuilder();assertions.getAssertionsBuilderList().stream().filter(RemoteProto.ScenarioAssertion.Builder::hasControllerCreate).findFirst().orElseThrow().getControllerCreateBuilder().setReceiving(2);
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(assertions.build()));
+            }
+        }
+    }
+    @Test void resolutionAndAckDefinitionsRoundTripAndBindContracts(){
+        for(String id:java.util.List.of("transaction.leader-crash-atomicity","transaction.coordinator-restart-atomicity","transaction.coordinator-restart-abort","transaction.unknown-producer-recovery","transaction.group-coordinator-move-atomicity","produce.acknowledgment-modes","metadata.broker-directory-omission")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);if(a.hasResolveTransaction()){a.getResolveTransactionBuilder().setCommitMillis(11000);found=true;break;}if(a.hasWireAcksProduce()){a.getWireAcksProduceBuilder().setTimeoutMillis(21000);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);if(a.hasTransactionResolution()){a.getTransactionResolutionBuilder().getLogsBuilder(0).addCommitted("different");found=true;break;}if(a.hasTransactionClosed()){a.getTransactionClosedBuilder().setTransactionalId("other");found=true;break;}if(a.hasWireAcks()){a.getWireAcksBuilder().setVersion(8);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+    @Test void liveTopologyDefinitionsRoundTripAndBindProfiles(){
+        for(String id:java.util.List.of("client.broker-incarnation-recovery","client.broker-retirement-recovery","client.new-broker-discovery","metadata.partition-growth-live-clients")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);if(a.hasOpenKeyedProducer()){a.getOpenKeyedProducerBuilder().setMetadataMaxAgeMillis(2500);found=true;break;}if(a.hasOpenDirectConsumer()){a.getOpenDirectConsumerBuilder().setMetadataMaxAgeMillis(2500);found=true;break;}}
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;
+            for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);if(a.hasBrokerLifecycle()){a.getBrokerLifecycleBuilder().setTerminal("other");found=true;break;}if(a.hasKeyedLog()){a.getKeyedLogBuilder().setLogWitnesses(0,"other");found=true;break;}}
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+
+    @Test void outageWireDefinitionsRoundTripAndBindNewContracts(){
+        for(String id:java.util.List.of("produce.crash-after-apply-election","produce.leader-outage-bootstrap-up","produce.mixed-topic-outcomes","client.throttle-response-and-recovery","fetch.abandoned-native-poll")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);
+                if(a.hasWireBatchProduce()){a.getWireBatchProduceBuilder().setTimeoutMillis(21000);found=true;break;}
+                if(a.hasWireThrottleProbe()){a.getWireThrottleProbeBuilder().setTimeoutMillis(21000);found=true;break;}
+                if(a.hasOpenAbandonablePoll()){a.getOpenAbandonablePollBuilder().setFetchMaxWaitMillis(29000);found=true;break;}
+                if(a.hasWireMetadata() && a.getWireMetadata().getRetryFreshTransport()){a.getWireMetadataBuilder().setRetryFreshTransport(false);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;
+            for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);
+                if(a.hasConnectionRejection()){a.getConnectionRejectionBuilder().setMinimum(2);found=true;break;}
+                if(a.hasBatchProduce()){a.getBatchProduceBuilder().setBroker(1);found=true;break;}
+                if(a.hasAppliedResponse()){a.getAppliedResponseBuilder().setBroker(1);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+    @Test void nativeRecoveryDefinitionsRoundTripAndBindNewFields(){
+        for(String id:java.util.List.of("consumer.isolated-coordinator-move","consumer.duplicate-static-fencing","consumer.coordinator-outage-expiry","client.native-version-broker-roll","fetch.truncation-reset-policy","produce.first-init-loss-unknown-id")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);
+                if(a.hasCheckConsumerErrors()){a.getCheckConsumerErrorsBuilder().setTimeoutMillis(9999);found=true;break;}
+                if(a.hasPollRecords() && a.getPollRecords().getErrorPolicy()!=RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_UNSPECIFIED){a.getPollRecordsBuilder().setErrorPolicy(RemoteProto.PollErrorPolicy.POLL_ERROR_POLICY_UNSPECIFIED);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var b=d.toBuilder();found=false;
+            for(int i=0;i<b.getAssertionsCount();i++){var a=b.getAssertionsBuilder(i);
+                if(a.hasGroupResponse()){a.getGroupResponseBuilder().setErrorCode(99);found=true;break;}
+                if(a.hasGroupOutage()){a.getGroupOutageBuilder().setGroup("other");found=true;break;}
+                if(a.hasFaultResult()){a.getFaultResultBuilder().setApiKey(99);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+        }
+    }
+    @Test void continuityDefinitionsRoundTripAndBindNewAssertionsAndActions(){
+        for(String id:java.util.List.of("fetch.session-pause-resume","fetch.session-partition-move","metadata.deleted-subscription-topic","metadata.leader-epoch-history")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);
+                if(a.hasSetFetchPaused()){for(int j=0;j<w.getActionsCount();j++)if(w.getActions(j).hasSetFetchPaused()&&!w.getActions(j).getSetFetchPaused().getPartitionsList().contains(7))w.getActionsBuilder(j).getSetFetchPausedBuilder().addPartitions(7);found=true;break;}
+                if(a.hasOpenSubscription()){a.getOpenSubscriptionBuilder().setFetchMaxWaitMillis(600);found=true;break;}
+                if(a.hasCaptureLeaderEpoch()){a.getCaptureLeaderEpochBuilder().setTimeoutMillis(21000);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            var a=d.toBuilder();found=false;
+            for(int i=0;i<a.getAssertionsCount();i++){var x=a.getAssertionsBuilder(i);if(x.hasFetchForgotten()){x.getFetchForgottenBuilder().setMinimumForgotten(2);found=true;break;}if(x.hasFetchSessionMove()){x.getFetchSessionMoveBuilder().setNewBroker(2);found=true;break;}if(x.hasLeaderEpochHistory()){x.getLeaderEpochHistoryBuilder().setRequests(5);found=true;break;}}
+            if(found)assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(a.build()));
+        }
+    }
+
+    @Test void topicLifecycleRoundTripsAndBindsItsNewFieldsToDigest(){
+        for(String id:java.util.List.of("metadata.concurrent-auto-create","metadata.create-after-discovery","metadata.auto-create-transient","metadata.missing-topic-bounded")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(d.getActorWorkload().toBuilder().setInitiallyAbsentPartitions(2)).build()));
+            var w=d.getActorWorkload().toBuilder();boolean found=false;
+            for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasOpenDiscovery()){
+                w.getActionsBuilder(i).getOpenDiscoveryBuilder().setMetadataMinAgeMillis(500);found=true;break;
+            }
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        }
+    }
+
+    @Test void batchOffsetAndTransactionPlacementRoundTripAndAreDigestBound(){
+        for(String id:java.util.List.of("consumer.mixed-offset-fetch","coordinator.ordered-directory-batches")){
+            var entry=Catalogue.instantiate(id,"1",Map.of());var definition=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+            var assertions=definition.toBuilder();boolean found=false;
+            for(int i=0;i<assertions.getAssertionsCount();i++){
+                var a=assertions.getAssertionsBuilder(i);
+                if(a.hasBatchOffsetFetch()){a.getBatchOffsetFetchBuilder().getGroupsBuilder(0).setOffset(99);found=true;break;}
+                if(a.hasTransactionPlacement()){a.getTransactionPlacementBuilder().setBroker(2);found=true;break;}
+            }
+            assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(assertions.build()));
+            if(id.startsWith("consumer")){
+                var w=definition.getActorWorkload().toBuilder();found=false;
+                for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasBatchOffsetFetch()){w.getActionsBuilder(i).getBatchOffsetFetchBuilder().setTimeoutMillis(30000);found=true;break;}
+                assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(w).build()));
+            }else{
+                var d=definition.toBuilder();found=false;
+                for(int i=0;i<d.getStepsCount();i++)if(d.getSteps(i).hasPlaceTransactionCoordinator()){d.getStepsBuilder(i).getPlaceTransactionCoordinatorBuilder().setBroker(2);found=true;break;}
+                assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(d.build()));
+            }
+        }
+    }
+
+    @Test void mixedCoordinatorBindingRoundTripAndDigest(){
+        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","1",Map.of());
+        var d=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasBindGroupCoordinator()){
+            found=true;w.getActionsBuilder(i).getBindGroupCoordinatorBuilder().setTimeoutMillis(25000);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var a=d.toBuilder();found=false;
+        for(int i=0;i<a.getAssertionsCount();i++)if(a.getAssertions(i).hasGroupBinding()){
+            found=true;a.getAssertionsBuilder(i).getGroupBindingBuilder().setBroker(2);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(a.build()));
+    }
+
+    @Test void coordinatorLookupAndBoundInitRoundTripAndAreDigestBound() {
+        var entry=Catalogue.instantiate("transaction.coordinator-discovery","1",Map.of());
+        var d=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder(); boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++)if(w.getActions(i).hasLookupCoordinator()) {
+            found=true;w.getActionsBuilder(i).getLookupCoordinatorBuilder().setTimeoutMillis(25000);
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var a=d.toBuilder();found=false;
+        for(int i=0;i<a.getAssertionsCount();i++)if(a.getAssertions(i).hasCoordinatorInit()){
+            found=true;a.getAssertionsBuilder(i).getCoordinatorInitBuilder().setExpectedError(42);break;
+        }
+        assertTrue(found);assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(a.build()));
+    }
+
+    @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
+        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","1",Map.of());
+        var definition=RemoteCatalogue.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+        var a=definition.toBuilder();
+        boolean found=false;
+        for(int i=0;i<a.getAssertionsCount();i++) if(a.getAssertions(i).hasTransactionCoordinatorRecovery()) {
+            found=true;
+            a.getAssertionsBuilder(i).getTransactionCoordinatorRecoveryBuilder().setMoved("other-witness");
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(a.build()));
+        var w=definition.getActorWorkload().toBuilder();found=false;
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasReadTopics()) {
+            found=true;
+            w.getActionsBuilder(i).getReadTopicsBuilder().getTopicsBuilder(1).getRecordsBuilder(0).setValue("wrong");
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(w).build()));
+        var t=RemoteProto.StateQuery.newBuilder().setTopology(RemoteProto.TopologyQuery.newBuilder().addGroups("same").addTransactionalIds("same")).build();
+        assertEquals(new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.Topology(java.util.Set.of(),java.util.Set.of("same"),java.util.Set.of("same")),RemoteWitnesses.query(t));
+        assertThrows(RuntimeException.class,()->RemoteWitnesses.query(t.toBuilder().setTopology(t.getTopology().toBuilder().addTransactionalIds("same")).build()));
+    }
+
+    @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.abortable-end-recovery","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();
+        boolean found=false;
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasFailedCommit()) {
+            found=true; assertEquals(120,w.getActions(i).getFailedCommit().getExpectedError());
+            w.getActionsBuilder(i).getFailedCommitBuilder().setExpectedError(90);
+        }
+        assertTrue(found);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var b=d.toBuilder(); found=false;
+        for(int i=0;i<b.getAssertionsCount();i++) if(b.getAssertions(i).hasTransactionRequest() && b.getAssertions(i).getTransactionRequest().hasFaultError()) {
+            found=true; assertEquals(120,b.getAssertions(i).getTransactionRequest().getFaultError());
+            b.getAssertionsBuilder(i).getTransactionRequestBuilder().setFaultError(90);
+        }
+        assertTrue(found); assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+    }
+    @Test void nativeIdentityAndTransactionalOffsetObligationsAreDigestBound() {
+        var n=RemoteCatalogue.definition(Catalogue.instantiate("transaction.native-produce-identity","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));
+        var wrong=n.toBuilder();
+        for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setActionOrdinal(1);
+        assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
+        assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
+        var s=RemoteCatalogue.definition(Catalogue.instantiate("consumer.transactional-offset-stability","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(s,true));
+        var w=s.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasTransactionExchange() && w.getActions(i).getTransactionExchange().hasTransactionTimeoutMillis()) {
+            assertEquals(30000,w.getActions(i).getTransactionExchange().getTransactionTimeoutMillis());
+            w.getActionsBuilder(i).getTransactionExchangeBuilder().setTransactionTimeoutMillis(31000);
+            assertNotEquals(Fingerprint.ofDefinition(s),Fingerprint.ofDefinition(s.toBuilder().setActorWorkload(w).build()));
+            return;
+        }
+        fail("missing explicit transaction timeout");
+    }
+    @Test void transactionExpiryProfileAndWaitAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","1",Map.of()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var w=d.getActorWorkload().toBuilder();
+        assertEquals(2000,w.getActors(0).getTransactionTimeoutMillis());
+        w.getActorsBuilder(0).setTransactionTimeoutMillis(3000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+        var b=d.toBuilder();
+        for(int i=0;i<b.getStepsCount();i++) if(b.getSteps(i).hasAwaitTransactionExpiry()) {
+            b.getStepsBuilder(i).getAwaitTransactionExpiryBuilder().setTimeoutMillis(61000);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
+            b.getStepsBuilder(i).getAwaitTransactionExpiryBuilder().setPriorWitness("missing");
+            assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(b.build(),true));
+            return;
+        }
+        fail("expiry wait missing");
+    }
+    @Test void actorCatalogueDefinitionsRoundTripAndValidate() {
+        for(var entry:Catalogue.list()) if(entry.actorWorkload().isPresent()) {
+            var definition=RemoteCatalogue.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
+            assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
+        }
+    }
+    @Test void fetchSessionScopeAndWaitAndErrorSurviveCatalogueEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.session-id-recovery","1",Map.of()));
+        var arm=d.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
+        assertTrue(arm.hasBrokerId());assertEquals(0,arm.getBrokerId());assertTrue(arm.getIncludePending());
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+        var changed=d.toBuilder();
+        for(int i=0;i<changed.getStepsCount();i++) if(changed.getSteps(i).hasAwaitIncrementalFetch()) changed.getStepsBuilder(i).getAwaitIncrementalFetchBuilder().setTimeoutMillis(44000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+        changed=d.toBuilder();
+        for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasFetchSession()) changed.getAssertionsBuilder(i).getFetchSessionBuilder().setErrorCode(71);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+        var move=RemoteCatalogue.definition(Catalogue.instantiate("fetch.triggered-leader-move","1",Map.of()));
+        var scoped=move.getStepsList().stream().filter(RemoteProto.ScenarioStep::hasArm).findFirst().orElseThrow().getArm().getRule().getSelector();
+        assertTrue(scoped.hasBrokerId());assertEquals(0,scoped.getBrokerId());assertFalse(scoped.getIncludePending());
+    }
+    @Test void keyedInputsPreservePresenceAndFingerprint() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.compaction-offset-gaps","1",Map.of()));
+        var w=d.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasProduce()) {
+            var r=w.getActionsBuilder(i).getProduceBuilder().getRecordsBuilder(0);
+            assertTrue(r.hasKey());
+            r.setKey("");
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            assertEquals("",((studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Produce)RemoteActorWorkloads.decode(w.build()).actions().get(i)).records().get(0).key());
+            r.clearKey();
+            assertNull(((studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Produce)RemoteActorWorkloads.decode(w.build()).actions().get(i)).records().get(0).key());
+            return;
+        }
+        fail("missing keyed Produce");
+    }
+    @Test void groupContinuationEncodesRecoveryAndBindsItsParameters() {
+        var move=RemoteCatalogue.definition(Catalogue.instantiate("consumer.membership-errors-then-move","1",Map.of("topic","bound-topic","group","bound-group")));
+        var recovery=move.getAssertionsList().stream().filter(RemoteProto.ScenarioAssertion::hasGroupRecovery).findFirst().orElseThrow().getGroupRecovery();
+        assertEquals("initial",recovery.getBefore());
+        assertEquals("rejoined-state",recovery.getAfter());
+        assertEquals(1,recovery.getMinimumMembers());
+        assertEquals(1,recovery.getAssignedCount());
+        var altered=move.toBuilder();
+        for(int i=0;i<altered.getAssertionsCount();i++) if(altered.getAssertions(i).hasGroupRecovery()) altered.getAssertionsBuilder(i).getGroupRecoveryBuilder().setMinimumMembers(2);
+        assertNotEquals(Fingerprint.ofDefinition(move),Fingerprint.ofDefinition(altered.build()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(move,true));
+    }
+    @Test void scopedCommitResponseWindowsAreDigestBoundAndRequireGroup() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.commit-unavailable-isolation","1",Map.of("topic","t","group","g")));
+        var altered=d.toBuilder();
+        for(int i=0;i<d.getAssertionsCount();i++) if(d.getAssertions(i).hasPartitionResponseWindow()) {
+            assertEquals("g",d.getAssertions(i).getPartitionResponseWindow().getGroup());
+            altered.getAssertionsBuilder(i).getPartitionResponseWindowBuilder().setGroup("other");
+        }
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(altered.build()));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+    }
+    @Test void metadataExpectationAndWithdrawalAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("metadata.election-window","1",Map.of()));
+        var w=d.getActorWorkload().toBuilder();
+        for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasWireMetadata()) {
+            w.getActionsBuilder(i).getWireMetadataBuilder().getPartitionsBuilder(0).setLeader(7);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(w).build()));
+            w.getActionsBuilder(i).getWireMetadataBuilder().clearExpectedTopicError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(w.build()));
+            break;
+        }
+        var changed=d.toBuilder();
+        for(int i=0;i<changed.getStepsCount();i++) if(changed.getSteps(i).hasDisarmFault()) {
+            changed.getStepsBuilder(i).getDisarmFaultBuilder().setRuleId("another-rule");
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));
+            return;
+        }
+        fail("missing disarm step");
+    }
+    @Test void nativeProducerSettingsTargetsAndClosedWindowAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.delivery-timeout-outage","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        actor.getActorsBuilder(0).getProducerProfileBuilder().setDeliveryMillis(5000);
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(actor).build()));
+        var multi=RemoteCatalogue.definition(Catalogue.instantiate("produce.two-topic-leader-move","1",Map.of()));
+        var plan=multi.getActorWorkload().toBuilder();
+        for(int i=0;i<plan.getActionsCount();i++) if(plan.getActions(i).hasProduceAttempt()) {
+            plan.getActionsBuilder(i).getProduceAttemptBuilder().setTopic("another-topic"); break;
+        }
+        assertNotEquals(Fingerprint.ofDefinition(multi),Fingerprint.ofDefinition(multi.toBuilder().setActorWorkload(plan).build()));
+        var unknown=RemoteCatalogue.definition(Catalogue.instantiate("produce.spurious-unknown-topic","1",Map.of()));
+        var changed=unknown.toBuilder();
+        for(int i=0;i<changed.getAssertionsCount();i++) if(changed.getAssertions(i).hasCount()) {
+            changed.getAssertionsBuilder(i).getCountBuilder().clearThroughWitness(); break;
+        }
+        assertNotEquals(Fingerprint.ofDefinition(unknown),Fingerprint.ofDefinition(changed.build()));
+    }
+
+    @Test void changedClientObservationObligationChangesDefinitionDigest() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
+            actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
+        }
+        assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
+    }
+    @Test void transactionalEndIntentMustBeExplicitAndDigestBound() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.end-abort-response-loss","1",Map.of()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasEndTransaction()) {
+            actor.getActionsBuilder(i).getEndTransactionBuilder().setCommit(true);
+            assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
+            actor.getActionsBuilder(i).getEndTransactionBuilder().clearCommit();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));
+            return;
+        }
+        fail("missing transaction end action");
+    }
+    @Test void countedFaultLifetimeSurvivesCatalogueEncoding() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","1",Map.of()));
+        int armed=0;
+        for(var step:definition.getStepsList()) if(step.hasArm()) {
+            armed++;
+            var selector=step.getArm().getRule().getSelector();
+            assertTrue(selector.hasOccurrenceTimes(),"a counted rule must carry its lifetime");
+            assertEquals(3,selector.getOccurrenceTimes());
+        }
+        assertEquals(1,armed);
+    }
+    @Test void occurrenceScopeStartAndLifetimeSurviveEverySupportedEncoding() {
+        for(var scope:studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope.values()) for(int times:new int[]{1,3,-1}) {
+            var occurrence=new studio.goodlabs.kafka.kestrel.domain.fault.Occurrence(2,scope,times);
+            var rule=new studio.goodlabs.kafka.kestrel.domain.fault.FaultRule(new studio.goodlabs.kafka.kestrel.domain.fault.RuleId("lifetime"),
+                    studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector.of(studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),"t",0,occurrence),
+                    studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase.BEFORE_APPLY,
+                    new studio.goodlabs.kafka.kestrel.domain.fault.RuleAction.DisconnectConnection());
+            var selector=RemoteCatalogue.step(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.Inject(rule)).getArm().getRule().getSelector();
+            assertEquals(2,selector.getOccurrence());
+            assertEquals("OCCURRENCE_SCOPE_"+scope.name(),selector.getScope().name());
+            assertEquals(times,times==1&&!selector.hasOccurrenceTimes()?1:selector.getOccurrenceTimes());
+        }
+    }
+    @Test void exactWireErrorExpectationIsMandatoryAndFingerprintBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasWireProduce()) {
+            actor.getActionsBuilder(i).getWireProduceBuilder().setExpectedError(0);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(actor).build()));
+            actor.getActionsBuilder(i).getWireProduceBuilder().clearExpectedError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));return;
+        }
+        fail("missing exact wire operation");
+    }
+    @Test void unknownActionAndWrongCheckpointFailClosed() {
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
+        var actor=definition.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}
+        assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(definition.toBuilder().setActorWorkload(actor).build(),true));
+    }
+    @Test void groupWireErrorExpectationAndDiscoveryWitnessAreRequired() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.coordinator-move-join","1",Map.of()));
+        var actor=d.getActorWorkload().toBuilder();
+        for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasGroupExchange()) {
+            var a=actor.getActionsBuilder(i).getGroupExchangeBuilder();
+            a.clearCoordinatorWitness();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));
+            a.setCoordinatorWitness("start").clearExpectedError();
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(actor.build()));return;
+        }
+        fail("missing group exchange");
+    }
+    @Test void partitionReadVersionAndCodecAreDigestBoundAndTopicConfigSurvivesEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        boolean seen=false;
+        for(int i=0;i<a.getActionsCount();i++) if(a.getActions(i).hasWirePartitionRead()) {
+            seen=true;a.getActionsBuilder(i).getWirePartitionReadBuilder().setVersion(11);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+            a.getActionsBuilder(i).getWirePartitionReadBuilder().setVersion(13);
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));break;
+        }
+        assertTrue(seen);
+        var c=RemoteCatalogue.definition(Catalogue.instantiate("produce.compressed-leader-roll-gzip","1",Map.of()));
+        var ca=c.getActorWorkload().toBuilder();ca.getActorsBuilder(0).setCompression(2);
+        assertNotEquals(Fingerprint.ofDefinition(c),Fingerprint.ofDefinition(c.toBuilder().setActorWorkload(ca).build()));
+        var oversized=RemoteCatalogue.definition(Catalogue.instantiate("produce.oversized-terminal","1",Map.of()));
+        assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
+    }
+    @Test void externalSlotsAndStaticProfileAreFingerprintBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.static-member-intervention","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        a.clearInterventionCheckpoints();
+        assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+        a.addInterventionCheckpoints("missing");
+        assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+        a.clearInterventionCheckpoints().addInterventionCheckpoints("external");
+        for(int i=0;i<a.getActorsCount();i++) if(!a.getActors(i).getInstanceId().isEmpty()) {
+            a.getActorsBuilder(i).setHeartbeatMillis(1000);
+            assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+            a.getActorsBuilder(i).setHeartbeatMillis(15000);
+            assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));return;
+        }
+        fail("missing static actor");
+    }
+    @Test void directConsumerOffsetsResetAndErrorsAreDigestBound() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-reset-policy","1",Map.of()));
+        var a=d.getActorWorkload().toBuilder();
+        boolean opened=false, polled=false, listed=false;
+        for(int i=0;i<a.getActionsCount();i++) {
+            if(a.getActions(i).hasOpenDirectConsumer() && !opened) {
+                opened=true;
+                var op=a.getActionsBuilder(i).getOpenDirectConsumerBuilder();
+                op.setReset(RemoteProto.DirectResetPolicy.DIRECT_RESET_POLICY_NONE);
+                assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(a).build()));
+                op.getPartitionsBuilder(0).clearOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.getPartitionsBuilder(0).setOffset(0);
+            }
+            if(a.getActions(i).hasPollRecords() && !polled) {
+                polled=true;
+                var op=a.getActionsBuilder(i).getPollRecordsBuilder();
+                op.clearExpectedError();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.setExpectedError(0);
+                op.getRecordsBuilder(0).clearOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+                op.getRecordsBuilder(0).setOffset(6);
+            }
+            if(a.getActions(i).hasWireListOffset() && !listed) {
+                listed=true;
+                var op=a.getActionsBuilder(i).getWireListOffsetBuilder();
+                op.clearExpectedOffset();
+                assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));
+            }
+        }
+        assertTrue(opened && polled && listed);
+    }
+    @Test void retentionMutationAndHoldSurviveEncoding() {
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-mid-read","1",Map.of()));
+        assertTrue(d.getStepsList().stream().anyMatch(s->s.hasMutateDuringWorkload() && s.getMutateDuringWorkload().getAdvanceLogStart().getOffset()==15));
+        assertTrue(d.getStepsList().stream().anyMatch(s->s.hasArm() && s.getArm().getRule().getAction().hasHoldRequest() && s.getArm().getRule().getSelector().getOccurrence()==6));
+        assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
+    }
+}

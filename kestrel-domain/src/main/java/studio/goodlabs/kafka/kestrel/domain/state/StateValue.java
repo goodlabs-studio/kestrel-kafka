@@ -153,23 +153,44 @@ public sealed interface StateValue {
         }
     }
 
-    /**
-     * The topology the backend holds: the brokers there are, in id order, the topics and the group coordinators that
-     * were asked for.
-     */
-    record TopologyValue(List<Integer> brokers, List<TopicTopology> topics, List<GroupCoordinator> coordinators)
+    /** A transaction coordinator, in its own namespace even when its key equals a group id. */
+    record TransactionCoordinator(String transactionalId, int coordinator) {
+        public TransactionCoordinator {
+            Objects.requireNonNull(transactionalId);
+            if (transactionalId.isBlank() || coordinator < -1) throw new IllegalArgumentException("invalid transaction coordinator");
+        }
+    }
+
+    /** Independently resolved share partition placement for the current incarnation. */
+    record ShareCoordinator(studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key,String topicId,int coordinator) {
+        public ShareCoordinator {Objects.requireNonNull(key);if(!studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey.validId(topicId)||coordinator<0)throw new IllegalArgumentException("invalid share coordinator witness");}
+    }
+    /** Independent topic, group, transaction and share topology witnesses for the requested identities. */
+    record TopologyValue(List<Integer> brokers, List<TopicTopology> topics, List<GroupCoordinator> coordinators,
+                         List<TransactionCoordinator> transactionCoordinators,List<ShareCoordinator> shareCoordinators)
             implements StateValue {
+        public TopologyValue(List<Integer> brokers,List<TopicTopology> topics,List<GroupCoordinator> coordinators,List<TransactionCoordinator> transactionCoordinators){this(brokers,topics,coordinators,transactionCoordinators,List.of());}
+        public TopologyValue(List<Integer> brokers, List<TopicTopology> topics, List<GroupCoordinator> coordinators) {
+            this(brokers,topics,coordinators,List.of());
+        }
         public TopologyValue {
             brokers = List.copyOf(brokers);
             topics = List.copyOf(topics);
             coordinators = List.copyOf(coordinators);
+            transactionCoordinators = List.copyOf(transactionCoordinators);
+            shareCoordinators = List.copyOf(shareCoordinators);
+            if(shareCoordinators.stream().map(ShareCoordinator::key).distinct().count()!=shareCoordinators.size()||!brokers.containsAll(shareCoordinators.stream().map(ShareCoordinator::coordinator).toList()))throw new IllegalArgumentException("invalid or duplicate share coordinator");
+            if (transactionCoordinators.stream().map(TransactionCoordinator::transactionalId).distinct().count()!=transactionCoordinators.size())
+                throw new IllegalArgumentException("duplicate transaction coordinator identity");
         }
 
         @Override
         public boolean answers(StateQuery query) {
             return query instanceof StateQuery.Topology asked
                     && asked.topics().equals(topics.stream().map(TopicTopology::topic).collect(java.util.stream.Collectors.toSet()))
-                    && asked.groups().equals(coordinators.stream().map(GroupCoordinator::group).collect(java.util.stream.Collectors.toSet()));
+                    && asked.groups().equals(coordinators.stream().map(GroupCoordinator::group).collect(java.util.stream.Collectors.toSet()))
+                    && asked.transactionalIds().equals(transactionCoordinators.stream().map(TransactionCoordinator::transactionalId).collect(java.util.stream.Collectors.toSet()))
+                    && asked.shareKeys().equals(shareCoordinators.stream().map(ShareCoordinator::key).collect(java.util.stream.Collectors.toSet()));
         }
     }
 

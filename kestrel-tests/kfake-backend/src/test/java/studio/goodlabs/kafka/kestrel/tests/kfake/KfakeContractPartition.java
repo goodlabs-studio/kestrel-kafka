@@ -200,6 +200,10 @@ abstract class KfakeContractPartition implements BackendContractFixture {
                 return NativePatchProbe.findCoordinatorError(session.bootstrapEndpoints().addresses().get(broker), "contract-group");
             }
 
+            public int heartbeat(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session, int broker) {
+                return NativePatchProbe.heartbeatError(session.bootstrapEndpoints().addresses().get(broker), "contract-group");
+            }
+
             public long lastRecordedSequence(studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession session) {
                 return traffic().lastRecordedSequence(session);
             }

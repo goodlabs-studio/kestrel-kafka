@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/capability"
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
@@ -32,6 +33,12 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		return nil, invalid(ctx, "%v", err)
 	}
 	required := []string{capability.StateInspection, kind}
+	if len(query.GetTopology().GetTransactionalIds()) != 0 {
+		required = append(required, capability.StateTransactionCoordinator)
+	}
+	if len(query.GetTopology().GetShareKeys()) != 0 {
+		required = append(required, capability.StateShareCoordinator)
+	}
 	switch req.GetMinimum() {
 	case wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_UNORDERED:
 	case wire.ConsistencyGuarantee_CONSISTENCY_GUARANTEE_AT_LEAST_FRONTIER:
@@ -77,7 +84,11 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		}
 	case capability.StateTopology:
 		var topology cluster.Topology
-		topology, at, err = sess.Topology(query.GetTopology().GetTopics(), query.GetTopology().GetGroups())
+		var shares []cluster.ShareCoordinatorKey
+		for _, key := range query.GetTopology().GetShareKeys() {
+			shares = append(shares, cluster.ShareCoordinatorKey{Group: key.GetGroup(), Topic: key.GetTopic(), Partition: key.GetPartition()})
+		}
+		topology, at, err = sess.Topology(query.GetTopology().GetTopics(), query.GetTopology().GetGroups(), query.GetTopology().GetTransactionalIds(), shares...)
 		if err == nil {
 			value = topologyValue(topology)
 		}
@@ -153,13 +164,28 @@ func parseQuery(q *wire.StateQuery) (kind string, partitions []cluster.Partition
 		return capability.StateTransactionState, nil, "", nil
 	case q.GetTopology() != nil:
 		t := q.GetTopology()
-		if len(t.GetTopics())+len(t.GetGroups()) == 0 {
-			return "", nil, "", errors.New("a topology query names at least one topic or group")
+		if len(t.GetTopics())+len(t.GetGroups())+len(t.GetTransactionalIds())+len(t.GetShareKeys()) == 0 {
+			return "", nil, "", errors.New("a topology query names at least one topic, group or transactional id")
 		}
-		for _, n := range append(append([]string(nil), t.GetTopics()...), t.GetGroups()...) {
-			if n == "" {
-				return "", nil, "", errors.New("a topology query names no blank topic or group")
+		for _, names := range [][]string{t.GetTopics(), t.GetGroups(), t.GetTransactionalIds()} {
+			seen := map[string]bool{}
+			for _, n := range names {
+				if strings.TrimSpace(n) == "" || seen[n] {
+					return "", nil, "", errors.New("blank or duplicate topology name within its namespace")
+				}
+				seen[n] = true
 			}
+		}
+		if len(t.GetShareKeys()) > 64 {
+			return "", nil, "", errors.New("too many share keys")
+		}
+		seenShares := map[cluster.ShareCoordinatorKey]bool{}
+		for _, key := range t.GetShareKeys() {
+			k := cluster.ShareCoordinatorKey{Group: key.GetGroup(), Topic: key.GetTopic(), Partition: key.GetPartition()}
+			if key == nil || strings.TrimSpace(k.Group) == "" || strings.TrimSpace(k.Topic) == "" || k.Partition < 0 || seenShares[k] {
+				return "", nil, "", errors.New("invalid or duplicate share partition")
+			}
+			seenShares[k] = true
 		}
 		return capability.StateTopology, nil, "", nil
 	case q.GetConnectionStats() != nil:
@@ -262,6 +288,13 @@ func topologyValue(t cluster.Topology) *wire.StateValue {
 	}
 	for _, c := range t.Coordinators {
 		body.Coordinators = append(body.Coordinators, &wire.GroupCoordinatorEntry{Group: c.Group, Coordinator: c.Coordinator})
+	}
+	for _, c := range t.TransactionCoordinators {
+		body.TransactionCoordinators = append(body.TransactionCoordinators, &wire.TransactionCoordinatorEntry{TransactionalId: c.TransactionalID, Coordinator: c.Coordinator})
+	}
+	for _, c := range t.ShareCoordinators {
+		node := c.Coordinator
+		body.ShareCoordinators = append(body.ShareCoordinators, &wire.ShareCoordinatorEntry{Key: &wire.ShareCoordinatorKey{Group: c.Key.Group, Topic: c.Key.Topic, Partition: c.Key.Partition}, TopicId: c.TopicID, Coordinator: &node})
 	}
 	return &wire.StateValue{Value: &wire.StateValue_Topology{Topology: body}}
 }

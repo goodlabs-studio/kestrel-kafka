@@ -1,0 +1,23 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+import static org.junit.jupiter.api.Assertions.*;
+class MultiTopicSubscriptionTest {
+    @Test void explicitSubscriptionBindsEveryRecordToItsTopicAndPartition(){
+        var reader=Actor.subscribedConsumer("reader");var open=new OpenSubscription("reader",List.of("a","b"),200,2000,500);
+        var poll=new PollTopicRecords("reader",List.of(new TopicOffsetValue("a",0,0,"a0"),new TopicOffsetValue("b",0,0,"b0")),true,1000);
+        var plan=new ActorWorkload("a",List.of(reader),List.of(open,poll,new Close("reader")));
+        assertDoesNotThrow(()->plan.validateTopics(List.of(new TopicSpec("a",1),new TopicSpec("b",1))));
+        assertThrows(IllegalArgumentException.class,()->plan.validateTopics(List.of(new TopicSpec("a",1))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("a",List.of(reader),List.of(new Open("reader"),poll,new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("a",List.of(reader),List.of(open,new PollRecords("reader",List.of(new OffsetValue(0,0,"a0")),0,1000),new Close("reader"))));
+        assertThrows(IllegalArgumentException.class,()->new PollTopicRecords("reader",List.of(new TopicOffsetValue("a",0,0,"a0"),new TopicOffsetValue("a",0,0,"a1")),true,1000));
+    }
+}

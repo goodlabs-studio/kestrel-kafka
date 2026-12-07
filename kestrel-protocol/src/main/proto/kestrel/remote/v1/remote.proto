@@ -1006,7 +1006,12 @@ message GroupStateQuery {
 message TopologyQuery {
   repeated string topics = 1;
   repeated string groups = 2;
+  repeated string transactional_ids = 3;
+  // Resolve each logical share partition using the actual current topic UUID.
+  repeated ShareCoordinatorKey share_keys = 4;
 }
+message ShareCoordinatorKey { string group = 1; string topic = 2; int32 partition = 3; }
+message ShareCoordinatorEntry { ShareCoordinatorKey key = 1; string topic_id = 2; optional int32 coordinator = 3; }
 
 // The offsets a group committed. No partitions means every partition the group has a commit for.
 message CommittedOffsetsQuery {
@@ -1151,6 +1156,12 @@ message TopologyValue {
   repeated int32 brokers = 1;
   repeated Topic topics = 2;
   repeated Coordinator coordinators = 3;
+  message TransactionCoordinator {
+    string transactional_id = 1;
+    int32 coordinator = 2;
+  }
+  repeated TransactionCoordinator transaction_coordinators = 4;
+  repeated ShareCoordinatorEntry share_coordinators = 5;
 }
 
 // A partition with no commit is NOT listed (absent is not 0). Entries are in topic then partition order.
@@ -1396,6 +1407,7 @@ message ResponsePatchSpec {
     // Accepted (#56; per cell `fault.before-send.patch.api-3.set-controller-id` and `...api-60...`): the controller a Metadata or DescribeCluster
     // answer names. The native controller and every other answer are untouched.
     SetControllerIdPatch set_controller_id = 20;
+    AdvanceLeaderEpochPatch advance_leader_epoch = 21;
   }
 }
 
@@ -1417,6 +1429,13 @@ message SetLeaderEpochPatch {
   optional string topic = 1;
   optional int32 partition = 2;
   optional int32 epoch = 3;
+}
+
+// A positive delta from the genuine Metadata leader epoch (v7+); unknown epochs and overflow are refused.
+message AdvanceLeaderEpochPatch {
+  optional string topic = 1;
+  optional int32 partition = 2;
+  optional int32 delta = 3;
 }
 
 // A Metadata answer whose replica list for a partition has `replicas` appended to what the cluster reported (not replaced).
@@ -1976,7 +1995,9 @@ message CatalogueWorkload {
   string topic = 1;
   string group = 2; // empty for workloads that do not commit group offsets
   repeated CataloguePhase phases = 3;
-  bool transactional_producer = 4; // otherwise one idempotent producer; acks=all, uncompressed, explicit partition
+  bool transactional_producer = 4; // otherwise one idempotent producer unless non_idempotent_producer
+  bool non_idempotent_producer = 5; // workload v3; incompatible with transactional_producer
+  KafkaRelease max_client_release = 6; // optional client ceiling, e.g. name-addressed offsets
 }
 enum CatalogueOperation {
   CATALOGUE_OPERATION_UNSPECIFIED = 0;
@@ -1987,6 +2008,12 @@ enum CatalogueOperation {
   CATALOGUE_OPERATION_COMMIT_OFFSET = 5;
   CATALOGUE_OPERATION_COMMIT_OFFSET_RETRY = 6;
   CATALOGUE_OPERATION_COMMIT_OFFSET_EXPECT_TIMEOUT = 7;
+  CATALOGUE_OPERATION_METADATA = 8; // explicit named-topic Metadata exchange
+  CATALOGUE_OPERATION_METADATA_EXPECT_TOPIC = 9; // also require named topic and no topic error
+  CATALOGUE_OPERATION_FIND_GROUP_COORDINATOR = 10; // retry COORDINATOR_LOAD_IN_PROGRESS only
+  CATALOGUE_OPERATION_PRODUCE_RECOVER = 11; // bounded retry with Metadata refresh after a failed send
+  CATALOGUE_OPERATION_COMMIT_PARTITIONS = 12; // single batched OffsetCommit
+  CATALOGUE_OPERATION_FETCH_COMMITTED_OFFSETS = 13; // single batched OffsetFetch
 }
 message CatalogueRecordInput {
   uint32 partition = 1;
@@ -2004,6 +2031,15 @@ message CatalogueExpectedRecord {
 message CatalogueReadback {
   ReadIsolation isolation = 1;
   repeated CatalogueExpectedRecord records = 2;
+  bool use_workload_client = 3; // workload v3: same native client, read-uncommitted, topic subscription
+}
+// A requested next offset and expected partition error for a commit, or the
+// expected committed offset for a fetch. For fetch, absent means missing or -1.
+message CatalogueOffsetCheck {
+  uint32 partition = 1;
+  int64 offset = 2;
+  int32 error_code = 3;
+  bool absent = 4;
 }
 message CataloguePhase {
   CatalogueOperation operation = 1;
@@ -2012,6 +2048,8 @@ message CataloguePhase {
   reserved 4; // pre-release workload v1 boolean readback
   optional uint64 offset = 5; // next offset for group commit operations only
   CatalogueReadback readback = 6; // absent means no readback required
+  string topic = 7; // workload v3: optional topic override, only for Metadata operations
+  repeated CatalogueOffsetCheck offsets = 8; // workload v3: batched commit/fetch only
 }
 message CatalogueScenario {
   string id = 1;
@@ -2024,6 +2062,8 @@ message CatalogueScenario {
   repeated string workload_instructions = 7;
   // Declarations and canonical bound values also appear in the concrete definition's provenance.
   CatalogueWorkload workload = 8;
+  // Sorted unique remote extensions required by the concrete definition, not backend capability IDs.
+  repeated string required_feature_ids = 9;
 }
 
 // The remote scenario-run surface: a portable, closed, versioned scenario definition, and a run as a resource of its own
@@ -2077,6 +2117,10 @@ message RunReportExport {
   string schema = 1;
   // UTF-8 JSON. Bounded by construction (a count per event type, the steps of the definition, the witnesses it took), never shortened.
   bytes document = 2;
+  ActorBinding actor_binding = 3;
+  repeated InterventionReceipt intervention_receipts = 4;
+  ActorCompletionReport actor_report = 5;
+  string binding_digest = 6;
 }
 
 message StreamRunEventsRequest {
@@ -2218,6 +2262,511 @@ message ScenarioDefinition {
   // Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
   // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
   string revision = 16;
+  // scenario.actor-workload.v1: a concrete finite operation plan, part of the definition identity.
+  // The external binding executes it. This is not a backend-side Kafka client or proof of client observations.
+  ActorWorkload actor_workload = 17;
+}
+
+// A finite ordered control lane with concurrently active native client actors. All actors are
+// opened and closed explicitly. Checkpoints pause this lane, not actor polling or queued operations.
+// Feature scenario.actor-workload.v1. The binding must reject unsupported actions before allocation.
+message ActorWorkload {
+  string topic = 1;
+  repeated WorkloadActor actors = 2;
+  repeated ActorAction actions = 3;
+  // scenario.external-intervention.v1: binding executes a declared external action before signalling this checkpoint.
+  // Direct controls must explicitly choose no intervention. The engine does not certify external effects.
+  repeated string intervention_checkpoints = 4;
+  // scenario.topic-lifecycle.v1: primary topic is absent initially; this is an address bound only.
+  uint32 initially_absent_partitions = 5;
+}
+enum WorkloadActorRole {
+  WORKLOAD_ACTOR_ROLE_UNSPECIFIED = 0;
+  WORKLOAD_ACTOR_ROLE_PRODUCER = 1; // non-idempotent, acks=all, manual partitions, linger=0
+  WORKLOAD_ACTOR_ROLE_CONSUMER = 2; // classic group, manual commit, earliest reset
+  WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER = 3; // scenario.transaction-actors.v1
+  WORKLOAD_ACTOR_ROLE_IDEMPOTENT_PRODUCER = 4; // scenario.protocol-actors.v1
+  WORKLOAD_ACTOR_ROLE_WIRE = 5; // scenario.protocol-actors.v1
+  WORKLOAD_ACTOR_ROLE_GROUP_TRANSACTION = 8; // scenario.transaction-protocol.v1
+  WORKLOAD_ACTOR_ROLE_CLASSIC_TRANSACTION_WIRE = 7; // scenario.classic-transaction-wire.v1
+  WORKLOAD_ACTOR_ROLE_CLASSIC_GROUP_WIRE = 6; // scenario.classic-group-wire.v1
+  WORKLOAD_ACTOR_ROLE_SUBSCRIBED_CONSUMER = 10; // scenario.native-consumer.v1; no group, native topic subscription
+  WORKLOAD_ACTOR_ROLE_MANUAL_GROUP_CONSUMER = 11; // scenario.manual-group-consumer.v1
+  WORKLOAD_ACTOR_ROLE_EXTERNAL_NATIVE = 12; // scenario.external-native-client.v1
+  WORKLOAD_ACTOR_ROLE_DIRECT_CONSUMER = 9; // scenario.direct-consumer.v1
+}
+message WorkloadActor {
+  string id = 1;
+  WorkloadActorRole role = 2;
+  string group = 3;
+  bool cooperative = 4;
+  uint32 max_inflight = 5;
+  string transactional_id = 6;
+  string input_topic = 7; // group transaction actor only
+  uint32 compression = 8; // 0 default, 1 gzip, 2 snappy, 3 lz4, 4 zstd
+  // Explicit static member profile (scenario.external-intervention.v1). All three fields or none.
+  string instance_id = 9;
+  uint32 session_timeout_millis = 10;
+  uint32 heartbeat_millis = 11;
+  uint32 metadata_min_age_millis = 13; // scenario.produce-recovery-profile.v1; zero uses native default
+  uint32 transaction_timeout_millis = 14; // scenario.transaction-expiry.v1, zero uses client default
+  uint32 idempotent_delivery_millis = 15; // scenario.native-client-recovery.v1
+  bool retry_first_read_eof = 16;
+  uint32 metadata_max_age_millis = 80; // scenario.broker-lifecycle.v1; zero uses native default
+  ProducerProfile producer_profile = 12; // scenario.native-producer.v1
+}
+message ProducerProfile {
+  uint32 delivery_millis = 1;
+  uint32 request_millis = 2;
+  uint32 overhead_millis = 3;
+  uint32 record_retries = 4;
+}
+message ActorRef { string actor = 1; }
+message WorkloadPartition {
+  oneof selector {
+    uint32 fixed = 1;
+    string binding = 2;
+  }
+}
+message ActorRecordInput {
+  WorkloadPartition partition = 1;
+  string value = 2; // UTF-8 value
+  optional string key = 3; // absent is Kafka null; present empty is empty bytes
+}
+message ActorProduce { string actor = 1; repeated ActorRecordInput records = 2; uint32 timeout_millis = 3; }
+message ActorWait { string actor = 1; uint32 timeout_millis = 2; }
+message ActorAssignment { string actor = 1; uint32 count = 2; }
+message ActorAssignments {
+  repeated ActorAssignment assignments = 1;
+  repeated uint32 partitions = 2;
+  uint32 timeout_millis = 3;
+}
+message ActorPartitionBinding { string actor = 1; string name = 2; }
+message ActorValues { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool exact = 4; }
+message ActorRevocation { repeated WorkloadPartition partitions = 1; }
+message ActorRevocations { string actor = 1; repeated ActorRevocation events = 2; }
+message ActorEndTransaction {
+  string actor = 1;
+  optional bool commit = 2;
+  uint32 timeout_millis = 3;
+  uint32 retry_millis = 4;
+}
+message ActorNoCommittedRecords { uint32 partition = 1; uint32 duration_millis = 2; }
+message ActorWireConnect { string actor = 1; uint32 partition = 2; uint32 timeout_millis = 3; string route_topic = 4; }
+message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value = 2; repeated int32 errors = 3; }
+enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
+message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; optional int32 expected_millis = 6; uint32 timeout_millis = 7; }
+message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
+message ActorResetPollObservation { uint32 action_ordinal = 1; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4; }
+message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
+message ActorThrottleObservation { uint32 action_ordinal = 1; optional int32 millis = 2; }
+message ActorTimedProduceObservation { uint32 action_ordinal = 1; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4; }
+message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; repeated ProduceEntityExpectation entities = 4; uint32 timeout_millis = 5; }
+message ProduceEntityObservation { TopicPartitionRef partition = 1; optional int32 error_code = 2; }
+message ActorBatchProduceObservation { uint32 action_ordinal = 1; repeated ProduceEntityObservation entities = 2; }
+message ActorWireProduce {
+  string actor = 1;
+  uint32 partition = 2;
+  uint32 version = 3;
+  string value = 4;
+  optional int32 expected_error = 5;
+  uint32 timeout_millis = 6;
+}
+// Classic group operations use explicit wire versions: FindCoordinator 3,
+// JoinGroup 5, SyncGroup 3, Heartbeat 3, LeaveGroup 2, OffsetCommit/Fetch 7.
+// No automatic retries except the explicitly named bounded recovery operations.
+enum ClassicGroupOperation {
+  CLASSIC_GROUP_OPERATION_UNSPECIFIED = 0;
+  CLASSIC_GROUP_OPERATION_DISCOVER = 1;
+  CLASSIC_GROUP_OPERATION_JOIN_PHASE_ONE = 2;
+  CLASSIC_GROUP_OPERATION_JOIN = 3;
+  CLASSIC_GROUP_OPERATION_JOIN_STABLE = 4;
+  CLASSIC_GROUP_OPERATION_SYNC = 5;
+  CLASSIC_GROUP_OPERATION_SYNC_OR_REJOIN = 6;
+  CLASSIC_GROUP_OPERATION_HEARTBEAT = 7;
+  CLASSIC_GROUP_OPERATION_LEAVE = 8;
+  CLASSIC_GROUP_OPERATION_COMMIT = 9;
+  CLASSIC_GROUP_OPERATION_FETCH = 10;
+}
+enum OffsetMode { OFFSET_MODE_UNSPECIFIED = 0; OFFSET_MODE_START_COMMIT = 1; OFFSET_MODE_DEPART = 2; OFFSET_MODE_COMMIT = 3; OFFSET_MODE_FETCH = 4; }
+// Exact paired flexible request probes.
+enum ProbeRoute { PROBE_ROUTE_UNSPECIFIED = 0; PROBE_ROUTE_ANY_BROKER = 1; PROBE_ROUTE_LEADER = 2; PROBE_ROUTE_GROUP_COORDINATOR = 3; PROBE_ROUTE_TRANSACTION_COORDINATOR = 4; PROBE_ROUTE_CONNECTION_LOCAL = 5; }
+message ProtocolBodyTag { optional uint32 id = 1; bytes payload = 2; }
+message ActorProtocolProbePair {
+  string actor = 1; optional int32 api = 2; optional int32 version = 3; ProbeRoute route = 4;
+  string plain_topic = 5; string tagged_topic = 6; ProtocolBodyTag tag = 7; uint32 timeout_millis = 8;
+}
+message ProtocolProbeLeg {
+  optional int32 api = 1; optional int32 version = 2; string topic = 3; string topic_id = 4;
+  optional int64 producer_id = 5; optional int32 producer_epoch = 6; optional int32 broker = 7; string endpoint = 8;
+  ProtocolBodyTag tag = 9; string request_digest = 10;
+  repeated int32 commit_codes = 11; repeated int32 enrol_codes = 12; repeated int32 response_codes = 13;
+}
+message ActorProtocolProbeReceipt { uint32 action_ordinal = 1; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3; }
+message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; uint32 ordinal = 2; }
+message ActorScopedTopicExchange { string actor = 1; map<string,string> values = 2; uint32 metadata_timeout_millis = 3; uint32 timeout_millis = 4; }
+message ScopedTopicVerdict { string topic = 1; optional int32 error_code = 2; }
+message ActorScopedTopicReceipt { uint32 action_ordinal = 1; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3; }
+message ScopedTopicAssertion { string actor = 1; uint32 ordinal = 2; repeated ScopedTopicVerdict expected = 3; }
+message ActorShareCoordinatorLookup { string actor = 1; ShareCoordinatorKey key = 2; uint32 timeout_millis = 3; }
+message ActorShareCoordinatorReceipt { uint32 action_ordinal = 1; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5; }
+message ShareCoordinatorAssertion { string actor = 1; uint32 ordinal = 2; ShareCoordinatorKey key = 3; string before = 4; string after = 5; }
+message ActorStartTransactionInit { string actor = 1; uint32 timeout_millis = 2; }
+message ActorAwaitTransactionInit { string actor = 1; uint32 start_ordinal = 2; bool require_success = 3; }
+message ActorProbeSupersededTransaction { string actor = 1; string peer_actor = 2; string value = 3; uint32 timeout_millis = 4; }
+message ActorTransactionInitReceipt { uint32 action_ordinal = 1; uint32 start_ordinal = 2; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5; }
+// Empty codes only when the older initialization was rejected; otherwise enrol, Produce, EndTxn in order.
+message ActorSupersededTransactionReceipt { uint32 action_ordinal = 1; repeated int32 codes = 2; }
+message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; optional int32 error_code = 5; uint32 start_ordinal = 6; uint32 timeout_millis = 7; }
+message ActorGroupExchange {
+  string actor = 1;
+  ClassicGroupOperation operation = 2;
+  optional int32 expected_error = 3;
+  optional int64 offset = 4;
+  bool memberless = 5;
+  uint32 timeout_millis = 6;
+  string coordinator_witness = 7; // DISCOVER: compare returned node with this independent topology witness
+}
+enum ProducerAttemptOutcome {
+  PRODUCER_ATTEMPT_OUTCOME_UNSPECIFIED = 0;
+  PRODUCER_ATTEMPT_OUTCOME_EITHER = 1;
+  PRODUCER_ATTEMPT_OUTCOME_FAILURE = 2;
+  PRODUCER_ATTEMPT_OUTCOME_ERROR_CODES = 3;
+  PRODUCER_ATTEMPT_OUTCOME_SUCCESS = 4;
+  PRODUCER_ATTEMPT_OUTCOME_CLIENT_FAILURE = 5; // callback failure before observation deadline
+}
+message ActorProduceAttempt {
+  string actor = 1;
+  ActorRecordInput record = 2;
+  ProducerAttemptOutcome outcome = 3;
+  repeated int32 error_codes = 4;
+  uint32 timeout_millis = 5;
+  uint32 retry_millis = 6;
+  string topic = 7; // empty means workload topic
+}
+message ActorAbandonTransaction { string actor = 1; optional bool attempt_abort = 2; uint32 timeout_millis = 3; }
+message ActorReadValuesWindow { uint32 partition = 1; ReadIsolation isolation = 2; repeated string values = 3; uint32 duration_millis = 4; repeated string optional_values = 5; string log_witness = 6; string topic = 7; }
+enum ClassicTransactionOperation {
+  CLASSIC_TRANSACTION_OPERATION_UNSPECIFIED = 0;
+  CLASSIC_TRANSACTION_OPERATION_DISCOVER = 1;
+  CLASSIC_TRANSACTION_OPERATION_INIT = 2;
+  CLASSIC_TRANSACTION_OPERATION_ENROL = 3;
+  CLASSIC_TRANSACTION_OPERATION_PRODUCE = 4;
+  CLASSIC_TRANSACTION_OPERATION_END = 5;
+}
+enum WireOutcome {
+  WIRE_OUTCOME_UNSPECIFIED = 0;
+  WIRE_OUTCOME_EXACT = 1;
+  WIRE_OUTCOME_NONZERO = 2;
+  WIRE_OUTCOME_ANY = 3;
+}
+message ActorTransactionExchange {
+  string actor = 1;
+  ClassicTransactionOperation operation = 2;
+  WireOutcome outcome = 3;
+  optional int32 error_code = 4; // EXACT only, including zero
+  string value = 5;
+  optional bool commit = 6; // END only
+  uint32 epoch_delta = 7; // deliberate invalid-epoch probe
+  bool require_new_identity = 8; // successful INIT differs from previous tuple
+  uint32 timeout_millis = 9;
+  optional uint32 version = 10; // explicit v1 for INIT or END; absence retains v3
+  optional uint32 transaction_timeout_millis = 11; // INIT only; absence retains 60000
+}
+message ActorStageTransactionalOffset { string transaction_actor = 1; string group_actor = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
+message ActorStableOffsetFetch { string actor = 1; optional int32 partition_error = 2; optional int64 offset = 3; uint32 timeout_millis = 4; bool retry_unstable = 5; }
+message ActorSeedRecord { string topic = 1; uint32 partition = 2; string value = 3; uint32 timeout_millis = 4; }
+message ActorProcessOne { string actor = 1; string input = 2; string output = 3; uint32 timeout_millis = 4; }
+message ActorFinalizedFeature { string feature = 1; optional uint32 level = 2; uint32 timeout_millis = 3; }
+enum PartitionReadOperation {
+  PARTITION_READ_OPERATION_UNSPECIFIED = 0;
+  PARTITION_READ_OPERATION_FETCH = 1;
+  PARTITION_READ_OPERATION_LIST_OFFSETS = 2;
+}
+message ActorWirePartitionRead {
+  string actor = 1;
+  uint32 partition = 2;
+  PartitionReadOperation operation = 3;
+  uint32 version = 4;
+  optional int32 current_epoch = 5;
+  optional int32 expected_error = 6;
+  uint32 timeout_millis = 7;
+  uint32 metadata_ordinal = 8; // explicit preceding Metadata observation, Fetch v13
+  int64 fetch_offset = 9;
+  optional int64 expected_high_watermark = 10;
+  bool require_records = 11;
+  string required_token = 12;
+}
+enum DirectResetPolicy {
+  DIRECT_RESET_POLICY_UNSPECIFIED = 0;
+  DIRECT_RESET_POLICY_EARLIEST = 1;
+  DIRECT_RESET_POLICY_LATEST = 2;
+  DIRECT_RESET_POLICY_NONE = 3;
+}
+message DirectPartitionPosition { uint32 partition = 1; optional int64 offset = 2; }
+message ActorOpenDirectConsumer {
+  string actor = 1;
+  repeated DirectPartitionPosition partitions = 2;
+  DirectResetPolicy reset = 3;
+  uint32 max_partition_bytes = 4;
+  uint32 metadata_min_age_millis = 5; // scenario.native-client-recovery.v1
+  uint32 metadata_max_age_millis = 80; // scenario.broker-lifecycle.v1
+}
+message DirectOffsetValue { uint32 partition = 1; optional int64 offset = 2; string value = 3; }
+message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; uint32 metadata_min_age_millis = 81; uint32 metadata_max_age_millis = 82; }
+message ActorOpenKeyedProducer { string actor = 1; uint32 metadata_min_age_millis = 2; uint32 metadata_max_age_millis = 3; }
+message KeyedInputRecord { string key = 1; string value = 2; }
+message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; repeated uint32 required_partitions = 5; uint32 timeout_millis = 6; }
+message ActorPollProduced { string actor = 1; string producer = 2; uint32 produce_ordinal = 3; uint32 timeout_millis = 4; }
+message KeyedRecordObservation { uint32 partition = 1; optional int64 offset = 2; string key = 3; string value = 4; }
+message ActorKeyedBatchObservation { uint32 action_ordinal = 1; repeated KeyedRecordObservation records = 2; }
+message KeyedLogAssertion { string actor = 1; repeated uint32 produce_ordinals = 2; string topic = 3; repeated string log_witnesses = 4; }
+message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
+// Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
+enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
+message ActorPollRecords {
+  string actor = 1;
+  repeated DirectOffsetValue records = 2;
+  optional int32 expected_error = 3;
+  uint32 timeout_millis = 4;
+  bool allow_trailing = 5; // prefix is allowed only for manual group consumption
+  bool unordered_values = 6; // exact unique value set and contiguous offsets from zero on one partition
+  PollErrorPolicy error_policy = 7; // scenario.native-client-recovery.v1
+  bool positions_only = 8; // exact positions, no record value claim
+}
+message ActorEstablishRouting { string actor = 1; string group = 2; string transactional_id = 3; uint32 timeout_millis = 4; }
+message ActorTopicCreation { string topic = 1; uint32 partitions = 2; optional int32 expected_error = 3; }
+enum TopicAdminKind { TOPIC_ADMIN_KIND_UNSPECIFIED = 0; TOPIC_ADMIN_KIND_DELETE = 1; TOPIC_ADMIN_KIND_EXPAND = 2; TOPIC_ADMIN_KIND_SET_CONFIG = 3; TOPIC_ADMIN_KIND_CREATE = 4; TOPIC_ADMIN_KIND_DESCRIBE_CONFIG = 5; }
+// UNSPECIFIED (the zero default) is the native client route; the others are exact retained controller exchanges.
+enum AdminRoute { ADMIN_ROUTE_UNSPECIFIED = 0; ADMIN_ROUTE_CONTROLLER = 1; ADMIN_ROUTE_DIRECT_CONTROLLER = 2; }
+message ActorTopicAdminResource { string topic = 1; uint32 partitions = 2; string config_key = 3; string config_value = 4; optional int32 expected_error = 5; }
+// Extended fields/operations require scenario.admin-exchange.v1. Exact exchanges retain one controller socket per actor.
+message ActorTopicAdmin { string actor = 1; TopicAdminKind operation = 2; repeated ActorTopicAdminResource resources = 3; uint32 timeout_millis = 4; bool validate_only = 5; AdminRoute route = 6; optional uint32 version = 7; }
+message ActorCreateTopics { string actor = 1; repeated ActorTopicCreation topics = 2; bool validate_only = 3; uint32 timeout_millis = 4; }
+message ActorWireInitProducerId { string actor = 1; optional uint32 version = 2; uint32 timeout_millis = 3; }
+message ActorNativeListOffset { string actor = 1; uint32 partition = 2; optional int64 timestamp = 3; optional int64 expected_offset = 4; uint32 timeout_millis = 5; }
+message ActorWireListOffset {
+  string actor = 1;
+  uint32 partition = 2;
+  uint32 version = 3;
+  optional int64 timestamp = 4;
+  optional int64 expected_offset = 5;
+  uint32 timeout_millis = 6;
+}
+enum ActorPollMode { ACTOR_POLL_MODE_UNSPECIFIED = 0; ACTOR_POLL_MODE_ONE_CALL = 1; ACTOR_POLL_MODE_NONEMPTY = 2; ACTOR_POLL_MODE_CONTAINS_VALUE = 3; ACTOR_POLL_MODE_EMPTY_CALL = 4; }
+message ActorPollNative { string actor = 1; ActorPollMode mode = 2; string value = 3; bool tolerate_errors = 4; uint32 timeout_millis = 5; }
+message MetadataPartitionExpectation {
+  uint32 partition = 1;
+  optional int32 error_code = 2;
+  optional int32 leader = 3;
+  repeated int32 required_replicas = 4;
+  repeated int32 required_offline_replicas = 5;
+}
+// Explicit native discovery overrides. Omitted retry count and zero durations preserve native defaults.
+message ActorOpenDiscovery {
+  string actor = 1;
+  bool allow_auto_creation = 2;
+  optional int32 unknown_topic_retries = 3;
+  uint32 delivery_millis = 4;
+  uint32 metadata_min_age_millis = 5;
+  uint32 metadata_max_age_millis = 6;
+}
+message ActorCheckConsumerErrors { string actor = 1; optional int32 expected_error = 2; bool non_retriable = 3; uint32 timeout_millis = 4; }
+message ActorConsumerError { optional int32 kafka_code = 1; optional bool retriable = 2; string message = 3; }
+message ActorConsumerErrorObservation { uint32 action_ordinal = 1; repeated ActorConsumerError errors = 2; }
+message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; uint32 prior_ordinal = 3; uint32 increment = 4; uint32 timeout_millis = 5; }
+message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; uint32 current_ordinal = 3; uint32 requested_ordinal = 4; int64 expected_end_offset = 5; uint32 timeout_millis = 6; }
+message ActorLeaderEpochCapture { uint32 action_ordinal = 1; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5; }
+message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epoch = 2; optional int64 end_offset = 3; }
+message ActorEpochEndOffsetObservation { uint32 action_ordinal = 1; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5; }
+message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
+message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
+message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
+message ActorTopicPollObservation { uint32 action_ordinal = 1; repeated TopicOffsetValue records = 2; repeated string errors = 3; }
+message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
+message ActorWaitInterval { uint32 duration_millis = 1; }
+message ActorAwaitDiscovery { string actor = 1; bool require_pending_produce = 2; uint32 timeout_millis = 3; }
+message ActorDiscoveryObservation { uint32 action_ordinal = 1; uint64 metadata_reads = 2; optional bool pending_produce = 3; }
+message ActorWireMetadata {
+  string actor = 1;
+  string topic = 2;
+  uint32 version = 3;
+  optional int32 expected_topic_error = 4;
+  repeated MetadataPartitionExpectation partitions = 5;
+  repeated int32 absent_brokers = 6;
+  uint32 timeout_millis = 7;
+  bool allow_auto_creation = 8;
+  bool retry_fresh_transport = 9; // scenario.outage-recovery.v1: first non-creating read only
+}
+message ActorReadTopics {
+  message TopicRead {
+    string topic = 1;
+    repeated CatalogueExpectedRecord records = 2;
+  }
+  ReadIsolation isolation = 1;
+  repeated TopicRead topics = 2;
+  uint32 timeout_millis = 3;
+}
+
+// Exact-wire coordinator discovery and subsequent use of the advertised endpoint.
+enum CoordinatorKind { COORDINATOR_KIND_UNSPECIFIED = 0; COORDINATOR_KIND_GROUP = 1; COORDINATOR_KIND_TRANSACTION = 2; }
+enum CoordinatorRoute { COORDINATOR_ROUTE_UNSPECIFIED = 0; COORDINATOR_ROUTE_ADVERTISED = 1; COORDINATOR_ROUTE_OTHER = 2; }
+message CoordinatorKeyExpectation { string key = 1; optional int32 expected_error = 2; }
+message ActorLookupCoordinator {
+  string actor = 1;
+  CoordinatorKind kind = 2;
+  uint32 version = 3;
+  repeated CoordinatorKeyExpectation keys = 4;
+  bool retry_retriable = 5;
+  uint32 timeout_millis = 6;
+}
+message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; uint32 timeout_millis = 4; }
+message ActorInitAtCoordinator {
+  string actor = 1;
+  uint32 lookup_ordinal = 2;
+  string key = 3;
+  CoordinatorRoute route = 4;
+  optional int32 expected_error = 5;
+  uint32 timeout_millis = 6;
+}
+// One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
+message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
+message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
+message ActorBatchOffsetObservation { uint32 action_ordinal = 1; repeated GroupOffsetResult groups = 2; }
+enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
+message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
+message ActorWireAcksObservation { uint32 action_ordinal = 1; optional bool sent = 2; optional int32 error_code = 3; string transport = 4; }
+message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
+message ActorSettleTransaction { string actor = 1; uint32 prior_ordinal = 2; }
+message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; uint32 prior_ordinal = 3; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7; }
+message ActorTransactionResolutionObservation { uint32 action_ordinal = 1; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; uint32 settlement_ordinal = 9; }
+message ActorTransactionRecoveryObservation { uint32 action_ordinal = 1; uint32 prior_ordinal = 2; optional bool skipped = 3; optional bool committed = 4; }
+enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
+message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
+message PipelineResponse { int32 correlation = 1; string topic = 2; }
+message ActorMetadataPipelineObservation { uint32 action_ordinal = 1; repeated int32 sent_correlations = 2; repeated PipelineResponse responses = 3; optional bool quiet = 4; }
+enum ExternalNativeRole {
+  EXTERNAL_NATIVE_ROLE_UNSPECIFIED = 0;
+  EXTERNAL_NATIVE_ROLE_PRODUCER = 1;
+  EXTERNAL_NATIVE_ROLE_CONSUMER = 2;
+}
+message ActorExternalOpen { string actor = 1; string runtime = 2; ExternalNativeRole role = 3; uint32 read_count = 4; uint32 timeout_millis = 5; }
+message ActorExternalSend { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; bool require_acknowledgments = 4; }
+message ActorExternalFinish { string actor = 1; repeated string values = 2; uint32 timeout_millis = 3; }
+enum MemberOperation {
+  MEMBER_OPERATION_UNSPECIFIED = 0;
+  MEMBER_OPERATION_JOIN = 1;
+  MEMBER_OPERATION_HEARTBEAT = 2;
+  MEMBER_OPERATION_LEAVE = 3;
+}
+message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; optional int32 expected_error = 5; bool outstanding = 6; uint32 timeout_millis = 7; }
+message ActorRequestReference { string actor = 1; uint32 start_ordinal = 2; }
+message ActorStartRawProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 request_millis = 4; uint32 timeout_millis = 5; }
+message ActorAwaitRawProduce { string actor = 1; uint32 start_ordinal = 2; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4; }
+message ActorMemberReceipt { uint32 start_ordinal = 1; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6; }
+message ActorRawProduceReceipt { uint32 start_ordinal = 1; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7; }
+message ActorControllerExchange { string actor = 1; bool create = 2; optional int32 broker = 3; string topic_prefix = 4; uint32 attempts = 5; bool refresh = 6; uint32 timeout_millis = 7; }
+message ActorControllerObservation { uint32 action_ordinal = 1; optional int32 broker = 2; string created_topic = 3; uint32 attempts = 4; }
+message ActorProbeApiVersions { string actor = 1; repeated uint32 apis = 2; uint32 timeout_millis = 3; }
+// Send values mean submitted input (not an acknowledgment). Finish values are actual consumer output.
+message ActorExternalObservation { uint32 action_ordinal = 1; string runtime = 2; optional bool completed = 3; repeated string values = 4; repeated string acknowledged_values = 5; }
+message ApiVersionRangeObservation { uint32 api = 1; optional int32 minimum = 2; optional int32 maximum = 3; }
+message ActorApiVersionsObservation { uint32 action_ordinal = 1; repeated ApiVersionRangeObservation ranges = 2; }
+message ActorAction {
+  oneof kind {
+    ActorOpenKeyedProducer open_keyed_producer = 81;
+    ActorProduceKeyed produce_keyed = 82;
+    ActorPollProduced poll_produced = 83;
+    ActorRef open = 1;
+    ActorRef close = 2;
+    ActorRef metadata = 3;
+    ActorProduce produce = 4;
+    ActorProduce queue_produce = 5;
+    ActorWait await_acks = 6;
+    ActorWait no_acks = 7; // observation interval; no completion, including errors, permitted
+    ActorAssignments await_assignment = 8;
+    ActorPartitionBinding bind_partition = 9;
+    ActorValues await_values = 10;
+    ActorRevocations check_revocations = 11;
+    AwaitWorkloadCheckpointStep checkpoint = 12;
+    CatalogueReadback readback = 13; // fresh client, explicit isolation
+    ActorRef begin_transaction = 14;
+    ActorEndTransaction end_transaction = 15;
+    ActorNoCommittedRecords no_committed_records = 16;
+    ActorWireProduce wire_produce = 17;
+    ActorWireConnect wire_connect = 18;
+    ActorGroupExchange group_exchange = 19;
+    ActorProduceAttempt produce_attempt = 20;
+    ActorFailedCommit failed_commit = 21;
+    ActorAbandonTransaction abandon_transaction = 22;
+    ActorReadValuesWindow read_values_window = 23;
+    ActorTransactionExchange transaction_exchange = 24;
+    ActorSeedRecord seed_record = 25;
+    ActorProcessOne process_one = 26;
+    ActorFinalizedFeature finalized_feature = 27;
+    ActorWirePartitionRead wire_partition_read = 28; // scenario.partition-recovery.v1
+    ActorOpenDirectConsumer open_direct_consumer = 29; // scenario.direct-consumer.v1
+    ActorPollRecords poll_records = 30; // scenario.direct-consumer.v1
+    ActorEstablishRouting establish_routing = 33; // scenario.native-admin.v1
+    ActorWait commit_consumed = 36; // scenario.native-consumer.v1
+    ActorWait start_poll_window = 37; // timeout_millis is the duration of the native worker
+    ActorOpenGroupConsumer open_group_consumer = 40; // scenario.manual-group-consumer.v1
+    ActorCommitRecord commit_record = 41;
+    ActorPollNative poll_native = 39; // scenario.native-consumer.v1
+    ActorRef join_poll_window = 38; // join the worker, not another poll
+    ActorTopicAdmin topic_admin = 35; // scenario.native-admin.v1
+    ActorCreateTopics create_topics = 34; // scenario.native-admin.v1
+    ActorWireInitProducerId wire_init_producer_id = 32; // scenario.wire-identity.v1
+    ActorStageTransactionalOffset stage_transactional_offset = 46; // scenario.transactional-offset-stability.v1
+    ActorLookupCoordinator lookup_coordinator = 49; // scenario.coordinator-discovery.v1
+    ActorWireThrottleProbe wire_throttle_probe = 63; // scenario.throttle-exchange.v1
+    ActorOpenAbandonablePoll open_abandonable_poll = 65; // scenario.abandoned-poll.v1
+    ActorExternalOpen external_open = 91;
+    ActorExternalSend external_send = 92;
+    ActorExternalFinish external_finish = 93;
+    ActorProbeApiVersions probe_api_versions = 94;
+    ActorControllerExchange controller_exchange = 95;
+    ActorMemberRequest member_request = 96; // scenario.outstanding-request.v1
+    ActorRequestReference await_member_request = 97;
+    ActorRef open_raw_producer = 98;
+    ActorStartRawProduce start_raw_produce = 99;
+    ActorAwaitRawProduce await_raw_produce = 100;
+    ActorRequestReference check_raw_connection = 101;
+    ActorStartTransactionInit start_transaction_init = 103;
+    ActorAwaitTransactionInit await_transaction_init = 104;
+    ActorProbeSupersededTransaction probe_superseded_transaction = 105;
+    ActorShareCoordinatorLookup share_coordinator_lookup = 106;
+    ActorScopedTopicExchange scoped_topic_exchange = 107;
+    ActorProtocolProbePair protocol_probe_pair = 108;
+    ActorOffsetRequest offset_request = 102; // scenario.offset-departure.v1
+    ActorMetadataPipeline metadata_pipeline = 90; // scenario.metadata-pipeline.v1
+    ActorWireAcksProduce wire_acks_produce = 70; // scenario.wire-acknowledgments.v1
+    ActorResolveTransaction resolve_transaction = 67; // scenario.transaction-resolution.v1
+    ActorSettleTransaction settle_transaction = 68;
+    ActorRecoverTransaction recover_transaction = 69;
+    ActorWait reset_abandonable_poll = 66; // scenario.abandoned-poll.v1
+    ActorNativeTimedProduce native_timed_produce = 64; // scenario.throttle-exchange.v1
+    ActorWireBatchProduce wire_batch_produce = 62; // scenario.wire-batch-produce.v1
+    ActorCheckConsumerErrors check_consumer_errors = 61; // scenario.native-group-isolation.v1
+    ActorCaptureLeaderEpoch capture_leader_epoch = 59; // scenario.leader-epoch-history.v1
+    ActorEpochEndOffset epoch_end_offset = 60; // scenario.leader-epoch-history.v1
+    ActorOpenSubscription open_subscription = 57; // scenario.multi-topic-subscription.v1
+    ActorPollTopicRecords poll_topic_records = 58; // scenario.multi-topic-subscription.v1
+    ActorSetFetchPaused set_fetch_paused = 56; // scenario.fetch-session-continuity.v1
+    ActorWaitInterval wait_interval = 55; // scenario.topic-lifecycle.v1
+    ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
+    ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
+    ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
+    ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
+    ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
+    ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
+    ActorStableOffsetFetch stable_offset_fetch = 47; // scenario.transactional-offset-stability.v1
+    ActorWait observe_producer_identity = 45; // scenario.native-producer-identity.v1
+    ActorWait await_direct_fetch = 44; // scenario.direct-fetch-ready.v1
+    ActorWireMetadata wire_metadata = 43; // scenario.wire-metadata.v1
+    ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
+    ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
+  }
 }
 
 message VariantSpec {
@@ -2306,6 +2855,7 @@ message FragmentDecl {
 }
 
 // A closed set. An unset step is refused.
+message AwaitPartitionProgressStep { string name = 1; string prior_witness = 2; TopicPartitionRef partition = 3; uint64 expected_end = 4; optional uint32 api = 5; optional int32 broker = 6; uint32 timeout_millis = 7; }
 message ScenarioStep {
   reserved 1;
   reserved "wait_for";
@@ -2336,13 +2886,51 @@ message ScenarioStep {
     // Explicitly overlap the active workload lifecycle. No request-relative ordering or liveness is implied.
     // Feature `scenario.mutate-during-workload.v1`; same mutation capabilities as mutate.
     MutateStep mutate_during_workload = 18;
+    // Wait for application of an armed hold without releasing it (scenario.await-hold.v1).
+    AwaitHoldStep await_hold = 19;
+    // scenario.live-checkpoint.v1: wait for actual application of an armed fault, bounded independently of the run.
+    AwaitFaultAppliedStep await_fault_matched = 27; // scenario.native-client-recovery.v1
+    AwaitFaultAppliedStep await_fault_applied = 20;
+    DisarmFaultStep disarm_fault = 21; // scenario.disarm-fault.v1
+    PlaceTransactionCoordinatorStep place_transaction_coordinator = 25; // scenario.transaction-coordinator-placement.v1
+    ShareCoordinatorKey place_group_away_from_share = 92; // scenario.share-coordinator.v1
+    PlaceGroupCoordinatorStep place_group_coordinator = 24; // scenario.group-coordinator-binding.v1
+    AwaitPartitionProgressStep await_partition_progress = 91;
+    AwaitConnectionRejectionStep await_connection_rejection = 28; // scenario.outage-recovery.v1
+    AwaitGroupEmptyStep await_group_empty = 26; // scenario.native-group-isolation.v1
+    AwaitTransactionExpiryStep await_transaction_expiry = 23; // scenario.transaction-expiry.v1
+    AwaitIncrementalFetchStep await_incremental_fetch = 22; // scenario.fetch-session-evidence.v1
   }
 }
 
 // Explicit lifecycle of the caller-provided workload. No backend capabilities are needed.
+message DisarmFaultStep { string rule_id = 1; }
 message StartWorkloadStep {}
 message AwaitWorkloadStep {}
-message AwaitWorkloadCheckpointStep { string name = 1; }
+message AwaitWorkloadCheckpointStep {
+  string name = 1;
+  // Explicit opt-in: pause only the control lane; background actors may continue.
+  bool live_control_lane = 2;
+}
+message PlaceTransactionCoordinatorStep { string transactional_id = 1; optional int32 broker = 2; }
+message PlaceGroupCoordinatorStep { string group = 1; optional int32 broker = 2; }
+message AwaitConnectionRejectionStep { string name = 1; string prior_witness = 2; optional int32 broker = 3; uint64 minimum = 4; uint32 timeout_millis = 5; }
+message AwaitGroupEmptyStep { string name = 1; string prior_witness = 2; string group = 3; uint32 timeout_millis = 4; }
+message AwaitTransactionExpiryStep {
+  string name = 1;
+  string prior_witness = 2;
+  string transactional_id = 3;
+  uint32 expected_timeout_millis = 4;
+  uint32 timeout_millis = 5;
+}
+message AwaitIncrementalFetchStep {
+  optional int32 broker = 1;
+  uint32 timeout_millis = 2;
+  optional uint32 minimum_connections = 3; // default 1; greater values require scenario.fetch-session-windows.v1
+  uint32 minimum_forgotten = 4; // scenario.fetch-session-continuity.v1
+  optional string after_witness = 5; // use its ordered frontier instead of the wait's admission frontier
+}
+message AwaitFaultAppliedStep { string rule_id = 1; uint32 timeout_millis = 2; }
 message ResumeWorkloadStep { string name = 1; }
 
 enum JoinPolicy {
@@ -2651,17 +3239,124 @@ message PrepareObservationStep {
 
 message AwaitObservationStep {
   string rule_id = 1;
+  optional uint32 timeout_millis = 2; // scenario.native-consumer.v1; absent preserves scenario deadline
 }
 
 message ArmStep {
   FaultRuleSpec rule = 1;
 }
 
+message AwaitHoldStep {
+  string rule_id = 1;
+  reserved 2; // formerly shared with ReleaseHoldStep; severance is never an await operation
+  optional uint64 response_withheld_timeout_millis = 3; // scenario.fetch-leader-transition.v1
+}
 message ReleaseHoldStep {
   string rule_id = 1;
+  optional string sever_coordinator_witness = 2; // scenario.sever-held-response.v1; require exactly one lost hold
+  optional uint32 peer_close_timeout_millis = 3; // scenario.offset-departure.v1; require retained peer-close delivery
 }
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
+message BatchOffsetFetchAssertion {
+  string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; optional int32 broker = 4;
+  string before = 5; string after = 6; repeated GroupOffsetResult groups = 7;
+  optional string fault_rule_id = 8; optional string previous_window = 9;
+}
+message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
+message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
+message GroupBindingAssertion { string actor = 1; uint32 ordinal = 2; string lookup_actor = 3; uint32 lookup_ordinal = 4; string group = 5; optional int32 broker = 6; string before = 7; string after = 8; }
+message CoordinatorLookupAssertion {
+  string actor = 1;
+  uint32 action_ordinal = 2;
+  string before = 3;
+  string after = 4;
+  optional string fault_rule_id = 5;
+  CoordinatorKind kind = 6;
+  uint32 version = 7;
+  repeated CoordinatorKeyExpectation keys = 8;
+}
+message CoordinatorInitAssertion {
+  string actor = 1;
+  uint32 action_ordinal = 2;
+  string before = 3;
+  string after = 4;
+  uint32 lookup_ordinal = 5;
+  string key = 6;
+  CoordinatorRoute route = 7;
+  optional int32 expected_error = 8;
+}
+message CoordinatorMovedAssertion {
+  string transactional_id = 1;
+  string before = 2;
+  string after = 3;
+}
+// Counts applications to requests in (after_witness, through_witness] on the complete trace.
+message RequestApiAllowlistAssertion { string after_witness = 1; string through_witness = 2; repeated int32 allowed_api_keys = 3; }
+message AppliedResponseAssertion { string rule_id = 1; optional int32 api_key = 2; TopicPartitionRef partition = 3; string before = 4; string after = 5; optional int32 broker = 6; optional uint32 version = 7; }
+message BatchProduceAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8; }
+message FaultResultAssertion { string rule_id = 1; optional int32 api_key = 2; RequestPhase phase = 3; TopicPartitionRef partition = 4; optional int32 error_code = 5; }
+message GroupResponseAssertion { string group = 1; string before = 2; string after = 3; string route = 4; repeated int32 apis = 5; optional int32 error_code = 6; repeated int32 forbidden_after = 7; }
+message GroupOutageAssertion { string group = 1; string before = 2; string expired = 3; string route = 4; }
+message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; uint32 before_ordinal = 3; uint32 after_ordinal = 4; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9; }
+message FetchForgottenAssertion { TopicPartitionRef partition = 1; optional int32 broker = 2; string before = 3; string after = 4; uint32 minimum_forgotten = 5; }
+message FetchSessionMoveAssertion { TopicPartitionRef partition = 1; optional int32 old_broker = 2; optional int32 new_broker = 3; string before = 4; string after = 5; string rule_id = 6; string through = 7; }
+message MetadataTopologyAssertion { string actor = 1; uint32 action_ordinal = 2; string topic = 3; string witness = 4; }
+message FaultApplicationWindowAssertion { string rule_id = 1; optional int32 api_key = 2; optional uint32 exactly = 3; string after_witness = 4; string through_witness = 5; }
+message ConnectionRejectionAssertion { string before = 1; string after = 2; optional int32 broker = 3; uint64 minimum = 4; }
+message MemberRequestAssertion { string group = 1; string actor = 2; uint32 ordinal = 3; uint32 api = 4; optional int32 error_code = 5; string before = 6; string after = 7; string member_witness = 8; string generation_witness = 9; string joined_witness = 10; }
+message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; uint32 ordinal = 4; uint32 api = 5; string remover = 6; uint32 removal_ordinal = 7; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13; }
+message RawDisconnectAssertion { string rule_id = 1; string actor = 2; uint32 ordinal = 3; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9; }
+message WireAcksAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9; }
+message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; }
+message ResolutionOffset { string witness = 1; string group = 2; TopicPartitionRef partition = 3; int64 committed_offset = 4; }
+message TransactionResolutionAssertion { string actor = 1; uint32 ordinal = 2; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4; }
+message GroupMoveTriggerAssertion { string group = 1; uint32 api = 2; string before = 3; string after = 4; string rule_id = 5; }
+message TransactionClosedAssertion { string witness = 1; string transactional_id = 2; }
+// Broker lifecycle is observed through ordered topology and data-plane evidence.
+message BrokerLifecycleAssertion {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_ADD = 1;
+    KIND_REPLACE = 2;
+    KIND_RETIRE = 3;
+  }
+  TopicPartitionRef partition = 1;
+  optional int32 changed_broker = 2;
+  optional int32 old_leader = 3;
+  // -1 selects the independently witnessed successor after retirement.
+  optional int32 new_leader = 4;
+  Kind kind = 5;
+  string before = 6;
+  string absent = 7;
+  string ready = 8;
+  string recovered = 9;
+  string terminal = 10;
+}
+
+message ControllerCreateAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 receiving = 5; optional int32 native_controller = 6; }
+message NegotiatedVersionsAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; uint32 api = 5; uint32 minimum_highest = 6; }
+message MetadataPipelineAssertion { string rule_id = 1; string head = 2; optional string bystander = 3; }
+message OverlappingInitAssertion {
+  string rule = 1;
+  string transactional_id = 2;
+  TopicPartitionRef partition = 3;
+  string old_actor = 4;
+  uint32 old_ordinal = 5;
+  string new_actor = 6;
+  uint32 new_ordinal = 7;
+  uint32 probe_ordinal = 8;
+  string held = 9;
+  string initialized = 10;
+  string committed = 11;
+  string late = 12;
+  string probed = 13;
+  string end = 14;
+  string old_state = 15;
+  string new_state = 16;
+}
+message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; uint32 departed_ordinal = 4; string fresh_actor = 5; uint32 fetch_a_ordinal = 6; uint32 fetch_b_ordinal = 7; uint32 reject_ordinal = 8; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15; }
+message TopicIdFetchAssertion { string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11; }
 message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
@@ -2689,6 +3384,60 @@ message ScenarioAssertion {
     OffsetCommitRetryAssertion offset_commit_retry = 15;
     // Feature scenario.assert.topology-recovery.v1. A quiescent topology move and successful selected traffic.
     TopologyRecoveryAssertion topology_recovery = 16;
+    GroupChurnAssertion group_churn = 17; // scenario.assert.group-churn.v1
+    PartitionRequestWindowAssertion partition_request_window = 18; // scenario.assert.partition-window.v1
+    TransactionRequestAssertion transaction_request = 19; // scenario.transaction-actors.v1
+    GroupTrafficAssertion group_traffic = 20; // scenario.classic-group-wire.v1
+    LogValuesAssertion log_values = 22; // scenario.producer-outcomes.v1
+    PartitionTrafficAssertion partition_traffic = 24; // scenario.partition-recovery.v1
+    CompressionRetryAssertion compression_retry = 27; // scenario.partition-recovery.v1
+    CoordinatorRouteAssertion coordinator_route = 26; // scenario.partition-recovery.v1
+    ProducerReinitializationAssertion producer_reinitialization = 25; // scenario.partition-recovery.v1
+    TransactionProtocolAssertion transaction_protocol = 23; // scenario.transaction-protocol.v1
+    PartitionResponseWindowAssertion partition_response_window = 28; // scenario.assert.partition-response-window.v1
+    CoordinatorLookupAssertion coordinator_lookup = 34; // scenario.coordinator-discovery.v1
+    CoordinatorInitAssertion coordinator_init = 35;
+    CoordinatorMovedAssertion coordinator_moved = 36;
+    GroupBindingAssertion group_binding = 37;
+    BatchOffsetFetchAssertion batch_offset_fetch = 39; // scenario.batch-offset-fetch.v1
+    TransactionPlacementAssertion transaction_placement = 40; // scenario.transaction-coordinator-placement.v1
+    GroupPlacementAssertion group_placement = 38; // scenario.group-coordinator-binding.v1
+    RequestApiAllowlistAssertion request_api_allowlist = 43; // scenario.topic-lifecycle.v1
+    NegotiatedVersionsAssertion negotiated_versions = 91;
+    ControllerCreateAssertion controller_create = 92;
+    MemberRequestAssertion member_request = 93;
+    HeldMemberResponseAssertion held_member_response = 94;
+    RawDisconnectAssertion raw_disconnect = 95;
+    ScopedTopicAssertion scoped_topic = 100;
+    ProtocolProbeAssertion protocol_probe = 101;
+    ShareCoordinatorAssertion share_coordinator = 99; // scenario.share-coordinator.v1
+    OverlappingInitAssertion overlapping_init = 98; // scenario.overlapping-init.v1
+    DepartedCommitAssertion departed_commit = 97; // scenario.offset-departure.v1
+    TopicIdFetchAssertion topic_id_fetch = 96; // scenario.topic-incarnation.v1
+    MetadataPipelineAssertion metadata_pipeline = 90; // scenario.metadata-pipeline.v1
+    WireAcksAssertion wire_acks = 56; // scenario.wire-acknowledgments.v1
+    TransactionResolutionAssertion transaction_resolution = 53; // scenario.transaction-resolution.v1
+    GroupMoveTriggerAssertion group_move_trigger = 54;
+    TransactionClosedAssertion transaction_closed = 55;
+    KeyedLogAssertion keyed_log = 81;
+    BrokerLifecycleAssertion broker_lifecycle = 80; // scenario.broker-lifecycle.v1
+    AppliedResponseAssertion applied_response = 52; // scenario.throttle-exchange.v1
+    BatchProduceAssertion batch_produce = 51; // scenario.wire-batch-produce.v1
+    ConnectionRejectionAssertion connection_rejection = 50; // scenario.outage-recovery.v1
+    FaultResultAssertion fault_result = 49; // scenario.native-client-recovery.v1
+    GroupResponseAssertion group_response = 47; // scenario.native-group-isolation.v1
+    GroupOutageAssertion group_outage = 48;
+    LeaderEpochHistoryAssertion leader_epoch_history = 46; // scenario.leader-epoch-history.v1
+    FetchForgottenAssertion fetch_forgotten = 44; // scenario.fetch-session-continuity.v1
+    FetchSessionMoveAssertion fetch_session_move = 45; // scenario.fetch-session-continuity.v1
+    MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
+    FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
+    TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
+    NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
+    FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
+    FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
+    FetchSessionAssertion fetch_session = 29; // scenario.fetch-session-evidence.v1
+    GroupMembershipAssertion group_membership = 21; // scenario.classic-group-wire.v1
   }
 }
 
@@ -2718,6 +3467,9 @@ message RetryIdentityAssertion {
   TopicPartitionRef partition = 2;
   // A partition-offsets witness taken at the cooperative recovery checkpoint.
   string after_witness = 3;
+  optional int32 applied_error_code = 4; // retry-identity.v2: require typed after-apply error instead of disconnect
+  bool before_apply = 5; // scenario.protocol-actors.v1: disconnect before apply
+  bool non_idempotent = 6; // only valid with before_apply disconnect
 }
 
 // The expected ordered visible records and isolation-specific log boundaries.
@@ -2734,6 +3486,176 @@ message ExactLogAssertion {
   repeated ExpectedLogRecord records = 5;
 }
 
+message TransactionProtocolAssertion {
+  string transactional_id = 1;
+  TopicPartitionRef partition = 2;
+  string group = 3;
+  string from = 4;
+  string to = 5;
+  bool implicit = 6;
+  bool initial = 7;
+  optional bool commit = 8;
+  bool offset_commit = 9;
+}
+message GroupTrafficExpectation {
+  optional int32 api_key = 1;
+  optional uint32 minimum = 2;
+  optional uint32 maximum = 3;
+  string coordinator_witness = 4;
+  repeated int32 errors = 5;
+  bool select_coordinator = 6; // scenario.native-consumer.v1; count only matching route
+}
+// Exact visible contents, or explicitly optional records, without assuming a fixed number of transaction markers.
+message LogValuesAssertion {
+  string witness = 1;
+  TopicPartitionRef partition = 2;
+  repeated string required = 3;
+  repeated string optional_values = 4;
+  bool unordered_required = 5; // scenario.topic-lifecycle.v1
+}
+message GroupTrafficAssertion {
+  string group = 1;
+  string from = 2;
+  string to = 3;
+  repeated GroupTrafficExpectation expectations = 4;
+  repeated int32 order = 5;
+  bool coordinator_changed = 6;
+  bool join_before_sync = 7; // scenario.native-consumer.v1
+}
+enum MembershipRelation {
+  MEMBERSHIP_RELATION_UNSPECIFIED = 0;
+  MEMBERSHIP_RELATION_ANY = 1;
+  MEMBERSHIP_RELATION_SAME = 2;
+  MEMBERSHIP_RELATION_DISJOINT = 3;
+}
+message GroupMembershipAssertion {
+  string group = 1;
+  string witness = 2;
+  optional uint32 count = 3;
+  string previous = 4;
+  MembershipRelation relation = 5;
+  string heartbeat_after = 6;
+}
+message GroupChurnAssertion {
+  string group = 1;
+  string topic = 2;
+  uint32 partitions = 3;
+  string routing_start = 4;
+  string before = 5;
+  string after = 6;
+  string topology_after = 7;
+  bool require_rejoin = 8;
+}
+message CompressionRetryAssertion {
+  TopicPartitionRef partition = 1;
+  string before = 2;
+  string after = 3;
+  uint32 codec = 4;
+  optional int32 old_broker = 5;
+}
+message CoordinatorRouteAssertion {
+  string key = 1;
+  bool transactional = 2;
+  string topology = 3;
+  string from = 4;
+  string to = 5;
+  repeated int32 apis = 6;
+}
+message FetchLeaderTransitionAssertion {
+  TopicPartitionRef partition = 1;
+  optional int32 old_broker = 2;
+  optional int32 new_broker = 3;
+  string before = 4;
+  string after = 5;
+  bool require_fresh_successor = 6;
+  optional string held_response_rule_id = 7;
+}
+message NativeProducerIdentityAssertion {
+  TopicPartitionRef partition = 1;
+  string transactional_id = 2;
+  string actor = 3;
+  uint32 action_ordinal = 4;
+  string before = 5;
+  string after = 6;
+  uint32 batch_count = 7;
+}
+message FetchSessionWindowsAssertion {
+  TopicPartitionRef partition = 1;
+  optional int32 broker = 2;
+  message Window {
+    string start = 1;
+    string end = 2;
+    uint32 minimum_connections = 3; // positive; counts distinct backend connections, not actors
+  }
+  repeated Window windows = 3; // chronological, nonoverlapping windows
+}
+message FetchSessionAssertion {
+  optional int32 broker = 1;
+  optional string fault_rule_id = 2;
+  optional int32 error_code = 3; // paired with fault_rule_id
+}
+message PartitionResponseWindowAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional int32 broker = 5;
+  optional int32 code = 6;
+  uint32 minimum = 7;
+  optional uint32 maximum = 8; // absent means unbounded
+  optional string group = 9; // required for OffsetCommit; scopes the attributed request
+}
+message PartitionTrafficAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
+  optional int32 broker = 7;
+  bool all_acks = 8;
+  repeated int32 required_codes = 9;
+  bool select_broker = 10; // scenario.external-intervention.v1: filter selected broker instead of asserting every request route
+}
+message ProducerReinitializationAssertion {
+  TopicPartitionRef partition = 1;
+  string rule_id = 2;
+  string before = 3;
+  string after = 4;
+  uint32 max_attempts = 5;
+  bool cold = 6; // scenario.native-client-recovery.v1
+}
+message PartitionRequestWindowAssertion {
+  optional int32 api_key = 1;
+  TopicPartitionRef partition = 2;
+  string before = 3;
+  string after = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
+}
+
+// Count attributed transactional requests, optionally from a witness frontier and
+// require every application of a named fault to belong to that request selection.
+message TransactionCoordinatorRecoveryAssertion {
+  string transactional_id = 1;
+  string before = 2;
+  string after = 3;
+  string rule_id = 4;
+  string moved = 5;
+}
+
+message TransactionRequestAssertion {
+  optional int32 api_key = 1;
+  string transactional_id = 2;
+  optional bool commit = 3;
+  string before_witness = 4;
+  optional uint32 minimum = 5;
+  optional uint32 maximum = 6;
+  string rule_id = 7;
+  uint32 fault_count = 8;
+  string after_witness = 9; // optional bounded window; scenario.producer-outcomes.v1
+  optional int32 fault_error = 10; // scenario.transaction-recovery.v1
+}
 message GroupRecoveryAssertion {
   string after = 1;
   optional string before = 2;
@@ -2769,6 +3691,9 @@ message CountAssertion {
   CountTarget target = 2;
   CountComparison comparison = 3;
   optional uint64 expected = 4;
+  string after_witness = 5; // scenario.assert.count-window.v1; strictly after the partition-offset frontier
+  string through_witness = 6; // scenario.assert.closed-count-window.v1; inclusive ending frontier
+  string named_topic = 7; // scenario.assert.named-topic-count.v1; Metadata/ListOffsets explicitly naming this topic
 }
 
 // No request of the API was observed (no response of it reported the error, when `error_code` is set), judged on the complete
@@ -2811,8 +3736,17 @@ message StateInvariantSpec {
     CommittedAbsentInvariant committed_absent = 3;
     CommittedNotBeyondEndInvariant committed_not_beyond_end = 4;
     OffsetsNeverRegressedInvariant offsets_never_regressed = 5;
+    LeaderIsInvariant leader_is = 8; // scenario.wire-topic-id-fetch.v1
+    OpenConnectionsInvariant open_connections = 9; // scenario.assert.connection-count.v1
+    TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
+    TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
   }
 }
+
+message LeaderIsInvariant { string witness = 1; TopicPartitionRef partition = 2; optional int32 broker = 3; }
+message OpenConnectionsInvariant { string witness = 1; optional int32 broker = 2; StateComparison comparison = 3; optional uint64 value = 4; }
+message TopicIdentityUnchangedInvariant { string before = 1; string after = 2; string topic = 3; }
+message TopicLayoutInvariant { string witness = 1; string topic = 2; optional uint32 partitions = 3; } // absent partitions means topic must not exist
 
 message EndOffsetInvariant {
   string witness = 1;
@@ -2911,6 +3845,8 @@ message ValidateScenarioResponse {
   // The definition digest a run of it would carry in `provenance.digest` (#205): of the portable definition alone, so it is the
   // same whatever backend and target the run is created with. Validation needs no backend and provisions nothing.
   string definition_digest = 3;
+  // Same definition-derived remote extensions as catalogue discovery. Independent of the target and caller.
+  repeated string required_feature_ids = 4;
 }
 
 message VariantCapabilities {
@@ -2926,6 +3862,8 @@ message CreateRunRequest {
   // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
   ExecutionTarget target = 5;
   RunEvidencePolicy evidence_policy = 6;
+  // Opt-in actor binding contract. Required with scenario.actor-report.v1 for actor definitions.
+  ActorBinding actor_binding = 7;
 }
 
 // Where and how a definition runs (#205). Write-only secrets inside `security` follow SecuritySpec: never returned, echoed,
@@ -2960,6 +3898,220 @@ message GetRunRequest {
   string host_instance_id = 3;
 }
 
+// Claims made by the client binding, not independent Kafka evidence. The binding
+// describes the actual driver; each intervention is explicitly bound or a direct control.
+message ActorBinding {
+  string client_profile = 1;
+  repeated InterventionBinding interventions = 2;
+}
+enum InterventionMode {
+  INTERVENTION_MODE_UNSPECIFIED = 0;
+  INTERVENTION_MODE_DIRECT_CONTROL = 1;
+  INTERVENTION_MODE_EXTERNAL = 2;
+}
+message InterventionBinding {
+  string checkpoint = 1;
+  InterventionMode mode = 2;
+  string action_id = 3;
+}
+message InterventionReceipt {
+  InterventionBinding binding = 1;
+  // Presence of a receipt is a completion claim, not proof the external action occurred.
+}
+message ActorRecordObservation {
+  int32 partition = 1;
+  int64 offset = 2;
+  string value = 3;
+}
+message ActorAckObservation {
+  int32 partition = 1;
+  int64 offset = 2;
+  string value = 3;
+  string error = 4;
+}
+message ActorRevocationObservation { repeated int32 partitions = 1; }
+message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
+message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
+message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4; }
+message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4; }
+message ActorWireFetchObservation { uint32 action_ordinal = 1; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; string matched_token = 7; }
+message ActorListOffsetObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
+message ActorCommittedRecordObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
+message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
+message ActorProduceAttemptObservation {
+  uint32 action_ordinal = 1;
+  string topic = 2;
+  uint32 partition = 3;
+  optional bool succeeded = 4;
+  string error = 5;
+  optional int32 kafka_error_code = 6;
+  bool native_callback = 7;
+}
+message MetadataPartitionObservation {
+  uint32 partition = 1;
+  optional int32 error_code = 2;
+  optional int32 leader = 3;
+  repeated int32 replicas = 4;
+  repeated int32 offline_replicas = 5;
+}
+message ActorWireMetadataObservation {
+  uint32 action_ordinal = 1;
+  string topic = 2;
+  optional int32 topic_error = 3;
+  repeated MetadataPartitionObservation partitions = 4;
+  repeated int32 brokers = 5;
+  string topic_id = 6; // canonical lower-case hex; absent if no usable v10+ ID
+  optional uint32 transport_attempts = 7; // present only for explicitly retried fresh reads
+}
+message ActorFetchStartObservation {
+  uint32 action_ordinal = 1;
+  optional bool written = 2;
+  uint32 poll_calls = 3;
+}
+message NativeProducerIdentityObservation {
+  uint32 action_ordinal = 1;
+  optional int64 producer_id = 2;
+  optional int32 producer_epoch = 3;
+}
+message ActorStagedOffsetObservation {
+  uint32 action_ordinal = 1;
+  string group_actor = 2;
+  optional int64 producer_id = 3;
+  optional int32 producer_epoch = 4;
+  optional int32 add_offsets_error = 5;
+  optional int32 txn_offset_commit_error = 6;
+}
+message ActorStableOffsetObservation {
+  uint32 action_ordinal = 1;
+  optional int32 top_error = 2;
+  optional int32 partition_error = 3;
+  optional int64 offset = 4;
+  uint32 attempts = 5;
+}
+// Native EndTransaction(TryCommit) returned a refusal before its deadline.
+// A native commit refusal; absent expected_error allows any actual native refusal.
+message ActorFailedCommit {
+  string actor = 1;
+  uint32 timeout_millis = 2;
+  optional int32 expected_error = 3;
+}
+message ActorFailedCommitObservation {
+  uint32 action_ordinal = 1;
+  string error = 2;
+  optional int32 kafka_error_code = 3;
+  optional bool returned_before_deadline = 4;
+}
+message CoordinatorKeyObservation {
+  string key = 1;
+  optional int32 error_code = 2;
+  optional int32 node = 3;
+  string endpoint = 4;
+}
+message ActorCoordinatorLookupObservation {
+  uint32 action_ordinal = 1;
+  CoordinatorKind kind = 2;
+  uint32 version = 3;
+  uint32 attempts = 4;
+  repeated CoordinatorKeyObservation keys = 5;
+  repeated int32 preceding_errors = 6;
+}
+message ActorGroupBindingObservation { uint32 action_ordinal = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; string group = 4; optional int32 node = 5; string endpoint = 6; }
+message ActorCoordinatorInitObservation {
+  uint32 action_ordinal = 1;
+  uint32 lookup_ordinal = 2;
+  string key = 3;
+  optional int32 node = 4;
+  optional int32 error_code = 5;
+  string endpoint = 6;
+}
+message ActorOffsetReceipt { uint32 action_ordinal = 1; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; uint32 departed_start_ordinal = 5; }
+message ActorObservation {
+  repeated ActorTransactionInitReceipt transaction_init_receipts = 97;
+  repeated ActorSupersededTransactionReceipt superseded_transaction_receipts = 98;
+  repeated ActorScopedTopicReceipt scoped_topic_receipts = 100;
+  repeated ActorProtocolProbeReceipt protocol_probe_receipts = 101;
+  repeated ActorShareCoordinatorReceipt share_coordinator_receipts = 99;
+  repeated ActorOffsetReceipt offset_receipts = 96;
+  repeated ActorKeyedBatchObservation keyed_batches = 81;
+  string actor = 1;
+  repeated string values = 2;
+  repeated ActorRecordObservation records = 3;
+  repeated ActorAckObservation acknowledgements = 4;
+  repeated ActorRevocationObservation revocations = 5;
+  repeated string errors = 6;
+  repeated ActorProducerIdentity producer_identities = 7;
+  repeated ActorTopicAdminObservation topic_admin_observations = 8;
+  repeated ActorPollWindowObservation poll_windows = 9;
+  repeated uint32 completed_native_commits = 10;
+  repeated ActorNativePollObservation native_polls = 11;
+  repeated ActorCommittedRecordObservation committed_records = 13;
+  repeated ActorListOffsetObservation native_list_offsets = 14;
+  repeated ActorWireFetchObservation wire_fetches = 15;
+  repeated ActorWireMetadataObservation wire_metadata = 16;
+  repeated ActorFetchStartObservation fetch_starts = 17;
+  repeated NativeProducerIdentityObservation native_producer_identities = 18;
+  repeated ActorStagedOffsetObservation staged_offsets = 19;
+  repeated ActorStableOffsetObservation stable_offsets = 20;
+  repeated ActorFailedCommitObservation failed_commits = 21;
+  repeated ActorCoordinatorLookupObservation coordinator_lookups = 22;
+  repeated ActorCoordinatorInitObservation coordinator_inits = 23;
+  repeated ActorGroupBindingObservation group_bindings = 24;
+  repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorThrottleObservation throttle_probes = 32;
+  repeated ActorExternalObservation external_actions = 91;
+  repeated ActorApiVersionsObservation api_versions = 92;
+  repeated ActorControllerObservation controller_exchanges = 93;
+  repeated ActorMemberReceipt member_receipts = 94;
+  repeated ActorRawProduceReceipt raw_produce_receipts = 95;
+  repeated ActorMetadataPipelineObservation metadata_pipelines = 90;
+  repeated ActorWireAcksObservation wire_acks = 37;
+  repeated ActorTransactionResolutionObservation transaction_resolutions = 35;
+  repeated ActorTransactionRecoveryObservation transaction_recoveries = 36;
+  repeated ActorResetPollObservation reset_polls = 34;
+  repeated ActorTimedProduceObservation timed_produces = 33;
+  repeated ActorBatchProduceObservation batch_produces = 31; // scenario.wire-batch-produce.v1
+  repeated ActorConsumerErrorObservation consumer_errors = 30; // scenario.native-group-isolation.v1
+  repeated ActorLeaderEpochCapture leader_epochs = 28; // scenario.leader-epoch-history.v1
+  repeated ActorEpochEndOffsetObservation epoch_end_offsets = 29;
+  repeated ActorTopicPollObservation topic_polls = 27; // scenario.multi-topic-subscription.v1
+  repeated ActorDiscoveryObservation discovery = 26;
+  repeated ActorProduceAttemptObservation produce_attempts = 12; // scenario.native-producer.v1
+}
+message ActorCoordinatorObservation { string witness = 1; string group = 2; int32 node = 3; }
+message ActorLogObservation { string witness = 1; repeated string values = 2; }
+message ActorControlAck { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; string error = 4; }
+message ActorQueuedCallbacks { string actor = 1; repeated ActorControlAck callbacks = 2; }
+message ActorQuietCallbacks { string actor = 1; optional uint64 elapsed_nanos = 2; optional uint32 completions = 3; }
+message ActorAssignedMember { string actor = 1; repeated int32 partitions = 2; }
+message ActorAssignmentSnapshot { repeated ActorAssignedMember members = 1; }
+message ActorPartitionBindingSnapshot { string actor = 1; string name = 2; repeated int32 owned = 3; }
+message ActorValuesSnapshot { string actor = 1; repeated string values = 2; repeated string errors = 3; }
+message ActorRevocationSnapshot { string actor = 1; repeated ActorRevocationObservation events = 2; }
+message ActorFinalizedFeatureObservation { string name = 1; optional int32 level = 2; }
+message ActorProcessedPosition { optional int32 partition = 1; optional int64 offset = 2; optional string value = 3; }
+message ActorProcessedRecord { string actor = 1; string input_topic = 2; ActorProcessedPosition input = 3; string output_topic = 4; ActorProcessedPosition output = 5; }
+// Observations at the actual action boundary, not reconstructed from final actor state.
+message ActorControlReceipt {
+  uint32 action_ordinal = 1;
+  oneof observation {
+    ActorQueuedCallbacks acknowledged = 2;
+    ActorQuietCallbacks quiet = 3;
+    ActorAssignmentSnapshot assignment = 4;
+    ActorPartitionBindingSnapshot partition_binding = 5;
+    ActorValuesSnapshot values = 6;
+    ActorRevocationSnapshot revocations = 7;
+    ActorFinalizedFeatureObservation feature = 8;
+    ActorProcessedRecord processed = 9;
+  }
+}
+message ActorCompletionReport {
+  // Actual completed action ordinals (1-based), in the current control-lane order.
+  repeated uint32 completed_actions = 1;
+  repeated ActorObservation actors = 2;
+  repeated ActorCoordinatorObservation coordinators = 3;
+  repeated ActorLogObservation logs = 4;
+  repeated ActorControlReceipt control_receipts = 5;
+}
 message SignalWorkloadRequest {
   string run_id = 1;
   repeated string required_features = 2;
@@ -2974,6 +4126,10 @@ message SignalWorkloadRequest {
   // Mutually exclusive with barrier and report. Claim quiescence at the next selected checkpoint.
   // The caller must wait for its name in resumed_workload_checkpoints before driving further traffic.
   optional string checkpoint = 6;
+  // Required on the bound intervention checkpoint only; exact replay is idempotent.
+  InterventionReceipt intervention_receipt = 7;
+  // Final signal only, required for a run created with an actor binding.
+  ActorCompletionReport actor_report = 8;
 }
 
 message CancelRunRequest {
@@ -3016,6 +4172,11 @@ message Run {
   repeated string workload_checkpoints = 12;
   repeated string arrived_workload_checkpoints = 13;
   repeated string resumed_workload_checkpoints = 14;
+  ActorBinding actor_binding = 15;
+  repeated InterventionReceipt intervention_receipts = 16;
+  // Retained claim, independent of trace availability. Never an independent witness.
+  ActorCompletionReport actor_report = 17;
+  string binding_digest = 18;
 }
 
 enum StepState {

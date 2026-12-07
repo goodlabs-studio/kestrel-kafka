@@ -7,6 +7,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -28,7 +29,6 @@ var StateReadTimeout = 10 * time.Second
 
 // MaxPendingStateReads bounds the reads of broker state that can be waiting for kfake's loop at once.
 const MaxPendingStateReads = 8
-
 
 // Partition names one partition of a topic.
 type Partition struct {
@@ -241,19 +241,49 @@ type GroupCoordinator struct {
 	Coordinator int32
 }
 
+type TransactionCoordinator struct {
+	TransactionalID string
+	Coordinator     int32
+}
+
+type ShareCoordinatorKey struct {
+	Group, Topic string
+	Partition    int32
+}
+type ShareCoordinator struct {
+	Key         ShareCoordinatorKey
+	TopicID     string
+	Coordinator int32
+}
+
 // Topology is the brokers there are, in id order, and the topics and group coordinators that were asked for, in name
 // order.
 type Topology struct {
-	Brokers      []int32
-	Topics       []TopicTopology
-	Coordinators []GroupCoordinator
+	Brokers                 []int32
+	Topics                  []TopicTopology
+	Coordinators            []GroupCoordinator
+	TransactionCoordinators []TransactionCoordinator
+	ShareCoordinators       []ShareCoordinator
 }
 
 // Topology reads the topology: the brokers the cluster has now (from its own bookkeeping, which kfake mirrors), and
 // the named topics and groups from kfake. A topic kfake does not have is Exists == false.
-func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
+func (c *Cluster) Topology(topics, groups, transactionalIDs []string, shareKeys ...ShareCoordinatorKey) (Topology, error) {
+	var invalid error
+	shares := append([]ShareCoordinatorKey(nil), shareKeys...)
+	sort.Slice(shares, func(i, j int) bool {
+		a, b := shares[i], shares[j]
+		if a.Group != b.Group {
+			return a.Group < b.Group
+		}
+		if a.Topic != b.Topic {
+			return a.Topic < b.Topic
+		}
+		return a.Partition < b.Partition
+	})
 	topics = sortedCopy(topics)
 	groups = sortedCopy(groups)
+	transactionalIDs = sortedCopy(transactionalIDs)
 	var out Topology
 	c.mu.Lock()
 	out.Brokers = append(out.Brokers, c.sortedIDs()...)
@@ -275,8 +305,23 @@ func (c *Cluster) Topology(topics, groups []string) (Topology, error) {
 		for _, g := range groups {
 			out.Coordinators = append(out.Coordinators, GroupCoordinator{Group: g, Coordinator: c.c.CoordinatorFor(g)})
 		}
+		for _, key := range shares {
+			info := c.c.TopicInfo(key.Topic)
+			if info == nil || c.c.PartitionInfo(key.Topic, key.Partition) == nil {
+				invalid = fmt.Errorf("%w: share partition %s-%d does not exist", ErrNotFound, key.Topic, key.Partition)
+				return
+			}
+			wireKey := fmt.Sprintf("%s:%s:%d", key.Group, base64.RawURLEncoding.EncodeToString(info.TopicID[:]), key.Partition)
+			out.ShareCoordinators = append(out.ShareCoordinators, ShareCoordinator{Key: key, TopicID: hex.EncodeToString(info.TopicID[:]), Coordinator: c.c.CoordinatorFor(wireKey)})
+		}
+		for _, id := range transactionalIDs {
+			out.TransactionCoordinators = append(out.TransactionCoordinators, TransactionCoordinator{TransactionalID: id, Coordinator: c.c.TransactionCoordinatorFor(id)})
+		}
 	}); err != nil {
 		return Topology{}, err
+	}
+	if invalid != nil {
+		return Topology{}, invalid
 	}
 	return out, nil
 }

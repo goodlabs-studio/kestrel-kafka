@@ -39,6 +39,7 @@ const (
 	// APIs; the API of the rule says which response is edited.
 	PatchSetTopicError           PatchKind = "set-topic-error"
 	PatchSetLeaderEpoch          PatchKind = "set-leader-epoch"
+	PatchAdvanceLeaderEpoch      PatchKind = "advance-leader-epoch"
 	PatchAppendPartitionReplicas PatchKind = "append-partition-replicas"
 	PatchSetOfflineReplicas      PatchKind = "set-offline-replicas"
 	PatchSetLogStartOffset       PatchKind = "set-log-start-offset"
@@ -124,7 +125,7 @@ func patchMinVersion(api int16, kind PatchKind) (int16, bool) {
 		case kmsg.CreateTopics:
 			return 2, true
 		}
-	case PatchSetLeaderEpoch:
+	case PatchSetLeaderEpoch, PatchAdvanceLeaderEpoch:
 		return 7, true
 	case PatchSetOfflineReplicas:
 		return 5, true
@@ -303,7 +304,7 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 			}
 		}
 		return fmt.Errorf("transport: the response lists no broker %d to rewrite", op.Broker)
-	case PatchSetPartitionLeader, PatchSetPartitionError, PatchSetPartitionReplicas, PatchSetLeaderEpoch, PatchAppendPartitionReplicas, PatchSetOfflineReplicas:
+	case PatchSetPartitionLeader, PatchSetPartitionError, PatchSetPartitionReplicas, PatchSetLeaderEpoch, PatchAdvanceLeaderEpoch, PatchAppendPartitionReplicas, PatchSetOfflineReplicas:
 		for i := range r.Topics {
 			name := ""
 			if r.Topics[i].Topic != nil {
@@ -329,6 +330,12 @@ func patchMetadata(r *kmsg.MetadataResponse, op PatchOp, resolve TopicResolver) 
 					r.Topics[i].Partitions[j].ISR = append([]int32(nil), op.ISR...)
 				case PatchSetLeaderEpoch:
 					r.Topics[i].Partitions[j].LeaderEpoch = op.Leader
+				case PatchAdvanceLeaderEpoch:
+					part := &r.Topics[i].Partitions[j]
+					if op.Leader <= 0 || part.LeaderEpoch < 0 || int64(part.LeaderEpoch)+int64(op.Leader) > 2147483647 {
+						return fmt.Errorf("transport: cannot advance leader epoch %d by %d", part.LeaderEpoch, op.Leader)
+					}
+					part.LeaderEpoch += op.Leader
 				case PatchAppendPartitionReplicas:
 					// The in-sync replicas and the offline ones are untouched: a follower that is listed and is not in sync.
 					r.Topics[i].Partitions[j].Replicas = append(r.Topics[i].Partitions[j].Replicas, op.Replicas...)

@@ -41,7 +41,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
  * the requests that one broker received, so it can act on the leader's answers and leave a follower's untouched (ORKA
  * {@code set-preferred-read-replica} and {@code strip-records} on the leader only). The serving broker is a property of the connection
  * a request arrived on, so the predicate is the same for every API; a cell is advertised for the APIs this contract drives (Produce,
- * Fetch and FindCoordinator, which any broker answers: a rule on one broker leaves the others' lookups untouched).
+ * Fetch, Heartbeat and FindCoordinator, which any broker answers: a rule on one broker leaves the others' answers untouched; a Heartbeat
+ * of an unknown member is answered by every broker with GROUP_ID_NOT_FOUND, so the injected UNKNOWN_MEMBER_ID tells the rule's own answer apart).
  *
  * <ul>
  *   <li>Given a partition led by one broker and followed by another, and a rule on the broker that LEADS, when both brokers are sent
@@ -72,6 +73,11 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
             throw new AssertionError("the backend advertises the broker predicate for FindCoordinator but its BrokerTraffic cannot send one");
         }
 
+        /** The error code of one Heartbeat of an unknown member of group {@code contract-group} sent to broker {@code broker}; the cluster's own answer is not 0. */
+        default int heartbeat(ClusterSession session, int broker) {
+            throw new AssertionError("the backend advertises the broker predicate for Heartbeat but its BrokerTraffic cannot send one");
+        }
+
         long lastRecordedSequence(ClusterSession session);
     }
 
@@ -99,7 +105,7 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
             assertThat(cell.matches()).isTrue();
             int api = Integer.parseInt(cell.group(1));
             String id = capability.value();
-            assertThat(api).as("%s: this contract has traffic for Produce, Fetch and FindCoordinator", id).isIn(0, 1, 10);
+            assertThat(api).as("%s: this contract has traffic for Produce, Fetch, Heartbeat and FindCoordinator", id).isIn(0, 1, 10, 12);
             ClusterSpecification three = new ClusterSpecification(3, List.of(new TopicSpec("contract-topic", 1)), KafkaTarget.of(3, 7));
             try (ClusterSession session = createBackend().start(three)) {
                 int leader = view.leaderOf(session, partition);
@@ -107,11 +113,11 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
                 if (api == 1) {
                     session.mutations().execute(new ClusterMutation.SetFollowers(partition, List.of(new BrokerId(follower))));
                 }
-                int code = api == 1 ? 29 : api == 10 ? 15 : 6;
+                int code = api == 1 ? 29 : api == 10 ? 15 : api == 12 ? 25 : 6;
                 java.util.function.IntUnaryOperator send = broker -> api == 1 ? traffic.fetch(session, broker)
-                        : api == 10 ? traffic.findCoordinator(session, broker) : traffic.produce(session, broker);
+                        : api == 10 ? traffic.findCoordinator(session, broker) : api == 12 ? traffic.heartbeat(session, broker) : traffic.produce(session, broker);
                 // A FindCoordinator names no topic and partition: its occurrences are counted for the cluster.
-                RequestSelector base = api == 10
+                RequestSelector base = api == 10 || api == 12
                         ? new RequestSelector(new KafkaApiKey((short) api), Optional.empty(), Optional.empty(), Optional.empty(),
                                 new Occurrence(1, OccurrenceScope.CLUSTER))
                         : RequestSelector.of(new KafkaApiKey((short) api), "contract-topic", 0,
@@ -124,8 +130,8 @@ public interface BrokerPredicateContract extends ClusterMutationContract, Observ
                 assertThat(FaultCapabilities.required(elsewhere)).as("the rule built for %s needs that capability", id).contains(capability);
                 ArmedRule armedElsewhere = session.faults().arm(elsewhere);
                 ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.from(armedElsewhere.replayCursor().getAsLong()));
-                if (api == 1) {
-                    assertThat(send.applyAsInt(leader)).as("%s: the leader's request is not the follower's rule's", id).isNotEqualTo(code);
+                if (api == 1 || api == 12) {
+                    assertThat(send.applyAsInt(leader)).as("%s: the request is not the other broker's rule's", id).isNotEqualTo(code);
                 } else {
                     assertThat(send.applyAsInt(leader)).as("%s: the request is not the other broker's rule's", id).isZero();
                 }

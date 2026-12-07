@@ -32,6 +32,8 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
@@ -49,6 +51,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 
 /**
  * Executes a scenario's steps in order against a session, then evaluates its assertions on the
@@ -187,8 +190,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
             return definition;
         }
         if (!session.runtimeCapabilities().supports(CoreCapabilities.OBSERVATION)) {
-            return invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
-                    + "an assertion is decided on the observed trace, so it cannot be evaluated");
+            return Optional.of(new ScenarioOutcome.Invalid("scenario " + scenario.name() + " has assertions but the session offers no observation: "
+                    + "an assertion is decided on the observed trace, so it cannot be evaluated"));
         }
         return Optional.empty();
     }
@@ -200,64 +203,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
      */
     @Override
     public Optional<ScenarioOutcome> validate(Scenario scenario) {
-        Objects.requireNonNull(scenario, "scenario");
-        if (scenario.hasVariants()) {
-            return invalid("scenario " + scenario.name() + " still has variants; the runner runs the selected one");
-        }
-        if (scenario.assertions().isEmpty()) {
-            return invalid("scenario " + scenario.name() + " has no assertions: a run that asserts nothing "
-                    + "proves nothing, so it cannot pass");
-        }
-        java.util.Set<String> witnessNames = new java.util.HashSet<>();
-        for (Step step : Steps.flatten(scenario.steps())) {
-            if (step instanceof Step.Witness witness && !witnessNames.add(witness.name())) {
-                return invalid("witness " + witness.name() + " is taken twice: the later record would hide the "
-                        + "earlier one, so an assertion could not say which state it read");
-            }
-        }
-        Optional<String> composition = Steps.problem(scenario.steps());
-        if (composition.isPresent()) {
-            return invalid("scenario " + scenario.name() + ": " + composition.get());
-        }
-        Optional<String> lifecycle = Steps.workloadProblem(scenario.steps(), workload != null);
-        if (lifecycle.isPresent()) return invalid(lifecycle.get());
-        if (!Steps.workloadCheckpoints(scenario.steps()).isEmpty() && !(workload instanceof WorkloadDriver.Cooperative)) {
-            return invalid("workload checkpoints require a cooperative workload driver");
-        }
-        if (signals == null) {
-            for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitSignal await) {
-                    return invalid("step AwaitSignal " + await.name() + " waits for an external signal and the run has no source "
-                            + "of signals, so it could never be satisfied");
-                }
-            }
-        }
-        if (workload == null) {
-            for (Assertion assertion : scenario.assertions()) {
-                if (assertion instanceof ApplicationAssertion
-                        || assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload()) {
-                    return invalid("assertion " + assertion.name() + " reads what the workload reports and the run has "
-                            + "no workload to observe (no workload)");
-                }
-            }
-            for (Step step : Steps.flatten(scenario.steps())) {
-                if (step instanceof Step.AwaitObservation || step instanceof Step.ReleaseHold) {
-                    return invalid("a " + step.getClass().getSimpleName() + " awaits traffic and the run has no workload to produce it, so it "
-                            + "could never be satisfied");
-                }
-            }
-        } else {
-            ClientProfile declared = scenario.compatibility().client();
-            if (declared.declared() && !declared.equals(workload.clientProfile())) {
-                return invalid("the scenario's compatibility was settled against client profile " + declared
-                        + " but the workload declares " + workload.clientProfile());
-            }
-        }
-        return Optional.empty();
-    }
-
-    private static Optional<ScenarioOutcome> invalid(String detail) {
-        return Optional.of(new ScenarioOutcome.Invalid(detail));
+        return ScenarioValidation.resolved(scenario, workload != null, workload instanceof WorkloadDriver.Cooperative,
+                signals != null, workload == null ? ClientProfile.undeclared() : workload.clientProfile());
     }
 
     /** Ends a run with an outcome from wherever it is detected. */
@@ -861,8 +808,60 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 ArmedRule acknowledged = session.faults().arm(inject.rule());
                 injected.add(inject.rule());
                 requireArmed(path, inject.rule().id(), acknowledged);
+            } else if (step instanceof Step.AwaitPartitionProgress progress) {
+                awaitPartitionProgress(progress,scope.iterations());
+            } else if (step instanceof Step.AwaitConnectionRejection rejection) {
+                awaitConnectionRejection(rejection,scope.iterations());
+            } else if (step instanceof Step.AwaitGroupEmpty empty) {
+                awaitGroupEmpty(empty,scope.iterations());
+            } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+                awaitTransactionExpiry(expiry,scope.iterations());
+            } else if (step instanceof Step.AwaitIncrementalFetch fetch) {
+                long now=time.nanoTime();
+                long limit=now+Math.min(Math.max(0L,deadline-now),fetch.timeout().toNanos());
+                long frontier;
+                signal.lock.lock();
+                try {
+                    var prefix=trace.events();
+                    frontier=prefix.isEmpty()?0:prefix.get(prefix.size()-1).sequence();
+                    if(fetch.afterWitness().isPresent()) {
+                        var anchor=witnesses.get(fetch.afterWitness().orElseThrow());
+                        if(anchor==null || !anchor.guarantee().satisfies(ConsistencyGuarantee.AT_LEAST_FRONTIER) || anchor.frontier().isEmpty())
+                            throw new Abort(new ScenarioOutcome.Invalid("missing or unordered Fetch wait anchor"));
+                        frontier=anchor.frontier().getAsLong();
+                    }
+                } finally { signal.lock.unlock(); }
+                final long after=frontier;
+                await("step " + path + " (incremental Fetch on broker " + fetch.broker() + ", minimum connections " + fetch.minimumConnections() + ")",
+                        () -> studio.goodlabs.kafka.kestrel.domain.event.FetchSessionEvidence.incrementalOn(trace.events(),fetch.broker(),after,fetch.minimumConnections(),fetch.minimumForgotten()).orElse(null),limit);
+            } else if(step instanceof Step.AwaitFaultMatched fault){
+                long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),fault.timeout().toNanos());
+                await("step "+path+" (AwaitFaultMatched "+fault.rule()+")",()->trace.matchOf(fault.rule(),0).orElse(null),limit);
+            } else if (step instanceof Step.AwaitFaultApplied fault) {
+                long now = time.nanoTime();
+                long remaining = Math.max(0L, deadline - now);
+                long limit = now + Math.min(remaining, fault.timeout().toNanos());
+                await("step " + path + " (AwaitFaultApplied " + fault.rule() + ")", () -> trace.appliedOf(fault.rule()).orElse(null), limit);
+            } else if (step instanceof Step.AwaitHold hold) {
+                if(hold.responseWithheldTimeout().isPresent()) {
+                    long now=time.nanoTime();long remaining=Math.max(0L,deadline-now);
+                    long limit=now+Math.min(remaining,hold.responseWithheldTimeout().orElseThrow().toNanos());
+                    await("step " + path + " (ResponseWithheld " + hold.rule() + ")", () -> trace.events().stream()
+                            .filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast)
+                            .filter(h -> h.ruleId().equals(hold.rule())).findFirst().orElse(null),limit);
+                } else await("step " + path + " (AwaitHold " + hold.rule() + ")", () -> trace.appliedOf(hold.rule()).orElse(null));
+            } else if (step instanceof Step.DisarmFault disarm) {
+                // Keep the id in cleanup until absence is acknowledged; unresolved mutations abort.
+                Disarming.toAbsence(session.faults(), disarm.rule());
+                armed.remove(disarm.rule());
             } else if (step instanceof Step.ReleaseHold release) {
                 releaseHold(path, release);
+            } else if(step instanceof Step.PlaceGroupAwayFromShare place){
+                placeGroupAwayFromShare(place);
+            } else if (step instanceof Step.PlaceTransactionCoordinator place) {
+                placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.currentTransaction(snapshot,place.transactionalId(),place.broker()));
+            } else if (step instanceof Step.PlaceGroupCoordinator place) {
+                placeGroupCoordinator(place);
             } else if (step instanceof Step.Mutate mutate) {
                 session.mutations().execute(mutate.mutation());
             } else if (step instanceof Step.PrepareObservation prepare) {
@@ -1146,6 +1145,115 @@ public final class StepScenarioRunner implements ScenarioRunner {
             }
         }
 
+        private void placeGroupAwayFromShare(Step.PlaceGroupAwayFromShare place){
+            try{
+                var before=studio.goodlabs.kafka.kestrel.domain.state.SharePlacement.from(place.key(),session.state().snapshot(place.request()));
+                int destination=before.distinctDestination();requireRunning("share placement");failIfUnreliable();
+                if(destination!=before.group())session.mutations().execute(place.move(destination));
+                requireRunning("share placement confirmation");failIfUnreliable();
+                before.confirm(studio.goodlabs.kafka.kestrel.domain.state.SharePlacement.from(place.key(),session.state().snapshot(place.request())),destination);
+            }catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("share placement: "+invalid.getMessage()));}
+        }
+
+        private void placeGroupCoordinator(Step.PlaceGroupCoordinator place) {
+            placeCoordinator(place.request(),place.move(),place.broker(),snapshot->studio.goodlabs.kafka.kestrel.domain.state.GroupPlacement.current(snapshot,place.group(),place.broker()));
+        }
+
+        private void placeCoordinator(studio.goodlabs.kafka.kestrel.domain.state.StateRequest request,studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation move,int broker,java.util.function.ToIntFunction<StateSnapshot> read) {
+            int initial;
+            try {initial=read.applyAsInt(session.state().snapshot(request));}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement premise: "+invalid.getMessage()));}
+            requireRunning("coordinator placement");failIfUnreliable();
+            if(initial!=broker)session.mutations().execute(move);
+            requireRunning("coordinator placement confirmation");failIfUnreliable();
+            int actual;
+            try {actual=read.applyAsInt(session.state().snapshot(request));}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement confirmation: "+invalid.getMessage()));}
+            if(actual!=broker)throw new Abort(new ScenarioOutcome.InfrastructureError("coordinator placement did not establish requested broker"));
+        }
+
+        private void awaitPartitionProgress(Step.AwaitPartitionProgress step,String iterations) {
+            var prior=witnesses.get(step.priorWitness());long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while(true){
+                requireRunning("partition progress wait");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"partition progress did not arrive within "+step.timeout()));
+                var snapshot=session.state().snapshot(step.request());requireRunning("partition progress read");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"partition progress read arrived after deadline"));
+                boolean reached;signal.lock.lock();try {reached=studio.goodlabs.kafka.kestrel.domain.state.PartitionProgress.reached(prior,snapshot,step.partition(),step.expectedEnd(),step.api(),step.broker(),trace.events());}
+                catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("partition progress evidence: "+invalid.getMessage()));}finally{signal.lock.unlock();}
+                if(reached){witnesses.put(step.name(),snapshot);if(!iterations.isEmpty())witnesses.put(step.name()+iterations,snapshot);return;}
+                signal.lock.lock();try{signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos()));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new Abort(new ScenarioOutcome.Cancelled("cancelled during partition progress wait"));}finally{signal.lock.unlock();}
+            }
+        }
+
+        private void awaitConnectionRejection(Step.AwaitConnectionRejection step,String iterations) {
+            var prior=witnesses.get(step.priorWitness());
+            try {studio.goodlabs.kafka.kestrel.domain.state.ConnectionRejectionEvidence.delta(prior,prior,step.broker());}
+            catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("connection rejection premise: "+invalid.getMessage()));}
+            long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while(true){
+                requireRunning("connection rejection wait");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"no sufficient refused connections within "+step.timeout()));
+                var snapshot=session.state().snapshot(step.request());requireRunning("connection accounting read");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"connection accounting arrived after deadline"));
+                long delta;
+                try{delta=studio.goodlabs.kafka.kestrel.domain.state.ConnectionRejectionEvidence.delta(prior,snapshot,step.broker());}
+                catch(IllegalArgumentException invalid){throw new Abort(new ScenarioOutcome.InfrastructureError("connection rejection evidence: "+invalid.getMessage()));}
+                if(delta>=step.minimum()){witnesses.put(step.name(),snapshot);if(!iterations.isEmpty())witnesses.put(step.name()+iterations,snapshot);return;}
+                signal.lock.lock();try{signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos()));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new Abort(new ScenarioOutcome.Cancelled("cancelled during connection rejection wait"));}finally{signal.lock.unlock();}
+            }
+        }
+
+        private void awaitGroupEmpty(Step.AwaitGroupEmpty step,String iterations) {
+            var prior=witnesses.get(step.priorWitness());
+            if(prior==null || !step.request().query().equals(prior.query()) || prior.frontier().isEmpty() || !prior.guarantee().satisfies(step.request().minimum()) || !(prior.answer() instanceof StateAnswer.Present p) || !(p.value() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateValue.GroupStateValue initial) || !initial.exists() || initial.members().size()!=1)
+                throw new Abort(new ScenarioOutcome.InfrastructureError("empty group wait lacks a witnessed sole member"));
+            long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while(true){
+                requireRunning("empty group wait");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"group did not expire within "+step.timeout()));
+                var snapshot=session.state().snapshot(step.request());requireRunning("group state read");failIfUnreliable();
+                if(limit-time.nanoTime()<=0)throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"group state arrived after deadline"));
+                if(snapshot==null || !step.request().query().equals(snapshot.query()) || snapshot.frontier().isEmpty() || !snapshot.guarantee().satisfies(step.request().minimum()) || snapshot.frontier().getAsLong()<prior.frontier().getAsLong() || !(snapshot.answer() instanceof StateAnswer.Present state) || !(state.value() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateValue.GroupStateValue group))throw new Abort(new ScenarioOutcome.InfrastructureError("missing or unordered group state during expiry"));
+                if(group.members().isEmpty()){
+                    witnesses.put(step.name(),snapshot);if(!iterations.isEmpty())witnesses.put(step.name()+iterations,snapshot);return;
+                }
+                if(group.members().size()!=1 || !group.members().get(0).memberId().equals(initial.members().get(0).memberId()))throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"unexpected membership before expiry"));
+                signal.lock.lock();try{signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos()));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new Abort(new ScenarioOutcome.Cancelled("cancelled during group expiry wait"));}finally{signal.lock.unlock();}
+            }
+        }
+
+        private void awaitTransactionExpiry(Step.AwaitTransactionExpiry step,String iterations) {
+            var query=new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState(step.transactionalId());
+            studio.goodlabs.kafka.kestrel.domain.state.StateValue.TransactionStateValue initial;
+            try {
+                initial=studio.goodlabs.kafka.kestrel.domain.state.TransactionExpiryEvidence.initial(witnesses.get(step.priorWitness()),query,step.expectedTimeoutMillis());
+            } catch (IllegalArgumentException invalid) {
+                throw new Abort(new ScenarioOutcome.InfrastructureError("transaction expiry premise: " + invalid.getMessage()));
+            }
+            long now=time.nanoTime();
+            long limit=now+Math.min(Math.max(0L,deadline-now),step.timeout().toNanos());
+            while (true) {
+                requireRunning("transaction expiry wait"); failIfUnreliable();
+                if (limit-time.nanoTime()<=0) throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"broker did not end transaction " + step.transactionalId() + " within " + step.timeout()));
+                StateSnapshot snapshot=session.state().snapshot(step.request());
+                requireRunning("transaction state read"); failIfUnreliable();
+                if (limit-time.nanoTime()<=0) throw new Abort(new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED,List.of(),"transaction state arrived after expiry deadline"));
+                boolean expired;
+                try { expired=studio.goodlabs.kafka.kestrel.domain.state.TransactionExpiryEvidence.expired(initial,snapshot,query); }
+                catch (IllegalArgumentException invalid) { throw new Abort(new ScenarioOutcome.InfrastructureError("transaction expiry evidence: " + invalid.getMessage())); }
+                if (expired) {
+                    witnesses.put(step.name(),snapshot);
+                    if (!iterations.isEmpty()) witnesses.put(step.name()+iterations,snapshot);
+                    return;
+                }
+                signal.lock.lock();
+                try { signal.awaitUntil(Math.min(limit,time.nanoTime()+Duration.ofMillis(150).toNanos())); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new Abort(new ScenarioOutcome.Cancelled("cancelled during transaction expiry wait")); }
+                finally { signal.lock.unlock(); }
+            }
+        }
+
         private void takeWitness(Step.Witness step, String iterations) {
             StateSnapshot snapshot = session.state().snapshot(step.request());
             if (snapshot == null) {
@@ -1218,7 +1326,47 @@ public final class StepScenarioRunner implements ScenarioRunner {
          */
         private void releaseHold(String number, Step.ReleaseHold release) {
             await("step " + number + " (ReleaseHold " + release.rule() + ")", () -> trace.appliedOf(release.rule()).orElse(null));
-            session.faults().release(release.rule());
+            if(release.peerCloseTimeout().isPresent()){
+                long now=time.nanoTime(),limit=now+Math.min(Math.max(0L,deadline-now),release.peerCloseTimeout().get().toNanos());
+                var held=await("step "+number+" (retained response)",()->trace.events().stream().filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast).filter(x->x.ruleId().equals(release.rule())).findFirst().orElse(null),limit);
+                var request=await("step "+number+" (held request)",()->trace.events().stream().filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast).filter(x->x.requestId().equals(held.requestId())).findFirst().orElse(null),limit);
+                if(request.connection().isEmpty() || request.responseAttributionUnknown())throw new Abort(new ScenarioOutcome.InfrastructureError("retained response has no attributable connection"));
+                await("step "+number+" (held peer departure)",()->trace.events().stream().filter(ScenarioEvent.ConnectionClosed.class::isInstance).map(ScenarioEvent.ConnectionClosed.class::cast).filter(x->x.sequence()>held.sequence() && x.reason()==studio.goodlabs.kafka.kestrel.domain.event.ConnectionCloseReason.PEER && x.connection().equals(request.connection())).findFirst().orElse(null),limit);
+                var outcomes=session.faults().release(release.rule());
+                if(outcomes==null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId()) || !outcomes.get(0).request().equals(held.requestId()) || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.RELEASED || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.RELEASE_REQUESTED || outcomes.get(0).delivery().filter(x->x.outcome()==studio.goodlabs.kafka.kestrel.domain.event.ResponseDelivery.Outcome.PEER_CLOSED).isEmpty())throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"retained answer must resolve after observed peer departure, without delivery"));
+                return;
+            }
+            if (release.severCoordinatorWitness().isEmpty()) {
+                session.faults().release(release.rule());
+                return;
+            }
+            // The coordinator is independent backend state, not a guessed broker or the client's routing claim.
+            var snapshot = taken().get(release.severCoordinatorWitness().get());
+            if (snapshot == null || !(snapshot.answer() instanceof StateAnswer.Present present)
+                    || !(present.value() instanceof studio.goodlabs.kafka.kestrel.domain.state.StateValue.TopologyValue topology)
+                    || topology.coordinators().size() != 1 || topology.coordinators().get(0).coordinator() < 0)
+                throw new Abort(new ScenarioOutcome.InfrastructureError("broker severance lacks a single established coordinator"));
+            int broker = topology.coordinators().get(0).coordinator();
+            var held = await("step " + number + " (held response)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.ResponseWithheld.class::isInstance).map(ScenarioEvent.ResponseWithheld.class::cast)
+                    .filter(h -> h.ruleId().equals(release.rule())).findFirst().orElse(null));
+            var request = await("step " + number + " (held request)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.RequestObserved.class::isInstance).map(ScenarioEvent.RequestObserved.class::cast)
+                    .filter(r -> r.requestId().equals(held.requestId())).findFirst().orElse(null));
+            if (request.broker() != broker || request.responseAttributionUnknown())
+                throw new Abort(new ScenarioOutcome.InfrastructureError("held response cannot be attributed to the independently established coordinator"));
+            session.mutations().execute(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.CloseBrokerConnections(new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(broker)));
+            var outcomes = session.faults().release(release.rule());
+            if (outcomes == null || outcomes.size()!=1 || !outcomes.get(0).hold().equals(held.holdId())
+                    || !outcomes.get(0).request().equals(held.requestId())
+                    || outcomes.get(0).state()!=studio.goodlabs.kafka.kestrel.domain.event.HoldState.DISCARDED
+                    || outcomes.get(0).cause()!=studio.goodlabs.kafka.kestrel.domain.event.HoldCause.CONNECTION_LOST)
+                throw new Abort(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED,List.of(),"withheld response was not discarded with the coordinator connections"));
+            var resolution = await("step " + number + " (discard proof)", () -> trace.events().stream()
+                    .filter(ScenarioEvent.ResponseReleased.class::isInstance).map(ScenarioEvent.ResponseReleased.class::cast)
+                    .filter(r -> r.holdId().equals(held.holdId())).findFirst().orElse(null));
+            if (!resolution.requestId().equals(held.requestId()) || resolution.state()!=outcomes.get(0).state() || resolution.cause()!=outcomes.get(0).cause())
+                throw new Abort(new ScenarioOutcome.InfrastructureError("hold resolution disagrees with the backend trace"));
         }
 
         private void prepareObservation(String number, Step.PrepareObservation prepare) {
@@ -1241,7 +1389,8 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 throw new Abort(new ScenarioOutcome.InfrastructureError("step " + number + " (AwaitObservation " + id
                         + ") has no acknowledged preparation"));
             }
-            await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null));
+            long now=time.nanoTime(); long limit=observation.timeout().map(t->now+Math.min(Math.max(0L,deadline-now),t.toNanos())).orElse(deadline);
+            await("step " + number + " (AwaitObservation " + id + ")", () -> trace.matchOf(id, cursor).orElse(null),limit);
             // Observation rules are one-arming, non-consuming evidence. Restore them with the other owned rules.
         }
 
@@ -1408,22 +1557,26 @@ public final class StepScenarioRunner implements ScenarioRunner {
          * and an interrupt is a cancellation.
          */
         private <T> T await(String what, Supplier<T> ready) {
+            return await(what, ready, deadline);
+        }
+
+        private <T> T await(String what, Supplier<T> ready, long limit) {
             signal.lock.lock();
             try {
                 while (true) {
                     failIfUnreliable();
-                    long remaining = deadline - time.nanoTime();
+                    long remaining = limit - time.nanoTime();
                     if (remaining <= 0) {
                         throw new Abort(new ScenarioOutcome.Failed(
                                 FailureReason.DEADLINE_EXCEEDED,
                                 List.of(),
-                                "the deadline of " + scenario.deadline() + " passed while waiting for " + what));
+                                (limit == deadline ? "the deadline of " + scenario.deadline() + " passed" : "the step deadline passed") + " while waiting for " + what));
                     }
                     T value = ready.get();
                     if (value != null) {
                         return value;
                     }
-                    signal.awaitUntil(deadline);
+                    signal.awaitUntil(limit);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -1489,6 +1642,12 @@ public final class StepScenarioRunner implements ScenarioRunner {
                     return new ScenarioOutcome.Invalid("assertion " + assertion.name() + " returned no result");
                 }
                 results.add(result);
+            }
+            try {
+                Optional<NamedLogReadReport> reads=observations instanceof NamedLogReadReport r?Optional.of(r):observations instanceof WorkloadObservationBundle b?b.find(NamedLogReadReport.class):Optional.empty();
+                if(reads.isPresent())results.addAll(reads.orElseThrow().compare(new Evidence(trace,witnesses,Optional.of(observations))));
+            } catch(AssertionEvidenceException invalid) {
+                return new ScenarioOutcome.Invalid("named read evidence cannot decide: "+invalid.getMessage());
             }
             List<String> failed = new ArrayList<>();
             for (AssertionResult result : results) {

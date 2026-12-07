@@ -29,6 +29,54 @@ public sealed interface StateInvariant {
     /** Why the evidence violates the invariant, or empty if it holds. Throws {@link AssertionEvidenceException} if it cannot decide. */
     Optional<String> violation(Evidence evidence);
 
+    /** Exact topic existence/partition count from independent backend topology. Missing evidence is not absence. */
+    record TopicLayout(String witness,String topic,java.util.OptionalInt partitions) implements StateInvariant {
+        public TopicLayout { Objects.requireNonNull(witness); Objects.requireNonNull(topic); Objects.requireNonNull(partitions); if(topic.isBlank() || (partitions.isPresent() && partitions.getAsInt()<1)) throw new IllegalArgumentException("invalid topic layout"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"topology")); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            var t=topology.topics().stream().filter(x->x.topic().equals(topic)).findFirst().orElseThrow(()->new AssertionEvidenceException("witness does not cover "+topic));
+            if(partitions.isEmpty()) return t.exists()?Optional.of("topic still exists: "+topic):Optional.empty();
+            return t.exists() && t.partitions().stream().map(StateValue.PartitionLeader::partition).collect(java.util.stream.Collectors.toSet()).equals(java.util.stream.IntStream.range(0,partitions.getAsInt()).boxed().collect(java.util.stream.Collectors.toSet())) && t.partitions().size()==partitions.getAsInt()?Optional.empty():Optional.of("unexpected topic layout: "+t);
+        }
+    }
+    /** The same existing topic incarnation at two ordered independent frontiers. */
+    record TopicIdentityUnchanged(String before,String after,String topic) implements StateInvariant {
+        public TopicIdentityUnchanged { Objects.requireNonNull(before); Objects.requireNonNull(after); Objects.requireNonNull(topic); if(before.equals(after) || topic.isBlank()) throw new IllegalArgumentException("invalid identity comparison"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(new EvidenceAssertion.WitnessRequirement(before,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER),new EvidenceAssertion.WitnessRequirement(after,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            requireOrder(evidence,before,after);
+            var a=identity(evidence,before); var b=identity(evidence,after);
+            return a.exists() && b.exists() && a.topicId().equals(b.topicId())?Optional.empty():Optional.of("topic identity changed or absent: "+topic);
+        }
+        private StateValue.TopicTopology identity(Evidence evidence,String witness) {
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            return topology.topics().stream().filter(t->t.topic().equals(topic)).findFirst().orElseThrow(()->new AssertionEvidenceException("witness does not cover "+topic));
+        }
+    }
+    /** Independent leader identity from the topology witness. */
+    record LeaderIs(String witness,TopicPartition partition,int broker) implements StateInvariant {
+        public LeaderIs { Objects.requireNonNull(witness); Objects.requireNonNull(partition); if(witness.isBlank() || broker<0)throw new IllegalArgumentException("invalid leader invariant"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements(){return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"topology"));}
+        @Override public Optional<String> violation(Evidence evidence){
+            var topology=(StateValue.TopologyValue)present(evidence.witness(witness));
+            var t=topology.topics().stream().filter(x->x.topic().equals(partition.topic())).findFirst().orElseThrow(()->new AssertionEvidenceException("topology omits topic"));
+            if(!t.exists())return Optional.of("topic missing");
+            var leader=t.partitions().stream().filter(x->x.partition()==partition.partition()).findFirst().orElseThrow(()->new AssertionEvidenceException("topology omits partition"));
+            return leader.leader()==broker?Optional.empty():Optional.of("wrong leader "+leader.leader()+", expected "+broker);
+        }
+    }
+    /** Independent connection accounting; a missing broker is not a count of zero. */
+    record OpenConnections(String witness,int broker,Comparison comparison,long value) implements StateInvariant {
+        public OpenConnections { Objects.requireNonNull(witness); Objects.requireNonNull(comparison); if(witness.isBlank() || broker<0 || value<0) throw new IllegalArgumentException("invalid open connection invariant"); }
+        @Override public List<EvidenceAssertion.WitnessRequirement> requirements() { return List.of(EvidenceAssertion.WitnessRequirement.unordered(witness,"connection-stats")); }
+        @Override public Optional<String> violation(Evidence evidence) {
+            var v=(StateValue.ConnectionStatsValue)present(evidence.witness(witness));
+            var count=v.brokers().get(broker);
+            if(count==null) throw new AssertionEvidenceException("connection witness omits broker "+broker);
+            return comparison.holds(count.open(),value)?Optional.empty():Optional.of("broker "+broker+" has "+count.open()+" open connections, expected "+comparison.words()+" "+value);
+        }
+    }
     /** The high watermark of {@code partition} as the witness shows. */
     record EndOffset(String witness, TopicPartition partition, Comparison comparison, long value) implements StateInvariant {
         public EndOffset {

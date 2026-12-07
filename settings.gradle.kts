@@ -13,6 +13,7 @@ include(
     ":kestrel-adapters:compatibility-registry",
     ":kestrel-adapters:grpc",
     ":kestrel-adapters:junit5",
+    ":kestrel-adapters:kafka-actors",
     ":kestrel-docs",
     ":kestrel-dist:kestrel-core",
     ":kestrel-dist:kestrel-backend-kfake",

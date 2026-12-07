@@ -295,21 +295,21 @@ public final class RemoteServices {
                 StreamObserver<RemoteProto.ListScenariosResponse> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteProto.ListScenariosResponse.newBuilder().addAllScenarios(RemoteCatalogue.list(core)).build();
+                return RemoteProto.ListScenariosResponse.newBuilder().addAllScenarios(RemoteCatalogue.list(core, request.getRequiredFeaturesList())).build();
             });
         }
         @Override public void describeScenario(RemoteProto.DescribeScenarioRequest request,
                 StreamObserver<RemoteProto.CatalogueScenario> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteCatalogue.describe(core, request.getId(), request.getRevision());
+                return RemoteCatalogue.describe(core, request.getId(), request.getRevision(), request.getRequiredFeaturesList());
             });
         }
         @Override public void instantiateScenario(RemoteProto.InstantiateScenarioRequest request,
                 StreamObserver<RemoteProto.CatalogueScenario> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return RemoteCatalogue.instantiate(core, request.getId(), request.getRevision(), request.getArgumentsMap());
+                return RemoteCatalogue.instantiate(core, request.getId(), request.getRevision(), request.getArgumentsMap(), request.getRequiredFeaturesList());
             });
         }
 
@@ -373,7 +373,7 @@ public final class RemoteServices {
         public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null, request.hasReport() ? request.getReport() : null);
+                return core.signalWorkload(request);
             });
         }
 

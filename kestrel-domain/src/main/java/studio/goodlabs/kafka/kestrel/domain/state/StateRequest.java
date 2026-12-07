@@ -29,6 +29,10 @@ public record StateRequest(StateQuery query, ConsistencyGuarantee minimum) {
         Set<CapabilityId> ids = new LinkedHashSet<>();
         ids.add(CoreCapabilities.STATE_INSPECTION);
         ids.add(query.capability());
+        if (query instanceof StateQuery.Topology t && !t.transactionalIds().isEmpty()) {
+            ids.add(new CapabilityId("state.field.topology.transaction-coordinator"));
+        }
+        if(query instanceof StateQuery.Topology t && !t.shareKeys().isEmpty())ids.add(new CapabilityId("state.field.topology.share-coordinator"));
         if (minimum.capability() != null) {
             ids.add(minimum.capability());
         }

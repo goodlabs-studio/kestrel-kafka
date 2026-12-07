@@ -533,6 +533,45 @@ func TestAnObservationOnlyRuleRecordsNoFault(t *testing.T) {
 	}
 }
 
+// Observation of Heartbeat must select the group without claiming a fault.
+func TestHeartbeatObservationSelectsOnlyTheNamedGroup(t *testing.T) {
+	h := newHarness(t)
+	cursor, err := h.obs.Arm(requestmatch.Rule{ID: "heartbeat", Selector: requestmatch.Selector{API: 12, Group: "wanted"}, Nth: 1, Scope: requestmatch.ScopeCluster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := h.client(t)
+	for _, group := range []string{"other", "wanted"} {
+		hb := kmsg.NewPtrHeartbeatRequest()
+		hb.Group = group
+		hb.MemberID = "member"
+		// The observation contract concerns the request, even if the member is unknown.
+		_, _ = cl.Request(ctx(t), hb)
+	}
+	sub, err := h.rec.Subscribe(recorder.From(cursor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	var events []recorder.Event
+	for sub.Position() <= h.rec.Latest() {
+		events = append(events, read(t, sub, 1)...)
+	}
+	matches := ofKind(events, recorder.KindRuleMatched)
+	if len(matches) != 1 || matches[0].RuleID != "heartbeat" {
+		t.Fatalf("wanted a single named Heartbeat match: %+v", matches)
+	}
+	var matchingRequest bool
+	for _, ev := range ofKind(events, recorder.KindRequestObserved) {
+		if ev.RequestID == matches[0].RequestID && ev.API == 12 && ev.Group != nil && ev.Group.Group == "wanted" {
+			matchingRequest = true
+		}
+	}
+	if !matchingRequest || len(ofKind(events, recorder.KindFaultApplied)) != 0 {
+		t.Fatalf("match must identify only the wanted group and not apply a fault: %+v", events)
+	}
+}
+
 // A rule's own action still runs, after RuleMatched is recorded.
 func TestTheRulesActionRunsAfterItsMatchIsRecorded(t *testing.T) {
 	h := newHarness(t)

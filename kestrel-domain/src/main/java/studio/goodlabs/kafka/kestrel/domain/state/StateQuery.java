@@ -94,15 +94,20 @@ public sealed interface StateQuery {
      * because a backend cannot be asked to list everything it has ever seen; a topic that does not exist is a
      * different answer from one with partitions.
      */
-    record Topology(Set<String> topics, Set<String> groups) implements StateQuery {
+    record Topology(Set<String> topics, Set<String> groups, Set<String> transactionalIds, Set<studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey> shareKeys) implements StateQuery {
+        public Topology(Set<String> topics, Set<String> groups, Set<String> transactionalIds) { this(topics,groups,transactionalIds,Set.of()); }
+        public Topology(Set<String> topics, Set<String> groups) { this(topics,groups,Set.of()); }
         public Topology {
             topics = Set.copyOf(topics);
             groups = Set.copyOf(groups);
-            if (topics.isEmpty() && groups.isEmpty()) {
-                throw new IllegalArgumentException("a topology query names at least one topic or group");
+            transactionalIds = Set.copyOf(transactionalIds);
+            shareKeys = Set.copyOf(shareKeys);
+            if(shareKeys.size()>64)throw new IllegalArgumentException("too many share coordinator keys");
+            if (topics.isEmpty() && groups.isEmpty() && transactionalIds.isEmpty() && shareKeys.isEmpty()) {
+                throw new IllegalArgumentException("a topology query names at least one topic, group or transactional id");
             }
-            if (topics.stream().anyMatch(String::isBlank) || groups.stream().anyMatch(String::isBlank)) {
-                throw new IllegalArgumentException("topic and group names are not blank");
+            if (topics.stream().anyMatch(String::isBlank) || groups.stream().anyMatch(String::isBlank) || transactionalIds.stream().anyMatch(String::isBlank)) {
+                throw new IllegalArgumentException("topology identities are not blank");
             }
         }
 

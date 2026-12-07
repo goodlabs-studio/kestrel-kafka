@@ -209,7 +209,7 @@ val verifyArtifactContents by tasks.registering {
         // kestrel-core: the core packages only, and no transport.
         val coreJar = primaryJar(core)
         val coreEntries = entries(coreJar)
-        val coreAllowed = listOf("domain", "application", "bootstrap", "adapters/compatibility").map { base + it + "/" }
+        val coreAllowed = listOf("domain", "application", "bootstrap", "api", "adapters/compatibility").map { base + it + "/" }
         coreEntries.filter { it.endsWith(".class") && coreAllowed.none { p -> it.startsWith(p) } }
             .forEach { problems += "$core contains a class outside the core packages: $it" }
         coreEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.contains("/wire/") || it.contains("inmemory") }

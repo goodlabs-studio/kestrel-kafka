@@ -48,6 +48,15 @@ public final class RemoteErrors {
                 .build());
     }
 
+    /** The host may support these extensions; the caller did not declare that its request requires them. */
+    public static StatusRuntimeException undeclaredScenarioFeatures(Collection<String> missing) {
+        return refusal(RemoteProto.ErrorDetail.newBuilder()
+                .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                .setHint("the scenario requires undeclared feature(s): " + String.join(", ", missing)
+                        + "; nothing was changed")
+                .addAllMissingCapabilityIds(missing).build());
+    }
+
     private static io.grpc.Status.Code code(RemoteProto.ErrorKind kind) {
         switch (kind) {
             case ERROR_KIND_UNSUPPORTED:

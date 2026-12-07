@@ -74,6 +74,28 @@ public final class Steps {
         return all;
     }
 
+    /** A new live-checkpoint permission, distinct from the previously supported pre-start pending selector. */
+    public static boolean hasLivePendingFetch(List<Step> steps) {
+        boolean live=false;
+        for (Step step:steps) {
+            if(step instanceof Step.AwaitWorkloadCheckpoint c) live=c.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE;
+            else if(step instanceof Step.ResumeWorkload) live=false;
+            else if(live && flatten(List.of(step)).stream().anyMatch(s->s instanceof Step.Inject i && i.rule().selector().includePending() && i.liveScoped())) return true;
+        }
+        return false;
+    }
+
+    /** A broker-only response hold is a separately negotiated live permission. */
+    public static boolean hasLiveBrokerFetchHold(List<Step> steps) {
+        boolean live=false;
+        for(Step step:steps) {
+            if(step instanceof Step.AwaitWorkloadCheckpoint c) live=c.mode()==Step.CheckpointMode.LIVE_CONTROL_LANE;
+            else if(step instanceof Step.ResumeWorkload) live=false;
+            else if(live && flatten(List.of(step)).stream().anyMatch(s->s instanceof Step.Inject i && i.liveBrokerFetchHold())) return true;
+        }
+        return false;
+    }
+
     /** The steps directly inside a composite, in declaration order (the arms of a conditional, every branch). */
     public static List<Step> children(Step step) {
         if (step instanceof Step.Parallel parallel) {
@@ -104,10 +126,34 @@ public final class Steps {
             return "await-observation";
         } else if (step instanceof Step.Inject) {
             return "inject";
+        } else if (step instanceof Step.AwaitHold) {
+            return "await-hold";
+        } else if (step instanceof Step.AwaitIncrementalFetch) {
+            return "await-incremental-fetch";
+        } else if (step instanceof Step.AwaitFaultMatched) {
+            return "await-fault-matched";
+        } else if (step instanceof Step.AwaitFaultApplied) {
+            return "await-fault-applied";
+        } else if (step instanceof Step.DisarmFault) {
+            return "disarm-fault";
         } else if (step instanceof Step.ReleaseHold) {
             return "release-hold";
         } else if (step instanceof Step.Mutate mutate) {
             return mutate.timing() == Step.MutationTiming.DURING_WORKLOAD ? "mutate-during-workload" : "mutate";
+        } else if(step instanceof Step.PlaceGroupAwayFromShare){
+            return "place-group-away-from-share";
+        } else if (step instanceof Step.PlaceTransactionCoordinator) {
+            return "place-transaction-coordinator";
+        } else if (step instanceof Step.PlaceGroupCoordinator) {
+            return "place-group-coordinator";
+        } else if (step instanceof Step.AwaitPartitionProgress) {
+            return "await-partition-progress";
+        } else if (step instanceof Step.AwaitConnectionRejection) {
+            return "await-connection-rejection";
+        } else if (step instanceof Step.AwaitGroupEmpty) {
+            return "await-group-empty";
+        } else if (step instanceof Step.AwaitTransactionExpiry) {
+            return "await-transaction-expiry";
         } else if (step instanceof Step.Witness) {
             return "witness";
         } else if (step instanceof Step.Parallel) {
@@ -154,9 +200,12 @@ public final class Steps {
             if (step instanceof Step.Inject inject && (inject.rule().action() instanceof RuleAction.HoldRequest
                     || inject.rule().action() instanceof RuleAction.WithholdResponse)) {
                 checker.holdIds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse) checker.responseHoldIds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse retained && retained.releaseAfter().isEmpty() && retained.retainOnPeerClose().isPresent() && retained.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1)checker.retainedResponseHolds.add(inject.rule().id().value());
+                if(inject.rule().action() instanceof RuleAction.WithholdResponse withhold && withhold.releaseAfter().isEmpty() && withhold.retainOnPeerClose().isEmpty() && withhold.replaceWithSnapshot().isEmpty() && inject.rule().selector().occurrence().times()==1) checker.discardableResponseHolds.add(inject.rule().id().value());
             }
         }
-        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of()), 0, null);
+        checker.sequence(steps, new Path(Set.of(), Set.of(), Set.of(), Set.of()), 0, null);
         if (checker.problem != null) return Optional.of(checker.problem);
         if (expandedSize(steps) > MAX_EXPANDED_STEPS) {
             return Optional.of("the scenario can expand to more than " + MAX_EXPANDED_STEPS + " step instances");
@@ -193,19 +242,24 @@ public final class Steps {
     }
 
     /** Facts established on every path that reaches this step. */
-    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations) {
+    private record Path(Set<String> witnesses, Set<String> holds, Set<String> observations, Set<String> faults) {
         Path with(Set<String> moreWitnesses, Set<String> moreHolds) {
             Set<String> w = new HashSet<>(witnesses);
             w.addAll(moreWitnesses);
             Set<String> h = new HashSet<>(holds);
             h.addAll(moreHolds);
-            return new Path(w, h, observations);
+            return new Path(w, h, observations, faults);
+        }
+
+        Path armed(String id) {
+            Set<String> next = new HashSet<>(faults); next.add(id);
+            return new Path(witnesses, holds, observations, next);
         }
 
         Path prepared(String id) {
             Set<String> next = new HashSet<>(observations);
             next.add(id);
-            return new Path(witnesses, holds, next);
+            return new Path(witnesses, holds, next, faults);
         }
     }
 
@@ -215,6 +269,9 @@ public final class Steps {
         final Set<String> witnessNames = new HashSet<>();
         /** The rules armed as a hold anywhere in the steps. */
         final Set<String> holdIds = new HashSet<>();
+        final Set<String> responseHoldIds = new HashSet<>();
+        final Set<String> disarmed = new HashSet<>();
+        final Set<String> discardableResponseHolds = new HashSet<>(),retainedResponseHolds=new HashSet<>();
 
         void fail(String text) {
             if (problem == null) {
@@ -262,8 +319,27 @@ public final class Steps {
                 }
                 boolean hold = inject.rule().action() instanceof RuleAction.HoldRequest
                         || inject.rule().action() instanceof RuleAction.WithholdResponse;
-                return hold ? path.with(Set.of(), Set.of(id)) : path;
+                var armed = path.armed(id);
+                return hold ? armed.with(Set.of(), Set.of(id)) : armed;
+            } else if (step instanceof Step.AwaitFaultMatched await) {
+                if (!path.faults().contains(await.rule().value()) || disarmed.contains(await.rule().value())) fail("awaits match without a definitely armed fault: " + await.rule());return path;
+            } else if (step instanceof Step.AwaitFaultApplied await) {
+                if (!path.faults().contains(await.rule().value())) fail("awaits fault " + await.rule() + " but no causal predecessor armed it");
+                return path;
+            } else if (step instanceof Step.AwaitHold await) {
+                if (!path.holds().contains(await.rule().value())) fail("awaits hold " + await.rule() + " but no causal predecessor armed it");
+                if(await.responseWithheldTimeout().isPresent() && !responseHoldIds.contains(await.rule().value()))fail("response-withheld wait requires a response hold");
+                return path;
+            } else if (step instanceof Step.DisarmFault disarm) {
+                String id=disarm.rule().value();
+                if (depth!=0 || repeat!=null || !path.faults().contains(id) || holdIds.contains(id) || !disarmed.add(id))
+                    fail("disarm requires a definitely armed ordinary fault, once on the top-level path: " + id);
+                return path;
             } else if (step instanceof Step.ReleaseHold release) {
+                if(release.peerCloseTimeout().isPresent() && !retainedResponseHolds.contains(release.rule().value()))fail("peer-close release requires one signal-held response with peer-close retention");
+                if (release.severCoordinatorWitness().isPresent() && !discardableResponseHolds.contains(release.rule().value())) fail("broker severance requires one signal-held response without retention or replacement");
+                if (release.severCoordinatorWitness().isPresent() && !path.witnesses().contains(release.severCoordinatorWitness().get()))
+                    fail("broker severance requires a causally preceding coordinator witness");
                 if (repeat != null) {
                     fail("repetition " + repeat + " releases rule " + release.rule() + ": a hold is released once, so a repetition cannot contain a ReleaseHold");
                 }
@@ -275,6 +351,29 @@ public final class Steps {
                             + "it is armed in an unordered sibling branch or on a path that may not run, so there may be nothing to release");
                 }
                 return path;
+            } else if (step instanceof Step.AwaitIncrementalFetch fetch && fetch.afterWitness().isPresent()) {
+                if(!path.witnesses().contains(fetch.afterWitness().orElseThrow()))fail("Fetch wait must follow its anchor witness");
+                return path;
+            } else if (step instanceof Step.AwaitPartitionProgress e) {
+                if(!path.witnesses().contains(e.priorWitness()))fail("partition progress wait must follow its anchor");
+                if(!witnessNames.add(e.name()))fail("duplicate partition progress witness "+e.name());
+                if(repeat!=null)fail("partition progress wait cannot be repeated");
+                return path.with(Set.of(e.name()),Set.of());
+            } else if (step instanceof Step.AwaitConnectionRejection e) {
+                if(!path.witnesses().contains(e.priorWitness()))fail("connection rejection wait must follow prior accounting");
+                if(!witnessNames.add(e.name()))fail("duplicate connection rejection witness "+e.name());
+                if(repeat!=null)fail("connection rejection wait cannot be repeated");
+                return path.with(Set.of(e.name()),Set.of());
+            } else if (step instanceof Step.AwaitGroupEmpty empty) {
+                if(!path.witnesses().contains(empty.priorWitness()))fail("empty group wait must follow its prior witness");
+                if(!witnessNames.add(empty.name()))fail("duplicate group expiry witness "+empty.name());
+                if(repeat!=null)fail("empty group wait cannot be repeated");
+                return path.with(Set.of(empty.name()),Set.of());
+            } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+                if (!path.witnesses().contains(expiry.priorWitness())) fail("transaction expiry must follow its initial witness");
+                if (!witnessNames.add(expiry.name())) fail("duplicate transaction expiry witness " + expiry.name());
+                if (repeat != null) fail("transaction expiry cannot be repeated");
+                return path.with(Set.of(expiry.name()), Set.of());
             } else if (step instanceof Step.Witness witness) {
                 if (witness.name().contains("#")) {
                     fail("witness " + witness.name() + " uses the reserved '#' iteration separator");
@@ -306,7 +405,8 @@ public final class Steps {
                 holds.retainAll(otherwise.holds());
                 Set<String> observations = new HashSet<>(then.observations());
                 observations.retainAll(otherwise.observations());
-                return new Path(witnesses, holds, observations);
+                Set<String> faults = new HashSet<>(then.faults()); faults.retainAll(otherwise.faults());
+                return new Path(witnesses, holds, observations, faults);
             } else if (step instanceof Step.Repeat repetition) {
                 if (depth + 1 > MAX_DEPTH) {
                     fail("repetition " + repetition.name() + " is nested deeper than " + MAX_DEPTH);
@@ -358,12 +458,14 @@ public final class Steps {
         Set<String> witnesses = new HashSet<>(base.witnesses());
         Set<String> holds = new HashSet<>(base.holds());
         Set<String> observations = new HashSet<>(base.observations());
+        Set<String> faults = new HashSet<>(base.faults());
         for (Path predecessor : predecessors) {
             witnesses.addAll(predecessor.witnesses());
             holds.addAll(predecessor.holds());
             observations.addAll(predecessor.observations());
+            faults.addAll(predecessor.faults());
         }
-        return new Path(witnesses, holds, observations);
+        return new Path(witnesses, holds, observations, faults);
     }
 
     // ---- fragment expansion -------------------------------------------------------------------------------------------
@@ -373,14 +475,36 @@ public final class Steps {
         if (step instanceof Step.PrepareObservation prepare) {
             return new Step.PrepareObservation(new RuleId(text.apply(prepare.id().value())), selector(prepare.selector(), text));
         } else if (step instanceof Step.AwaitObservation await) {
-            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())));
+            return new Step.AwaitObservation(new RuleId(text.apply(await.id().value())),await.timeout());
         } else if (step instanceof Step.Inject inject) {
             FaultRule rule = inject.rule();
             return new Step.Inject(new FaultRule(new RuleId(text.apply(rule.id().value())), selector(rule.selector(), text), rule.phase(), rule.action()));
+        } else if (step instanceof Step.AwaitFaultMatched await) {
+            return new Step.AwaitFaultMatched(new RuleId(text.apply(await.rule().value())),await.timeout());
+        } else if (step instanceof Step.AwaitFaultApplied await) {
+            return new Step.AwaitFaultApplied(new RuleId(text.apply(await.rule().value())), await.timeout());
+        } else if (step instanceof Step.AwaitHold await) {
+            return new Step.AwaitHold(new RuleId(text.apply(await.rule().value())),await.responseWithheldTimeout());
         } else if (step instanceof Step.ReleaseHold release) {
-            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())));
+            return new Step.ReleaseHold(new RuleId(text.apply(release.rule().value())),release.severCoordinatorWitness().map(text),release.peerCloseTimeout());
         } else if (step instanceof Step.Mutate mutate) {
             return new Step.Mutate(mutation(mutate.mutation(), text), mutate.timing());
+        } else if(step instanceof Step.PlaceGroupAwayFromShare place){
+            var key=place.key();return new Step.PlaceGroupAwayFromShare(new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(text.apply(key.group()),text.apply(key.topic()),key.partition()));
+        } else if (step instanceof Step.PlaceTransactionCoordinator place) {
+            return new Step.PlaceTransactionCoordinator(text.apply(place.transactionalId()),place.broker());
+        } else if (step instanceof Step.PlaceGroupCoordinator place) {
+            return new Step.PlaceGroupCoordinator(text.apply(place.group()),place.broker());
+        } else if(step instanceof Step.AwaitIncrementalFetch f) {
+            return new Step.AwaitIncrementalFetch(f.broker(),f.timeout(),f.minimumConnections(),f.minimumForgotten(),f.afterWitness().map(text));
+        } else if(step instanceof Step.AwaitPartitionProgress e) {
+            return new Step.AwaitPartitionProgress(text.apply(e.name()),text.apply(e.priorWitness()),new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(text.apply(e.partition().topic()),e.partition().partition()),e.expectedEnd(),e.api(),e.broker(),e.timeout());
+        } else if(step instanceof Step.AwaitConnectionRejection e) {
+            return new Step.AwaitConnectionRejection(text.apply(e.name()),text.apply(e.priorWitness()),e.broker(),e.minimum(),e.timeout());
+        } else if(step instanceof Step.AwaitGroupEmpty e) {
+            return new Step.AwaitGroupEmpty(text.apply(e.name()),text.apply(e.priorWitness()),text.apply(e.group()),e.timeout());
+        } else if (step instanceof Step.AwaitTransactionExpiry expiry) {
+            return new Step.AwaitTransactionExpiry(text.apply(expiry.name()),text.apply(expiry.priorWitness()),text.apply(expiry.transactionalId()),expiry.expectedTimeoutMillis(),expiry.timeout());
         } else if (step instanceof Step.Witness witness) {
             return new Step.Witness(text.apply(witness.name()),
                     new StateRequest(query(witness.request().query(), text), witness.request().minimum()), witness.timing());
@@ -397,7 +521,7 @@ public final class Steps {
         } else if (step instanceof Step.Barrier barrier) {
             return new Step.Barrier(text.apply(barrier.name()));
         } else if (step instanceof Step.AwaitWorkloadCheckpoint checkpoint) {
-            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()));
+            return new Step.AwaitWorkloadCheckpoint(text.apply(checkpoint.name()),checkpoint.mode());
         } else if (step instanceof Step.ResumeWorkload resume) {
             return new Step.ResumeWorkload(text.apply(resume.name()));
         } else if (step instanceof Step.AwaitSignal signal) {
@@ -431,7 +555,7 @@ public final class Steps {
 
     private static RequestSelector selector(RequestSelector selector, UnaryOperator<String> text) {
         return new RequestSelector(selector.api(), selector.topic().map(text), selector.partition(),
-                selector.group().map(text), selector.occurrence());
+                selector.group().map(text), selector.occurrence(), selector.broker(), selector.includePending());
     }
 
     private static StateQuery query(StateQuery query, UnaryOperator<String> text) {
@@ -442,6 +566,10 @@ public final class Steps {
         } else if (query instanceof StateQuery.LogRead read) {
             return new StateQuery.LogRead(new TopicPartition(text.apply(read.partition().topic()), read.partition().partition()),
                     read.maxRecords(), read.isolation());
+        } else if (query instanceof StateQuery.TransactionState txn) {
+            return new StateQuery.TransactionState(text.apply(txn.transactionalId()));
+        } else if(query instanceof StateQuery.Topology t && !t.shareKeys().isEmpty()){
+            return new StateQuery.Topology(t.topics().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.groups().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.transactionalIds().stream().map(text).collect(java.util.stream.Collectors.toSet()),t.shareKeys().stream().map(x->new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(text.apply(x.group()),text.apply(x.topic()),x.partition())).collect(java.util.stream.Collectors.toSet()));
         } else if (query instanceof StateQuery.GroupState group) {
             return new StateQuery.GroupState(text.apply(group.group()));
         }

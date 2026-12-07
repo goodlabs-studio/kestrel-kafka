@@ -152,6 +152,13 @@ final class RemoteFaults {
                 }
                 return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.SetLeaderEpoch(p.getTopic(), p.getPartition(), p.getEpoch());
             }
+            case ADVANCE_LEADER_EPOCH: {
+                var p = wire.getAdvanceLeaderEpoch();
+                if (!p.hasTopic() || !p.hasPartition() || !p.hasDelta()) {
+                    throw new IllegalArgumentException("an advance-leader-epoch patch states its topic, partition and positive delta");
+                }
+                return new studio.goodlabs.kafka.kestrel.domain.fault.ResponsePatch.AdvanceLeaderEpoch(p.getTopic(), p.getPartition(), p.getDelta());
+            }
             case APPEND_PARTITION_REPLICAS: {
                 RemoteProto.AppendPartitionReplicasPatch p = wire.getAppendPartitionReplicas();
                 if (!p.hasTopic() || !p.hasPartition() || p.getReplicasCount() == 0) {

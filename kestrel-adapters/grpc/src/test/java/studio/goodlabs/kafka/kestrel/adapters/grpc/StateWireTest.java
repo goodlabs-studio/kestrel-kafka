@@ -68,6 +68,8 @@ class StateWireTest {
                 new StateQuery.LogRead(TP, 1, ReadIsolation.READ_UNCOMMITTED),
                 new StateQuery.GroupState("g"),
                 new StateQuery.Topology(Set.of("a", "b"), Set.of("g")),
+                new StateQuery.Topology(Set.of(),Set.of("same"),Set.of("same")),
+                new StateQuery.Topology(Set.of(),Set.of(),Set.of("same")),
                 StateQuery.Topology.ofTopics("a"));
         for (StateQuery query : queries) {
             for (ConsistencyGuarantee guarantee : ConsistencyGuarantee.values()) {
@@ -80,6 +82,14 @@ class StateWireTest {
                 assertThat(WireMapper.fromWire(wire)).isEqualTo(new StateRequest(query, guarantee));
             }
         }
+    }
+
+    @Test
+    void separateCoordinatorNamespacesSurviveTheWireTrip() {
+        var query = new StateQuery.Topology(Set.of(), Set.of("same"), Set.of("same"));
+        var value = new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(new StateValue.GroupCoordinator("same",0)),List.of(new StateValue.TransactionCoordinator("same",1)));
+        var snapshot = new StateSnapshot(query,new StateAnswer.Present(value),OptionalLong.of(42),ConsistencyGuarantee.AT_LEAST_FRONTIER,"test");
+        assertThat(WireMapper.fromWire(WireMapper.toWire(snapshot))).isEqualTo(snapshot);
     }
 
     @Test

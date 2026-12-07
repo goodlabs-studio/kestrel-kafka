@@ -309,6 +309,17 @@ public sealed interface ResponsePatch {
         }
     }
 
+    /** Add a positive delta to the Metadata leader epoch in the ordered patch list, starting from the genuine response. Unknown (-1) and overflow are refused at application. */
+    record AdvanceLeaderEpoch(String topic, int partition, int delta) implements ResponsePatch {
+        public AdvanceLeaderEpoch {
+            Objects.requireNonNull(topic, "topic");
+            if (topic.isBlank() || partition < 0 || delta <= 0) {
+                throw new IllegalArgumentException("an epoch advance names a topic, partition and positive delta");
+            }
+        }
+        @Override public String kind() { return "advance-leader-epoch"; }
+    }
+
     /**
      * A Metadata answer whose replica list for a partition has {@code replicas} appended to what the cluster reported
      * ({@link SetPartitionReplicas} replaces it). The in-sync replicas are untouched: a listed follower that is not in sync.

@@ -1,0 +1,31 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+
+import java.time.Duration;
+import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import studio.goodlabs.kafka.kestrel.domain.state.*;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.cluster.*;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
+import studio.goodlabs.kafka.kestrel.domain.fault.*;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+
+/** Exact non-transactional identity acquisition; no group or transaction routing key. */
+final class WireIdentityCatalogue {
+    static final String INIT="produce.non-transactional-init";
+    static final List<String> IDS=List.of(INIT);
+    private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
+    static Catalogue.Entry instantiate(String id,Map<String,String> args) {
+        String topic=Fragment.binding(List.of(TOPIC),args).apply("${topic}");
+        var actors=List.of(Actor.producer("metadata",1),Actor.wire("wire"));
+        List<Action> actions=List.of(new Open("metadata"),new Metadata("metadata"),new Close("metadata"),new Open("wire"),new EstablishRouting("wire",topic+"-group",topic+"-txn",60000),new Checkpoint("fixture"),new WireInitProducerId("wire",5,20000),new Close("wire"));
+        var description="After Metadata and real group/transaction routing setup, a Kafka 4.1 bootstrap connection sends InitProducerId v5 without transactional ID, topic or group; it receives a usable producer ID and the backend sees the request.";
+        var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(4,1)),Set.of(),List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("fixture"),new Step.Witness("fixture",new StateRequest(new StateQuery.PartitionOffsets(Set.of(new TopicPartition(topic,0))),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED),new Step.ResumeWorkload("fixture"),new Step.AwaitWorkload()),List.of(new CountOracle(KafkaApiKey.of(22),CountOracle.Target.REQUESTS,Comparison.AT_LEAST,1,"fixture")),Duration.ofMinutes(3));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+    }
+}

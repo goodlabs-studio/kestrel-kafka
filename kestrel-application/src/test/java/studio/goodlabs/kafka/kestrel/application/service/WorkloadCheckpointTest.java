@@ -16,5 +16,7 @@ final class WorkloadCheckpointTest {
     @Test void workloadCannotHideOutOfOrderArrival() throws Exception { WorkloadCheckpointCases.wrongArrivalCannotBeHidden(); }
     @Test void missingArrivalEndsAtLogicalDeadline() throws Exception { WorkloadCheckpointCases.missingArrival(); }
     @Test void failedInterventionDoesNotResumeWorkload() throws Exception { WorkloadCheckpointCases.failedInterventionNeverResumes(); }
+    @Test void withdrawalPrecedesResume() throws Exception { WorkloadCheckpointCases.withdrawalBeforeResume(); }
+    @Test void failedWithdrawalDoesNotResumeWorkload() throws Exception { WorkloadCheckpointCases.failedWithdrawalNeverResumes(); }
     @Test void cancellationDoesNotResumeWorkload() throws Exception { WorkloadCheckpointCases.cancellationNeverResumes(); }
 }

@@ -1,0 +1,154 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.scenario;
+
+import java.util.*;
+import studio.goodlabs.kafka.kestrel.domain.assertion.*;
+import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+
+/** Transport-independent runtime admission. Shape/identity checks, not the Kafka correctness verdict. */
+public final class ActorReportContract {
+    private ActorReportContract() {}
+    public record Completion(List<Integer> completedActions, List<String> actors, List<WorkloadObservations> reports) {
+        public Completion {
+            completedActions = List.copyOf(completedActions); actors = List.copyOf(actors); reports = List.copyOf(reports);
+            if (!reports.isEmpty()) new WorkloadObservationBundle(reports);
+        }
+        public Optional<WorkloadObservations> observations() {
+            var claims=new ArrayList<>(reports);
+            for(var report:reports)if(report instanceof ProtocolExchangeReport r)r.topology().ifPresent(claims::add);
+            return claims.isEmpty() ? Optional.empty() : Optional.of(claims.size() == 1 ? claims.get(0) : new WorkloadObservationBundle(claims));
+        }
+    }
+    public static void validateEnvelope(int actionCount, List<String> expectedActors, List<Integer> completed, List<String> actors) {
+        if (completed.size() != actionCount) throw new IllegalArgumentException("incomplete actor action report");
+        for (int i = 0; i < actionCount; i++) if (completed.get(i) != i+1) throw new IllegalArgumentException("actor action ordinal differs");
+        if (actors.size() != expectedActors.size() || !new HashSet<>(actors).equals(new HashSet<>(expectedActors)))
+            throw new IllegalArgumentException("missing, foreign or duplicate actor observations");
+    }
+    public static void validateScoped(ScopedTopicExchange action, ScopedTopicReport.Receipt receipt) {
+        if (!action.actor().equals(receipt.actor()) || !action.values().keySet().equals(receipt.metadata().keySet())
+                || !action.values().keySet().equals(receipt.produce().keySet())) throw new IllegalArgumentException("invalid scoped topic receipt");
+    }
+    public static void validateProbe(ProtocolProbePair action, ProtocolProbeReport.Receipt receipt) {
+        if (!receipt.matches(action.expectation())) throw new IllegalArgumentException("invalid exact protocol pair receipt");
+    }
+    public static void validateShare(String actor, studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key, ShareCoordinatorReport.Receipt receipt) {
+        if (!actor.equals(receipt.actor()) || !key.equals(receipt.key())) throw new IllegalArgumentException("invalid share coordinator receipt");
+    }
+    public static void validateController(String actor, boolean create, int broker, String prefix, int attempts, ControllerExchangeReport.Receipt receipt) {
+        if (!actor.equals(receipt.actor()) || receipt.broker()!=broker || (create
+                ? receipt.attempts()<1 || receipt.attempts()>attempts || !receipt.createdTopic().equals(prefix+"-"+receipt.attempts())
+                : receipt.attempts()!=0 || !receipt.createdTopic().isEmpty())) throw new IllegalArgumentException("controller receipt differs");
+    }
+    public static void validateAcks(String actor, AcksMode mode, WireAcksReport.Receipt receipt) {
+        boolean valid = switch(mode) {
+            case ACKED, RECOVERED -> receipt.sent() && receipt.transport().isEmpty() && receipt.error().orElse(-1)==0;
+            case SEND_ONLY -> receipt.sent() && receipt.error().isEmpty() && receipt.transport().isEmpty();
+            case UNAVAILABLE -> receipt.error().orElse(0)>0 || !receipt.transport().isEmpty();
+        };
+        if (!actor.equals(receipt.actor()) || !valid) throw new IllegalArgumentException("wrong acknowledgment outcome");
+    }
+    public static void validateBatchProduce(String actor, List<ProduceEntity> entities, BatchProduceReport.Receipt receipt) {
+        if (!actor.equals(receipt.actor()) || receipt.errors().size()!=entities.size() || entities.stream().anyMatch(e ->
+                !receipt.errors().containsKey(e.partition()) || !e.errors().contains(receipt.errors().get(e.partition()))))
+            throw new IllegalArgumentException("batch Produce result differs from declared entity verdicts");
+    }
+    /** Java admission supports exactly these actions for now. A completed ordinal is never a substitute for a required receipt. */
+    private static boolean additional(Action a) {
+        return a instanceof BatchOffsetFetch || a instanceof OffsetRequest || a instanceof AwaitTransactionInit
+                || a instanceof ProbeSupersededTransaction || a instanceof StartTransactionInit
+                || a instanceof ProduceKeyed || a instanceof PollProduced || a instanceof OpenKeyedProducer
+                || a instanceof OpenGroupConsumer || a instanceof LookupCoordinator || a instanceof InitAtCoordinator
+                || a instanceof BindGroupCoordinator || a instanceof ExternalOpen || a instanceof ExternalSend
+                || a instanceof ExternalFinish || a instanceof ProbeApiVersions || a instanceof CaptureLeaderEpoch || a instanceof EpochEndOffset
+                || a instanceof MemberRequest || a instanceof AwaitMemberRequest || a instanceof OpenRawProducer
+                || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection
+                || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
+                || a instanceof WirePartitionRead || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ordinalOnly(a);
+    }
+    /** Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
+     * independent scenario oracles are not replaced by a completion ordinal. Named read witnesses are checked below. */
+    private static boolean ordinalOnly(Action a) {
+        return a instanceof GroupExchange || a instanceof TransactionExchange || a instanceof WireProduce || a instanceof WireListOffset
+                || a instanceof Produce || a instanceof Metadata || a instanceof SeedRecord || a instanceof BeginTransaction
+                || a instanceof EndTransaction || a instanceof NoCommittedRecords || a instanceof EstablishRouting
+                || a instanceof WaitInterval || a instanceof Readback || a instanceof ReadTopics || a instanceof ReadValuesWindow
+                || a instanceof AbandonTransaction;
+    }
+    private static boolean additionalReport(WorkloadObservations report) {
+        return report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
+                || report instanceof KeyedBatchReport || report instanceof CoordinatorDiscoveryReport || report instanceof ExternalNativeReport
+                || report instanceof ApiVersionReport || report instanceof LeaderEpochReport || report instanceof OutstandingRequestReport || report instanceof TransactionResolutionReport;
+    }
+    private static <T extends WorkloadObservations,R> List<R> values(Completion completion,Class<T> type,java.util.function.Function<T,List<R>> projection) {
+        return completion.reports().stream().filter(type::isInstance).map(type::cast).findFirst().map(projection).orElse(List.of());
+    }
+    private static void validateAdditional(ActorWorkload plan,Completion completion) {
+        var actions=ActorReceiptFamilies.index(plan.actions());
+        TopicIdFetchAdmission.validate(plan.topic(),actions,values(completion,TopicIdFetchReport.class,TopicIdFetchReport::receipts),values(completion,ProtocolExchangeReport.class,ProtocolExchangeReport::receipts).stream().filter(ProtocolExchangeReport.Metadata.class::isInstance).map(ProtocolExchangeReport.Metadata.class::cast).toList());
+        var inputs=new HashMap<String,String>();for(var actor:plan.actors())inputs.put(actor.id(),actor.inputTopic());
+        var resolved=ControlLaneAdmission.validate(plan.topic(),inputs,actions,values(completion,ControlLaneReport.class,ControlLaneReport::receipts));
+        ProducerOutcomeAdmission.validate(plan.topic(),actions,completion.reports().stream().filter(ProducerOutcomeReport.class::isInstance).map(ProducerOutcomeReport.class::cast).findFirst(),values(completion,NativeProducerIdentityReport.class,NativeProducerIdentityReport::observations),resolved);
+        ProtocolExchangeAdmission.validate(actions,completion.reports().stream().filter(ProtocolExchangeReport.class::isInstance).map(ProtocolExchangeReport.class::cast).findFirst());
+        NativeConsumerAdmission.validate(actions,completion.reports().stream().filter(NativeConsumerReport.class::isInstance).map(NativeConsumerReport.class::cast).findFirst());
+        ActorReceiptFamilies.batchOffsets(actions,values(completion,BatchOffsetFetchReport.class,BatchOffsetFetchReport::receipts));
+        ActorReceiptFamilies.offsetDeparture(actions,values(completion,OffsetDepartureReport.class,OffsetDepartureReport::receipts));
+        ActorReceiptFamilies.overlappingInit(actions,values(completion,OverlappingInitReport.class,OverlappingInitReport::inits),values(completion,OverlappingInitReport.class,OverlappingInitReport::probes));
+        ActorReceiptFamilies.keyed(actions,values(completion,KeyedBatchReport.class,KeyedBatchReport::receipts));
+        var lookups=values(completion,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::lookups);
+        ActorReceiptFamilies.coordinator(actions,lookups,values(completion,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::inits));
+        var groups=new HashMap<String,String>();for(var actor:plan.actors())groups.put(actor.id(),actor.group());
+        ActorReceiptFamilies.groupBindings(actions,groups,lookups,values(completion,CoordinatorDiscoveryReport.class,CoordinatorDiscoveryReport::groupBindings));
+        ActorReceiptFamilies.external(actions,values(completion,ExternalNativeReport.class,ExternalNativeReport::receipts),values(completion,ApiVersionReport.class,ApiVersionReport::probes));
+        ActorReceiptFamilies.leaderEpoch(actions,values(completion,LeaderEpochReport.class,LeaderEpochReport::captures),values(completion,LeaderEpochReport.class,LeaderEpochReport::queries));
+        ActorReceiptFamilies.outstanding(actions,values(completion,OutstandingRequestReport.class,OutstandingRequestReport::members),values(completion,OutstandingRequestReport.class,OutstandingRequestReport::raw));
+        ActorReceiptFamilies.transactionResolution(actions,values(completion,TransactionResolutionReport.class,TransactionResolutionReport::resolutions),values(completion,TransactionResolutionReport.class,TransactionResolutionReport::recoveries));
+        NamedLogReadAdmission.validate(plan.topic(),actions,values(completion,NamedLogReadReport.class,NamedLogReadReport::reads));
+        // Reject an empty report that otherwise has no action to bind it to.
+        for(var report:completion.reports()) {
+            if(report instanceof OverlappingInitReport r && r.inits().isEmpty() && r.probes().isEmpty()
+                    || report instanceof CoordinatorDiscoveryReport c && c.lookups().isEmpty() && c.inits().isEmpty() && c.groupBindings().isEmpty()
+                    || report instanceof NativeProducerIdentityReport n && n.observations().isEmpty())
+                throw new IllegalArgumentException("empty typed report");
+        }
+    }
+    public static boolean supportsJava(ActorWorkload plan) {
+        return plan.actions().stream().allMatch(a -> a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof WireConnect
+                || a instanceof ScopedTopicExchange || a instanceof ProtocolProbePair || a instanceof ShareCoordinatorLookup
+                || a instanceof ControllerExchange || a instanceof WireAcksProduce || a instanceof WireBatchProduce || additional(a));
+    }
+    private static void add(Map<Integer,Object> receipts, int ordinal, Object receipt) {
+        if (receipts.putIfAbsent(ordinal, receipt)!=null) throw new IllegalArgumentException("duplicate action receipt");
+    }
+    public static void validateJava(ActorWorkload plan, Completion completion) {
+        if (!supportsJava(plan)) throw new IllegalArgumentException("Java typed receipt vocabulary does not cover this plan");
+        validateEnvelope(plan.actions().size(), plan.actors().stream().map(Actor::id).toList(), completion.completedActions(), completion.actors());
+        validateAdditional(plan,completion);
+        var receipts = new HashMap<Integer,Object>();
+        for (var report : completion.reports()) {
+            if (report instanceof ScopedTopicReport s) s.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (report instanceof ProtocolProbeReport p) p.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (report instanceof ShareCoordinatorReport s) s.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (report instanceof ControllerExchangeReport c) c.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (report instanceof WireAcksReport w) w.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (report instanceof BatchProduceReport b) b.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            else if (!additionalReport(report)) throw new IllegalArgumentException("foreign report type");
+        }
+        for (int i=0; i<plan.actions().size(); i++) {
+            var action = plan.actions().get(i); var receipt = receipts.remove(i+1);
+            if (action instanceof ScopedTopicExchange s && receipt instanceof ScopedTopicReport.Receipt x) validateScoped(s,x);
+            else if (action instanceof ProtocolProbePair p && receipt instanceof ProtocolProbeReport.Receipt x) validateProbe(p,x);
+            else if (action instanceof ShareCoordinatorLookup s && receipt instanceof ShareCoordinatorReport.Receipt x) validateShare(s.actor(),s.key(),x);
+            else if (action instanceof ControllerExchange c && receipt instanceof ControllerExchangeReport.Receipt x) validateController(c.actor(),c.create(),c.broker(),c.topicPrefix(),c.attempts(),x);
+            else if (action instanceof WireAcksProduce w && receipt instanceof WireAcksReport.Receipt x) validateAcks(w.actor(),w.mode(),x);
+            else if (action instanceof WireBatchProduce b && receipt instanceof BatchProduceReport.Receipt x) validateBatchProduce(b.actor(),b.entities(),x);
+            else if ((action instanceof Open || action instanceof Close || action instanceof Checkpoint || action instanceof WireConnect || additional(action)) && receipt==null) { /* completion ordinal only */ }
+            else throw new IllegalArgumentException("missing or foreign receipt for action "+(i+1));
+        }
+        if (!receipts.isEmpty()) throw new IllegalArgumentException("foreign action receipt");
+    }
+}

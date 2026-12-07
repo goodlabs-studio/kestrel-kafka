@@ -124,10 +124,15 @@ val generateRemoteBindings by tasks.registering(Exec::class) {
     workingDir = goDir.asFile
     inputs.dir(protoDir.dir("kestrel/remote"))
     inputs.files(protoc)
-    outputs.dir(bindingsDir)
+    // Only generated sources are outputs; module metadata is not generated.
+    inputs.dir(toolsDir)
+    inputs.dir(layout.buildDirectory.dir("protoc-include"))
+    inputs.files(goDir.file("go.mod"), goDir.file("go.sum"))
+    inputs.property("toolchain", toolchain)
+    outputs.files(bindingsDir.file("remote.pb.go"), bindingsDir.file("remote_grpc.pb.go"))
     doFirst {
         // The directory is also a Go module (go.mod, go.sum, README.md): only the generated sources are replaced.
-        bindingsDir.asFile.listFiles().orEmpty().filter { it.name.endsWith(".go") }.forEach { it.delete() }
+        listOf("remote.pb.go", "remote_grpc.pb.go").forEach { bindingsDir.file(it).asFile.delete() }
         commandLine(protocCommand(goDir.asFile))
     }
 }
@@ -148,6 +153,7 @@ val checkRemoteBindings by tasks.registering {
     description = "Fails if the committed Go stubs are not what the schema generates."
     group = "verification"
     dependsOn(goTools, unpackProtoIncludes)
+    mustRunAfter(generateRemoteBindings)
     inputs.dir(protoDir.dir("kestrel/remote")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("schema")
     inputs.dir(bindingsDir).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("committedBindings")
     inputs.files(protoc).withPathSensitivity(PathSensitivity.NONE).withPropertyName("protoc")
@@ -198,6 +204,7 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 val goVet by tasks.registering(Exec::class) {
     group = "verification"
     workingDir = goDir.asFile
+    mustRunAfter(generateRemoteBindings)
     inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
     inputs.property("toolchain", toolchain)
     outputs.upToDateWhen { !verifyFresh.get() }
@@ -219,6 +226,7 @@ val goTest by tasks.registering(Exec::class) {
     // Everything the run depends on is declared, so a result is reused only when none of it changed: the Go sources and fixtures
     // (contracts/ is the shared scenario catalogue), the host the suite launches (by content, never by where it is), the sidecar
     // executable it starts, the Go toolchain and the Java and platform the host runs on.
+    mustRunAfter(generateRemoteBindings)
     inputs.files(goSources).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("sources")
     inputs.files(hostClasspath).withNormalizer(ClasspathNormalizer::class).withPropertyName("hostClasspath")
     inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")
@@ -274,6 +282,7 @@ val goTest by tasks.registering(Exec::class) {
 }
 
 val goTestRealKafka by tasks.registering(Exec::class) {
+    mustRunAfter(generateRemoteBindings)
     description = "Runs the Go harness against the real Kafka backend through a real host (opt-in: needs a Docker daemon, fails without one)."
     group = "verification"
     dependsOn(buildSidecar, realKafkaHostClasspath)

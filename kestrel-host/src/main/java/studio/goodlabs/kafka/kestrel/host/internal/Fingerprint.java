@@ -371,6 +371,11 @@ final class Fingerprint {
                                     .append(':').append(p.getSetLeaderEpoch().hasPartition() ? p.getSetLeaderEpoch().getPartition() : "unset")
                                     .append(':').append(p.getSetLeaderEpoch().hasEpoch() ? p.getSetLeaderEpoch().getEpoch() : "unset");
                             break;
+                        case ADVANCE_LEADER_EPOCH:
+                            patches.append(':').append(p.getAdvanceLeaderEpoch().hasTopic() ? framed(p.getAdvanceLeaderEpoch().getTopic()) : "unset")
+                                    .append(':').append(p.getAdvanceLeaderEpoch().hasPartition() ? p.getAdvanceLeaderEpoch().getPartition() : "unset")
+                                    .append(':').append(p.getAdvanceLeaderEpoch().hasDelta() ? p.getAdvanceLeaderEpoch().getDelta() : "unset");
+                            break;
                         case APPEND_PARTITION_REPLICAS:
                             patches.append(':').append(p.getAppendPartitionReplicas().hasTopic() ? framed(p.getAppendPartitionReplicas().getTopic()) : "unset")
                                     .append(':').append(p.getAppendPartitionReplicas().hasPartition() ? p.getAppendPartitionReplicas().getPartition() : "unset")
@@ -466,6 +471,11 @@ final class Fingerprint {
         return retainEvidence ? sha256("run-creation-retain-terminal/v1\n" + base) : base;
     }
 
+    static String ofActorBinding(RemoteProto.ActorBinding binding) {
+        // No maps, secrets or unknown fields; order is validated against the definition.
+        return sha256("actor-binding/v1\n" + java.util.Base64.getEncoder().encodeToString(binding.toByteArray()));
+    }
+
     private static String definitionBody(RemoteProto.ScenarioDefinition definition) {
         StringBuilder canonical = new StringBuilder();
         field(canonical, "schema", Integer.toString(definition.getSchemaVersion()));
@@ -485,6 +495,9 @@ final class Fingerprint {
                     RemoteProto.FaultAppliedAssertion applied = assertion.getFaultApplied();
                     assertions.add("fault-applied:" + framed(applied.getRuleId())
                             + (applied.hasExactly() ? Integer.toUnsignedString(applied.getExactly()) : "unset"));
+                    break;
+                case FAULT_APPLICATION_WINDOW:
+                    assertions.add("fault-application-window:"+framed(assertion.getFaultApplicationWindow().toString()));
                     break;
                 case REQUEST_OBSERVED:
                     RemoteProto.RequestObservedAssertion observed = assertion.getRequestObserved();
@@ -533,6 +546,108 @@ final class Fingerprint {
                 case FAULT_EFFECTIVENESS:
                     assertions.add("fault-effectiveness:" + framed(assertion.getFaultEffectiveness().toString()));
                     break;
+                case GROUP_CHURN:
+                    assertions.add("group-churn:" + framed(assertion.getGroupChurn().toString()));
+                    break;
+                case TRANSACTION_PROTOCOL:
+                    assertions.add("transaction-protocol:" + framed(assertion.getTransactionProtocol().toString()));
+                    break;
+                case GROUP_TRAFFIC:
+                    assertions.add("group-traffic:" + framed(assertion.getGroupTraffic().toString()));
+                    break;
+                case GROUP_MEMBERSHIP:
+                    assertions.add("group-membership:" + framed(assertion.getGroupMembership().toString()));
+                    break;
+                case REQUEST_API_ALLOWLIST:
+                    assertions.add("request-api-allowlist:" + framed(assertion.getRequestApiAllowlist().toString()));
+                    break;
+                case METADATA_TOPOLOGY:
+                    assertions.add("metadata-topology:" + framed(assertion.getMetadataTopology().toString()));
+                    break;
+                case LOG_VALUES:
+                    assertions.add("log-values:" + framed(assertion.getLogValues().toString()));
+                    break;
+                case TOPOLOGY_RECOVERY:
+                    assertions.add("topology-recovery:" + framed(assertion.getTopologyRecovery().toString()));
+                    break;
+                case TRANSACTION_REQUEST:
+                    assertions.add("transaction-request:" + framed(assertion.getTransactionRequest().toString()));
+                    break;
+                case COMPRESSION_RETRY:
+                    assertions.add("compression-retry:" + framed(assertion.getCompressionRetry().toString()));
+                    break;
+                case GROUP_PLACEMENT:
+                    assertions.add("group-placement:"+framed(assertion.getGroupPlacement().toString()));break;
+                case TRANSACTION_PLACEMENT:
+                    assertions.add("transaction-placement:"+framed(assertion.getTransactionPlacement().toString()));break;
+                case BATCH_OFFSET_FETCH:
+                    assertions.add("batch-offset-fetch:"+framed(assertion.getBatchOffsetFetch().toString()));break;
+                case GROUP_BINDING:
+                    assertions.add("group-binding:"+framed(assertion.getGroupBinding().toString()));break;
+                case COORDINATOR_LOOKUP:
+                    assertions.add("coordinator-lookup:"+framed(assertion.getCoordinatorLookup().toString()));break;
+                case COORDINATOR_INIT:
+                    assertions.add("coordinator-init:"+framed(assertion.getCoordinatorInit().toString()));break;
+                case COORDINATOR_MOVED:
+                    assertions.add("coordinator-moved:"+framed(assertion.getCoordinatorMoved().toString()));break;
+                case TRANSACTION_COORDINATOR_RECOVERY:
+                    assertions.add("transaction-coordinator-recovery:" + framed(assertion.getTransactionCoordinatorRecovery().toString()));
+                    break;
+                case COORDINATOR_ROUTE:
+                    assertions.add("coordinator-route:" + framed(assertion.getCoordinatorRoute().toString()));
+                    break;
+                case CONTROLLER_CREATE: assertions.add("controller-create:"+framed(assertion.getControllerCreate().toString()));break;
+                case NEGOTIATED_VERSIONS: assertions.add("negotiated-versions:"+framed(assertion.getNegotiatedVersions().toString()));break;
+                case METADATA_PIPELINE: assertions.add("metadata-pipeline:"+framed(assertion.getMetadataPipeline().toString()));break;
+                case MEMBER_REQUEST: assertions.add("member-request:"+framed(assertion.getMemberRequest().toString()));break;
+                case HELD_MEMBER_RESPONSE: assertions.add("held-member-response:"+framed(assertion.getHeldMemberResponse().toString()));break;
+                case SHARE_COORDINATOR: assertions.add("share-coordinator:"+framed(assertion.getShareCoordinator().toString()));break;
+                case OVERLAPPING_INIT: assertions.add("overlapping-init:"+framed(assertion.getOverlappingInit().toString()));break;
+                case DEPARTED_COMMIT: assertions.add("departed-commit:"+framed(assertion.getDepartedCommit().toString()));break;
+                case TOPIC_ID_FETCH: assertions.add("topic-id-fetch:"+framed(assertion.getTopicIdFetch().toString()));break;
+                case RAW_DISCONNECT: assertions.add("raw-disconnect:"+framed(assertion.getRawDisconnect().toString()));break;
+                case WIRE_ACKS: assertions.add("wire-acks:"+framed(assertion.getWireAcks().toString()));break;
+                case TRANSACTION_RESOLUTION: assertions.add("transaction-resolution:"+framed(assertion.getTransactionResolution().toString()));break;
+                case GROUP_MOVE_TRIGGER: assertions.add("group-move-trigger:"+framed(assertion.getGroupMoveTrigger().toString()));break;
+                case TRANSACTION_CLOSED: assertions.add("transaction-closed:"+framed(assertion.getTransactionClosed().toString()));break;
+                case APPLIED_RESPONSE: assertions.add("applied-response:"+framed(assertion.getAppliedResponse().toString()));break;
+                case BATCH_PRODUCE: assertions.add("batch-produce:"+framed(assertion.getBatchProduce().toString()));break;
+                case KEYED_LOG: assertions.add("keyed-log:"+framed(assertion.getKeyedLog().toString()));break;
+                case BROKER_LIFECYCLE: assertions.add("broker-lifecycle:"+framed(assertion.getBrokerLifecycle().toString()));break;
+                case CONNECTION_REJECTION: assertions.add("connection-rejection:"+framed(assertion.getConnectionRejection().toString()));break;
+                case FAULT_RESULT: assertions.add("fault-result:"+framed(assertion.getFaultResult().toString()));break;
+                case GROUP_RESPONSE: assertions.add("group-response:"+framed(assertion.getGroupResponse().toString()));break;
+                case GROUP_OUTAGE: assertions.add("group-outage:"+framed(assertion.getGroupOutage().toString()));break;
+                case LEADER_EPOCH_HISTORY:
+                    assertions.add("leader-epoch-history:"+framed(assertion.getLeaderEpochHistory().toString()));break;
+                case FETCH_FORGOTTEN:
+                    assertions.add("fetch-forgotten:"+framed(assertion.getFetchForgotten().toString()));break;
+                case FETCH_SESSION_MOVE:
+                    assertions.add("fetch-session-move:"+framed(assertion.getFetchSessionMove().toString()));break;
+                case FETCH_LEADER_TRANSITION:
+                    assertions.add("fetch-leader-transition:" + framed(assertion.getFetchLeaderTransition().toString()));
+                    break;
+                case NATIVE_PRODUCER_IDENTITY:
+                    assertions.add("native-producer-identity:" + framed(assertion.getNativeProducerIdentity().toString()));
+                    break;
+                case FETCH_SESSION_WINDOWS:
+                    assertions.add("fetch-session-windows:" + framed(assertion.getFetchSessionWindows().toString()));
+                    break;
+                case FETCH_SESSION:
+                    assertions.add("fetch-session:" + framed(assertion.getFetchSession().toString()));
+                    break;
+                case PARTITION_RESPONSE_WINDOW:
+                    assertions.add("partition-response-window:" + framed(assertion.getPartitionResponseWindow().toString()));
+                    break;
+                case PARTITION_TRAFFIC:
+                    assertions.add("partition-traffic:" + framed(assertion.getPartitionTraffic().toString()));
+                    break;
+                case PRODUCER_REINITIALIZATION:
+                    assertions.add("producer-reinitialization:" + framed(assertion.getProducerReinitialization().toString()));
+                    break;
+                case PARTITION_REQUEST_WINDOW:
+                    assertions.add("partition-request-window:" + framed(assertion.getPartitionRequestWindow().toString()));
+                    break;
                 case GROUP_RECOVERY:
                     assertions.add("group-recovery:" + framed(assertion.getGroupRecovery().toString()));
                     break;
@@ -545,6 +660,8 @@ final class Fingerprint {
             }
         }
         field(canonical, "assertions", framedAll(assertions));
+        // No maps or unknown fields in the actor-plan vocabulary; preserve action order and oneof presence.
+        if (definition.hasActorWorkload()) field(canonical,"actor-workload/v1",RemoteActorWorkloads.encode(RemoteActorWorkloads.decode(definition.getActorWorkload())).toString());
         List<String> parameters = new ArrayList<>();
         for (RemoteProto.ParameterDecl parameter : definition.getParametersList()) {
             parameters.add(canonicalParameter(parameter));
@@ -663,6 +780,7 @@ final class Fingerprint {
             case AWAIT_WORKLOAD_CHECKPOINT:
                 one.append("await-workload-checkpoint\n");
                 field(one, "name", step.getAwaitWorkloadCheckpoint().getName());
+                if(step.getAwaitWorkloadCheckpoint().getLiveControlLane()) field(one,"live-control-lane","true");
                 break;
             case RESUME_WORKLOAD:
                 one.append("resume-workload\n");
@@ -676,6 +794,7 @@ final class Fingerprint {
             case AWAIT_OBSERVATION:
                 one.append("await-observation\n");
                 field(one, "rule", step.getAwaitObservation().getRuleId());
+                if(step.getAwaitObservation().hasTimeoutMillis()) field(one,"timeout",Integer.toString(step.getAwaitObservation().getTimeoutMillis()));
                 break;
             case ARM:
                 RemoteProto.FaultRuleSpec rule = step.getArm().getRule();
@@ -685,9 +804,52 @@ final class Fingerprint {
                 field(one, "phase", Integer.toString(rule.getPhaseValue()));
                 field(one, "action", actionKind(rule.getAction()));
                 break;
+            case PLACE_GROUP_AWAY_FROM_SHARE: one.append("place-group-away-from-share\n");field(one,"key",step.getPlaceGroupAwayFromShare().toString());break;
+            case PLACE_TRANSACTION_COORDINATOR:
+                one.append("place-transaction-coordinator\n");field(one,"transactional-id",step.getPlaceTransactionCoordinator().getTransactionalId());field(one,"broker",step.getPlaceTransactionCoordinator().hasBroker()?Integer.toString(step.getPlaceTransactionCoordinator().getBroker()):"unset");break;
+            case PLACE_GROUP_COORDINATOR:
+                one.append("place-group-coordinator\n");field(one,"group",step.getPlaceGroupCoordinator().getGroup());field(one,"broker",step.getPlaceGroupCoordinator().hasBroker()?Integer.toString(step.getPlaceGroupCoordinator().getBroker()):"unset");break;
+            case AWAIT_PARTITION_PROGRESS: one.append("await-partition-progress\n");field(one,"parameters",step.getAwaitPartitionProgress().toString());break;
+            case AWAIT_CONNECTION_REJECTION: one.append("await-connection-rejection\n");field(one,"parameters",step.getAwaitConnectionRejection().toString());break;
+            case AWAIT_GROUP_EMPTY:
+                one.append("await-group-empty\n");field(one,"name",step.getAwaitGroupEmpty().getName());field(one,"prior",step.getAwaitGroupEmpty().getPriorWitness());field(one,"group",step.getAwaitGroupEmpty().getGroup());field(one,"timeout",Integer.toString(step.getAwaitGroupEmpty().getTimeoutMillis()));break;
+            case AWAIT_TRANSACTION_EXPIRY:
+                one.append("await-transaction-expiry\n");
+                field(one,"name",step.getAwaitTransactionExpiry().getName());
+                field(one,"prior",step.getAwaitTransactionExpiry().getPriorWitness());
+                field(one,"transactional-id",step.getAwaitTransactionExpiry().getTransactionalId());
+                field(one,"expected-timeout",Integer.toString(step.getAwaitTransactionExpiry().getExpectedTimeoutMillis()));
+                field(one,"timeout",Integer.toString(step.getAwaitTransactionExpiry().getTimeoutMillis()));
+                break;
+            case AWAIT_INCREMENTAL_FETCH:
+                one.append("await-incremental-fetch\n");
+                field(one,"broker",Integer.toString(step.getAwaitIncrementalFetch().getBroker()));
+                field(one,"timeout-millis",Integer.toString(step.getAwaitIncrementalFetch().getTimeoutMillis()));
+                if(step.getAwaitIncrementalFetch().hasMinimumConnections())field(one,"minimum-connections",Integer.toString(step.getAwaitIncrementalFetch().getMinimumConnections()));
+                if(step.getAwaitIncrementalFetch().getMinimumForgotten()!=0)field(one,"minimum-forgotten",Integer.toString(step.getAwaitIncrementalFetch().getMinimumForgotten()));
+                if(step.getAwaitIncrementalFetch().hasAfterWitness())field(one,"after-witness",step.getAwaitIncrementalFetch().getAfterWitness());
+                break;
+            case AWAIT_FAULT_MATCHED:
+                one.append("await-fault-matched\n");field(one,"rule",step.getAwaitFaultMatched().getRuleId());field(one,"timeout-millis",Integer.toString(step.getAwaitFaultMatched().getTimeoutMillis()));break;
+            case AWAIT_FAULT_APPLIED:
+                one.append("await-fault-applied\n");
+                field(one,"rule",step.getAwaitFaultApplied().getRuleId());
+                field(one,"timeout-millis",Integer.toString(step.getAwaitFaultApplied().getTimeoutMillis()));
+                break;
+            case AWAIT_HOLD:
+                one.append("await-hold\n");
+                field(one,"rule",step.getAwaitHold().getRuleId());
+                if(step.getAwaitHold().hasResponseWithheldTimeoutMillis()) field(one,"response-withheld-timeout-millis",Long.toString(step.getAwaitHold().getResponseWithheldTimeoutMillis()));
+                break;
+            case DISARM_FAULT:
+                one.append("disarm-fault\n");
+                field(one,"rule",step.getDisarmFault().getRuleId());
+                break;
             case RELEASE_HOLD:
                 one.append("release-hold\n");
                 field(one, "rule", step.getReleaseHold().getRuleId());
+                if(step.getReleaseHold().hasSeverCoordinatorWitness()) field(one,"sever-coordinator-witness",step.getReleaseHold().getSeverCoordinatorWitness());
+                if(step.getReleaseHold().hasPeerCloseTimeoutMillis())field(one,"peer-close-timeout",Integer.toUnsignedString(step.getReleaseHold().getPeerCloseTimeoutMillis()));
                 break;
             case PARALLEL:
                 one.append("parallel\n");

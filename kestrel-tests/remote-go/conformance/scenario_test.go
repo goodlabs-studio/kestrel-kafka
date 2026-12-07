@@ -64,7 +64,7 @@ func (f *fixture) createRunRaw(key string, d *remotev1.ScenarioDefinition) (*rem
 }
 
 func (f *fixture) createRunOn(key string, d *remotev1.ScenarioDefinition, target *remotev1.ExecutionTarget) (*remotev1.Operation, error) {
-	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target})
+	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target, RequiredFeatures: []string{"scenario.assert.group-recovery.v1"}})
 }
 
 // --8<-- [start:remote-run-helpers]

@@ -644,6 +644,12 @@ message RuleAction {
       int32 partition = 2;
       int32 epoch = 3;
     }
+    // Metadata (from version 7): a positive delta from the genuine leader epoch.
+    message AdvanceLeaderEpoch {
+      string topic = 1;
+      int32 partition = 2;
+      int32 delta = 3;
+    }
     // Metadata: replicas appended to the replica list reported for one partition (SetPartitionReplicas replaces it).
     message AppendPartitionReplicas {
       string topic = 1;
@@ -737,6 +743,7 @@ message RuleAction {
         SetLogStartOffset set_log_start_offset = 18;
         StripRecords strip_records = 19;
         SetControllerId set_controller_id = 20;
+        AdvanceLeaderEpoch advance_leader_epoch = 21;
       }
     }
     repeated Patch patches = 1;
@@ -1403,7 +1410,12 @@ message CommittedOffsetsQuery {
 message TopologyQuery {
   repeated string topics = 1;
   repeated string groups = 2;
+  repeated string transactional_ids = 3;
+  // Resolve each logical share partition using the actual current topic UUID.
+  repeated ShareCoordinatorKey share_keys = 4;
 }
+message ShareCoordinatorKey { string group = 1; string topic = 2; int32 partition = 3; }
+message ShareCoordinatorEntry { ShareCoordinatorKey key = 1; string topic_id = 2; optional int32 coordinator = 3; }
 
 message GroupStateQuery {
   string group = 1;
@@ -1506,6 +1518,13 @@ message TopologyValue {
   repeated TopicTopologyEntry topics = 2;
   // One entry per group asked for, in name order.
   repeated GroupCoordinatorEntry coordinators = 3;
+  repeated TransactionCoordinatorEntry transaction_coordinators = 4;
+  repeated ShareCoordinatorEntry share_coordinators = 5;
+}
+
+message TransactionCoordinatorEntry {
+  string transactional_id = 1;
+  int32 coordinator = 2;
 }
 
 message TopicTopologyEntry {

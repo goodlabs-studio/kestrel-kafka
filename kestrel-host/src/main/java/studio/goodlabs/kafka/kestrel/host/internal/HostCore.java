@@ -78,7 +78,7 @@ public final class HostCore {
     static final List<String> WITNESS_FEATURES = List.of(
             "witness.v1", "witness.query.committed-offsets.v1", "witness.query.partition-offsets.v1", "witness.query.log.v1",
             "witness.query.group-state.v1", "witness.query.topology.v1", "witness.query.connection-stats.v1",
-            "witness.query.transaction-state.v1");
+            "witness.query.transaction-state.v1", "witness.query.share-coordinator.v1");
     /**
      * What a host that serves cluster mutations adds: the service and one feature per kind, so a consumer states
      * the one it needs. Served with the fault API: a host started without faults is exactly the surface before it.
@@ -223,9 +223,85 @@ public final class HostCore {
             all.add(FEATURE_REPORT);
             all.add("scenario.catalogue.v1");
             all.add("scenario.catalogue.workload.v2");
+            all.add("scenario.catalogue.workload.v3");
+            all.add("scenario.actor-workload.v1");
+            all.add(ActorReports.FEATURE);
+            all.add("scenario.transaction-actors.v1");
+            all.add("scenario.protocol-actors.v1");
+            all.add("scenario.classic-group-wire.v1");
+            all.add("scenario.classic-transaction-wire.v1");
+            all.add("scenario.transaction-protocol.v1");
+            all.add("scenario.partition-recovery.v1");
+            all.add("scenario.external-intervention.v1");
+            all.add("scenario.live-checkpoint.v1");
+            all.add("scenario.direct-consumer.v1");
+            all.add("scenario.wire-identity.v1");
+            all.add("scenario.native-admin.v1");
+            all.add(OutstandingRequestReports.FEATURE);
+            all.add(TopicIncarnationReports.FEATURE);
+            all.add(ScopedTopicReports.FEATURE);
+            all.add(ProtocolProbeReports.FEATURE);
+            all.add(ShareCoordinatorReports.FEATURE);
+            all.add(OverlappingInitReports.FEATURE);
+            all.add(OffsetDepartureReports.FEATURE);
+            all.add("scenario.controller-exchange.v1");
+            all.add("scenario.external-native-client.v1");
+            all.add("scenario.metadata-pipeline.v1");
+            all.add("scenario.wire-acknowledgments.v1");
+            all.add("scenario.transaction-resolution.v1");
+            all.add("scenario.abandoned-poll.v1");
+            all.add("scenario.throttle-exchange.v1");
+            all.add("scenario.wire-batch-produce.v1");
+            all.add("scenario.broker-lifecycle.v1");
+            all.add("scenario.native-keyed-routing.v1");
+            all.add("scenario.outage-recovery.v1");
+            all.add("scenario.native-client-recovery.v1");
+            all.add("scenario.native-group-isolation.v1");
+            all.add("scenario.leader-epoch-history.v1");
+            all.add("scenario.multi-topic-subscription.v1");
+            all.add("scenario.fetch-session-continuity.v1");
+            all.add("scenario.topic-lifecycle.v1");
+            all.add("scenario.admin-exchange.v1");
+            all.add("scenario.assert.fault-window.v1");
+            all.add("scenario.fetch-session-evidence.v1");
+            all.add("scenario.fetch-leader-transition.v1");
+            all.add("scenario.fetch-session-windows.v1");
+            all.add("scenario.native-producer-identity.v1");
+            all.add("scenario.transactional-offset-stability.v1");
+            all.add("scenario.transaction-expiry.v1");
+            all.add("scenario.transaction-recovery.v1");
+            all.add("scenario.coordinator-discovery.v1");
+            all.add("scenario.group-coordinator-binding.v1");
+            all.add("scenario.batch-offset-fetch.v1");
+            all.add("scenario.transaction-coordinator-placement.v1");
+            all.add("scenario.transaction-coordinator.v1");
+            all.add("scenario.multi-topic-readback.v1");
+            all.add("scenario.native-consumer.v1");
+            all.add("scenario.wire-topic-id-fetch.v1");
+            all.add("scenario.wire-metadata.v1");
+            all.add("scenario.direct-fetch-ready.v1");
+            all.add("scenario.disarm-fault.v1");
+            all.add("scenario.produce-recovery-profile.v1");
+            all.add("scenario.assert.partition-response-window.v1");
+            all.add("scenario.assert.group-partition-response-window.v1");
+            all.add("scenario.assert.connection-count.v1");
+            all.add("scenario.manual-group-consumer.v1");
+            all.add("scenario.keyed-actor-records.v1");
+            all.add("scenario.native-consumer-offsets.v1");
+            all.add("scenario.native-producer.v1");
+            all.add("scenario.assert.closed-count-window.v1");
+            all.add("scenario.assert.named-topic-count.v1");
+            all.add("scenario.sever-held-response.v1");
+            all.add("scenario.assert.count-window.v1");
+            all.add("scenario.producer-outcomes.v1");
+            all.add("scenario.await-hold.v1");
+            all.add("scenario.assert.group-churn.v1");
+            all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
+            all.add("scenario.definition-features.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");
+            all.add("scenario.assert.retry-identity.v2");
             all.add("scenario.assert.exact-log.v1");
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");
@@ -1501,11 +1577,22 @@ public final class HostCore {
         return RemoteScenarios.toPlan(definition, holds);
     }
 
+    private record AdmittedScenario(RemoteScenarios.Plan plan, List<String> requiredFeatures) {}
+
+    private AdmittedScenario admitScenario(RemoteProto.ScenarioDefinition definition, List<String> declared) {
+        RemoteScenarios.Plan plan = plan(definition);
+        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.actorWorkload());
+        List<String> missing = ScenarioFeatureRequirements.missing(required, declared);
+        if (!missing.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(missing);
+        return new AdmittedScenario(plan, required);
+    }
+
     public RemoteProto.ValidateScenarioResponse validateScenario(RemoteProto.ValidateScenarioRequest request) {
-        RemoteScenarios.Plan plan = plan(request.getDefinition());
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var plan = admitted.plan();
         RemoteProto.ValidateScenarioResponse.Builder response = RemoteProto.ValidateScenarioResponse.newBuilder();
         response.addAllRequiredCapabilityIds(plan.requiredCapabilityIds()).addAllVariants(plan.variantCapabilities())
-                .setDefinitionDigest(plan.provenance().getDigest());
+                .setDefinitionDigest(plan.provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
         return response.build();
     }
 
@@ -1515,7 +1602,8 @@ public final class HostCore {
         }
         // The definition and the target are both validated before anything exists; the capabilities and the compatibility are
         // negotiated when the run starts, so a backend that cannot run the definition is an UNSUPPORTED run, never an invalid one.
-        RemoteScenarios.Plan plan = plan(request.getDefinition());
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var plan = admitted.plan();
         RemoteScenarios.Target target = RemoteScenarios.toTarget(request, registry.names());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launch(request, plan, target));
     }
@@ -1545,7 +1633,16 @@ public final class HostCore {
     }
 
     public RemoteProto.Run signalWorkload(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
-        return runs.signal(runId, barrier, checkpoint, report);
+        return runs.signal(runId, barrier, checkpoint, report, null, null);
+    }
+
+    public RemoteProto.Run signalWorkload(RemoteProto.SignalWorkloadRequest request) {
+        if ((request.hasActorReport() || request.hasInterventionReceipt()) && !request.getRequiredFeaturesList().contains(ActorReports.FEATURE)) {
+            throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
+        }
+        return runs.signal(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null,
+                request.hasReport() ? request.getReport() : null, request.hasActorReport() ? request.getActorReport() : null,
+                request.hasInterventionReceipt() ? request.getInterventionReceipt() : null);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

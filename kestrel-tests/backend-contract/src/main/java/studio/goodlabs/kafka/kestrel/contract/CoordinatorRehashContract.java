@@ -38,6 +38,11 @@ public interface CoordinatorRehashContract extends BackendContractFixture {
     interface CoordinatorView {
         int coordinatorOf(ClusterSession session, String group);
 
+        /** Which broker coordinates the share partition with this complete wire key, as a client reads it (FindCoordinator v6 of key type 2). */
+        default int coordinatorOfShare(ClusterSession session, String wireKey) {
+            throw new AssertionError("the test class supplies no way to read a share coordinator");
+        }
+
         /** Which broker coordinates the transactions of {@code transactionalId}, as a client reads it (FindCoordinator of key type 1). */
         default int coordinatorOfTransaction(ClusterSession session, String transactionalId) {
             throw new AssertionError("the test class supplies no way to read a transaction coordinator");

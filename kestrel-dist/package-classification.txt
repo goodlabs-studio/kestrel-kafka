@@ -16,9 +16,11 @@
 public studio.goodlabs.kafka.kestrel.domain..
 public studio.goodlabs.kafka.kestrel.application.port..
 public studio.goodlabs.kafka.kestrel.bootstrap
+public studio.goodlabs.kafka.kestrel.api
 public studio.goodlabs.kafka.kestrel.adapters.compatibility
 public studio.goodlabs.kafka.kestrel.adapters.grpc
 public studio.goodlabs.kafka.kestrel.adapters.junit5
+public studio.goodlabs.kafka.kestrel.adapters.kafkaactors
 public studio.goodlabs.kafka.kestrel.host
 # The real Kafka backend (ADR-0021): its provider and the provisioner port, and the managed provisioner. Not yet a published artifact.
 public studio.goodlabs.kafka.kestrel.backends.kafka

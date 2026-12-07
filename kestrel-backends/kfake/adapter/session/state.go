@@ -71,12 +71,12 @@ func (s *Session) TransactionState(ctx context.Context, id string) (cluster.Tran
 }
 
 // Topology reads the brokers there are and the named topics and group coordinators.
-func (s *Session) Topology(topics, groups []string) (cluster.Topology, StateRead, error) {
+func (s *Session) Topology(topics, groups, transactionalIDs []string, shareKeys ...cluster.ShareCoordinatorKey) (cluster.Topology, StateRead, error) {
 	at, err := s.begin()
 	if err != nil {
 		return cluster.Topology{}, at, err
 	}
-	t, err := s.cl.Topology(topics, groups)
+	t, err := s.cl.Topology(topics, groups, transactionalIDs, shareKeys...)
 	return t, at, err
 }
 

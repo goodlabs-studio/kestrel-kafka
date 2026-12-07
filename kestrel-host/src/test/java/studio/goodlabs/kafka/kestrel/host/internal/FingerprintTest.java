@@ -61,4 +61,21 @@ class FingerprintTest {
         assertThat(Fingerprint.ofCreate(base().addDeclaredCapabilityIds("a,b").build()))
                 .isNotEqualTo(Fingerprint.ofCreate(base().addDeclaredCapabilityIds("a").addDeclaredCapabilityIds("b").build()));
     }
+    @Test void catalogueAssertionParametersAffectDefinitionIdentity() {
+        var base = RemoteProto.ScenarioDefinition.newBuilder().setName("digest-test");
+        var traffic = RemoteProto.GroupTrafficAssertion.newBuilder().setGroup("g");
+        var membership = RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setCount(1);
+        var log = RemoteProto.LogValuesAssertion.newBuilder().addRequired("a");
+        var protocol = RemoteProto.TransactionProtocolAssertion.newBuilder().setCommit(true);
+        var topology = RemoteProto.TopologyRecoveryAssertion.newBuilder().setBeforeWitness("before");
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setGroupTraffic(traffic).build(), RemoteProto.ScenarioAssertion.newBuilder().setGroupTraffic(traffic.setGroup("other")).build());
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(membership).build(), RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(membership.setCount(2)).build());
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setLogValues(log).build(), RemoteProto.ScenarioAssertion.newBuilder().setLogValues(log.addRequired("b")).build());
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setTransactionProtocol(protocol).build(), RemoteProto.ScenarioAssertion.newBuilder().setTransactionProtocol(protocol.setCommit(false)).build());
+        assertDifferent(base, RemoteProto.ScenarioAssertion.newBuilder().setTopologyRecovery(topology).build(), RemoteProto.ScenarioAssertion.newBuilder().setTopologyRecovery(topology.setBeforeWitness("other")).build());
+    }
+    private static void assertDifferent(RemoteProto.ScenarioDefinition.Builder base, RemoteProto.ScenarioAssertion a, RemoteProto.ScenarioAssertion b) {
+        assertThat(Fingerprint.ofDefinition(base.clone().addAssertions(a).build()))
+                .isNotEqualTo(Fingerprint.ofDefinition(base.clone().addAssertions(b).build()));
+    }
 }
