@@ -41,12 +41,27 @@ verdict.
 | You need | Why | Notes |
 | --- | --- | --- |
 | Java 17 or newer | runs the host | `KESTREL_JAVA` points at the launcher |
-| A KESTREL pin | supplies the host jar, the core, the kfake backend and the packaged sidecar | [pinned consumption](../../development/pinned-consumption.md): needs `bash`, `tar`, `sha256sum` or `shasum` |
+| A KESTREL pinned distribution | supplies the host jar, the core, the kfake backend and the packaged sidecar | a released archive or a development pin; see [Obtain KESTREL](#obtain-kestrel). Needs `bash`, `tar`, `sha256sum` or `shasum` |
 | Go (the version in [`go.mod`](../../../kestrel-tests/remote-go/go.mod)) | this example's test language | only for the Go example |
 | A C compiler (for example gcc) | the repository's Go suite runs `go test -race`, which needs cgo | not needed if you run your own tests without `-race` |
 
-You do not need Docker, a real Kafka cluster, or the KESTREL source tree, if you consume a pin. If you work in this
-repository, Gradle builds the host and the sidecar for you (below).
+You do not need Docker, a real Kafka cluster, or the KESTREL source tree, if you consume a pinned distribution. The
+quickstart uses the packaged kfake backend. KESTREL artifacts resolve from the extracted local Maven repository of the
+pin, while third-party dependencies still resolve from their normal repositories. Packaged platforms are not
+necessarily verified platforms: only `linux-amd64` is exercised by KESTREL's CI.
+
+## Obtain KESTREL
+
+Before running anything, decide where KESTREL comes from. These are three different situations:
+
+| Situation | What you do |
+| --- | --- |
+| **A released pinned distribution** (what a consumer uses) | Download `kestrel-pinned-<version>.tar.gz` and `SHA256SUMS` from the [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) page, record the version and the archive's SHA-256, and verify the archive with the pin script. See [obtaining a released distribution](../../development/pinned-consumption.md#obtaining-a-released-distribution). |
+| **A locally produced development pin** | A maintainer builds it from a commit (see [producing a development pin](../../development/pinned-consumption.md#producing-a-development-pin)); you consume it exactly as a released archive, by its version and SHA-256. It is not a release. |
+| **Running the repository's examples from a source checkout** | The `./gradlew` commands under [Run it](#run-it) build the host and the sidecar from this repository. They are not an independently runnable released-distribution example; the stranger-to-the-repository run and the `go test` run from a pin are. |
+
+Match this page and the generated bindings to the version you consume: the source tree may be ahead of the release you
+pinned. Use `<version>` below for the version you selected; do not copy a version from an example.
 
 ## Start and stop the host
 
@@ -54,7 +69,7 @@ The host is a child process with a small, fixed protocol. The test owns it:
 
 1. **Start**: `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
    is the self-contained `kestrel-host-<v>-all.jar` plus the core, the kfake backend and the sidecar jar of your
-   platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#the-remote-host-in-a-pin-b1-54)).
+   platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host)).
 2. **Credential**: write one line, `sha-256:<hex of sha-256 of a secret you generate>`, to the host's standard input.
    The host never sees the secret itself; you present it on each call as gRPC metadata `authorization: Bearer <secret>`.
 3. **Ready**: read the host's standard output until the line
@@ -137,7 +152,7 @@ and by the conformance suite
 
 ### Run it
 
-From this repository (Go on the `PATH`, Java 17, a C compiler for `-race`). Gradle builds the sidecar, resolves the
+**From a source checkout of this repository** (Go on the `PATH`, Java 17, a C compiler for `-race`). Gradle builds the sidecar, resolves the
 host classpath and sets `KESTREL_JAVA`, `KESTREL_HOST_CLASSPATH` and `KESTREL_SIDECAR_EXECUTABLE` for the test:
 
 ```sh
@@ -147,7 +162,7 @@ host classpath and sets `KESTREL_JAVA`, `KESTREL_HOST_CLASSPATH` and `KESTREL_SI
 `-Pkestrel.goRun` is a regular expression passed to `go test -run`; without it the whole suite runs, including this
 test. On Windows, a `-Pkestrel.pin.bash=C:/Progra~1/Git/usr/bin/bash.exe` may be needed for pin-related tasks.
 
-Against the **pinned artifacts** (the host, the core, the backend and the sidecar come only from a verified pin, with
+Against the **pinned artifacts**, from a source checkout that verifies its own freshly built pin (the host, the core, the backend and the sidecar come only from a verified pin, with
 `go` removed from the host's `PATH` so the packaged sidecar is the only possible one):
 
 ```sh
@@ -177,7 +192,7 @@ go test -count=1 -run TestQuickstart ./quickstart/
 (`KESTREL_SIDECAR_EXECUTABLE` is optional: without it the host extracts the packaged sidecar. Use `;` instead of `:`
 in the classpath on Windows. A missing `KESTREL_JAVA` or `KESTREL_HOST_CLASSPATH` makes the test fail, never skip. The
 exact jar names are in your pin's `repo/` directory; see
-[pinned consumption](../../development/pinned-consumption.md#the-remote-host-in-a-pin-b1-54).)
+[pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host).)
 
 ### What you should see
 

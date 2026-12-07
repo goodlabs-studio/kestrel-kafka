@@ -219,5 +219,93 @@ class LinkChecks(unittest.TestCase):
         self.assertIn("broken link: missing.png", result.stderr)
 
 
+CATALOGUE = """# Scenario catalogue reference
+
+!!! warning "An inventory of definitions, not a certification of their execution"
+    Listing is not a certification.
+
+## Index of definitions { #index-of-definitions }
+
+**`consumer`** (1 definition)
+
+| Definition | Revision | Purpose |
+|---|---|---|
+| [`consumer.b`](#consumer-b-r1) | 1 | B. |
+
+**`produce`** (2 definitions)
+
+| Definition | Revision | Purpose |
+|---|---|---|
+| [`produce.a`](#produce-a-r1) | 1 | A. |
+| [`produce.a`](#produce-a-r2) | 2 | A again. |
+
+## What a listing does not establish { #what-a-listing-does-not-establish }
+
+| Property | Established by |
+|---|---|
+| **Availability** | listed |
+| **Backend eligibility** | capabilities |
+| **Workload executor eligibility** | operations |
+| **Behavioral qualification** | evidence |
+| **Real-Kafka conformance** | comparisons |
+
+## Qualification evidence { #qualification-evidence }
+
+None is shown.
+
+## consumer.b — revision 1 { #consumer-b-r1 }
+
+## produce.a — revision 1 { #produce-a-r1 }
+
+## produce.a — revision 2 { #produce-a-r2 }
+"""
+
+
+class CatalogueIndexChecks(unittest.TestCase):
+    def check(self, text):
+        tree = Tree(self)
+        path = tree.write("generated/inventory/catalogue.md", text)
+        return run("check_catalogue_index.py", path)
+
+    @staticmethod
+    def without(*fragments):
+        """The valid page with every line containing one of the fragments removed."""
+        kept = [line for line in CATALOGUE.splitlines() if not any(f in line for f in fragments)]
+        return chr(10).join(kept) + chr(10)
+
+    def test_an_index_that_matches_its_entries_passes(self):
+        result = self.check(CATALOGUE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_entry_missing_from_the_index_fails_the_check(self):
+        result = self.check(self.without("| [`produce.a`](#produce-a-r2)").replace("(2 definitions)", "(1 definition)"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not indexed", result.stderr)
+
+    def test_an_index_link_to_no_entry_fails_the_check(self):
+        result = self.check(CATALOGUE.replace("](#consumer-b-r1)", "](#consumer-b-r9)"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no such entry", result.stderr)
+
+    def test_entries_out_of_order_fail_the_check(self):
+        first = "## consumer.b — revision 1 { #consumer-b-r1 }"
+        result = self.check(self.without(first) + chr(10) + first + chr(10))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not ordered", result.stderr)
+
+    def test_a_row_under_the_wrong_namespace_fails_the_check(self):
+        result = self.check(CATALOGUE.replace("| [`consumer.b`]", "| [`transaction.b`]"))
+        self.assertEqual(result.returncode, 1)
+
+    def test_a_page_that_omits_one_of_the_five_properties_fails_the_check(self):
+        result = self.check(self.without("**Behavioral qualification**"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Behavioral qualification", result.stderr)
+
+    def test_a_page_that_does_not_deny_certification_fails_the_check(self):
+        result = self.check(CATALOGUE.replace("not a certification", "complete"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a certification", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

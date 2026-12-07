@@ -518,10 +518,25 @@ val docsSnippets by tasks.registering(Exec::class) {
     }
 }
 
+val docsCatalogueIndex by tasks.registering(Exec::class) {
+    group = "documentation"
+    description = "Fails when the generated scenario catalogue's index, anchors or statement of what a listing does not establish drift."
+    dependsOn(docsPython, docsStage)
+    inputs.dir(stageDir.map { it.dir("generated/inventory") })
+    inputs.file(layout.projectDirectory.file("scripts/check_catalogue_index.py"))
+    outputs.upToDateWhen { false }
+    doFirst {
+        commandLine(
+            venvExecutable("python"), "-I", layout.projectDirectory.file("scripts/check_catalogue_index.py").asFile.absolutePath,
+            stageDir.get().asFile.absolutePath,
+        )
+    }
+}
+
 val docsSite by tasks.registering(Exec::class) {
     group = "documentation"
     description = "mkdocs build --strict over the staged tree into build/docs/site."
-    dependsOn(docsPython, docsStage, docsSnippets)
+    dependsOn(docsPython, docsStage, docsSnippets, docsCatalogueIndex)
     inputs.dir(stageDir)
     inputs.file(layout.projectDirectory.file("mkdocs.yml"))
     inputs.dir(layout.projectDirectory.dir("hooks"))

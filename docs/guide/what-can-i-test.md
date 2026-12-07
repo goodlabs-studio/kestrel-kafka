@@ -17,7 +17,7 @@ Only `Passed` is a pass. Unsupported, invalid or inconclusive results are never 
 
 ## Reusable scenario library
 
-The built-in [catalogue](using/catalogue.md) exposes versioned experiments across producer recovery, transactions, consumer groups, offsets, protocol and metadata operations, connection lifecycle and authorization. Browse the [generated catalogue](../generated/inventory/catalogue.md) for the actual default definitions, rather than treating this page as an exhaustive list. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another recipe without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable recipe does not establish full fault fidelity on every backend or every Kafka release.
+The built-in [catalogue](using/catalogue.md) exposes versioned experiments across producer recovery, transactions, consumer groups, offsets, protocol and metadata operations, connection lifecycle and authorization. Browse the [generated catalogue](../generated/inventory/catalogue.md) for the actual default definitions, rather than treating this page as an exhaustive list. These are parameterized where documented; backend capabilities and workload obligations determine applicability. To author another definition without changing KESTREL, see [portable scenarios](recipes/portable-scenarios.md). A reusable catalogue definition does not establish full fault fidelity on every backend or every Kafka release. The [scenario catalogue coverage](#scenario-catalogue-coverage) section below says how the catalogue relates to the verified coverage on this page.
 
 ## Producer errors and retries
 
@@ -90,6 +90,31 @@ What you can verify: that a scenario the backend cannot honour does not pass, na
 | --- | --- |
 | A scenario needing a capability the backend lacks is `Unsupported` | **Verified, with example**: [unsupported capabilities](recipes/unsupported-capabilities.md). |
 | Skipping such a scenario as an explicit abort, never a pass | **Verified, with example**, same recipe. |
+
+## Scenario catalogue coverage
+
+The sections above describe **verified execution coverage**: behavior with a runnable example, a contract test or a recorded comparison. This section is separate. It describes the broader areas that the scenario catalogue represents, and it is **not** a claim of verified coverage.
+
+The source catalogue represents these areas:
+
+- producer behavior, idempotence and recovery;
+- consumer behavior, offsets and group coordination;
+- transactions, recovery and visibility;
+- metadata and coordinator discovery;
+- fetch behavior and continuity;
+- broker availability and topology changes;
+- topic lifecycle and administration;
+- protocol errors and identity;
+- normal behavioral baselines as well as failure scenarios.
+
+The catalogue contains definitions with different levels of execution support and qualification. A definition that is listed, or that passes structural admission, has not thereby been run, qualified or compared with real Kafka, and it is not promoted into the verified coverage above without execution evidence. Equally, the qualified behavior above stays qualified when the broader catalogue is incomplete.
+
+| To find out | Look at |
+| --- | --- |
+| Which definitions are available, and what each requires | The [generated scenario catalogue](../generated/inventory/catalogue.md) |
+| What a backend advertises | The [generated capability matrix](../generated/inventory/capabilities.md) |
+| Which workload operations an executor can perform | The [managed actors guide](using/managed-actors.md) |
+| What was compared with real Apache Kafka | The [fidelity catalogue](../conformance/fidelity-catalogue.tsv) |
 
 ## Where the complete picture is
 

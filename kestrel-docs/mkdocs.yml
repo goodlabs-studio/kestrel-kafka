@@ -64,13 +64,20 @@ validation:
 # lists an API element: only the entry points of the generated trees are named.
 nav:
   - Home: index.md
-  - Introduction:
-      - The programming model: guide/concepts/index.md
-      - What can I test?: guide/what-can-i-test.md
+
   - Getting started:
+      - What can I test?: guide/what-can-i-test.md
       - "Quickstart: Java and JUnit": guide/getting-started/java.md
       - "Quickstart: remote control": guide/getting-started/remote.md
+      - Obtain and verify a distribution: development/pinned-consumption.md
+
+  - Scenario library:
+      - Use the scenario catalogue: guide/using/catalogue.md
+      - Browse the scenario catalogue: generated/inventory/catalogue.md
+      - Author and share a portable scenario: guide/recipes/portable-scenarios.md
+
   - Programming model:
+      - Overview: guide/concepts/index.md
       - Clusters and resources: guide/concepts/cluster.md
       - Scenarios and workloads: guide/concepts/scenarios.md
       - Fault rules: guide/concepts/faults.md
@@ -80,15 +87,15 @@ nav:
       - Assertions and outcomes: guide/concepts/outcomes.md
       - Capabilities and fidelity: guide/concepts/capabilities.md
       - Lifecycle and ownership: guide/concepts/lifecycle.md
-  - Using the API:
-      - Imperative cluster control: guide/using/imperative.md
+
+  - Using KESTREL:
       - Write and execute scenarios: guide/using/scenarios.md
-      - Use the scenario catalogue: guide/using/catalogue.md
       - Execute managed Java actors: guide/using/managed-actors.md
       - Integrate an external harness: guide/using/external-harness.md
+      - Imperative cluster control: guide/using/imperative.md
       - Run many scenarios efficiently: guide/using/efficient-hosts.md
-      - Author and share a portable scenario: guide/recipes/portable-scenarios.md
       - Running against real Apache Kafka: guide/real-kafka-backend.md
+
   - Testing recipes:
       - Recipes: guide/recipes/index.md
       - Producer recovers from a retriable error: guide/recipes/producer-recovers.md
@@ -100,14 +107,15 @@ nav:
       - Verify the fault was applied: guide/recipes/verify-fault-applied.md
       - Unsupported capabilities: guide/recipes/unsupported-capabilities.md
       - A complete remote-control scenario: guide/recipes/remote-scenario.md
+
   - API reference:
       - Overview: reference/index.md
       - Java consumer API: reference/java-api.md
       - Backend capability matrix: generated/inventory/capabilities.md
-      - Scenario catalogue: generated/inventory/catalogue.md
       - Remote consumer API (kestrel.remote.v1):
           - Scope and status: reference/remote-api.md
           - Schema reference (generated): generated/proto/remote-v1/remote-v1.md
+
   - Contributing and internal:
       - Backend SPI and adapters: reference/backend-spi.md
       - Remote host (Java): reference/remote-host.md
@@ -125,6 +133,5 @@ nav:
       - System verification: development/system-verification.md
       - Runbook: development/runbook.md
       - Build performance: development/build-performance.md
-      - Pinned consumption: development/pinned-consumption.md
       - Usability findings from the guide: development/docs-usability-findings.md
       - Releasing: RELEASING.md

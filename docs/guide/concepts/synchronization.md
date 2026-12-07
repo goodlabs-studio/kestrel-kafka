@@ -2,6 +2,12 @@
 
 Deterministic fault selection, scenario orchestration and application scheduling are different things. KESTREL counts matching requests at the backend, executes a validated step graph and records facts. It does not control when an arbitrary Kafka client retries or when an operating system schedules its threads.
 
+## What KESTREL controls, and what it does not
+
+KESTREL controls the ordering of its own scenario operations and of the protocol faults it supports. Real Kafka clients, operating-system scheduling and network delivery are not virtualized, so a scenario is repeatable in the facts it records and the faults it selects, not in the wall-clock timing of an unmodified client.
+
+An explicit workload start, a declared completion and cooperative checkpoints establish **traffic boundaries**: points at which KESTREL and the workload agree that a phase has begun or ended. A checkpoint is a claim made by the workload, not a silence that KESTREL enforces. A harness that needs **quiescence** (no application traffic between two phases, so that a cluster change or a witness read is unambiguous) must establish it itself, typically by pausing its own clients at a checkpoint and waiting for the resume grant. The [system verification guide](../../development/system-verification.md) describes the guarantees, limits and verification procedures.
+
 ## Choose the synchronization mechanism
 
 | Need | Use | What it does not establish |

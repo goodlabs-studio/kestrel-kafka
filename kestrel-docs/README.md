@@ -23,6 +23,7 @@ Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **P
 | a broken link, anchor or navigation entry | `docsSite` (`mkdocs build --strict`) |
 | a missing entry point, or a local link, fragment (authored pages) or resource of the built site that does not resolve | `docsVerify` |
 | a missing, duplicated or malformed snippet region, an include that resolves to nothing, a snippet source CI does not run, or code written in a guide page | `docsSnippets` (`scripts/check_snippets.py`) |
+| the generated scenario catalogue's index, anchors and statement of what a listing does not establish | `docsCatalogueIndex` (`scripts/check_catalogue_index.py`) |
 | a regression in any of those checks | `docsTest` (`scripts/tests/`, run on every `docs`) |
 
 A deliberate, owner-approved break of an Experimental, pre-1.0 message is recorded as a reviewed `breaking.ignore_only` entry in `kestrel-protocol/buf.yaml`, in the same PR, with its reference.
@@ -48,9 +49,26 @@ cannot skip the tests that run the examples: the CI job `docs-examples-gate` req
 | `site/` | the static site; open `site/index.html`, no server or hosting needed (the search also works from a file system) |
 | `generated/java/{java-api,backend-spi,remote-host}/` | the three Javadoc trees, one per surface, never merged |
 | `generated/proto/{remote-v1,control-v1}/` | Markdown, JSON and the `.proto` of each versioned schema |
-| `generated/inventory/` | capability matrix and scenario catalogue (typed actor-action inventories or legacy phases), executed from canonical Go and Java declarations without starting a broker |
+| `generated/inventory/` | capability matrix and scenario catalogue, executed from canonical Go and Java declarations without starting a broker. The catalogue page (`catalogue.md`, a stable entry point) opens with a notice that it is an inventory of definitions, not a certification of their execution, then an index of every definition grouped by identifier namespace and linked to its detailed entry (parameters and defaults, required capabilities, typed actor plans or legacy phases, assertions), then the five distinct properties (availability, backend eligibility, workload executor eligibility, behavioral qualification, real-Kafka conformance). It shows no qualification status: no existing record names a catalogue definition and revision, so none can be associated unambiguously. `docsCatalogueIndex` checks the index |
 | `reports/javadoc-gaps.txt` | public Java elements without a comment: a gap in the source, reported and never invented |
 | `site-manifest.txt` | SHA-256 of every file of the site |
+
+## Content ownership
+
+Each kind of content has one authoritative source; a page links to it rather than copying it.
+
+| Content | Authoritative source |
+|---|---|
+| Consumer workflows and explanations | Authored guides |
+| Java signatures | Generated Javadoc |
+| Remote and backend schemas | Generated protobuf references |
+| Available catalogue definitions | Runtime catalogue |
+| Backend capabilities | Canonical backend declarations |
+| Real-Kafka fidelity | Fidelity catalogue and retained evidence |
+| Architectural contracts | Accepted ADRs |
+| Distribution contents and publication | Distribution implementation and release process |
+
+Generated output is never checked in.
 
 ## Deterministic output
 
