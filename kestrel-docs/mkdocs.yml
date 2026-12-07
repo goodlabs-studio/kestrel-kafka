@@ -85,6 +85,7 @@ nav:
       - Write and execute scenarios: guide/using/scenarios.md
       - Use the scenario catalogue: guide/using/catalogue.md
       - Integrate an external harness: guide/using/external-harness.md
+      - Run many scenarios efficiently: guide/using/efficient-hosts.md
       - Author and share a portable scenario: guide/recipes/portable-scenarios.md
       - Running against real Apache Kafka: guide/real-kafka-backend.md
   - Testing recipes:
