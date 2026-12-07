@@ -150,6 +150,9 @@ final class RemoteEvents {
                     .setPhase(toWire(e.phase()))
                     .setActionKind(e.actionKind());
             e.arming().ifPresent(applied::setArming);
+            // Typed fields are carried only when the backend reported them; absent stays absent on the wire.
+            e.mechanism().ifPresent(m -> applied.setMechanism(RemoteProto.FaultMechanism.valueOf("FAULT_MECHANISM_" + m.name())));
+            e.errorOrigin().ifPresent(o -> applied.setErrorOrigin(RemoteProto.FaultErrorOrigin.valueOf("FAULT_ERROR_ORIGIN_" + o.name())));
             builder.setFaultApplied(applied);
         } else if (event instanceof ScenarioEvent.ResponseWritten e) {
             RemoteProto.ObservedEvent.ResponseWritten.Builder written =

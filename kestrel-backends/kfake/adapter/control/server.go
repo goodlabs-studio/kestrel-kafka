@@ -1060,8 +1060,25 @@ func eventOf(e recorder.Event) *wire.ScenarioEvent {
 		out.Body = &wire.ScenarioEvent_RuleMatched_{RuleMatched: &wire.ScenarioEvent_RuleMatched{
 			RuleId: e.RuleID, RequestId: e.RequestID, ScopeKey: e.ScopeKey, Arming: armingOf(e.Arming)}}
 	case recorder.KindFaultApplied:
-		out.Body = &wire.ScenarioEvent_FaultApplied_{FaultApplied: &wire.ScenarioEvent_FaultApplied{
-			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind, Arming: armingOf(e.Arming)}}
+		fa := &wire.ScenarioEvent_FaultApplied{
+			RuleId: e.RuleID, RequestId: e.RequestID, Phase: phaseEnum(e.Phase), ActionKind: e.ActionKind, Arming: armingOf(e.Arming)}
+		switch e.Mechanism {
+		case recorder.MechanismResponseInjection:
+			fa.Mechanism = wire.FaultMechanism_FAULT_MECHANISM_RESPONSE_INJECTION.Enum()
+		case recorder.MechanismTransportInterference:
+			fa.Mechanism = wire.FaultMechanism_FAULT_MECHANISM_TRANSPORT_INTERFERENCE.Enum()
+		case recorder.MechanismRequestScheduling:
+			fa.Mechanism = wire.FaultMechanism_FAULT_MECHANISM_REQUEST_SCHEDULING.Enum()
+		case recorder.MechanismBrokerStateMutation:
+			fa.Mechanism = wire.FaultMechanism_FAULT_MECHANISM_BROKER_STATE_MUTATION.Enum()
+		}
+		switch e.ErrorOrigin {
+		case recorder.OriginSynthetic:
+			fa.ErrorOrigin = wire.FaultErrorOrigin_FAULT_ERROR_ORIGIN_SYNTHETIC.Enum()
+		case recorder.OriginBroker:
+			fa.ErrorOrigin = wire.FaultErrorOrigin_FAULT_ERROR_ORIGIN_BROKER.Enum()
+		}
+		out.Body = &wire.ScenarioEvent_FaultApplied_{FaultApplied: fa}
 	case recorder.KindResponseWritten:
 		rw := &wire.ScenarioEvent_ResponseWritten{RequestId: e.RequestID}
 		if e.ErrorCode != nil {

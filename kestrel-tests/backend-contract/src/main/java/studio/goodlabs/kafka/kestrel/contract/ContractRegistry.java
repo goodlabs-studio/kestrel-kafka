@@ -79,6 +79,10 @@ public final class ContractRegistry {
         contracts.put(ObservationCapabilities.REQUEST_OBSERVED, RequestObservedEventContract.class);
         contracts.put(ObservationCapabilities.RULE_MATCHED, RuleMatchedEventContract.class);
         contracts.put(ObservationCapabilities.FAULT_APPLIED, FaultAppliedEventContract.class);
+        contracts.put(ObservationCapabilities.FAULT_MECHANISM, FaultMechanismContract.class);
+        for (var kind : java.util.List.of(MutationResultContract.ADD_BROKER, MutationResultContract.REMOVE_BROKER, MutationResultContract.CREATE_TOPIC,
+                MutationResultContract.DELETE_TOPIC, MutationResultContract.MOVE_LEADER)) contracts.put(kind, MutationResultContract.class);
+        contracts.put(ObservationCapabilities.FAULT_ERROR_ORIGIN, FaultMechanismContract.class);
         contracts.put(ObservationCapabilities.RESPONSE_WRITTEN, ResponseWrittenEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_CLOSED, ConnectionClosedEventContract.class);
         contracts.put(ObservationCapabilities.CONNECTION_STALLED, ConnectionFaultContract.class);

@@ -189,18 +189,20 @@ func (o *Observer) onMatch(m requestmatch.Match, arming uint64) uint64 {
 // effect, which is why the observer cannot do it alone (see the package comment). A zero matched
 // means the match was not recorded, and then nothing is recorded as its consequence either. It
 // returns the sequence of the event, or 0 if none was recorded.
-func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind string, matched, arming uint64) uint64 {
+func (o *Observer) RecordFaultApplied(ruleID, requestID, phase, actionKind, mechanism, origin string, matched, arming uint64) uint64 {
 	if matched == 0 {
 		return 0
 	}
 	ev, _ := o.record(recorder.Event{
-		Kind:       recorder.KindFaultApplied,
-		RuleID:     ruleID,
-		RequestID:  requestID,
-		Phase:      phase,
-		ActionKind: actionKind,
-		Arming:     arming,
-		CausedBy:   matched,
+		Kind:        recorder.KindFaultApplied,
+		RuleID:      ruleID,
+		RequestID:   requestID,
+		Phase:       phase,
+		ActionKind:  actionKind,
+		Mechanism:   mechanism,
+		ErrorOrigin: origin,
+		Arming:      arming,
+		CausedBy:    matched,
 	})
 	return ev.Seq
 }

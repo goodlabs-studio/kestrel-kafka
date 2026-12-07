@@ -152,10 +152,14 @@ const (
 	SASLScram512  = "cluster.security.sasl.scram-sha-512"
 	Authorisation = "cluster.security.authorisation"
 
-	RuleArmed        = "observation.event.rule-armed"
-	RequestObserved  = "observation.event.request-observed"
-	RuleMatched      = "observation.event.rule-matched"
-	FaultApplied     = "observation.event.fault-applied"
+	RuleArmed       = "observation.event.rule-armed"
+	RequestObserved = "observation.event.request-observed"
+	RuleMatched     = "observation.event.rule-matched"
+	FaultApplied    = "observation.event.fault-applied"
+	// FaultMechanism and FaultErrorOrigin are the typed fields of a FaultApplied (ADR-0006 section 5): what the executing code
+	// actually did, and, for a rule that fabricates an error answer, that it did. Never derived from the action name.
+	FaultMechanism   = "observation.field.fault-applied.mechanism"
+	FaultErrorOrigin = "observation.field.fault-applied.error-origin"
 	ResponseWritten  = "observation.event.response-written"
 	ConnectionClosed = "observation.event.connection-closed"
 	// ConnectionStalled is the effect of a stall rule on an accepted connection (accept-then-silence), caused by the RuleArmed.
@@ -540,7 +544,7 @@ func Advertised() []string {
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateTransactionCoordinator, StateShareCoordinator, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, FaultMechanism, FaultErrorOrigin, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
 		ResponseErrors, RequestBytes, ResponseBytes,

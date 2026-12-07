@@ -958,6 +958,20 @@ message ReleaseHoldResponse {
   repeated HoldResolution holds = 1;
 }
 
+enum FaultMechanism {
+  FAULT_MECHANISM_UNSPECIFIED = 0;
+  FAULT_MECHANISM_RESPONSE_INJECTION = 1;
+  FAULT_MECHANISM_TRANSPORT_INTERFERENCE = 2;
+  FAULT_MECHANISM_REQUEST_SCHEDULING = 3;
+  FAULT_MECHANISM_BROKER_STATE_MUTATION = 4;
+}
+
+enum FaultErrorOrigin {
+  FAULT_ERROR_ORIGIN_UNSPECIFIED = 0;
+  FAULT_ERROR_ORIGIN_SYNTHETIC = 1;
+  FAULT_ERROR_ORIGIN_BROKER = 2;
+}
+
 message ExecuteMutationRequest {
   string session_id = 1;
   ClusterMutation mutation = 2;
@@ -1243,6 +1257,13 @@ message ScenarioEvent {
     // The generation of this arming of the rule id (capability observation.field.rule.arming): the same number on every
     // rule-bound event of the arming. Not set means not reported.
     optional uint64 arming = 5;
+    // What the backend actually did (ADR-0006 section 5; capability observation.field.fault-applied.mechanism). Unset means
+    // not reported, never a default and never derived from action_kind.
+    optional FaultMechanism mechanism = 6;
+    // For a reported response injection only, and only where the backend knows it when the rule executes (capability
+    // observation.field.fault-applied.error-origin): SYNTHETIC when the rule fabricated the error code, BROKER for a genuine
+    // broker-induced one. Unset means not reported; it is never inferred from the action name or the error code.
+    optional FaultErrorOrigin error_origin = 7;
   }
   message ResponseWritten {
     string request_id = 1;

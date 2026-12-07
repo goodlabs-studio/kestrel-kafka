@@ -13,6 +13,17 @@ import (
 )
 
 // Kind is the type of an Event. The set matches ADR-0006.
+// The mechanisms and origins a FaultApplied reports (ADR-0006 section 5).
+const (
+	MechanismResponseInjection     = "response-injection"
+	MechanismTransportInterference = "transport-interference"
+	MechanismRequestScheduling     = "request-scheduling"
+	MechanismBrokerStateMutation   = "broker-state-mutation"
+
+	OriginSynthetic = "synthetic"
+	OriginBroker    = "broker"
+)
+
 type Kind int
 
 const (
@@ -368,6 +379,12 @@ type Event struct {
 	// ConnectionID is the opaque id of the connection a RequestObserved arrived on, a ResponseWritten
 	// was written to, or a ConnectionClosed closed (#120). Empty means not reported, never a default.
 	ConnectionID string
+
+	// FaultApplied only: what the executing code actually did, set at the site that did it and never derived from ActionKind.
+	// Empty means not reported. ErrorOrigin is set only with MechanismResponseInjection, and only when the code that
+	// fabricated the answer knows it did.
+	Mechanism   string
+	ErrorOrigin string
 
 	// FaultApplied, ResponseWritten, ConnectionClosed
 	Phase       string

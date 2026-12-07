@@ -7,6 +7,7 @@ package session
 
 import (
 	"fmt"
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/recorder"
 	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
@@ -41,7 +42,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 	// A connection already lost is a fact the hold is born with (BeginLost), never a race a release could win: a
 	// request that kfake read before the loss and handled after it is discarded and never processed.
 	h := s.holds.BeginLost(p.rule, p.gen, p.request, target.Connection, hold.KindRequest, target.Lost)
-	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", p.matched, p.gen)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "hold-request", recorder.MechanismRequestScheduling, "", p.matched, p.gen)
 	h.Establish(applied)
 	startBound(h, p.after)
 	go func() {
@@ -80,7 +81,7 @@ func (s *Session) holdRequest(tr *cluster.Transport, p *pendingFault) cluster.De
 // and returns whether the response is to be written.
 func (s *Session) withholdResponse(p *pendingFault, lost <-chan struct{}, conn string) bool {
 	h := s.holds.BeginLost(p.rule, p.gen, p.request, conn, hold.KindResponse, lost)
-	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", recorder.MechanismRequestScheduling, "", p.matched, p.gen)
 	p.appliedSeq = applied
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)
@@ -150,7 +151,7 @@ func (s *Session) withholdRetained(p *pendingFault, conn string, size int, close
 		s.obs.Fail(fmt.Errorf("rule %s: the response cannot be retained: %w", p.rule, err))
 		return true, nil
 	}
-	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", p.matched, p.gen)
+	applied := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "withhold-response", recorder.MechanismRequestScheduling, "", p.matched, p.gen)
 	p.appliedSeq = applied
 	withheld := s.obs.RecordResponseWithheld(h.ID(), p.rule, p.request, applied, p.gen)
 	h.Establish(withheld)

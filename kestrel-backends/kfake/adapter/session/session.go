@@ -638,17 +638,17 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			// transport substitutes the codes of the genuine response when it is about to be written, which is where
 			// FaultApplied is recorded, after the request took effect, and only if there is a response.
 			tr.Substitute(p.request, p.code, func() uint64 {
-				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", recorder.MechanismResponseInjection, recorder.OriginSynthetic, p.matched, p.gen)
 			})
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
-		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
+		seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", recorder.MechanismResponseInjection, recorder.OriginSynthetic, p.matched, p.gen)
 		tr.AnsweredBy(p.request, seq, p.code)
 		if companion != nil {
 			// The synthetic answer is patched as a genuine one is, when it is written, where the patch's FaultApplied is recorded.
 			c := companion
 			tr.PatchResponse(c.request, c.patches, func() uint64 {
-				return s.obs.RecordFaultApplied(c.rule, c.request, c.phase, "patch-response", c.matched, c.gen)
+				return s.obs.RecordFaultApplied(c.rule, c.request, c.phase, "patch-response", recorder.MechanismResponseInjection, "", c.matched, c.gen)
 			})
 		}
 		return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
@@ -661,7 +661,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		// recorded, after the request took effect and only if there is a response.
 		ops := p.patches
 		tr.PatchResponse(p.request, ops, func() uint64 {
-			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "patch-response", p.matched, p.gen)
+			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "patch-response", recorder.MechanismResponseInjection, "", p.matched, p.gen)
 		})
 		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionReturnPartitionError:
@@ -678,7 +678,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			return cluster.Decision{Kind: cluster.Disconnect}
 		case res.Whole:
 			// Every partition is selected: the whole request is answered, which is the full error.
-			seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", p.matched, p.gen)
+			seq := s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-error", recorder.MechanismResponseInjection, recorder.OriginSynthetic, p.matched, p.gen)
 			tr.AnsweredBy(p.request, seq, p.code)
 			return cluster.Decision{Kind: cluster.Answer, ErrorCode: p.code}
 		}
@@ -686,7 +686,7 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 		// the answer for the removed ones is merged into the genuine response when it is written, where FaultApplied is
 		// recorded, after the rest took effect and only if there is a response.
 		tr.PartialAnswer(p.request, res.Removed, p.code, func() uint64 {
-			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-partition-error", p.matched, p.gen)
+			return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "return-partition-error", recorder.MechanismResponseInjection, recorder.OriginSynthetic, p.matched, p.gen)
 		})
 		return cluster.Decision{Kind: cluster.Proceed}
 	case ActionApplyMutation:
@@ -725,20 +725,20 @@ func (s *Session) decide(req cluster.Request) cluster.Decision {
 			// runs this when the response is about to be written, so FaultApplied is recorded then,
 			// after the request took effect, and only if there is a response to lose.
 			tr.Withhold(p.request, func() uint64 {
-				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen)
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", recorder.MechanismTransportInterference, "", p.matched, p.gen)
 			})
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
-		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", p.matched, p.gen))
+		tr.CloseBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "disconnect", recorder.MechanismTransportInterference, "", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	case ActionReset:
 		if p.phase == capability.PhaseAfterApply {
 			tr.WithholdAndReset(p.request, func() uint64 {
-				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen)
+				return s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", recorder.MechanismTransportInterference, "", p.matched, p.gen)
 			})
 			return cluster.Decision{Kind: cluster.Proceed}
 		}
-		tr.ResetBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", p.matched, p.gen))
+		tr.ResetBecause(p.request, s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "reset", recorder.MechanismTransportInterference, "", p.matched, p.gen))
 		return cluster.Decision{Kind: cluster.Disconnect}
 	}
 	return cluster.Decision{Kind: cluster.Proceed}
@@ -764,7 +764,7 @@ func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
 			s.obs.Fail(fmt.Errorf("rule %s: the triggered coordinator move of %q failed: %w", p.rule, p.coord.Key, err))
 			return
 		}
-		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", p.matched, p.gen)
+		s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", recorder.MechanismBrokerStateMutation, "", p.matched, p.gen)
 		return
 	}
 	if move == nil {
@@ -775,7 +775,7 @@ func (s *Session) runTrigger(p *pendingFault, move *MoveSpec) {
 		s.obs.Fail(fmt.Errorf("rule %s: the triggered leader move of %s-%d to %d failed: %w", p.rule, move.Topic, move.Partition, move.Node, err))
 		return
 	}
-	s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", p.matched, p.gen)
+	s.obs.RecordFaultApplied(p.rule, p.request, p.phase, "apply-mutation", recorder.MechanismBrokerStateMutation, "", p.matched, p.gen)
 }
 
 // transportObserver records what the transport reports.
