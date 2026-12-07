@@ -268,6 +268,45 @@ public final class Catalogue {
         return Descriptors.ALL.stream().filter(d -> d.reference().equals(reference)).findFirst().orElseThrow();
     }
 
+    /**
+     * Check, before an entry's identity is recorded, that it is what the catalogue registers for its exact revision and
+     * canonical bound arguments: same declaration, topology, steps and assertions of the re-bound recipe. A hand-built or
+     * altered entry that merely carries a catalogue label is refused, so provenance never claims a catalogue origin the
+     * definition does not have. A refusal is {@link IllegalArgumentException}.
+     */
+    public static void verify(Entry entry) {
+        Objects.requireNonNull(entry, "entry");
+        if (!contains(entry.id(), entry.revision())) throw new IllegalArgumentException("entry is not a registered catalogue revision");
+        final Entry fresh;
+        try { fresh = instantiate(entry.id(), entry.revision(), entry.arguments()); }
+        catch (IllegalArgumentException invalid) { throw new IllegalArgumentException("entry arguments do not bind: " + invalid.getMessage()); }
+        boolean same = fresh.arguments().equals(entry.arguments()) && fresh.description().equals(entry.description())
+                && fresh.topic().equals(entry.topic()) && fresh.group().equals(entry.group())
+                && fresh.instructions().equals(entry.instructions()) && fresh.phases().equals(entry.phases())
+                && fresh.nonIdempotentProducer() == entry.nonIdempotentProducer() && fresh.maxClientTarget().equals(entry.maxClientTarget())
+                && sameParameters(fresh.parameters(), entry.parameters())
+                && fresh.actorWorkload().isPresent() == entry.actorWorkload().isPresent()
+                && fresh.definition().externalWorkload() == entry.definition().externalWorkload()
+                && fresh.scenario().name().equals(entry.scenario().name()) && fresh.scenario().cluster().equals(entry.scenario().cluster())
+                && fresh.scenario().deadline().equals(entry.scenario().deadline())
+                && fresh.scenario().steps().stream().map(Object::getClass).toList()
+                        .equals(entry.scenario().steps().stream().map(Object::getClass).toList())
+                && fresh.scenario().assertions().stream().map(Assertion::name).toList()
+                        .equals(entry.scenario().assertions().stream().map(Assertion::name).toList());
+        if (!same) throw new IllegalArgumentException("entry does not match catalogue revision " + entry.id() + "@" + entry.revision());
+    }
+
+    private static boolean sameParameters(List<Fragment.Parameter> a, List<Fragment.Parameter> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            var x = a.get(i); var y = b.get(i);
+            if (!x.name().equals(y.name()) || x.type() != y.type() || !x.min().equals(y.min()) || !x.max().equals(y.max())
+                    || !x.defaultValue().equals(y.defaultValue())
+                    || !x.pattern().map(java.util.regex.Pattern::pattern).equals(y.pattern().map(java.util.regex.Pattern::pattern))) return false;
+        }
+        return true;
+    }
+
     /** Defaults are complete executable instances, not unbound templates. */
     public static List<Entry> list() {
         return REFERENCES.stream().map(r -> instantiate(r.id(), r.revision(), Map.of())).toList();

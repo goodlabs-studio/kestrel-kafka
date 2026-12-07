@@ -24,9 +24,9 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /** Executable control and receipt contract tests; the backend below is only a lifecycle test double. */
 final class ExternalRunCases {
-    private static final Duration BOUND=Duration.ofSeconds(5);
-    private static final ClientProfile CLIENT=ClientProfile.undeclared();
-    private static void check(boolean b,String why){if(!b)throw new AssertionError(why);}
+    static final Duration BOUND=Duration.ofSeconds(5);
+    static final ClientProfile CLIENT=ClientProfile.undeclared();
+    static void check(boolean b,String why){if(!b)throw new AssertionError(why);}
     private static void reject(Runnable body){try{body.run();}catch(IllegalArgumentException expected){return;}throw new AssertionError("invalid claim admitted");}
     private static ExternalRun.State await(ExternalRun run, Predicate<ExternalRun.State> ready) throws Exception {
         long start=System.nanoTime(); var s=run.state();
@@ -40,7 +40,7 @@ final class ExternalRunCases {
     private static final ProtocolProbePair PAIR=new ProtocolProbePair("wire",18,3,ProbeRoute.CONNECTION_LOCAL,"plain","tagged",new UnknownBodyTag(65000,new byte[]{1,2}),1000);
     private static final ActorBinding.Intervention RECEIPT=new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"test-intervention");
     private static final ActorBinding ACTORS=new ActorBinding("test-adapter",List.of(RECEIPT));
-    private static PortableScenario definition(){
+    static PortableScenario definition(){
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",1),new TopicSpec("tagged",1)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitSignal("ready"),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload());
         var scenario=new Scenario("external-control",spec,Set.of(),steps,List.of(new ProtocolProbeOracle(PAIR.expectation(),3)),Duration.ofSeconds(20));
@@ -53,7 +53,7 @@ final class ExternalRunCases {
         return new ProtocolProbeReport.Receipt("wire",3,a,b);
     }
     private static ExternalRun.Actors complete(boolean equivalent){return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(equivalent))))));}
-    private static final class Provider implements BackendProvider {
+    static final class Provider implements BackendProvider {
         final AtomicInteger created=new AtomicInteger(),started=new AtomicInteger(),closed=new AtomicInteger();
         @Override public String name(){return "external-control-double";}
         @Override public ClusterBackend create(Map<String,String> options){
@@ -144,14 +144,14 @@ final class ExternalRunCases {
         check(supported.containsAll(List.of("authorization.scoped-topic-batch","protocol.unknown-tag-equivalence","coordinator.share-partition-isolation","metadata.controller-advertisement-follow")),"expected families not supported: "+supported);
         System.out.println("Java typed report vocabulary covers "+supported.size()+" default catalogue actor plans: "+supported);
     }
-    private static PortableScenario managedDefinition(){
+    static PortableScenario managedDefinition(){
         var scenario=new Scenario("managed-control",definition().scenario().cluster(),Set.of(),
                 List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload()),
                 List.of(new ProtocolProbeOracle(PAIR.expectation(),3)),Duration.ofSeconds(20));
         var plan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of());
         return new PortableScenario(scenario,true,Optional.of(plan));
     }
-    private static final class ManagedExecutor implements ActorExecutor {
+    static final class ManagedExecutor implements ActorExecutor {
         final List<Integer> calls=new CopyOnWriteArrayList<>();
         final AtomicInteger opened=new AtomicInteger(),closed=new AtomicInteger();
         final CountDownLatch entered=new CountDownLatch(1);

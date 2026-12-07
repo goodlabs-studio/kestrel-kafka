@@ -1,0 +1,172 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.api;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+
+/** The managed provider boundary: exact registration, pure preflight, one runner, provenance of what was admitted. */
+class ManagedProviderTest {
+    private static final ActorExecutorProvider.Reference REF = new ActorExecutorProvider.Reference("test-executor", "1");
+
+    private static ActorExecutorProvider provider(ActorExecutorProvider.Reference reference, Supplier<ExternalRunCases.ManagedExecutor> make) {
+        var descriptor = new ActorExecutorProvider.Descriptor(reference, "test executor", ExternalRunCases.CLIENT);
+        return new ActorExecutorProvider() {
+            @Override public Descriptor descriptor() { return descriptor; }
+            @Override public ActorExecutor create() { return make.get(); }
+        };
+    }
+
+    private static ActorExecutorProvider good() { return provider(REF, () -> new ExternalRunCases.ManagedExecutor(true, false, false, false, false)); }
+
+    @Test void registrationIsExactLocalAndRefusesDuplicates() {
+        assertThrows(IllegalArgumentException.class, () -> Kestrel.builder().actorExecutor(good()).actorExecutor(good()));
+        assertThrows(IllegalArgumentException.class, () -> ManagedExecutorRegistry.of(List.of(good(), good())));
+        var other = provider(new ActorExecutorProvider.Reference("a-executor", "2"),
+                () -> new ExternalRunCases.ManagedExecutor(true, false, false, false, false));
+        var registry = ManagedExecutorRegistry.of(List.of(good(), other));
+        assertEquals(List.of("a-executor", "test-executor"), registry.descriptors().stream().map(d -> d.reference().id()).toList(),
+                "a deterministic snapshot sorted by reference");
+        assertThrows(NoSuchElementException.class, () -> registry.create(new ActorExecutorProvider.Reference("test-executor", "2")),
+                "no automatic selection of another revision");
+        assertTrue(ManagedExecutorRegistry.empty().descriptors().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> new ActorExecutorProvider.Reference(" ", "1"));
+    }
+
+    @Test void aProviderWhoseExecutorProfileDiffersFromItsDeclarationIsRefusedBeforeAnyClientExists() throws Exception {
+        var liar = new ActorExecutorProvider() {
+            @Override public Descriptor descriptor() {
+                return new Descriptor(REF, "declares one client", ClientProfile.declared("declared-client", java.util.Set.of()));
+            }
+            @Override public ActorExecutor create() { return new ExternalRunCases.ManagedExecutor(true, false, false, false, false); }
+        };
+        var provider = new ExternalRunCases.Provider();
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(liar).build()) {
+            var options = new RunOptions(ExecutionTarget.of(provider.name()));
+            assertThrows(IllegalStateException.class, () -> kestrel.scenarios().validateManaged(ExternalRunCases.managedDefinition(), options, REF));
+            assertThrows(IllegalStateException.class, () -> kestrel.scenarios().startManaged(ExternalRunCases.managedDefinition(), options, REF));
+            assertEquals(0, provider.created.get());
+        }
+    }
+
+    @Test void preflightIsPureAndReportsUnsupportedBeforeAnyBackendOrSession() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        var unsupported = new ActorExecutorProvider.Reference("unsupported", "1");
+        var executors = new java.util.ArrayList<ExternalRunCases.ManagedExecutor>();
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good())
+                        .actorExecutor(provider(unsupported, () -> {
+                            var e = new ExternalRunCases.ManagedExecutor(true, false, false, false, true);
+                            executors.add(e);
+                            return e;
+                        })).build()) {
+            var options = new RunOptions(ExecutionTarget.of(provider.name()));
+            assertEquals(2, kestrel.scenarios().managedExecutors().size());
+            assertEquals(Optional.empty(), kestrel.scenarios().validateManaged(ExternalRunCases.managedDefinition(), options, REF));
+            var refused = kestrel.scenarios().validateManaged(ExternalRunCases.managedDefinition(), options, unsupported).orElseThrow();
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, refused);
+            assertEquals(UnsupportedStage.PREFLIGHT, ((ScenarioOutcome.Unsupported) refused).stage());
+            // An external intervention is the explicit consumer lane, never a managed run.
+            assertInstanceOf(ScenarioOutcome.Unsupported.class,
+                    kestrel.scenarios().validateManaged(ExternalRunCases.definition(), options, REF).orElseThrow());
+            // A definition with no typed actor plan is not a managed plan.
+            var noPlan = ScenarioBuilder.named("no-plan").cluster(ExternalRunCases.definition().scenario().cluster())
+                    .steps(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(), new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload())
+                    .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
+                    .deadline(ExternalRunCases.BOUND).buildExternalPortable();
+            assertInstanceOf(ScenarioOutcome.Invalid.class, kestrel.scenarios().validateManaged(noPlan, options, REF).orElseThrow());
+            assertThrows(NoSuchElementException.class, () -> kestrel.scenarios().validateManaged(ExternalRunCases.managedDefinition(), options,
+                    new ActorExecutorProvider.Reference("missing", "1")));
+            assertEquals(0, provider.created.get(), "no backend was created");
+            assertTrue(executors.stream().allMatch(e -> e.opened.get() == 0), "no client session was opened");
+        }
+    }
+
+    @Test void aManagedRunUsesTheSharedRunnerAndRecordsProvenanceThatSurvivesClose() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        var secret = new ExecutionTarget(provider.name(), Map.of("password", "s3cret-value"));
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
+            var options = new RunOptions(secret, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+            RunProvenance recorded;
+            try (var run = kestrel.scenarios().startManaged(ExternalRunCases.managedDefinition(), options, REF)) {
+                var result = run.await(ExternalRunCases.BOUND);
+                assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+                assertTrue(result.report().isPresent() && result.judgedEvidence().isPresent());
+                recorded = run.provenance();
+            }
+            assertEquals("managed-control", recorded.definitionName());
+            assertEquals(Optional.empty(), recorded.revision(), "an authored definition has no catalogue revision");
+            assertEquals(Optional.empty(), recorded.definitionDigest(), "no digest is invented before the canonical one is satisfiable");
+            assertEquals(provider.name(), recorded.backend());
+            assertEquals(Optional.empty(), recorded.implementationVersion(), "an unknown backend version is absent");
+            assertEquals(Optional.of(good().descriptor()), recorded.managedExecutor());
+            assertFalse(recorded.toString().contains("s3cret-value"), "target options never appear in provenance");
+            assertEquals(1, provider.created.get());
+        }
+    }
+
+    @Test void aCatalogueEntryKeepsItsExactRevisionAndBoundParametersAndAnUnsupportedPlanIsATerminalRunWithoutProvisioning() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        var unsupported = new ActorExecutorProvider.Reference("unsupported", "1");
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends)
+                        .actorExecutor(provider(unsupported, () -> new ExternalRunCases.ManagedExecutor(true, false, false, false, true))).build()) {
+            var options = new RunOptions(ExecutionTarget.of(provider.name()));
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1"), Map.of("topic", "orders"));
+            try (var run = kestrel.scenarios().startManaged(entry, options, unsupported)) {
+                var result = run.await(ExternalRunCases.BOUND);
+                assertInstanceOf(ScenarioOutcome.Unsupported.class, result.scenario().outcome());
+                var provenance = run.provenance();
+                assertEquals("produce.before-apply-disconnect-idempotent", provenance.definitionName());
+                assertEquals(Optional.of("1"), provenance.revision());
+                assertEquals(Map.of("topic", "orders"), provenance.parameters());
+                assertEquals(Optional.of(kestrel.scenarios().managedExecutors().get(0)), provenance.managedExecutor());
+            }
+            assertEquals(0, provider.created.get(), "an unsupported managed plan provisions nothing");
+            try (var run = kestrel.scenarios().startExternal(entry, options, ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT))) {
+                var provenance = run.provenance();
+                assertEquals(Optional.of("1"), provenance.revision());
+                assertEquals(Map.of("topic", "orders"), provenance.parameters());
+                assertEquals(Optional.empty(), provenance.managedExecutor(), "the external lane has no provider");
+            }
+        }
+    }
+
+    @Test void anEntryThatOnlyCarriesACatalogueLabelIsRefusedNotRecordedAsCatalogueOrigin() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
+            var options = new RunOptions(ExecutionTarget.of(provider.name()));
+            var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1"), Map.of());
+            var forged = new Catalogue.Entry(real.id(), real.revision(), real.description(), ExternalRunCases.managedDefinition(),
+                    real.parameters(), real.arguments(), "plain", real.group(), List.of(), real.instructions(),
+                    real.nonIdempotentProducer(), real.maxClientTarget());
+            assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().startManaged(forged, options, REF));
+            var relabelled = new Catalogue.Entry(real.id(), "99", real.description(), real.definition(), real.parameters(), real.arguments(),
+                    real.topic(), real.group(), real.phases(), real.instructions(), real.nonIdempotentProducer(), real.maxClientTarget());
+            assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().startExternal(relabelled, options,
+                    ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT)));
+            var defaultsDropped = new Catalogue.Entry(real.id(), real.revision(), real.description(), real.definition(), real.parameters(),
+                    Map.of(), real.topic(), real.group(), real.phases(), real.instructions(), real.nonIdempotentProducer(), real.maxClientTarget());
+            assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().startManaged(defaultsDropped, options, REF),
+                    "bound arguments must be the canonical ones, defaults included");
+            assertEquals(0, provider.created.get());
+        }
+    }
+}

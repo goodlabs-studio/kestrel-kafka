@@ -104,7 +104,7 @@ final class ConsumerContractCases {
     static void retentionAndCancellation() throws Exception {
         var completed = new Evidence(List.of(), Map.of(), Optional.empty());
         for (var retention : RunOptions.EvidenceRetention.values()) {
-            var run = new RunHandle<WorkloadObservations>(progress -> {
+            var run = new RunHandle<WorkloadObservations>(TestProvenance.of(), progress -> {
                 progress.recordJudgedEvidence(() -> completed);
                 return new ScenarioResult(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED, List.of(), "test"), Optional.empty());
             }, () -> null, retention);
@@ -119,7 +119,7 @@ final class ConsumerContractCases {
         var cleaning = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var extraInterrupts = new AtomicInteger();
-        var run = new RunHandle<WorkloadObservations>(progress -> {
+        var run = new RunHandle<WorkloadObservations>(TestProvenance.of(), progress -> {
             entered.countDown();
             try { new CountDownLatch(1).await(); }
             catch (InterruptedException expected) {
