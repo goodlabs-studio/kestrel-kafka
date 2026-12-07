@@ -58,6 +58,8 @@ final class RecordingBackend implements ClusterBackend {
 
     /** What a mutation does when it is executed; the default applies it. Scripted to fail in a chosen way. */
     java.util.function.Consumer<ClusterMutation> mutationScript = mutation -> {};
+    /** What a result-bearing mutation answers; null means the default port behavior (refuse). */
+    java.util.function.Function<ClusterMutation, studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult> resultScript;
     /** Every mutation that reached the backend, in order. */
     final java.util.List<ClusterMutation> mutationsReceived = new java.util.concurrent.CopyOnWriteArrayList<>();
     /** What a disarm does; the default accepts it. */
@@ -158,9 +160,16 @@ final class RecordingBackend implements ClusterBackend {
 
         @Override
         public ClusterMutationPort mutations() {
-            return (ClusterMutation mutation) -> {
-                mutationsReceived.add(mutation);
-                mutationScript.accept(mutation);
+            return new ClusterMutationPort() {
+                @Override public void execute(ClusterMutation mutation) {
+                    mutationsReceived.add(mutation);
+                    mutationScript.accept(mutation);
+                }
+                @Override public studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult executeWithResult(ClusterMutation mutation) {
+                    if (resultScript == null) return ClusterMutationPort.super.executeWithResult(mutation);
+                    mutationsReceived.add(mutation);
+                    return resultScript.apply(mutation);
+                }
             };
         }
 

@@ -209,6 +209,8 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
     volatile java.util.concurrent.CountDownLatch startGate;
     /** Whether the backend advertises the mutation capability and creating a topic (the one kind this double applies). */
     volatile boolean mutationsAdvertised;
+    /** With mutations: also advertise the result of add-broker and create-topic (the only kinds this double reports). */
+    volatile boolean mutationResultsAdvertised;
     /** When set, a mutation throws this instead of being applied: a call that cannot say whether it took effect. */
     volatile java.util.function.Supplier<RuntimeException> mutationFailure;
     /** The mutations a session applied, in order. */
@@ -296,6 +298,10 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             all.add(new CapabilityId("observation.event.controller-request-delegated"));
             all.add(new CapabilityId("state.read.connection-stats"));
             all.add(new CapabilityId("state.read.transaction-state"));
+            if (mutationResultsAdvertised) {
+                all.add(new CapabilityId("cluster.mutation.result.add-broker"));
+                all.add(new CapabilityId("cluster.mutation.result.create-topic"));
+            }
         }
         if (statesAdvertised) {
             all.add(CoreCapabilities.STATE_INSPECTION);
@@ -846,15 +852,30 @@ final class ScriptedBackend implements ClusterBackend, BackendProvider {
             if (!capabilities.supports(CoreCapabilities.CLUSTER_MUTATION)) {
                 throw new BackendError.CapabilityMissing(Set.of(CoreCapabilities.CLUSTER_MUTATION), "no mutations");
             }
-            return mutation -> {
-                if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
-                    throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+            return new ClusterMutationPort() {
+                @Override public void execute(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation) {
+                    if (!capabilities.supports(new CapabilityId("cluster.mutation." + mutation.kind()))) {
+                        throw new BackendError.CapabilityMissing(mutation.requiredCapabilities(), "this double applies create-topic only");
+                    }
+                    java.util.function.Supplier<RuntimeException> failure = mutationFailure;
+                    if (failure != null) {
+                        throw failure.get();
+                    }
+                    mutationsApplied.add(mutation);
                 }
-                java.util.function.Supplier<RuntimeException> failure = mutationFailure;
-                if (failure != null) {
-                    throw failure.get();
+
+                @Override public studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult executeWithResult(
+                        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation) {
+                    CapabilityId needed = new CapabilityId("cluster.mutation.result." + mutation.kind());
+                    if (!capabilities.supports(needed)) {
+                        throw new BackendError.CapabilityMissing(Set.of(needed), "this double reports add-broker and create-topic only");
+                    }
+                    execute(mutation);
+                    return mutation instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.AddBroker
+                            ? new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded(
+                                    new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(0))
+                            : new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.Applied(mutation.kind());
                 }
-                mutationsApplied.add(mutation);
             };
         }
 

@@ -121,6 +121,7 @@ public final class HostCore {
     static final String FEATURE_SCENARIO = "scenario.v1";
     static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
     static final String FEATURE_COMPOSE = "scenario.additive-composition.v1";
+    static final String FEATURE_MUTATION_RESULTS = "cluster.mutation.results.v1";
     private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
     static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
@@ -207,6 +208,9 @@ public final class HostCore {
         }
         if (faults) {
             all.addAll(FAULT_FEATURES);
+        }
+        if (faults) {
+            all.add(FEATURE_MUTATION_RESULTS);
         }
         if (faults) {
             all.addAll(CONNECTION_FEATURES);
@@ -1327,6 +1331,47 @@ public final class HostCore {
                     return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
                             .setState(RemoteProto.OperationState.SUCCEEDED)
                             .setExecuteMutation(RemoteProto.ExecuteMutationResult.newBuilder().setKind(mutation.kind()));
+                });
+    }
+
+    /**
+     * Executes one cluster mutation and returns the effect the backend established, once per key, on the same operation ledger,
+     * conflict boundary and refusal rules as {@link #executeMutation}. A mutation whose kind the session does not report a result
+     * for is refused UNSUPPORTED naming {@code cluster.mutation.result.<kind>} before any record and before the backend is called.
+     * The result is the backend's own report of the acknowledged operation, not an independent witness.
+     */
+    public RemoteProto.Operation executeMutationWithResult(HostSession session, RemoteProto.ExecuteMutationRequest request) {
+        if (!faults) {
+            throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_MUTATION_RESULTS));
+        }
+        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation = RemoteScenarios.mutation("mutation", request.getMutation(), true);
+        String key = request.getIdempotencyKey();
+        CapabilityId resultCapability = new CapabilityId("cluster.mutation.result." + mutation.kind());
+        return mutate(session, key, Fingerprint.ofMutation(session.id(), mutation) + ":with-result", CLUSTER_BOUNDARY, true,
+                () -> {
+                    java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+                    for (CapabilityId needed : mutation.requiredCapabilities()) {
+                        if (!session.handle().capabilities().supports(needed)) missing.add(needed.value());
+                    }
+                    if (!session.handle().capabilities().supports(resultCapability)) missing.add(resultCapability.value());
+                    if (!missing.isEmpty()) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                                .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                                .setHint("this session does not advertise what the mutation or its result needs; nothing was changed")
+                                .addAllMissingCapabilityIds(missing)
+                                .build());
+                    }
+                },
+                () -> {
+                    var effect = session.handle().mutations().executeWithResult(mutation);
+                    var result = RemoteProto.ExecuteMutationResult.newBuilder().setKind(effect.kind());
+                    if (effect instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded added) {
+                        result.setBrokerAdded(RemoteProto.AddedBrokerEffect.newBuilder().setBrokerId(added.brokerId().value()));
+                    } else {
+                        result.setApplied(com.google.protobuf.Empty.getDefaultInstance());
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setExecuteMutation(result);
                 });
     }
 

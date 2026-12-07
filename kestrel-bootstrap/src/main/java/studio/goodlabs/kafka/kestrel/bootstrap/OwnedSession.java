@@ -86,7 +86,13 @@ final class OwnedSession implements ClusterSession {
     @Override
     public ClusterMutationPort mutations() {
         open();
-        return mutation -> open().mutations().execute(mutation);
+        return new ClusterMutationPort() {
+            @Override public void execute(studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation) { open().mutations().execute(mutation); }
+            @Override public studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult executeWithResult(
+                    studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation) {
+                return open().mutations().executeWithResult(mutation);
+            }
+        };
     }
 
     @Override

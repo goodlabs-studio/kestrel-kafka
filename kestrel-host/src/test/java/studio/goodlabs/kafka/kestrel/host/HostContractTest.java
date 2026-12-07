@@ -1586,6 +1586,44 @@ class HostContractTest {
                 .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
     }
 
+    private RemoteProto.Operation mutateWithResult(String sessionId, String key, RemoteProto.MutateStep mutation) {
+        return session.cluster.executeMutationWithResult(RemoteProto.ExecuteMutationRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
+    }
+
+    @Test
+    void aResultBearingMutationReportsTheEffectTheBackendEstablishedAndRefusesWhatItCannotReportBeforeAnyChange() {
+        backend.mutationResultsAdvertised = true;
+        String id = openWithMutations("results");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("cluster.mutation.results.v1");
+        var add = RemoteProto.MutateStep.newBuilder().setAddBroker(RemoteProto.AddBrokerMutation.getDefaultInstance()).build();
+        var added = mutateWithResult(id, "add-1", add);
+        assertThat(added.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(added.getExecuteMutation().getKind()).isEqualTo("add-broker");
+        assertThat(added.getExecuteMutation().getEffectCase()).isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.BROKER_ADDED);
+        assertThat(added.getExecuteMutation().getBrokerAdded().hasBrokerId()).as("zero is a real broker identity: presence is explicit").isTrue();
+        assertThat(added.getExecuteMutation().getBrokerAdded().getBrokerId()).isZero();
+        var topic = RemoteProto.MutateStep.newBuilder().setCreateTopic(RemoteProto.CreateTopicMutation.newBuilder().setTopic(RemoteProto.TopicSpec.newBuilder().setName("results-topic").setPartitions(1))).build();
+        assertThat(mutateWithResult(id, "topic-1", topic).getExecuteMutation().getEffectCase())
+                .isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.APPLIED);
+        int applied = backend.mutationsApplied.size();
+
+        // A replay is the original operation and the backend is not asked again; the plain RPC cannot take over the key.
+        assertThat(mutateWithResult(id, "add-1", add)).isEqualTo(added);
+        assertThat(backend.mutationsApplied).hasSize(applied);
+        assertThat(refusedWith(() -> mutate(id, "add-1", add))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        // The session supports the mutation but reports no result for its kind: refused UNSUPPORTED naming that capability, nothing changed.
+        var refusal = refusal(() -> mutateWithResult(id, "no-result", availability(1, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)));
+        assertThat(RemoteClient.kindOf(refusal)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusal).getMissingCapabilityIdsList()).containsExactly("cluster.mutation.result.set-broker-availability");
+        assertThat(backend.mutationsApplied).as("a refused request changed nothing").hasSize(applied);
+        // The unrequested form of the same mutation is unaffected and answers without an effect.
+        assertThat(mutate(id, "plain", availability(1, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)).getExecuteMutation().getEffectCase())
+                .isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.EFFECT_NOT_SET);
+    }
+
     private String openWithMutations(String key) {
         backend.faultsAdvertised = true;
         backend.mutationsAdvertised = true;

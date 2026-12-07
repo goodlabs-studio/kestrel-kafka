@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Flow;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -30,8 +31,10 @@ import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.StateInspectionPort;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
 import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSessionId;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClusterCompatibility;
@@ -151,23 +154,54 @@ public final class ClusterOpeningService implements OpenCluster {
         private final Optional<ClusterCompatibility> compatibility;
         private final SessionFaultLifecycle lifecycle;
         private final UnresolvedMutations unresolved = new UnresolvedMutations();
-        private final ClusterMutationPort guardedMutations = mutation -> {
-            beginMutation();
-            try {
-                String boundary = unresolved.reserve(mutation);
-                BackendError.Unresolved effectUnknown = null;
-                try {
+        private final ClusterMutationPort guardedMutations = new ClusterMutationPort() {
+            @Override
+            public void execute(ClusterMutation mutation) {
+                guarded(mutation, () -> {
                     open().mutations().execute(mutation);
-                } catch (BackendError.Unresolved e) {
-                    effectUnknown = e;
-                    throw e;
-                } finally {
-                    // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
-                    // between the end of this call and the record of its unknown effect.
-                    unresolved.release(boundary, effectUnknown);
+                    return null;
+                });
+            }
+
+            @Override
+            public ClusterMutationResult executeWithResult(ClusterMutation mutation) {
+                // Refused before the boundary is reserved and before anything is sent: a session that does not advertise
+                // the result of this kind changes nothing and records no conflict.
+                CapabilityId needed = new CapabilityId("cluster.mutation.result." + mutation.kind());
+                if (!capabilities.supports(needed)) {
+                    throw new BackendError.CapabilityMissing(Set.of(needed),
+                            "this session does not report the established effect of a " + mutation.kind() + " mutation");
                 }
-            } finally {
-                endMutation();
+                return guarded(mutation, () -> {
+                    ClusterMutationResult result = open().mutations().executeWithResult(mutation);
+                    if (result == null || !result.kind().equals(mutation.kind())) {
+                        // The effect was acknowledged but its report is unusable: unknown (recorded by the guard), not a success.
+                        throw new BackendError.Unresolved("executing mutation " + mutation.kind(),
+                                BackendError.Unresolved.Cause.BACKEND_REPORTED, "the backend returned no result of this kind", null);
+                    }
+                    return result;
+                });
+            }
+
+            /** The one guard of every mutation (#160), whether or not it asks for a result. */
+            private <T> T guarded(ClusterMutation mutation, java.util.function.Supplier<T> action) {
+                beginMutation();
+                try {
+                    String boundary = unresolved.reserve(mutation);
+                    BackendError.Unresolved effectUnknown = null;
+                    try {
+                        return action.get();
+                    } catch (BackendError.Unresolved e) {
+                        effectUnknown = e;
+                        throw e;
+                    } finally {
+                        // Recorded and released in one step, on every exit path, so no conflicting mutation can slip
+                        // between the end of this call and the record of its unknown effect.
+                        unresolved.release(boundary, effectUnknown);
+                    }
+                } finally {
+                    endMutation();
+                }
             }
         };
         /** Guards {@code inFlight} and {@code closing}: a close waits for mutations in flight and refuses new ones (ADR-0014 P3). */

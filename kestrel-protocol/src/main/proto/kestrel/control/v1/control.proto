@@ -961,9 +961,28 @@ message ReleaseHoldResponse {
 message ExecuteMutationRequest {
   string session_id = 1;
   ClusterMutation mutation = 2;
+  // Ask for the established effect of the mutation (a result-bearing mutation). Refused before any change, naming the
+  // per-kind capability `cluster.mutation.result.<kind>`, unless the session advertises it: a backend never runs the mutation
+  // and then guesses a result. Unset keeps the response empty, as before.
+  bool want_result = 3;
 }
 
-message ExecuteMutationResponse {}
+// The established effect of a mutation that took effect, set only when the request asked for it. It is what the backend itself
+// reports about the acknowledged operation, never a later read, and it is not an independent witness of the cluster.
+message ExecuteMutationResponse {
+  oneof effect {
+    AppliedEffect applied = 1;
+    AddedBrokerEffect broker_added = 2;
+  }
+}
+
+// The mutation took effect and has no allocated identity to report.
+message AppliedEffect {}
+
+// The broker the add actually allocated. Presence is explicit because zero is a real broker id.
+message AddedBrokerEffect {
+  optional int32 broker_id = 1;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Observation

@@ -177,11 +177,53 @@ public final class GrpcSession implements ClusterSession {
 
     @Override
     public ClusterMutationPort mutations() {
-        return (ClusterMutation mutation) -> rpc.mutating("executing mutation " + mutation.kind(), stub ->
-                stub.executeMutation(ControlProto.ExecuteMutationRequest.newBuilder()
-                        .setSessionId(id.value())
-                        .setMutation(WireMapper.toWire(mutation))
-                        .build()));
+        return new ClusterMutationPort() {
+            @Override
+            public void execute(ClusterMutation mutation) {
+                rpc.mutating("executing mutation " + mutation.kind(), stub ->
+                        stub.executeMutation(ControlProto.ExecuteMutationRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setMutation(WireMapper.toWire(mutation))
+                                .build()));
+            }
+
+            @Override
+            public studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult executeWithResult(ClusterMutation mutation) {
+                // Refused here, before anything is sent, so a session that cannot report an effect changes nothing.
+                CapabilityId needed = new CapabilityId("cluster.mutation.result." + mutation.kind());
+                if (!capabilities.supports(needed)) {
+                    throw new BackendError.CapabilityMissing(Set.of(needed),
+                            "this session does not report the established effect of a " + mutation.kind() + " mutation");
+                }
+                String operation = "executing mutation " + mutation.kind() + " with its result";
+                ControlProto.ExecuteMutationResponse response = rpc.mutating(operation, stub ->
+                        stub.executeMutation(ControlProto.ExecuteMutationRequest.newBuilder()
+                                .setSessionId(id.value())
+                                .setMutation(WireMapper.toWire(mutation))
+                                .setWantResult(true)
+                                .build()));
+                // The call was acknowledged, so the mutation may have taken effect: an answer that is missing, of the wrong
+                // kind or incomplete is an unknown effect, never a success and never a guessed identity.
+                boolean adds = mutation.kind().equals("add-broker");
+                switch (response.getEffectCase()) {
+                    case BROKER_ADDED:
+                        if (adds && response.getBrokerAdded().hasBrokerId()) {
+                            return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded(
+                                    new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(response.getBrokerAdded().getBrokerId()));
+                        }
+                        break;
+                    case APPLIED:
+                        if (!adds) {
+                            return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.Applied(mutation.kind());
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                throw new BackendError.Unresolved(operation, BackendError.Unresolved.Cause.BACKEND_REPORTED,
+                        "the backend acknowledged the mutation but returned " + response.getEffectCase() + " instead of its effect", null);
+            }
+        };
     }
 
     @Override

@@ -569,6 +569,9 @@ func Advertised() []string {
 		// Pacing: the broker's own bytes, whole and in order, written in pieces or no faster than a rate.
 		FragmentOutputConnection, ThrottleOutputConnection,
 	}
+	for _, kind := range ResultKinds {
+		ids = append(ids, MutationResultID(kind))
+	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
 	}
@@ -741,6 +744,14 @@ func WithholdBoundID(api int16) string {
 func SurvivePeerCloseID(api int16) string {
 	return fmt.Sprintf("fault.%s.withhold.api-%d.survive-peer-close", PhaseBeforeSend, api)
 }
+
+// ResultKinds are the mutations whose established effect kfake reports when asked (a result-bearing mutation): add-broker with the
+// broker identity it actually allocated, and the others as applied once the effect is established. Each has its own capability and
+// its own conformance test; a kind is added here only with one. The rest stay unadvertised and refuse a request for a result.
+var ResultKinds = []string{"add-broker", "remove-broker", "create-topic", "delete-topic", "move-leader"}
+
+// MutationResultID is the capability to ask for the established effect of one kind of mutation, such as add-broker.
+func MutationResultID(kind string) string { return "cluster.mutation.result." + kind }
 
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.
 func MatchID(api int16, predicate string) string {

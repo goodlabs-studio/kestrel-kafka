@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -490,6 +491,16 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 	}
 	mut := req.GetMutation()
 	var err2 error
+	// The id the add actually allocated, kept only so a result-bearing request can report it. Never guessed afterwards.
+	allocated := int32(-1)
+	if req.GetWantResult() {
+		kind := mutationKind(mut)
+		if !slices.Contains(capability.ResultKinds, kind) || len(capability.Missing([]string{capability.MutationResultID(kind)})) > 0 {
+			// Before any change: the request for a result is refused, not run and then answered with a guess.
+			return nil, missing(ctx, &session.MissingError{IDs: []string{capability.MutationResultID(kind)},
+				Reason: "this backend does not report the established effect of this mutation"})
+		}
+	}
 	switch {
 	case mut.GetMoveLeader() != nil:
 		p := mut.GetMoveLeader().GetPartition()
@@ -651,7 +662,7 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 			}
 			id = int32(mut.GetAddBroker().GetBrokerId())
 		}
-		_, err2 = sess.AddBroker(id, mut.GetAddBroker().GetNewEndpoint())
+		allocated, err2 = sess.AddBroker(id, mut.GetAddBroker().GetNewEndpoint())
 	case mut.GetRemoveBroker() != nil:
 		if mut.GetRemoveBroker().GetBrokerId() > math.MaxInt32 {
 			return nil, invalid(ctx, "broker id %d is not a valid broker id", mut.GetRemoveBroker().GetBrokerId())
@@ -672,7 +683,33 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 		// not-found, already-exists and invalid-argument for what a mutation refuses; internal for the rest.
 		return nil, translate(ctx, err)
 	}
-	return &wire.ExecuteMutationResponse{}, nil
+	if !req.GetWantResult() {
+		return &wire.ExecuteMutationResponse{}, nil
+	}
+	// The mutation returned success, so its effect is established; an add reports the identity it allocated, zero included.
+	if mut.GetAddBroker() != nil {
+		return &wire.ExecuteMutationResponse{Effect: &wire.ExecuteMutationResponse_BrokerAdded{
+			BrokerAdded: &wire.AddedBrokerEffect{BrokerId: &allocated}}}, nil
+	}
+	return &wire.ExecuteMutationResponse{Effect: &wire.ExecuteMutationResponse_Applied{Applied: &wire.AppliedEffect{}}}, nil
+}
+
+// mutationKind is the stable kebab-case kind of a mutation, as the Java side names it (ClusterMutation.kind()).
+func mutationKind(mut *wire.ClusterMutation) string {
+	switch {
+	case mut.GetAddBroker() != nil:
+		return "add-broker"
+	case mut.GetRemoveBroker() != nil:
+		return "remove-broker"
+	case mut.GetCreateTopic() != nil:
+		return "create-topic"
+	case mut.GetDeleteTopic() != nil:
+		return "delete-topic"
+	case mut.GetMoveLeader() != nil:
+		return "move-leader"
+	default:
+		return "unknown"
+	}
 }
 
 // --- observation ---
