@@ -124,6 +124,7 @@ nav:
           - Schema reference (generated): generated/proto/control-v1/control-v1.md
       - Architecture: ARCHITECTURE.md
       - Architecture decisions: adr/README.md
+      - Product vision: policy/PROJECT_VISION.md
       - Project principles: policy/PROJECT_PRINCIPLES.md
       - Architecture policy: policy/ARCHITECTURE.md
       - API design: policy/API_DESIGN.md
