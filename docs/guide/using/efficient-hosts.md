@@ -39,9 +39,9 @@ Two limits of the host bound how far one host can go, and both are advertised by
 
 ## Run scenarios concurrently
 
-Scenarios are isolated by construction, so they may run at the same time on one host: that is the whole point of a cluster of their own. What limits how many is the machine, not KESTREL:
+Scenarios are isolated by construction, so they may run at the same time on one host: that is the whole point of a cluster of their own. Independent scenarios may execute concurrently on a shared host, subject to the host's advertised resource and concurrency limits and the resources available to the consumer's test environment:
 
-- A scenario spends most of its time *waiting*, for a request it provoked, for a client timeout or for an observation window to close. Waiting costs nothing, so concurrency repays well beyond the number of cores; the conformance suite stops gaining at about 16 concurrent tests on its reference machine, which is far above what a typical consumer fixture (containers, a proxy under test) carries.
+- A scenario spends most of its time *waiting*, for a request it provoked, for a client timeout or for an observation window to close. Cooperative waiting may consume little CPU, but a nonterminal run still occupies a run slot and may retain backend resources, client connections, threads and memory. Concurrency can therefore repay beyond the number of cores, up to the host's slot limit and the machine's other resources; on its reference machine the conformance suite stops gaining at about 16 concurrent tests (a measurement on that machine, not a limit or a guarantee), which is above what a typical consumer fixture (containers, a proxy under test) carries.
 - A consumer's own fixture is usually the limit: ports, the container runtime, memory. Allocate ports so that two concurrent scenarios of one process cannot be given the same block, and name everything a scenario creates uniquely.
 - Keep serial the tests that share state with each other. Concurrency belongs to the scenarios that share nothing but the host.
 

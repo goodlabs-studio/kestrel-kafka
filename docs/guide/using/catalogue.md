@@ -1,13 +1,16 @@
 # Use the scenario catalogue
 
-The catalogue provides reusable, immutable revisions of resilience experiments. It is a source of definitions and workload contracts, not a server-side registry for your own code or a separate runner. Use it to avoid reinventing standard fault selection and evidence assertions.
+The catalogue provides reusable, immutable revisions of Kafka behavioral and resilience experiments, covering normal behavior as well as failures. Each versioned, executable behavioral specification is a *catalogue scenario* (or *catalogue definition*). The catalogue is a source of definitions and workload contracts, not a server-side registry for your own code or a separate runner. Use it to avoid reinventing standard fault selection and evidence assertions.
+
+In Java, use the public `Kestrel` facade: `kestrel.catalogue()` lists, retrieves and binds definitions.
 
 ## Select, bind, run, verify
 
 | Stage | Java | Remote |
 |---|---|---|
-| Discover revisions | `Catalogue.list()` | `Catalogue.ListScenarios` |
-| Bind inputs | `Catalogue.instantiate(id, revision, arguments)` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
+| Discover revisions | `kestrel.catalogue().list()` | `Catalogue.ListScenarios` |
+| Retrieve an identified definition | `kestrel.catalogue().get(id, revision)` | `Catalogue.DescribeScenario` |
+| Bind inputs | `kestrel.catalogue().bind(id, revision, arguments)` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
 | Inspect | `PortableScenario`, typed actor plan or legacy phases | Definition, digest, required feature IDs, backend capabilities and workload contract |
 | Execute | Managed `ActorExecutor` where supported, or an explicit external binding | `Scenarios.CreateRun` with definition and separate target |
 | Verify | Engine verdict and workload obligations | Terminal outcome, typed evidence, provenance and external checks |
@@ -16,6 +19,8 @@ Instantiation is read-only and provisions nothing. Choose an exact revision rath
 
 ## Which experiment should I use?
 
+The table is **illustrative**: four of the available definitions, chosen to show how their distinctions read. It is not the complete catalogue. Discover the available definitions in the [generated scenario catalogue](../../generated/inventory/catalogue.md).
+
 | Goal | Catalogue ID | Important distinction |
 |---|---|---|
 | Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Later revisions add exact log witnesses; revision 4 checks intermediate and final record truth |
@@ -23,7 +28,21 @@ Instantiation is read-only and provisions nothing. Choose an exact revision rath
 | Retry an ambiguous offset commit | `consumer.offset-commit-after-apply-timeout` | Explicit timeout and retry; revision 2 adds a quiescent coordinator move, not a group rebalance |
 | Recover after leader movement | `produce.leader-move-retry` | Quiescent movement and subsequent traffic, not an in-flight broker roll |
 
-Browse the [generated catalogue reference](../../generated/inventory/catalogue.md) for default revisions, parameters, actor actions or legacy phases, and requirements. Exact guarantees are defined in the [catalogue contract](../../design/remote-catalogue.md). The runtime catalogue is authoritative for available revisions and the derived capabilities. Discover it with the API map rather than copying a second list into your suite.
+Browse the [generated catalogue reference](../../generated/inventory/catalogue.md) (grouped by identifier namespace, with an index) for default revisions, parameters, actor actions or legacy phases, and requirements. Exact guarantees are defined in the [catalogue contract](../../design/remote-catalogue.md). The runtime catalogue is authoritative for available revisions and the derived capabilities. Discover it with the API map rather than copying a second list into your suite.
+
+## What discovery does and does not tell you
+
+Five different properties are easily confused:
+
+| Property | Established by |
+|---|---|
+| A definition is **available** | It is present in the runtime catalogue. |
+| A backend is **eligible** | It satisfies the definition's required capabilities. |
+| A workload executor is **eligible** | It supports the operations the definition requires. |
+| **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
+| **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
+
+A definition being discoverable establishes none of the latter four properties automatically. Check the required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md), the required operations against the [managed actors guide](managed-actors.md) or your own binding, and the verified coverage in [What can I test?](../what-can-i-test.md).
 
 ## Bind a definition with generated RPCs
 
@@ -41,6 +60,6 @@ The returned definition goes into `CreateRun` with your execution target. The re
 
 ## Satisfy the workload contract
 
-A catalogue entry tells your harness what to do, not just which steps KESTREL performs. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements, or the legacy phases when no actor plan is declared. For typed plans, use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce recipe uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
+A catalogue entry tells your harness what to do, not just which steps KESTREL performs. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements, or the legacy phases when no actor plan is declared. For typed plans, use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
 
 A backend may refuse the entry's capabilities; native qualification does not establish portability or fidelity across all Kafka versions. If your behavior is not in the catalogue, compose a [portable definition](../recipes/portable-scenarios.md), or write a Java-native scenario with your own assertions. A new server-side primitive is an API change, not a consumer plugin.

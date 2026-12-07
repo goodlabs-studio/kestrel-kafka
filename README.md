@@ -6,15 +6,17 @@
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
 
-KESTREL is a general-purpose framework and reusable scenario library for repeatable, evidence-based Kafka protocol and resilience testing.
+KESTREL is a general-purpose framework and reusable scenario library for repeatable, evidence-based testing of Kafka clients, proxies and applications.
 
-It provides a controllable Kafka test environment and a scenario engine for orchestrating failures, collecting evidence and verifying recovery. Rather than relying on uncontrolled failure timing or API-level mocks, KESTREL lets tests target specific Kafka protocol interactions and verify their consequences.
+It provides programmable Kafka test environments, controlled protocol faults, workload coordination and independent verification of Kafka behavior. Developers can reuse existing behavioral experiments, compose them with application-specific checks or author their own scenarios.
 
-The system under test runs unmodified against Kafka-compatible endpoints. KESTREL owns reusable Kafka scenario definitions, workload coordination, faults, independent witnesses and generic correctness verdicts. Your test harness owns application-specific lifecycle, interventions and assertions. Workloads can be supplied by the consumer or executed through a supporting managed adapter.
+Rather than relying on uncontrolled failure timing or API-level mocks, KESTREL exercises native Kafka protocol interactions and verifies their consequences using recorded protocol evidence, client observations and independent cluster-state witnesses.
 
-> **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are available within the documented capability and lifecycle boundaries. Alpha distributions are experimental; the current source tree may contain APIs not present in a released pin. Managed actor execution and reusable native adapters are still developing. Match the documentation and generated bindings to the distribution you consume. See [What can I test?](docs/guide/what-can-i-test.md) for supported behavior and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
+KESTREL complements conventional integration, compatibility and performance testing.
 
-KESTREL controls the ordering of its own scenario operations and supported protocol faults; real Kafka clients, operating-system scheduling and network delivery are not virtualized. The [system verification guide](docs/development/system-verification.md) describes the guarantees, limits and verification procedures. An explicit workload start, completion and cooperative checkpoints establish traffic boundaries; an external harness must establish its own quiescence.
+> **Project status: Experimental (pre-1.0).** KESTREL is available to developers through checksummed, pinned distributions. The public Java API, JUnit 5 integration and versioned gRPC control API are available within the documented capability and lifecycle boundaries. Alpha distributions are experimental; the current source tree may contain APIs not present in a released pin. Managed actor execution and reusable native adapters are still developing, and the managed actor adapter currently executes only a limited set of operations. Match the documentation and generated bindings to the distribution you consume. See [What can I test?](docs/guide/what-can-i-test.md) for verified behavioral coverage and limitations, and the [ADR index](docs/adr/README.md) for contract and implementation status.
+
+KESTREL controls the ordering of its own scenario operations and supported protocol faults; real Kafka clients, operating-system scheduling and network delivery are not virtualized. Explicit workload boundaries and synchronization points establish traffic boundaries, and an external harness must establish its own quiescence. See [synchronization and deterministic execution](docs/guide/concepts/synchronization.md) and the [system verification guide](docs/development/system-verification.md) for the guarantees and limits.
 
 ## Why KESTREL?
 
@@ -24,96 +26,117 @@ Consider an idempotent producer whose write succeeds but whose acknowledgment is
 
 KESTREL makes these tests easier to express, reproduce and verify:
 
-- **Precise fault injection:** Match protocol requests and apply supported faults at defined execution phases, rather than relying on wall-clock timing.
+- **Reusable behavioral experiments:** Discover, bind and run versioned catalogue scenarios instead of rebuilding standard experiments, or compose and share your own portable definitions from workloads, faults, cluster changes, witnesses and assertions.
+- **Evidence-based verification:** Assert that expected protocol interactions occurred, that faults were applied where a scenario injects them, and that the required invariants held, judged from recorded evidence and independent witnesses.
+- **Precise, controlled faults:** Match protocol requests and apply supported faults at defined execution phases, rather than relying on wall-clock timing.
 - **Native Kafka protocol behavior:** Exercise unmodified Kafka clients and other systems over the native Kafka protocol, including their networking, retries and recovery logic.
-- **Evidence-based verification:** Assert that faults were applied, that expected protocol interactions occurred and that recovery preserved the required invariants.
-- **Extensible scenario library:** Discover and configure built-in scenarios, or compose and share your own portable definitions from workloads, faults, cluster changes, witnesses and assertions.
 - **Flexible API:** Choose a declarative scenario, an imperative session or a scenario with external workload and application-specific checks. Use Java/JUnit or generated gRPC bindings.
 - **Explicit capabilities:** Backends and workload executors declare supported behavior. Unsupported scenarios never silently pass. Only `Passed` is success.
 - **Replaceable backends:** Separate scenario semantics from backend-specific fault execution.
 
-KESTREL operates one layer above broker simulators and fault-injection tools. Its first backend uses [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a programmable Kafka broker simulator that avoids the need to start a full Kafka deployment for each test. A second backend runs real Apache Kafka behind a protocol-aware interposer (see [Running against real Apache Kafka](docs/guide/real-kafka-backend.md)).
+KESTREL operates one layer above broker simulators and fault-injection tools. Its packaged backend uses [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a programmable Kafka broker simulator that avoids the need to start a full Kafka deployment for each test. A second backend runs real Apache Kafka behind a protocol-aware interposer (see [Backends and real-Kafka fidelity](#backends-and-real-kafka-fidelity)).
 
 ## What can I test?
 
-KESTREL is intended for developers of Kafka clients, proxies, producer and consumer applications, and stream-processing integrations.
+KESTREL is intended for developers of Kafka clients, proxies, producer and consumer applications, and stream-processing integrations. The catalogue and the documented execution facilities cover normal behavior as well as failures:
 
-Examples of supported behaviors with the kfake backend include:
-
-| Area | Example test |
+| Area | Examples |
 | --- | --- |
-| Producer recovery | Return a retriable Produce error and verify that the producer retries successfully. |
-| Idempotence | Lose a Produce acknowledgment after the write is applied and verify recovery without duplicate records. |
-| Connection failures | Refuse, reset or stall a connection under controlled conditions. |
-| Request and response control | Hold a supported request or response until a release condition is met. |
-| Cluster changes | Change partition leadership, move a coordinator or change broker availability. |
-| Consumer offsets | Inject an OffsetCommit error and inspect committed offsets. |
-| Transactions | Lose the response to an applied EndTxn and exercise recovery from an ambiguous outcome. |
-| Recovery evidence | Verify fault application, subsequent requests and observed cluster state. |
+| Producer behavior, idempotence and recovery | Return a retriable Produce error and verify that the producer retries; lose an applied Produce acknowledgment and verify recovery without duplicate records. |
+| Consumer behavior, offsets and group coordination | Inject an OffsetCommit error or an after-apply timeout and inspect committed offsets; observe group membership and rebalance behavior. |
+| Transactions, recovery and visibility | Verify committed and aborted record visibility to a `read_committed` consumer; lose the response to an applied EndTxn and exercise recovery. |
+| Metadata and coordinator discovery | Verify produce and fetch round trips over metadata, and the discovery of a group coordinator. |
+| Fetch behavior and continuity | Verify that records are fetched in order and without gaps across a disruption. |
+| Broker availability and topology changes | Change partition leadership, move a coordinator or change broker availability, then verify subsequent traffic. |
+| Topic lifecycle and administration | Exercise topic creation and deletion and the metadata a client sees for a late-created topic. |
+| Protocol errors and identity | Return supported protocol errors and verify producer identity and request evidence. |
+| Connection and request control | Refuse, reset or stall a connection, or hold a request or response until a release condition is met. |
+| Normal behavioral baselines | Verify fault-free behavior, such as acknowledged durability, as the reference for the failure scenarios. |
 
-These are representative examples, not a claim that every Kafka API, client or failure mode is supported. Consult [What can I test?](docs/guide/what-can-i-test.md) for the verified coverage, runnable examples and capability limitations.
+These are areas **represented by the scenario catalogue or supported by the documented execution facilities**. They are not a claim that every Kafka API, client or failure mode is supported, or that every catalogue definition in an area has completed behavioral qualification. A catalogue listing establishes availability only: backend eligibility, workload executor support, behavioral qualification and real-Kafka conformance are separate properties.
 
-### Relationship to real Kafka
-
-KESTREL complements real-Kafka integration, compatibility and performance testing; it does not replace them. A simulated failure does not, by itself, establish that a real broker behaves identically.
-
-KESTREL has a real-Kafka backend: a Java interposer in front of a real broker, with a managed (Docker) or external cluster. Each backend must advertise and verify its own capabilities, and the real-Kafka backend advertises only what its contracts verify. Comparisons against Apache Kafka cover selected fault-free baselines and two fault scenarios, `produce.lost-ack-retry` and `produce.before-apply-disconnect`, verified only for Apache Kafka 3.9.0 with kafka-clients 3.9.0 and the recorded configuration; other fault behaviour is unverified and no other release is claimed. See the [conformance catalogue](docs/conformance/fidelity-catalogue.tsv).
+- [What can I test?](docs/guide/what-can-i-test.md) states the verified behavior, the runnable examples and the limitations.
+- The generated scenario catalogue lists every available definition with its parameters and requirements. Build it with `./gradlew docs` (see [Documentation and development](#documentation-and-development)); in the built site it is `generated/inventory/catalogue.html`.
 
 ## Getting started
 
-Choose how your test harness controls KESTREL:
+Consumers obtain a **versioned, pinned distribution** from the project's [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases), record its version and SHA-256 (each release provides `SHA256SUMS`) and let the pin script verify the archive before anything is used. Building a distribution from source is a separate maintainer and development workflow; [pinned consumption](docs/development/pinned-consumption.md) describes both. Choose how your test harness controls KESTREL:
 
 | Interface | Description |
 | --- | --- |
 | [Java and JUnit 5](docs/guide/getting-started/java.md) | Run scenarios or control a test cluster directly from a JVM test harness. |
 | [Remote control](docs/guide/getting-started/remote.md) | Launch a KESTREL host and control it through the versioned `kestrel.remote.v1` gRPC API. The worked example uses Go and franz-go. |
 
-Both interfaces use the same Java-owned execution semantics. The system under test communicates with the backend directly using Kafka, not gRPC.
+Both interfaces use the same Java-owned execution semantics. The system under test communicates with the Kafka backend directly using Kafka, not gRPC.
 
-For reproducible development and integration, obtain the artifacts through a [pinned distribution](docs/development/pinned-consumption.md). A packaged kfake executable is included, so a separate Kafka installation or Docker is not required for these quickstarts. The real-Kafka backend needs an existing Kafka cluster, or Docker for its optional managed provisioner. See the quickstarts for platform and runtime requirements.
+- The quickstarts use the packaged kfake backend. They need neither Docker nor a separate Kafka deployment.
+- The optional managed real-Kafka provisioner requires Docker; the external real-Kafka mode needs an existing cluster.
+- **Match the documentation and the generated bindings to the version you consume.** The current source tree may be ahead of the release you pinned.
+- A distribution packages a sidecar for several platforms. A packaged platform is not necessarily a verified platform: only `linux-amd64` is exercised by CI. See the [release process](docs/RELEASING.md).
 
 The quickstarts and recipes contain examples extracted from tests compiled and executed by CI. Build the documentation site locally to view them in full.
 
-### Scenario library and extension
+## Scenario library and extension
 
-Choose the level of control your test needs:
+The scenario library is a product capability in its own right, not only a set of examples. It supports five workflows:
 
-- **Use the catalogue:** discover and instantiate versioned built-in definitions through Java or gRPC. The library includes producer response loss, final transaction visibility, ambiguous OffsetCommit recovery and quiescent leader/coordinator movement. Each recipe declares its required workload operations and exact readback expectations where applicable.
-- **Compose your own scenario:** build a definition through the Java API or author a portable protobuf definition in your own repository. Typed parameters and reusable step fragments are expanded and validated before execution. No engine rebuild or catalogue registration is required. See [authoring portable scenarios](docs/guide/recipes/portable-scenarios.md).
-- **Execute a declared workload:** use the Java managed actor API with a supporting `ActorExecutor`, or supply your own workload binding. The optional Kafka Java actor adapter currently has limited operation coverage and is a source module, not a published artifact. See [managed actor execution](docs/development/native-actor-execution.md). Remote consumers drive native operations through the external workload contract.
-- **Compose with product checks:** supply interventions and assertions at declared synchronization points, keeping generic Kafka correctness in KESTREL and application-specific verdicts in the harness.
-- **Control a session:** use the imperative APIs when you need custom fault timing, state inspection or product-specific orchestration. Keep application-specific assertions in your test harness.
+1. **Discover and execute an existing versioned catalogue scenario.** List the revisions through Java (`kestrel.catalogue().list()`) or gRPC and choose an exact revision.
+2. **Bind scenario parameters and select an execution target.** Bind arguments by instantiation, then choose a backend that advertises the required capabilities.
+3. **Execute declared workloads** through a supported managed adapter or a consumer-provided binding. The optional Kafka Java actor adapter has limited operation coverage and is a source module, not a published artifact, so not every catalogue definition is runnable through it.
+4. **Compose generic Kafka experiments with application-specific interventions and assertions.** Generic Kafka correctness stays in KESTREL; application-specific verdicts stay in your harness.
+5. **Author and share new portable definitions** in your own repository, without modifying or rebuilding the engine.
 
-The engine owns fault ordering, capability checks and generic verdicts. A completed run can retain judged evidence through the Java API or bounded terminal evidence over gRPC. Workload reports are client claims, not independent backend state; the executor or caller must satisfy the declared action and synchronization contracts. Structural admission does not establish native execution support; only a passing engine verdict **and** successful caller obligations establish the complete test. Scenario portability is conditional on the execution target advertising the required capabilities, not automatic substitution of a weaker fault. See [remote catalogue](docs/design/remote-catalogue.md).
+When a test needs custom fault timing, state inspection or product-specific orchestration, use [imperative cluster control](docs/guide/using/imperative.md) as the alternative.
+
+| Guide | Use it to |
+| --- | --- |
+| [Use the scenario catalogue](docs/guide/using/catalogue.md) | Discover, bind and run versioned definitions. |
+| [Execute managed Java actors](docs/guide/using/managed-actors.md) | Execute declared workloads with a supporting executor. |
+| [Integrate an external harness](docs/guide/using/external-harness.md) | Supply your own workload binding and checks, from any language. |
+| [Author and share a portable scenario](docs/guide/recipes/portable-scenarios.md) | Write and share a definition with no engine rebuild. |
+
+The engine owns fault ordering, capability checks and generic verdicts. Workload reports are client claims, not independent backend state; the executor or caller must satisfy the declared action and synchronization contracts. Structural admission does not establish native execution support; only a passing engine verdict **and** successful caller obligations establish the complete test. Scenario portability depends on the execution target advertising the required capabilities; KESTREL never substitutes a weaker fault.
+
+## Backends and real-Kafka fidelity
+
+KESTREL separates scenario semantics from the backend that executes them, and each backend advertises and verifies only its own capabilities.
+
+- **kfake (packaged):** a programmable Kafka protocol simulator. It shows how a client reacts to the responses a cluster could give, not whether a real broker would give them.
+- **Real Apache Kafka:** a **single-broker** backend that places a protocol-aware interposer in front of a real broker, with managed (Docker) or external provisioning and a restricted capability set. Multi-broker execution through this backend is not implemented. See [Running against real Apache Kafka](docs/guide/real-kafka-backend.md).
+
+A simulated failure does not, by itself, establish that a real broker behaves identically. Comparisons against Apache Kafka currently cover two fault-free baselines (`produce.acked-durable` and `txn.commit-abort-visibility`) and two fault comparisons:
+
+- `produce.lost-ack-retry`, specifically the `withhold-before-send` variant, in which the interposer withholds the genuine response before it is written;
+- `produce.before-apply-disconnect`.
+
+These are verified only for Apache Kafka 3.9.0 with kafka-clients 3.9.0 and the recorded configurations. The lost-acknowledgment result does not extend to the kfake `disconnect-after-apply` variant, which is unverified against real Kafka, and other fault behavior is unverified. The [fidelity catalogue](docs/conformance/fidelity-catalogue.tsv) is the authoritative record.
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    Harness["Test harness"] -->|Java API or gRPC| Core["KESTREL Java scenario engine"]
-    Harness -->|Application lifecycle and interventions| SUT["System under test"]
-    Core <-->|Declared actions and typed reports| Workload["Managed executor or external workload binding"]
-    Workload -.->|When testing through an application| SUT
-    Core -->|Backend SPI| Adapter["Backend adapter"]
-    Adapter -->|Internal backend control| Backend["Kafka backend: kfake or real Apache Kafka"]
-    SUT -->|Native Kafka protocol| Backend
-    Workload -->|Direct native Kafka operations| Backend
+flowchart LR
+    Harness["Test harness"] -->|"Java API or gRPC"| Kestrel["KESTREL"]
+    Harness -->|"Runs and exercises"| SUT["System under test"]
+    Kestrel -->|"Controls"| Env["Kafka test environment"]
+    SUT <-->|"Native Kafka protocol"| Env
+    Kestrel -->|"Generic Kafka verdicts"| Harness
 ```
 
-The Java core owns scenario execution, capability negotiation, semantic contracts, evidence and outcomes. Backend adapters implement the requested behavior within their advertised capabilities. Fault execution stays local to the backend where required for atomicity; the Java engine is not in the Kafka request path.
+The test harness controls KESTREL and exercises the system under test. KESTREL controls the Kafka test environment, records evidence and produces generic Kafka verdicts; application-specific assertions remain the harness's responsibility. The system under test talks to the environment through native Kafka only: Kafka traffic never passes through the Java or gRPC consumer API.
 
-The public Java API and the remote control API are distinct from the internal backend control protocol. Both use the canonical definition, execution and evidence contracts described in [ADR-0022](docs/adr/0022-consumer-api-authoring.md). See the [architecture overview](docs/ARCHITECTURE.md) and [architecture decision records](docs/adr/README.md).
+The detailed component structure, ownership and dependency rules are in the [architecture overview](docs/ARCHITECTURE.md). Contracts are recorded in the [architecture decision records](docs/adr/README.md), including [ADR-0022](docs/adr/0022-consumer-api-authoring.md) for the canonical definition, execution and evidence contracts.
 
-## Documentation
+## Documentation and development
 
 - [Developer guide](docs/index.md)
 - [What can I test?](docs/guide/what-can-i-test.md)
+- [Use the scenario catalogue](docs/guide/using/catalogue.md)
 - [Core concepts](docs/guide/concepts/index.md)
 - [Testing recipes](docs/guide/recipes/index.md)
 - [API reference](docs/reference/index.md)
 - [Architecture decisions](docs/adr/README.md)
 
-The documentation site includes Java and protobuf references generated from source, alongside the guides and executable examples.
+The documentation site includes Java and protobuf references generated from source, and the scenario catalogue inventory generated from the runtime catalogue, alongside the guides and executable examples.
 
 ```bash
 ./gradlew docs          # Build the site into kestrel-docs/build/docs/site
@@ -121,8 +144,6 @@ The documentation site includes Java and protobuf references generated from sour
 ```
 
 Building the documentation requires a JDK, Go and Python 3.9 or later. See [documentation build instructions](kestrel-docs/README.md).
-
-## Development and contributing
 
 KESTREL uses Java 17, the Gradle wrapper and Go (see the version in [go.mod](kestrel-backends/kfake/go.mod)).
 

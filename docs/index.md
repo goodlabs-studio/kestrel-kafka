@@ -2,13 +2,18 @@
   <img src="assets/kestrel-logo.svg" alt="KESTREL logo" width="180" />
 </p>
 
-# KESTREL: test how your Kafka application behaves when Kafka misbehaves
+# KESTREL: Repeatable Kafka behavioral and resilience testing
 
-KESTREL lets you test how a **Kafka client or application** behaves under *controlled* Kafka protocol failures and
-recovery conditions, and judge the result from recorded evidence. You run your unmodified producer or consumer against
-a cluster whose behaviour you script: answer the first Produce request with a retriable error, then check that your
-producer retried, that the sends were acknowledged, and that the cluster saw the requests you expected. Add exact log witnesses
-when your claim is about durable record contents.
+KESTREL is a general-purpose framework and reusable scenario library for repeatable, evidence-based testing of Kafka
+clients, proxies and applications.
+
+It provides programmable Kafka test environments, controlled protocol faults, workload coordination and independent
+verification of Kafka behavior. Developers can reuse existing behavioral experiments, compose them with
+application-specific checks or author their own scenarios.
+
+Rather than relying on uncontrolled failure timing or API-level mocks, KESTREL exercises native Kafka protocol
+interactions and verifies their consequences using recorded protocol evidence, client observations and independent
+cluster-state witnesses. It complements conventional integration, compatibility and performance testing.
 
 !!! warning "Experimental"
     KESTREL is pre-1.0 and experimental. Consume a verified [release archive](RELEASING.md) or a development pin;
@@ -21,51 +26,64 @@ when your claim is about durable record contents.
 
 | I want to... | Go to |
 |---|---|
-| know which Kafka failures and recoveries I can test | [What can I test?](guide/what-can-i-test.md) |
-| run my first resilience test from Java and JUnit | [Quickstart: Java and JUnit](guide/getting-started/java.md) |
-| drive KESTREL from another language, out of process | [Quickstart: remote control](guide/getting-started/remote.md) |
-| copy a tested scenario for a problem I have | [Testing recipes](guide/recipes/index.md) |
-| understand how KESTREL works and choose an execution model | [The programming model](guide/concepts/index.md) |
-| drive my own harness | [Imperative cluster control](guide/using/imperative.md) |
-| reuse an existing scenario | [Use the scenario catalogue](guide/using/catalogue.md) |
-| execute declared actors from Java | [Managed actor execution](guide/using/managed-actors.md) |
-| look up a class, method or message | [API reference](reference/index.md) |
+| get started with Java and JUnit | [Quickstart: Java and JUnit](guide/getting-started/java.md) |
+| get started with remote control, from any language | [Quickstart: remote control](guide/getting-started/remote.md) |
+| discover and use catalogue scenarios | [Use the scenario catalogue](guide/using/catalogue.md), then [browse the catalogue](generated/inventory/catalogue.md) |
+| author portable scenarios | [Author and share a portable scenario](guide/recipes/portable-scenarios.md) |
+| understand capabilities, evidence and outcomes | [Capabilities and fidelity](guide/concepts/capabilities.md), [observations and evidence](guide/concepts/evidence.md), [assertions and outcomes](guide/concepts/outcomes.md) |
 
-## Why use it, and how it differs from a real cluster
+More entry points: [What can I test?](guide/what-can-i-test.md) for verified behavior and limitations; the
+[programming model](guide/concepts/index.md); [imperative cluster control](guide/using/imperative.md) for your own
+harness; [managed actor execution](guide/using/managed-actors.md); copyable [testing recipes](guide/recipes/index.md);
+and the [API reference](reference/index.md).
 
+## Why use it
+
+* **Reusable behavioral experiments.** A versioned scenario catalogue and portable definitions share one execution and
+  evidence engine across Java and remote consumers. Reuse an experiment, compose it with your own checks, or author a
+  new one.
+* **Evidence, not hope.** Every run records what the cluster received and did. A test asserts that the expected
+  requests occurred and, where a fault is injected, that it was actually applied, not only that "nothing crashed".
 * **Deterministic faults.** A real cluster fails when it likes. KESTREL fails the exact request you name (for example,
   the first Produce for `orders-0`), instead of waiting for a flaky network. This controls the selected fault, not
   the operating system, client retries or the timing of external network traffic.
-* **Evidence, not hope.** Every run records what the cluster received and did. A test asserts that the fault was
-  actually applied and that the client sent the requests it should have, not only that "nothing crashed".
 * **No false passes.** Only `Passed` is success. A scenario the backend cannot run is `Unsupported`, never a quiet
   pass.
 * **Your real client.** The application under test is an ordinary Kafka client. KESTREL changes the cluster, not your
   code.
 
-The reusable catalogue and portable definitions share one execution and evidence engine across Java and remote consumers.
-Choose a managed actor executor for supported Java workloads, an external workload binding for your own clients
-and interventions, or imperative control for a caller-owned experiment. See [the programming model](guide/concepts/index.md).
+Choose a managed actor executor for supported Java workloads, an external workload binding for your own clients and
+interventions, or imperative control for a caller-owned experiment. See [the programming model](guide/concepts/index.md).
+
+## A worked example: recovery from a retriable error
+
+You run your unmodified producer or consumer against a cluster whose behaviour you script: answer the first Produce
+request with a retriable error, then check that your producer retried, that the sends were acknowledged, and that the
+cluster saw the requests you expected. Add exact log witnesses when your claim is about durable record contents.
+([Recipe](guide/recipes/producer-recovers.md), [negative recipe](guide/recipes/producer-does-not-recover.md))
+
+Failures are one use, not the only one. KESTREL also supports **normal Kafka behavioral experiments**: a fault-free
+baseline such as acknowledged durability or committed-versus-aborted transaction visibility is judged from the same
+recorded evidence and witnesses, and is the reference against which a failure scenario is read. A fault must be proven
+to have fired and the client's follow-up requests proven to have happened
+([recipe](guide/recipes/verify-fault-applied.md)); a scenario the backend cannot run must say so
+([recipe](guide/recipes/unsupported-capabilities.md)); and the same scenario must be runnable from a non-JVM harness
+([recipe](guide/recipes/remote-scenario.md)). Other categories (consumer groups, offsets, transactions, connection
+disruption) have worked examples or are listed with their coverage limits in
+[What can I test?](guide/what-can-i-test.md).
+
+## Backends and real Kafka
 
 A real Kafka cluster remains the place to learn how Kafka itself behaves. KESTREL has two backends. The packaged one is a Kafka
 *protocol simulator* ([kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake)): it shows how your client
-reacts to the responses a cluster could give, not whether a real broker would give them. The other runs real Apache
-Kafka behind a protocol-aware interposer ([Running against real Apache Kafka](guide/real-kafka-backend.md)). The
-[fidelity catalogue](conformance/fidelity-catalogue.tsv) records the exact scenario variants, releases, clients
-and evidence for comparisons against real Kafka. Backend support and reusable scenario availability do not establish
-real-Kafka conformance.
+reacts to the responses a cluster could give, not whether a real broker would give them.
 
-## What kinds of tests it enables
-
-* A producer must recover from a retriable error and obtain acknowledgements for its sends; a producer that does not must fail the
-  test. ([Recipe](guide/recipes/producer-recovers.md), [negative recipe](guide/recipes/producer-does-not-recover.md))
-* A fault must be proven to have fired, and the client's follow-up requests proven to have happened.
-  ([Recipe](guide/recipes/verify-fault-applied.md))
-* A scenario the backend cannot run must say so. ([Recipe](guide/recipes/unsupported-capabilities.md))
-* The same scenario must be runnable from a non-JVM test harness. ([Recipe](guide/recipes/remote-scenario.md))
-
-More categories (consumer groups, offsets, transactions, connection disruption) have worked examples or are listed with their coverage limits
-in [What can I test?](guide/what-can-i-test.md).
+The other runs real Apache Kafka behind a protocol-aware interposer ([Running against real Apache Kafka](guide/real-kafka-backend.md)).
+It is a **single-broker** backend, with managed (Docker) or external provisioning and a restricted capability set;
+multi-broker execution through it is not implemented, and a scenario that needs a capability it does not advertise is
+refused `Unsupported`. The [fidelity catalogue](conformance/fidelity-catalogue.tsv) records the exact scenario variants,
+releases, clients and evidence for comparisons against real Kafka. Backend support and reusable scenario availability do
+not establish real-Kafka conformance.
 
 ## How this site is organised
 

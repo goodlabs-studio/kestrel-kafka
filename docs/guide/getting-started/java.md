@@ -5,7 +5,9 @@ with a retriable error and has to recover, and to the two ways such a test fails
 excerpt or a complete file of a test that KESTREL's own CI compiles and runs; see
 [how the examples are kept true](#how-these-examples-are-kept-true).
 
-KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified release archive or development pin (see below).
+KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified pinned
+distribution (see [Obtain KESTREL](#obtain-kestrel)). Match this page to the version you consume: the source tree may
+be ahead of the release you pinned.
 
 ## What you will build
 
@@ -30,12 +32,24 @@ You do **not** need Go, Docker or a Kafka installation: the test backend (a Kafk
 inside the pin as a per-platform executable that KESTREL extracts, verifies and starts for you, and stops when the
 test run ends.
 
-Download the archive and checksum from the selected [GitHub release](https://github.com/goodlabs-studio/kestrel-kafka/releases),
-or obtain a development pin from a maintainer. The archive formats are the same; a development pin is not a release.
-See [release distribution](../../RELEASING.md) and [pinned consumption](../../development/pinned-consumption.md) for
-verification, platform limits and consumption commands. The archives are not signed.
+The quickstart uses the packaged kfake backend. Packaged platforms are not necessarily verified platforms: only
+`linux-amd64` is exercised by KESTREL's CI.
 
-## 1. Obtain KESTREL from the pin
+## Obtain KESTREL
+
+These are three different situations. Decide which one applies before you run anything:
+
+| Situation | What you do |
+|---|---|
+| **A released pinned distribution** (what a consumer uses) | Download `kestrel-pinned-<version>.tar.gz` and `SHA256SUMS` from the [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) page and record the version and the archive's SHA-256. See [obtaining a released distribution](../../development/pinned-consumption.md#obtaining-a-released-distribution). |
+| **A locally produced development pin** | A maintainer produces it from a commit ([producing a development pin](../../development/pinned-consumption.md#producing-a-development-pin)); you consume it the same way, by its version and SHA-256. A development pin is not a release. |
+| **Running the repository's examples from a source checkout** | KESTREL's own CI builds the packaged artifacts and runs the test files shown below with `./gradlew :kestrel-dist:acceptConsumer`. That is a repository workflow, not an example you can run from a released distribution alone. |
+
+See [release distribution](../../RELEASING.md) and [pinned consumption](../../development/pinned-consumption.md) for
+verification, platform limits and consumption commands. The archives are not signed. Use `<version>` below for the
+version you selected.
+
+## 1. Consume the pinned distribution
 
 Vendor [`kestrel-pin.sh`](../../../kestrel-consumer-acceptance/pin/kestrel-pin.sh) into your project, then:
 
@@ -44,7 +58,9 @@ bash kestrel-pin.sh consume --archive kestrel-pinned-<version>.tar.gz --version 
 ```
 
 The last line printed is `repo=build/kestrel/repo`: a Maven repository that holds only KESTREL. The script verifies
-the archive's SHA-256 and every file in it, and leaves nothing behind if anything fails.
+the archive's SHA-256 and every file in it, and leaves nothing behind if anything fails. KESTREL artifacts resolve from
+this extracted local Maven repository; third-party dependencies such as `kafka-clients` and JUnit still resolve from your
+normal dependency repositories.
 
 ## 2. The build
 

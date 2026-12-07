@@ -9,9 +9,13 @@ package studio.goodlabs.kafka.kestrel.backends.kafka;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
@@ -52,19 +56,80 @@ public final class GenerateInventory {
         }
         Files.writeString(output.resolve("capabilities.md"), matrix);
 
+        List<Catalogue.Entry> entries = Catalogue.list().stream()
+                .sorted(Comparator.comparing(Catalogue.Entry::id).thenComparing(Catalogue.Entry::revision)).toList();
         var catalogue = new StringBuilder("""
                 # Scenario catalogue reference
+
+                !!! warning "An inventory of definitions, not a certification of their execution"
+                    This page lists the versioned definitions present in the runtime catalogue. A listing here does not
+                    establish that a backend can run a definition, that a workload executor can perform its operations,
+                    that its behavior has been qualified or that it has been compared with real Apache Kafka.
+                    See [what a listing does not establish](#what-a-listing-does-not-establish).
 
                 Generated from `Catalogue.list()` (default bound definitions, not arbitrary argument combinations).
                 The live remote validator additionally supplies canonical definition digests and required feature IDs.
                 The actor tables summarize the declared vocabulary and order; inspect the bound definition for complete
-                action parameters, profiles and receipt obligations. Neither structural admission nor a listing here
-                establishes executor support, backend fidelity or behavioral qualification. See [catalogue usage](../../guide/using/catalogue.md).
+                action parameters, profiles and receipt obligations. See [catalogue usage](../../guide/using/catalogue.md).
+
+                ## Index of definitions { #index-of-definitions }
+
+                Grouped by the namespace of the scenario identifier (the text before its first dot). Each row links to the
+                detailed entry of that exact revision.
 
                 """);
-        for (Catalogue.Entry entry : Catalogue.list().stream()
-                .sorted(Comparator.comparing(Catalogue.Entry::id).thenComparing(Catalogue.Entry::revision)).toList()) {
-            catalogue.append("## ").append(entry.id()).append(" — revision ").append(entry.revision()).append("\n\n")
+        var namespaces = new TreeMap<String, List<Catalogue.Entry>>();
+        for (Catalogue.Entry entry : entries) {
+            namespaces.computeIfAbsent(namespace(entry.id()), key -> new ArrayList<>()).add(entry);
+        }
+        var anchors = new HashSet<String>();
+        for (Catalogue.Entry entry : entries) {
+            if (!anchors.add(anchor(entry))) {
+                throw new IllegalStateException("duplicate catalogue anchor " + anchor(entry));
+            }
+        }
+        for (var group : namespaces.entrySet()) {
+            catalogue.append("**`").append(group.getKey()).append("`** (").append(group.getValue().size())
+                    .append(group.getValue().size() == 1 ? " definition)" : " definitions)")
+                    .append("\n\n| Definition | Revision | Purpose |\n|---|---|---|\n");
+            for (Catalogue.Entry entry : group.getValue()) {
+                catalogue.append("| [`").append(entry.id()).append("`](#").append(anchor(entry)).append(") | ")
+                        .append(cell(entry.revision())).append(" | ").append(cell(entry.description())).append(" |\n");
+            }
+            catalogue.append('\n');
+        }
+        catalogue.append("""
+                ## What a listing does not establish { #what-a-listing-does-not-establish }
+
+                These are five different properties. Being discoverable establishes none of the last four.
+
+                | Property | Established by |
+                |---|---|
+                | **Availability** | The definition is present in the runtime catalogue, as listed on this page. |
+                | **Backend eligibility** | The backend satisfies the definition's required capabilities (see the required capabilities of each entry and the [backend capability matrix](capabilities.md)). |
+                | **Workload executor eligibility** | The workload executor supports the operations the definition requires (see its actor plan or phases and the [managed actors guide](../../guide/using/managed-actors.md)). |
+                | **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
+                | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
+
+                ## Qualification evidence { #qualification-evidence }
+
+                A definition's availability is not a record of its qualification. This page is generated from the
+                runtime catalogue and describes available definitions, not their execution history. No per-definition
+                qualification status is presented here.
+
+                Behavioral qualification applies only to the definitions, revisions, variants and execution
+                configurations identified by the supporting evidence. Real-Kafka conformance is a separate property
+                recorded in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv).
+
+                Neither structural admission, the presence of tests nor qualification of another revision or variant
+                establishes qualification of a listed definition. See
+                [what can I test?](../../guide/what-can-i-test.md) for documented verified behavior and the
+                [fidelity catalogue](../../conformance/fidelity-catalogue.tsv) for recorded Apache Kafka comparisons.
+
+                """);
+        for (Catalogue.Entry entry : entries) {
+            catalogue.append("## ").append(entry.id()).append(" — revision ").append(entry.revision())
+                    .append(" { #").append(anchor(entry)).append(" }\n\n")
                     .append(entry.description()).append("\n\n");
             if (entry.parameters().isEmpty()) {
                 catalogue.append("No parameters.\n\n");
@@ -139,6 +204,16 @@ public final class GenerateInventory {
             return "group " + traffic.group() + " traffic " + traffic.from() + ".." + traffic.to() + " " + expectations;
         }
         return assertion.name();
+    }
+
+    private static String namespace(String id) {
+        int dot = id.indexOf('.');
+        return dot < 0 ? id : id.substring(0, dot);
+    }
+
+    // A stable, explicit anchor: it does not depend on the heading text or on the Markdown renderer's slug rules.
+    private static String anchor(Catalogue.Entry entry) {
+        return (entry.id() + "-r" + entry.revision()).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
     }
 
     private static String cell(String value) {
