@@ -114,13 +114,17 @@ public final class GenerateInventory {
                 ## Qualification evidence { #qualification-evidence }
 
                 A definition's availability is not a record of its qualification. This page is generated from the
-                runtime catalogue alone, and the catalogue declares what exists, not what has been executed and judged,
-                so **no qualification status is shown for any entry**. Qualification and real-Kafka conformance are
-                established only by recorded execution evidence for the exact definition, revision and execution
-                configuration, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv) and its
-                retained evidence. This page never infers a status from a similar name, from the presence of tests,
-                from structural admission or from another revision or variant. Consult the fidelity catalogue and
-                [what can I test?](../../guide/what-can-i-test.md) for what has been verified.
+                runtime catalogue and describes available definitions, not their execution history. No per-definition
+                qualification status is presented here.
+
+                Behavioral qualification applies only to the definitions, revisions, variants and execution
+                configurations identified by the supporting evidence. Real-Kafka conformance is a separate property
+                recorded in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv).
+
+                Neither structural admission, the presence of tests nor qualification of another revision or variant
+                establishes qualification of a listed definition. See
+                [what can I test?](../../guide/what-can-i-test.md) for documented verified behavior and the
+                [fidelity catalogue](../../conformance/fidelity-catalogue.tsv) for recorded Apache Kafka comparisons.
 
                 """);
         for (Catalogue.Entry entry : entries) {

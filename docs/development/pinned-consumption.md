@@ -67,7 +67,7 @@ java -cp kestrel-host-<v>-all.jar:kestrel-core-<v>.jar:kestrel-backend-kfake-<v>
      studio.goodlabs.kafka.kestrel.host.HostMain
 ```
 
-writes `sha-256:<hex of its secret>` on the host's standard input, reads the `kestrel-host-ready` line from its standard output, and dials the printed address with generated gRPC bindings. When the host's standard input closes, it releases what it owns and exits. `:kestrel-dist:acceptPinnedRemote` (part of `verifyDistribution`) does exactly that with the Go suite of `kestrel-tests/remote-go`, from the verified pin only, with every directory holding `go` taken off the host's PATH and a temporary directory nobody used, so the packaged sidecar can only have been extracted from the pinned artifact.
+writes `sha-256:<hexadecimal SHA-256 digest of its secret>` on the host's standard input, reads the `kestrel-host-ready` line from its standard output, and dials the printed address with generated gRPC bindings. When the host's standard input closes, it releases what it owns and exits. `:kestrel-dist:acceptPinnedRemote` (part of `verifyDistribution`) does exactly that with the Go suite of `kestrel-tests/remote-go`, from the verified pin only, with every directory holding `go` taken off the host's PATH and a temporary directory nobody used, so the packaged sidecar can only have been extracted from the pinned artifact.
 
 ## Updating a pin
 

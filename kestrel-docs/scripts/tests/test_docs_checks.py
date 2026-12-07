@@ -293,6 +293,14 @@ class CatalogueIndexChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("not ordered", result.stderr)
 
+    def test_index_rows_swapped_within_a_namespace_fail_the_check(self):
+        first = "| [`produce.a`](#produce-a-r1) | 1 | A. |"
+        second = "| [`produce.a`](#produce-a-r2) | 2 | A again. |"
+        swapped = CATALOGUE.replace(first, "@@").replace(second, first).replace("@@", second)
+        result = self.check(swapped)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("index rows are not ordered", result.stderr)
+
     def test_a_row_under_the_wrong_namespace_fails_the_check(self):
         result = self.check(CATALOGUE.replace("| [`consumer.b`]", "| [`transaction.b`]"))
         self.assertEqual(result.returncode, 1)

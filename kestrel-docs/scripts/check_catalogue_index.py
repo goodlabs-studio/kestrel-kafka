@@ -63,6 +63,8 @@ def check(text):
         missing = sorted(set(entries) - set(indexed))
         extra = sorted(set(indexed) - set(entries))
         problems.append(f"index and entries differ (not indexed: {missing}; no such entry: {extra})")
+    if [(i, r) for i, r, _ in indexed] != sorted((i, r) for i, r, _ in indexed):
+        problems.append("index rows are not ordered by identifier and revision within their namespace")
     if len(indexed) != len(set(indexed)):
         problems.append("an entry is indexed more than once")
     if [name for name, _, _ in namespaces] != sorted(name for name, _, _ in namespaces):
