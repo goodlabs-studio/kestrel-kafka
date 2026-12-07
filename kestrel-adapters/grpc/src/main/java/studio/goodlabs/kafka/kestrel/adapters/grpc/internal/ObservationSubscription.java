@@ -7,9 +7,11 @@ package studio.goodlabs.kafka.kestrel.adapters.grpc.internal;
 
 import io.grpc.stub.ClientCallStreamObserver;
 import io.grpc.stub.ClientResponseObserver;
+import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.concurrent.Flow;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.wire.ControlProto;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.application.port.out.ReplayPosition;
@@ -54,18 +56,29 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
     private final Rpc rpc;
     private final ClusterSessionId session;
     private final ReplayPosition position;
-    private final AtomicBoolean terminated = new AtomicBoolean();
+    private static final Logger LOG = Logger.getLogger(ObservationSubscription.class.getName());
 
-    private volatile Flow.Subscriber<? super ScenarioEvent> subscriber;
-    private volatile ClientCallStreamObserver<ControlProto.ObserveClientMessage> call;
+    // One caller drains the mailbox at a time. The monitor protects only admission/ownership,
+    // not gRPC operations or subscriber callbacks. A callback may synchronously reenter us
+    // (e.g. in-process transport, or request/cancel from onSubscribe/onNext); it queues work
+    // rather than recursively writing to the non-thread-safe gRPC message framer (#203).
+    private final ArrayDeque<Runnable> actions = new ArrayDeque<>();
+    private boolean draining;
+
+    // All subscription state belongs to the drainer. beforeStart is called synchronously by
+    // the stub during RPC initiation, also on the drainer.
+    private boolean terminated;
+    // A terminal transport callback can arrive during a grant. Stop initiating new
+    // transport operations immediately, even before the queued terminal signal is delivered.
+    private volatile boolean transportEnded;
+    private Flow.Subscriber<? super ScenarioEvent> subscriber;
+    private ClientCallStreamObserver<ControlProto.ObserveClientMessage> call;
 
     // Demand is accounted here, never forwarded blindly: gRPC sums what it is asked for in an int.
     private static final int WINDOW = 1024;
-    private final Object demand = new Object();
     private long owed; // requested by the subscriber, not yet asked of gRPC; Long.MAX_VALUE is unbounded
     private int inFlight; // asked of gRPC, not yet received
 
-    // Touched only by gRPC callbacks, which are serial.
     private boolean subscribed;
     private long expected;
 
@@ -76,17 +89,53 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
     }
 
     void start(Flow.Subscriber<? super ScenarioEvent> target) {
-        subscriber = Objects.requireNonNull(target, "subscriber");
-        ControlProto.ObserveRequest.Builder request = ControlProto.ObserveRequest.newBuilder().setSessionId(session.value());
-        if (position instanceof ReplayPosition.From from) {
-            request.setFrom(ControlProto.ObserveRequest.From.newBuilder().setSequence(from.sequence()));
-        } else {
-            request.setLive(ControlProto.ObserveRequest.Live.getDefaultInstance());
+        Objects.requireNonNull(target, "subscriber");
+        serial(() -> {
+            subscriber = target;
+            ControlProto.ObserveRequest.Builder request = ControlProto.ObserveRequest.newBuilder().setSessionId(session.value());
+            if (position instanceof ReplayPosition.From from) {
+                request.setFrom(ControlProto.ObserveRequest.From.newBuilder().setSequence(from.sequence()));
+            } else {
+                request.setLive(ControlProto.ObserveRequest.Live.getDefaultInstance());
+            }
+            // Start goes first and alone. Even if Subscribed arrives inside this write, its
+            // callback cannot grant credit until the write has returned.
+            rpc.async().observe(this);
+            if (!transportEnded) {
+                call.onNext(ControlProto.ObserveClientMessage.newBuilder().setStart(request).build());
+            }
+        });
+    }
+
+    /** Serialize both outbound operations and inbound signals, including synchronous reentry. */
+    private void serial(Runnable action) {
+        synchronized (actions) {
+            actions.addLast(action);
+            if (draining) {
+                return;
+            }
+            draining = true;
         }
-        // The start goes first and alone; credit follows as the subscriber asks for events. The
-        // stream is never half-closed: it ends by cancellation.
-        rpc.async().observe(this);
-        call.onNext(ControlProto.ObserveClientMessage.newBuilder().setStart(request).build());
+        while (true) {
+            Runnable next;
+            synchronized (actions) {
+                next = actions.pollFirst();
+                if (next == null) {
+                    draining = false;
+                    return;
+                }
+            }
+            try {
+                next.run();
+            } catch (RuntimeException e) {
+                if (terminated) {
+                    // A terminal subscriber callback can throw; it cannot cause a second signal.
+                    LOG.log(Level.WARNING, "observation callback failed after termination: " + session.value(), e);
+                } else {
+                    fail(new BackendError.TransportFailure("observation operation failed: " + e, e), true);
+                }
+            }
+        }
     }
 
     @Override
@@ -99,7 +148,11 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
 
     @Override
     public void onNext(ControlProto.ObserveResponse message) {
-        if (terminated.get()) {
+        serial(() -> receive(message));
+    }
+
+    private void receive(ControlProto.ObserveResponse message) {
+        if (terminated) {
             return;
         }
         try {
@@ -162,19 +215,18 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
             return;
         }
         expected++;
-        synchronized (demand) {
-            inFlight--;
-        }
+        inFlight--;
         try {
             subscriber.onNext(event);
         } catch (RuntimeException e) {
             // A subscriber that throws has broken the contract; the subscription ends, loudly for the caller.
-            if (terminated.compareAndSet(false, true)) {
-                call.cancel("the subscriber failed", e);
-            }
+            terminated = true;
+            cancelTransport("the subscriber failed", e);
+            LOG.log(Level.WARNING, "observation subscriber failed: " + session.value(), e);
             return;
         }
-        pump();
+        // Demand or cancellation requested by the subscriber during onNext comes first.
+        serial(this::pump);
     }
 
     /**
@@ -185,80 +237,115 @@ final class ObservationSubscription implements ClientResponseObserver<ControlPro
      * was granted.
      */
     private void pump() {
-        synchronized (demand) {
-            while (owed > 0 && inFlight < WINDOW && !terminated.get()) {
-                int take = (int) Math.min(owed, WINDOW - inFlight);
-                inFlight += take;
-                if (owed != Long.MAX_VALUE) {
-                    owed -= take;
-                }
-                try {
-                    call.request(take);
-                    call.onNext(ControlProto.ObserveClientMessage.newBuilder()
-                            .setCredit(ControlProto.ObserveCredit.newBuilder().setEvents(take))
-                            .build());
-                } catch (IllegalStateException cancelled) {
-                    // A cancel raced this grant: the call is over, and so is the subscription.
-                    return;
-                }
-            }
+        if (terminated || transportEnded || owed == 0 || inFlight >= WINDOW) {
+            return;
+        }
+        int take = (int) Math.min(owed, WINDOW - inFlight);
+        inFlight += take;
+        if (owed != Long.MAX_VALUE) {
+            owed -= take;
+        }
+        // These operations are one serialized grant. A failure is NOT assumed to be a cancel
+        // race: the drainer reports it with its original cause to the subscriber.
+        call.request(take);
+        if (!transportEnded) {
+            call.onNext(ControlProto.ObserveClientMessage.newBuilder()
+                    .setCredit(ControlProto.ObserveCredit.newBuilder().setEvents(take))
+                    .build());
         }
     }
 
     @Override
     public void onError(Throwable failure) {
-        fail(ControlErrors.toBackendError(failure, "observation"));
+        transportEnded = true;
+        // Classification can depend on the reporting thread (e.g. interruption).
+        BackendError error = ControlErrors.toBackendError(failure, "observation");
+        serial(() -> {
+            if (!terminated) {
+                // The transport is already terminal. Do not cancel a closed call.
+                fail(error, false);
+            }
+        });
     }
 
     @Override
     public void onCompleted() {
-        if (!subscribed) {
-            fail(WireMapper.violation("the observation stream ended before the subscription was established"));
-            return;
-        }
-        if (terminated.compareAndSet(false, true)) {
+        transportEnded = true;
+        serial(() -> {
+            if (terminated) {
+                return;
+            }
+            if (!subscribed) {
+                fail(WireMapper.violation("the observation stream ended before the subscription was established"), false);
+                return;
+            }
+            terminated = true;
             subscriber.onComplete();
-        }
+        });
     }
 
     private void fail(BackendError error) {
-        if (!terminated.compareAndSet(false, true)) {
+        fail(error, true);
+    }
+
+    private void fail(BackendError error, boolean cancelCall) {
+        if (terminated) {
             return;
         }
-        ClientCallStreamObserver<ControlProto.ObserveClientMessage> stream = call;
-        if (stream != null) {
-            stream.cancel(error.getMessage(), null);
+        terminated = true;
+        if (cancelCall) {
+            cancelTransport(error.getMessage(), error);
         }
-        if (!subscribed) {
-            // A subscriber is always given its subscription before a failure.
-            subscribed = true;
-            subscriber.onSubscribe(NOTHING);
+        try {
+            if (!subscribed) {
+                // A subscriber is always given its subscription before a failure.
+                subscribed = true;
+                subscriber.onSubscribe(NOTHING);
+            }
+            subscriber.onError(error);
+        } catch (RuntimeException callbackFailure) {
+            LOG.log(Level.WARNING, "observation failure callback threw: " + session.value(), callbackFailure);
         }
-        subscriber.onError(error);
+    }
+
+    private void cancelTransport(String reason, Throwable failure) {
+        if (call != null && !transportEnded) {
+            try {
+                call.cancel(reason, failure);
+            } catch (RuntimeException cancellationFailure) {
+                if (failure != null && failure != cancellationFailure) {
+                    failure.addSuppressed(cancellationFailure);
+                }
+                LOG.log(Level.WARNING, "observation transport cancellation failed: " + session.value(), cancellationFailure);
+            }
+        }
     }
 
     @Override
     public void request(long n) {
-        if (terminated.get()) {
-            return;
-        }
-        if (n <= 0) {
-            if (terminated.compareAndSet(false, true)) {
-                call.cancel("non-positive demand", null);
-                subscriber.onError(new IllegalArgumentException("demand must be positive: " + n));
+        serial(() -> {
+            if (terminated) {
+                return;
             }
-            return;
-        }
-        synchronized (demand) {
+            if (n <= 0) {
+                terminated = true;
+                IllegalArgumentException error = new IllegalArgumentException("demand must be positive: " + n);
+                cancelTransport("non-positive demand", error);
+                subscriber.onError(error);
+                return;
+            }
             owed = owed > Long.MAX_VALUE - n ? Long.MAX_VALUE : owed + n;
-        }
-        pump();
+            pump();
+        });
     }
 
     @Override
     public void cancel() {
-        if (terminated.compareAndSet(false, true)) {
-            call.cancel("the subscription was cancelled", null);
-        }
+        serial(() -> {
+            if (!terminated) {
+                terminated = true;
+                cancelTransport("the subscription was cancelled", null);
+            }
+        });
     }
 }

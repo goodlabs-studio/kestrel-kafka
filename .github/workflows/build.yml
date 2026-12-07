@@ -36,6 +36,15 @@ jobs:
       # included) and the Go consumer suite against a real host. CI is the authority on whether a change is verified: it asks for
       # fresh verification, so no result recorded or cached by an earlier run stands in for this run's evidence.
       - run: bash .github/scripts/gradle-retry.sh build -Pkestrel.verify.fresh
+      - name: Preserve JVM failure reports
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jvm-failure-reports
+          path: |
+            **/build/test-results/**
+            **/build/reports/tests/**
+          retention-days: 30
 
   go:
     runs-on: ubuntu-latest

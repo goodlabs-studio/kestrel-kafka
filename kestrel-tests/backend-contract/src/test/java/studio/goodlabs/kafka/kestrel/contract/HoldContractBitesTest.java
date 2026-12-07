@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -97,6 +98,25 @@ class HoldContractBitesTest {
         assertThat(failures(flaw, withAnswers()))
                 .as("a double that %s must fail the contract", flaw)
                 .isNotEmpty();
+    }
+
+    @Test
+    void withheldResponseLossChecksTheCompletedTraceAndIndependentEffect() {
+        assertLossDetector(ObservingBackend.HoldFlaw.RESPONSE_AFTER_DISCARD, "a dropped response is never written");
+        assertLossDetector(ObservingBackend.HoldFlaw.RELEASE_RECORDS_AGAIN, "exactly one response hold resolution");
+        assertLossDetector(ObservingBackend.HoldFlaw.LOSS_UNDOES_THE_EFFECT, "a loss never undoes the effect");
+        assertLossDetector(ObservingBackend.HoldFlaw.RESPONSE_LOSS_DRAIN_FAILS, "the observation trace completed without error");
+        assertLossDetector(ObservingBackend.HoldFlaw.RESPONSE_HOLD_WITHHOLDS_THE_EFFECT, "the effect is applied before connection loss");
+    }
+
+    private static void assertLossDetector(ObservingBackend.HoldFlaw flaw, String assertion) {
+        HoldContract contract = contractFor(flaw, withAnswers());
+        try {
+            assertThatThrownBy(contract::theLossOfTheConnectionOfAWithheldResponseDropsItAndNeverUndoesTheEffect)
+                    .isInstanceOf(AssertionError.class).hasMessageContaining(assertion);
+        } finally {
+            ((ObservingBackend) contract.createBackend()).assertNoOutstandingVirtualWork();
+        }
     }
 
     @Test

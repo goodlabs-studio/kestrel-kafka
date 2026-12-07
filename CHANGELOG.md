@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.4](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.3...v0.1.0-alpha.4) (2026-12-07)
+
+
+### Features
+
+* add portable baseline catalogue scenarios (workload v3, retry-identity v2) ([#321](https://github.com/goodlabs-studio/kestrel-kafka/issues/321)) ([41ac368](https://github.com/goodlabs-studio/kestrel-kafka/commit/41ac3686c7bb9026a3f63a9659c6b3f452c142ef))
+
 ## [0.1.0-alpha.3](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.2...v0.1.0-alpha.3) (2026-12-01)
 
 

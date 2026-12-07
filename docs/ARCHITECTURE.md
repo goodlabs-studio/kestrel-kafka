@@ -157,7 +157,7 @@ The customer's test harness configures and drives the System Under Test (SUT), s
      v                                  |
    System under test                    | backend SPI / internal wire (ADR-0010)
    (no KESTREL dependency)              v
-     |                          KESTREL-managed Kafka backend   (kfake first; other compatible backends later)
+     |                          KESTREL-managed Kafka backend   (kfake or real Kafka within advertised capabilities)
      |                                  ^
      +---- native Kafka protocol -------+   (data plane; the SUT never uses the control API)
 ```
@@ -171,12 +171,12 @@ Both are supported and neither replaces the other.
 | | Externally orchestrated ([ADR-0014](adr/0014-cluster-handle.md)) | Scenario runner ([ADR-0008](adr/0008-consumer-api-distribution-release.md) A, [ADR-0012](adr/0012-scenario-runner.md)) |
 | --- | --- | --- |
 | Entry point | `OpenCluster` returning a `ClusterHandle` | `ExecuteScenario` over a `Scenario` |
-| Owns the SUT's lifecycle and stimuli | The harness | The caller, through a supplied `WorkloadDriver` that the engine starts after rule preparation, at the first observation await, signal await or hold release (or after the steps) |
+| Owns the SUT's lifecycle and stimuli | The harness | The caller owns product lifecycle; the engine coordinates declared workload actions through a caller binding or supporting managed executor |
 | Steps, assertions, outcome | None: the handle runs no steps and classifies no outcome | KESTREL runs the steps, evaluates the assertions on a completed trace and returns a `ScenarioResult` |
 | Customer assertions | Ordinary test code over the handle's evidence and the harness's own observations | `ApplicationAssertion`s over the `WorkloadObservations` the driver returns |
 | What the result means | KESTREL's evidence supports the larger test; the harness decides what passed | A KESTREL outcome proves only the assertions included in that execution |
 
-A `WorkloadDriver` is a caller-supplied integration adapter. It may drive an in-process Kafka client, or coordinate an external SUT on the caller's behalf; KESTREL invokes it but implements no SUT-specific lifecycle or assertion. The remote surface (ADR-0017) offers the first model directly and the second only through declarative assertions over reported observations (`SignalWorkload.report`).
+A `WorkloadDriver` is an integration adapter. It may drive an in-process Kafka client or coordinate an external SUT on the caller's behalf; KESTREL implements no SUT-specific lifecycle or assertion. Under [ADR-0022](adr/0022-consumer-api-authoring.md), scenario execution supports native caller workloads, explicit external control through Java or gRPC, and managed Java actor execution through an executor. The engine owns portable action ordering, synchronization, receipt admission, independent witnesses and generic verdicts. Native I/O and application-specific interventions remain at their respective adapter and consumer boundaries. These are access modes of the same scenario engine, not additional orchestration models. Managed executor coverage is limited; structural admission alone is not execution support.
 
 ### Who owns which assertion
 
@@ -214,13 +214,13 @@ The three request-lifecycle cases are not interchangeable and map to different m
 
 Real Kafka remains the reference for protocol-visible behavior. For selected scenarios, run a controlled workload against real Kafka, run the same scenario against the simulator, and compare semantic invariants rather than broker-internal timing or an exact ordering of independent events. Document deviations and scope compatibility claims to the tested Kafka versions. Real-cluster tests are still needed for broker plugins, storage and replication behavior, true resource saturation and performance.
 
-What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. The harness lives in `kestrel-tests/simulator-conformance` with a real-Kafka reference fixture; two fault-free baseline scenarios are compared against Apache Kafka 3.9.0, and no fault scenario is, because the reference has no injection mechanism. The [fidelity catalogue](conformance/fidelity-catalogue.tsv) records each scenario's status.
+What conformance compares and records is defined in [ADR-0009](adr/0009-conformance-contract.md): semantic outcomes and correctness invariants, never identical traces or timings; real Kafka must pass first (a failing reference gives no verdict, and a subject failure against a passing reference is a deviation, never an equivalent failure); the intended fault must be shown to have occurred at the required stage on both sides, or the comparison is inconclusive; unsupported, inapplicable, invalid, cancelled and void runs stay visible; every run records the KESTREL, backend, Kafka (effective profile), client and variant it used. The harness lives in `kestrel-tests/simulator-conformance` with a real-Kafka reference fixture; selected fault-free baselines and two fault scenarios (`produce.lost-ack-retry` with `withhold-before-send`, and `produce.before-apply-disconnect`) are compared against Apache Kafka 3.9.0; the fault comparisons use the interposer of ADR-0021. The [fidelity catalogue](conformance/fidelity-catalogue.tsv) records each scenario's status.
 
 ## Remaining strategic work
 
 Implementation tracking is in GitHub issues; the [roadmap](design/kestrel-roadmap.md) keeps only the strategic items. Under consideration, not accepted: **accelerated scenario execution** with minimal intrusion on the system under test ([#296](https://github.com/goodlabs-studio/kestrel-kafka/issues/296)): event-driven waiting, transparent backend-local acceleration, configuration-based guidance and, only if a feasibility study justifies it, cooperative virtual time. Black-box testing of unmodified systems through their Kafka protocol boundary stays a first-class objective and real-time execution a first-class mode; a decision not to build any of it is a valid outcome. It is a candidate, not a contract.
 
-Not built: a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a proof that scenarios in general run unchanged on every backend (the real Kafka backend of [ADR-0021](adr/0021-real-kafka-backend.md) is a second backend that processes Kafka requests, but advertises a small set; [ADR-0003](adr/0003-backend-portability-contract.md) stays partial), fault conformance against real Kafka beyond `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`, and publication of a release or of the real Kafka backend as an artifact.
+Not built: a declarative scenario file format and a CLI (future driving adapters over `ExecuteScenario`), a proof that scenarios in general run unchanged on every backend (the real Kafka backend of [ADR-0021](adr/0021-real-kafka-backend.md) is a second backend that processes Kafka requests, but advertises a small set; [ADR-0003](adr/0003-backend-portability-contract.md) stays partial), fault conformance against real Kafka beyond `produce.lost-ack-retry` in its variant `withhold-before-send` and `produce.before-apply-disconnect`. Native actor execution coverage, broader evidence parity and final adapter distribution remain incomplete (ADR-0022).
 
 ## Consumption and distribution
 
