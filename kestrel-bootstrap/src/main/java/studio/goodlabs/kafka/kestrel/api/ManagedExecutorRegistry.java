@@ -3,11 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-package studio.goodlabs.kafka.kestrel.bootstrap;
+package studio.goodlabs.kafka.kestrel.api;
 
 import java.util.List;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 
 /** Proposed immutable local allowlist shared by the two composition roots. No remote loading. */
 public final class ManagedExecutorRegistry {
