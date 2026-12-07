@@ -118,8 +118,13 @@ class InterposerOverKfakeTest {
             assertThat(answered).as("answered in the order asked, each on the correlation id it was asked with")
                     .containsExactly(100, 101, 102, 103, 104);
             assertThat(RealKafkaSessions.unattributedRequests(session)).as("every request was decoded").isZero();
-            long boundary = RealKafkaSessions.lastRecordedSequence(session);
-            assertThat(probe.awaitSequence(boundary, java.time.Duration.ofSeconds(15))).isTrue();
+            // The client can read the last response before the interposer has recorded writing it, so the recorded
+            // sequence at that instant may precede the final ResponseWritten. Wait on the evidence itself (five
+            // recorded responses), not on a sequence snapshot; the timeout only bounds a failure.
+            assertThat(probe.awaitMatching(
+                            events -> events.stream().filter(e -> e instanceof ScenarioEvent.ResponseWritten).count() >= 5,
+                            java.time.Duration.ofSeconds(15)))
+                    .as("a response was recorded for every request").isTrue();
             List<ScenarioEvent.RequestObserved> requests = probe.events().stream()
                     .filter(e -> e instanceof ScenarioEvent.RequestObserved).map(e -> (ScenarioEvent.RequestObserved) e).toList();
             assertThat(requests).hasSize(5).allSatisfy(r -> assertThat(r.api()).isEqualTo(KafkaApiKey.of(18)));
