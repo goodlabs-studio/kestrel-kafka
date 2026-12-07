@@ -291,8 +291,10 @@ public final class ObservingBackend implements ClusterBackend {
         RESOLUTION_CAUSED_BY_THE_MATCH,
         /** The response of a released request is recorded before its resolution. */
         RESPONSE_BEFORE_RESOLUTION,
-        /** A discarded request still has a response recorded. */
+        /** A discarded request still has a response recorded, including a late write of a discarded response hold. */
         RESPONSE_AFTER_DISCARD,
+        /** A discarded response hold has been observed, but its observation stream fails at drain completion. */
+        RESPONSE_LOSS_DRAIN_FAILS,
         /** Releasing a rule that holds nothing succeeds with no outcome instead of being not-found. */
         UNKNOWN_RELEASE_IS_SILENT,
         /** A hold on a cell the backend does not advertise is armed instead of refused. */
@@ -2831,6 +2833,16 @@ public final class ObservingBackend implements ClusterBackend {
                 if (closed) {
                     return;
                 }
+                if (holdFlaw == HoldFlaw.RESPONSE_AFTER_DISCARD) {
+                    // Deliberately record the forbidden response at the close boundary: a
+                    // consumer judging only the live prefix cannot possibly see this flaw.
+                    for (Held held : List.copyOf(holds)) {
+                        if (held.response && held.outcome != null && held.outcome.state() == HoldState.DISCARDED
+                                && held.outcome.cause() == HoldCause.CONNECTION_LOST) {
+                            respond(held, held.observed);
+                        }
+                    }
+                }
                 if (holdFlaw != HoldFlaw.CLOSE_DOES_NOT_DISCARD) {
                     for (Held held : List.copyOf(holds)) {
                         if (retentionFlaw == RetentionFlaw.SESSION_CLOSE_WRITES && held.retain.isPresent()) {
@@ -3082,7 +3094,10 @@ public final class ObservingBackend implements ClusterBackend {
                     subscriber.onNext(next.get());
                 }
                 if (!ended && closed && find(needed).isEmpty() && needed >= oldest() && !hasLater()) {
-                    finish(null);
+                    boolean failedDrain = holdFlaw == HoldFlaw.RESPONSE_LOSS_DRAIN_FAILS && holds.stream().anyMatch(
+                            held -> held.response && held.outcome != null && held.outcome.state() == HoldState.DISCARDED
+                                    && held.outcome.cause() == HoldCause.CONNECTION_LOST);
+                    finish(failedDrain ? new BackendError.TransportFailure("deliberately failed observation drain", null) : null);
                 }
             }
 
