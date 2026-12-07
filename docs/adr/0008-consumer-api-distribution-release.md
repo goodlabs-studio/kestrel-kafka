@@ -35,6 +35,10 @@ JUnit and the CLI are **driving adapters** over `ExecuteScenario`. Neither conta
 2. **A programmatic, backend-independent Java API** (in `kestrel-core`) is the base layer, usable from `main`, from other test frameworks and from the JUnit extension itself. It builds a `Scenario`, selects a backend by name or instance, supplies a `WorkloadDriver`, calls `ExecuteScenario.run`, and returns a `ScenarioResult`.
 3. **A CLI and declarative scenarios** are a *future* driving adapter for non-JVM applications and external harnesses; no module for either exists. The scenario syntax is deliberately not chosen here; the CLI is expected to run the same catalog and print the same outcome table.
 
+#### Portable authoring and managed workloads (#320)
+
+[ADR-0022](0022-consumer-api-authoring.md) refines the consumer boundary: the public Java facade supports portable definitions and caller-owned native workloads, explicit external control and managed actor execution over the same engine. Managed execution delegates declared client I/O to an executor; it does not take over product lifecycle or change the JUnit outcome policy. Executor support is separate from definition admission and backend capabilities. Native client libraries stay outside the core. The optional `kestrel-adapters/kafka-actors` source module is not an approved additional published artifact; its distribution and broader native execution coverage remain open. See the [native execution contract](../development/native-actor-execution.md) for implementation and verification limits.
+
 #### The consumer workflow
 
 This workflow is the **scenario-runner mode**: the engine runs the steps and invokes a caller-supplied `WorkloadDriver`. A test that manages its own system under test (its own process, stimuli and assertions) uses the **externally orchestrated mode** instead: `OpenCluster` and `ClusterHandle`, which run no steps and classify no outcome ([ADR-0014](0014-cluster-handle.md); both modes in [ARCHITECTURE.md](../ARCHITECTURE.md#customer-testing-model)). Neither replaces the other.
