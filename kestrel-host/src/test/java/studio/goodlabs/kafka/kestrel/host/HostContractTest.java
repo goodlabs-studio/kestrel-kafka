@@ -4553,6 +4553,63 @@ class HostContractTest {
     }
 
     @Test
+    void catalogueDescriptorsAreCompleteUnboundMetadataThatAgreeWithTheJavaCatalogue() {
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).contains("scenario.catalogue.descriptors.v1");
+        var listed = principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+                .addRequiredFeatures("scenario.catalogue.descriptors.v1").build());
+        var java = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors();
+        assertThat(listed.getDescriptorsList()).as("every registered revision, none filtered or truncated").hasSize(java.size());
+        for (int i = 0; i < java.size(); i++) {
+            var wire = listed.getDescriptors(i);
+            var expected = java.get(i);
+            assertThat(wire.getId()).isEqualTo(expected.reference().id());
+            assertThat(wire.getRevision()).isEqualTo(expected.reference().revision());
+            assertThat(wire.getDescription()).isEqualTo(expected.description());
+            assertThat(wire.getWorkloadForm().name()).isEqualTo("CATALOGUE_WORKLOAD_FORM_" + expected.workloadForm().name());
+            assertThat(wire.getParametersList().stream().map(RemoteProto.ParameterDecl::getName).toList())
+                    .isEqualTo(expected.parameters().stream().map(p -> p.name()).toList());
+            // The same metadata as the instantiated definition declares, from the single registration.
+            var instance = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+                    .setId(wire.getId()).setRevision(wire.getRevision()).addAllRequiredFeatures(features).build());
+            assertThat(instance.getDefinition().getParametersList()).isEqualTo(wire.getParametersList());
+            assertThat(principal.catalogue.describeScenarioDescriptor(RemoteProto.DescribeScenarioRequest.newBuilder()
+                    .setId(wire.getId()).setRevision(wire.getRevision()).build())).isEqualTo(wire);
+        }
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().setId(java.get(0).reference().id()).setRevision("latest");
+        assertThat(refusedWith(() -> principal.catalogue.describeScenarioDescriptor(request.build())))
+                .as("an unknown exact revision is not found, never a latest").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> principal.catalogue.describeScenarioDescriptor(request.clone().setRevision("").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+                .setHostInstanceId("old-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+                .addRequiredFeatures("scenario.catalogue.descriptors.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> session.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.getDefaultInstance())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        assertThat(backend.sessions).as("metadata discovery provisioned nothing").isEmpty();
+    }
+
+    @Test
+    void remoteValidationReportsTheRequirementsJavaInspectionReports() {
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        for (var entry : studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list()) {
+            var inspected = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.inspect(entry.definition());
+            var wire = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+                    .setId(entry.id()).setRevision(entry.revision()).addAllRequiredFeatures(features).build());
+            var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                    .setDefinition(wire.getDefinition()).addAllRequiredFeatures(features).build());
+            // Author-stated Scenario.requirements have no wire field (known limitation, docs/design/java-remote-mapping.md): the
+            // remote definition reports what the steps, assertions and cluster derive, which is what Java inspection reports
+            // for every recipe that states nothing extra, and a strict subset for the one that does.
+            var stated = entry.scenario().requirements();
+            assertThat(validated.getRequiredCapabilityIdsList()).as(entry.id()).isEqualTo(inspected.union().stream()
+                    .filter(r -> !stated.contains(r)).map(r -> r.id().value()).sorted().toList());
+            assertThat(validated.getVariantsList()).as(entry.id()).hasSameSizeAs(inspected.variants());
+        }
+    }
+
+    @Test
     void catalogueManifestAgreesWithValidationAndRefusesUndeclaredFeaturesBeforeProvisioning() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         assertThat(features).contains("scenario.definition-features.v1");
