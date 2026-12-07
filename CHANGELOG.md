@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-alpha.5](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.4...v0.1.0-alpha.5) (2026-12-07)
+
+
+### Bug Fixes
+
+* allow DescribeCluster in the missing-topic quiet-window allowlist ([#328](https://github.com/goodlabs-studio/kestrel-kafka/issues/328)) ([188788d](https://github.com/goodlabs-studio/kestrel-kafka/commit/188788daf2e1703ae0de39f8bd55b2ca6f587cc8)), closes [#327](https://github.com/goodlabs-studio/kestrel-kafka/issues/327)
+* serialize observation subscription operations and reentry ([#324](https://github.com/goodlabs-studio/kestrel-kafka/issues/324)) ([dd2cbf5](https://github.com/goodlabs-studio/kestrel-kafka/commit/dd2cbf5640368581ead7fc3337a8a162e8514ea7)), closes [#203](https://github.com/goodlabs-studio/kestrel-kafka/issues/203)
+
 ## [0.1.0-alpha.4](https://github.com/goodlabs-studio/kestrel-kafka/compare/v0.1.0-alpha.3...v0.1.0-alpha.4) (2026-12-07)
 
 
