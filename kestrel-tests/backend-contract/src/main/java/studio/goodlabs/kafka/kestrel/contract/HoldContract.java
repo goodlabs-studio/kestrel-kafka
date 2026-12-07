@@ -299,10 +299,15 @@ public interface HoldContract extends ObservationFixture {
      * its observation stream awaited to its end, not sampled when the last client call returned. Nothing a hold recorded after the
      * resolution can be missing from it, and the closing adds no resolution of a hold that is already resolved.
      */
-    private void assertOneResolution(ClusterSession session, ObservationProbe probe, Object api, String why) {
+    private void drainTrace(ClusterSession session, ObservationProbe probe, Object api) {
         session.close();
         assertThat(probe.awaitEnd(observationTimeout())).as("%s: the observation ended with the session", api).isTrue();
-        assertThat(probe.error()).as("%s: it completed without error, so the trace is complete", api).isEmpty();
+        assertThat(probe.error()).as("%s: the observation trace completed without error", api).isEmpty();
+        assertThat(probe.completed()).as("%s: successful drain", api).isTrue();
+    }
+
+    private void assertOneResolution(ClusterSession session, ObservationProbe probe, Object api, String why) {
+        drainTrace(session, probe, api);
         assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.RequestHoldResolved))
                 .as(why, api).hasSize(1);
     }
@@ -739,11 +744,15 @@ public interface HoldContract extends ObservationFixture {
                 ObservationProbe probe = watch(session);
                 session.faults().arm(rule);
                 HoldTraffic.PendingRequest pending = traffic.start(session, api);
-                ScenarioEvent.ResponseWithheld withheld = await(probe, ScenarioEvent.ResponseWithheld.class, api + ": the withholding");
+                ScenarioEvent.ResponseWithheld withheld = probe.awaitFirst(ScenarioEvent.ResponseWithheld.class, e -> e.ruleId().equals(rule.id()), observationTimeout())
+                        .orElseThrow(() -> new AssertionError(api + ": no matching withholding; trace: " + probe.events()));
 
+                assertThat(effect(session, api)).as("%s: the effect is applied before connection loss", api).isEqualTo(applied(api));
                 pending.loseConnection();
 
-                ScenarioEvent.ResponseReleased dropped = await(probe, ScenarioEvent.ResponseReleased.class, api + ": the drop");
+                ScenarioEvent.ResponseReleased dropped = probe.awaitFirst(ScenarioEvent.ResponseReleased.class,
+                        e -> e.holdId().equals(withheld.holdId()) && e.requestId().equals(withheld.requestId()), observationTimeout())
+                        .orElseThrow(() -> new AssertionError(api + ": no matching drop; trace: " + probe.events()));
                 assertThat(dropped.state()).as("%s: the loss drops the response", api).isEqualTo(HoldState.DISCARDED);
                 assertThat(dropped.cause()).isEqualTo(HoldCause.CONNECTION_LOST);
                 assertThat(dropped.holdId()).isEqualTo(withheld.holdId());
@@ -751,7 +760,16 @@ public interface HoldContract extends ObservationFixture {
                 assertThat(session.faults().release(rule.id()))
                         .as("%s: a release after the drop returns the drop", api)
                         .singleElement()
-                        .satisfies(o -> assertThat(o.state()).isEqualTo(HoldState.DISCARDED));
+                        .satisfies(o -> {
+                            assertThat(o.state()).isEqualTo(HoldState.DISCARDED);
+                            assertThat(o.cause()).isEqualTo(HoldCause.CONNECTION_LOST);
+                            assertThat(o.hold()).isEqualTo(withheld.holdId());
+                            assertThat(o.request()).isEqualTo(withheld.requestId());
+                        });
+                drainTrace(session, probe, api);
+                assertThat(probe.events().stream().filter(e -> e instanceof ScenarioEvent.ResponseReleased r
+                        && r.holdId().equals(withheld.holdId())))
+                        .as("%s: exactly one response hold resolution", api).hasSize(1);
                 assertThat(hasResponseFor(probe, withheld.requestId())).as("%s: a dropped response is never written", api).isFalse();
                 assertThat(ObservationAsserts.validTrace(probe.events()).request(withheld.requestId()).orElseThrow().neverAnswered())
                         .as("%s: the drop is positive evidence of no answer", api).contains(true);
