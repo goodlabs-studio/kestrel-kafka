@@ -120,6 +120,7 @@ public final class HostCore {
     static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
     static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
+    static final String FEATURE_COMPOSE = "scenario.additive-composition.v1";
     private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
     static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
@@ -310,6 +311,7 @@ public final class HostCore {
             all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
+            all.add(FEATURE_COMPOSE);
             // Advertised only when this host actually has a locally installed provider to run on.
             if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
@@ -1610,6 +1612,41 @@ public final class HostCore {
         return response.build();
     }
 
+
+    // ---- additive composition (feature scenario.additive-composition.v1) -------------------------------------------------------
+
+    /**
+     * Pure composition of a new authored definition from an admitted base and a concrete extension, through the one shared
+     * transformation. Nothing is provisioned or recorded. The base is decoded and bound by the ordinary decoder; the result is
+     * encoded losslessly or refused UNSUPPORTED (never approximated), re-admitted exactly as a submitted definition would be,
+     * and the response says which base digest it was made from. The output has a new name and inherits no catalogue revision.
+     */
+    public RemoteProto.ComposeScenarioResponse composeScenario(RemoteProto.ComposeScenarioRequest request) {
+        var base = admitScenario(request.getBase(), request.getRequiredFeaturesList());
+        var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
+        final studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario composed;
+        try {
+            composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.compose(base.plan().definition(), extension);
+        } catch (IllegalArgumentException refused) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, refused.getMessage());
+        }
+        final RemoteProto.ScenarioDefinition encoded;
+        try {
+            encoded = RemoteCatalogue.authored(composed);
+            // Lossless by construction and by check: the encoding decodes, and encodes again to exactly itself.
+            var decoded = RemoteScenarios.toPlan(encoded, holds);
+            if (!RemoteCatalogue.authored(decoded.definition()).equals(encoded))
+                throw new IllegalArgumentException("the composed definition does not survive its own encoding");
+        } catch (IllegalArgumentException cannot) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED, "the composed definition cannot be encoded losslessly: " + cannot.getMessage());
+        }
+        var admitted = admitScenario(encoded, request.getRequiredFeaturesList());
+        var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
+                .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
+                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
+        return RemoteProto.ComposeScenarioResponse.newBuilder().setDefinition(encoded).setInspection(inspection)
+                .setBaseDefinitionDigest(base.plan().provenance().getDigest()).build();
+    }
 
     // ---- managed execution (feature scenario.managed-execution.v1) ---------------------------------------------------------
 

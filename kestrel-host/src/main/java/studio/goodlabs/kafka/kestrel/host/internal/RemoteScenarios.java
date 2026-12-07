@@ -360,6 +360,27 @@ final class RemoteScenarios {
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
     }
 
+    /**
+     * Decodes a wire extension with the same step and assertion decoders as a definition. An extension has no variable scope of
+     * its own (no parameters, fragments or arguments), so its text is taken as written.
+     */
+    static studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension toExtension(RemoteProto.ScenarioExtension wire, boolean holds) {
+        try {
+            UnaryOperator<String> asWritten = text -> text;
+            Decoder decoder = new Decoder(true, holds, Map.of(), asWritten);
+            var checkpoints = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint>();
+            for (var checkpoint : wire.getCheckpointsList()) {
+                checkpoints.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint(checkpoint.getCheckpoint(),
+                        decoder.steps(checkpoint.getBeforeResumeList(), "extension step", 0, false), checkpoint.getDeclareIntervention()));
+            }
+            var assertions = new ArrayList<Assertion>();
+            for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
+            return new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension(wire.getName(), checkpoints, assertions);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the extension is not valid: " + bad.getMessage());
+        }
+    }
+
     private static List<String> ids(Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement> requirements) {
         return requirements.stream().map(requirement -> requirement.id().value()).sorted().toList();
     }

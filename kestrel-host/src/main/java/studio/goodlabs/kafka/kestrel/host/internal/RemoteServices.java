@@ -350,6 +350,14 @@ public final class RemoteServices {
         }
 
         @Override
+        public void composeScenario(RemoteProto.ComposeScenarioRequest request, StreamObserver<RemoteProto.ComposeScenarioResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_COMPOSE));
+                return core.composeScenario(request);
+            });
+        }
+
+        @Override
         public void listManagedExecutors(RemoteProto.ListManagedExecutorsRequest request,
                 StreamObserver<RemoteProto.ListManagedExecutorsResponse> out) {
             unary(out, () -> {

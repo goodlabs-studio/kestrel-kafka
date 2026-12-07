@@ -1,0 +1,119 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.host.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.grpc.StatusRuntimeException;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
+import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariant;
+import studio.goodlabs.kafka.kestrel.domain.assertion.StateInvariantOracle;
+import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
+import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
+import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
+import studio.goodlabs.kafka.kestrel.host.HostLimits;
+import studio.goodlabs.kafka.kestrel.host.RunLimits;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+/** Remote composition is a representation of the one shared transformation: same refusals, same output, no second semantics. */
+class ComposeScenarioTest {
+    private static final TopicPartition PARTITION = new TopicPartition("orders", 0);
+
+    private final HostCore core = new HostCore(BackendRegistry.of(List.of()), Verifier.parse("sha-256:" + "0".repeat(64)),
+            HostLimits.defaults(), true, true, true, true, RunLimits.defaults());
+
+    private static RemoteProto.ErrorKind kind(StatusRuntimeException refused) {
+        var status = io.grpc.protobuf.StatusProto.fromThrowable(refused);
+        for (var any : status.getDetailsList()) {
+            if (any.is(RemoteProto.ErrorDetail.class)) {
+                try { return any.unpack(RemoteProto.ErrorDetail.class).getKind(); }
+                catch (com.google.protobuf.InvalidProtocolBufferException bad) { throw new IllegalStateException(bad); }
+            }
+        }
+        throw new AssertionError("no typed detail: " + refused.getStatus());
+    }
+
+    private RemoteProto.ScenarioDefinition baseWire() {
+        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "1", Map.of("topic", "orders"), core.features()).getDefinition();
+    }
+
+    private static Step.Witness witness(String name) {
+        return new Step.Witness(name, new StateRequest(new StateQuery.PartitionOffsets(Set.of(PARTITION)), ConsistencyGuarantee.AT_LEAST_FRONTIER),
+                Step.WitnessTiming.WHEN_REACHED);
+    }
+
+    private static RemoteProto.ScenarioExtension.Builder extension(String checkpoint, boolean intervention) {
+        var assertion = new StateInvariantOracle("consumer expects end offset 1",
+                List.of(new StateInvariant.EndOffset("consumer-check", PARTITION, Comparison.EXACTLY, 1)));
+        return RemoteProto.ScenarioExtension.newBuilder().setName("extended-lost-response")
+                .addCheckpoints(RemoteProto.CheckpointExtension.newBuilder().setCheckpoint(checkpoint)
+                        .addBeforeResume(RemoteCatalogue.step(witness("consumer-check"))).setDeclareIntervention(intervention))
+                .addAssertions(RemoteCatalogue.assertion(assertion));
+    }
+
+    private RemoteProto.ComposeScenarioRequest.Builder request(RemoteProto.ScenarioExtension.Builder extension) {
+        return RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire()).setExtension(extension).addAllRequiredFeatures(core.features());
+    }
+
+    @Test void theRemoteOutputIsTheJavaCompositionEncodedWithANewIdentity() {
+        var response = core.composeScenario(request(extension("baseline", false)).build());
+        var out = response.getDefinition();
+        assertThat(out.getName()).isEqualTo("extended-lost-response");
+        assertThat(out.getRevision()).as("no inherited catalogue revision").isEmpty();
+        assertThat(out.getParametersCount()).as("no inherited recipe identity").isZero();
+        assertThat(out.getArgumentsCount()).isZero();
+        var base = baseWire();
+        assertThat(response.getBaseDefinitionDigest()).isEqualTo(
+                core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base).addAllRequiredFeatures(core.features()).build())
+                        .getDefinitionDigest());
+        assertThat(response.getInspection().getDefinitionDigest()).as("the digest identifies the concrete output").isNotEqualTo(response.getBaseDefinitionDigest());
+        assertThat(out.getStepsCount()).isEqualTo(base.getStepsCount() + 1);
+        assertThat(out.getAssertionsCount()).isEqualTo(base.getAssertionsCount() + 1);
+
+        // The Java composition of the same inputs is the same domain definition: compare through the one inspection.
+        var javaBase = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "1", Map.of("topic", "orders")).definition();
+        var javaComposed = ScenarioValidation.compose(javaBase, new ScenarioExtension("extended-lost-response",
+                List.of(new ScenarioExtension.Checkpoint("baseline", List.of(witness("consumer-check")), false)),
+                List.of(new StateInvariantOracle("consumer expects end offset 1",
+                        List.of(new StateInvariant.EndOffset("consumer-check", PARTITION, Comparison.EXACTLY, 1))))));
+        assertThat(response.getInspection().getRequiredCapabilityIdsList()).isEqualTo(ScenarioValidation.inspect(javaComposed).union().stream()
+                .map(r -> r.id().value()).sorted().toList());
+        // The returned concrete definition is an ordinary definition: it validates and runs through the same decoder.
+        var revalidated = core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(out).addAllRequiredFeatures(core.features()).build());
+        assertThat(revalidated.getDefinitionDigest()).isEqualTo(response.getInspection().getDefinitionDigest());
+    }
+
+    @Test void anInterventionIsDeclaredOnTheExistingActorCheckpoint() {
+        var response = core.composeScenario(request(extension("baseline", true)).build());
+        assertThat(response.getDefinition().getActorWorkload().getInterventionCheckpointsList()).containsExactly("baseline");
+        assertThat(baseWire().getActorWorkload().getInterventionCheckpointsList()).isEmpty();
+    }
+
+    @Test void refusalsAreTypedAndAtomic() {
+        assertThatThrownBy(() -> core.composeScenario(request(extension("no-such-checkpoint", false)).build()))
+                .isInstanceOfSatisfying(StatusRuntimeException.class, e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT));
+        // A step that would consume the workload's own synchronization is not an extension.
+        var bad = RemoteProto.ScenarioExtension.newBuilder().setName("bad").addCheckpoints(RemoteProto.CheckpointExtension.newBuilder()
+                .setCheckpoint("baseline").addBeforeResume(RemoteCatalogue.step(new Step.ResumeWorkload("baseline"))));
+        assertThatThrownBy(() -> core.composeScenario(request(bad).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
+                e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT));
+        // A base that needs a feature the caller did not declare is refused before anything is composed.
+        assertThatThrownBy(() -> core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire())
+                .setExtension(extension("baseline", false)).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
+                e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
+    }
+}

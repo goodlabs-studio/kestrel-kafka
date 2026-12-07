@@ -129,6 +129,37 @@ final class RemoteCatalogue {
         portable.actorWorkload().ifPresent(plan->d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
         return d.build();
     }
+    /**
+     * The concrete wire form of an authored (composed) definition: a new name, no catalogue revision, no recipe parameters or
+     * arguments. It is encoded only for the vocabulary this projection actually carries, and a definition using anything it does
+     * not carry (variants, premises, stated or compatibility requirements, a declared client, a step or assertion outside the
+     * closed vocabulary) is refused with {@link IllegalArgumentException}, never approximated or silently dropped.
+     */
+    static ScenarioDefinition authored(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable) {
+        var s = portable.scenario();
+        if (s.hasVariants()) throw new IllegalArgumentException("a definition with variants cannot yet be encoded losslessly");
+        if (!s.premises().isEmpty() || !s.requirements().isEmpty() || s.compatibility().client().declared()
+                || !s.compatibility().requirements().equals(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none()))
+            throw new IllegalArgumentException("premises, stated capability requirements, compatibility requirements and a client profile cannot yet be encoded losslessly");
+        if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
+        var cluster = s.cluster(); var release = cluster.target().release();
+        var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
+                .setDeadlineMillis((int) s.deadline().toMillis()).setExternalWorkload(portable.externalWorkload());
+        var c = ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder()
+                .setMajor(release.major()).setMinor(release.minor())).putAllBrokerSettings(cluster.target().brokerSettings());
+        for (var topic : cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
+        if (cluster.autoCreation().enabled()) c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
+        d.setCluster(c);
+        try {
+            for (var step : s.steps()) d.addSteps(step(step));
+            for (var assertion : s.assertions()) d.addAssertions(assertion(assertion));
+        } catch (IllegalStateException outside) {
+            throw new IllegalArgumentException(outside.getMessage());
+        }
+        portable.actorWorkload().ifPresent(plan -> d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
+        return d.build();
+    }
+
     private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
     static ScenarioStep step(Step step) {
         var b=ScenarioStep.newBuilder();
@@ -258,7 +289,7 @@ final class RemoteCatalogue {
         } else throw new IllegalStateException("unsupported catalogue step "+step);
         return b.build();
     }
-    private static ScenarioAssertion assertion(Assertion a) {
+    static ScenarioAssertion assertion(Assertion a) {
         var b=ScenarioAssertion.newBuilder();
         if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
         else if(a instanceof FaultApplicationWindowOracle x) b.setFaultApplicationWindow(FaultApplicationWindowAssertion.newBuilder().setRuleId(x.rule().value()).setApiKey(x.api().value()).setExactly(x.exactly()).setAfterWitness(x.afterWitness()).setThroughWitness(x.throughWitness()));
