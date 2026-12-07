@@ -8,6 +8,7 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
+import studio.goodlabs.kafka.kestrel.domain.assertion.RequestApiAllowlistOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 class TopicLifecycleTest {
     @Test void declaredFutureTopicIsNotAnInitialTopic() {
@@ -26,5 +27,11 @@ class TopicLifecycleTest {
         assertDoesNotThrow(()->new PollRecords("reader",List.of(new OffsetValue(0,0,"b"),new OffsetValue(0,1,"a")),0,1000,false,true));
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"b"),new OffsetValue(0,2,"a")),0,1000,false,true));
         assertThrows(IllegalArgumentException.class,()->new PollRecords("reader",List.of(new OffsetValue(0,0,"a"),new OffsetValue(0,1,"a")),0,1000,false,true));
+    }
+    @Test void theMissingTopicQuietWindowAllowsClusterDiscoveryAndNothingElse(){
+        var oracles=Catalogue.instantiate(TopicLifecycleCatalogue.MISSING,"1",Map.of()).definition().scenario().assertions().stream().filter(RequestApiAllowlistOracle.class::isInstance).map(RequestApiAllowlistOracle.class::cast).toList();
+        assertEquals(1,oracles.size());
+        // Metadata, ApiVersions and DescribeCluster: no data, group or resource-mutating API may appear in the window.
+        assertEquals(List.of(3,18,60),oracles.get(0).allowed().stream().map(k->(int)k.value()).toList());
     }
 }
