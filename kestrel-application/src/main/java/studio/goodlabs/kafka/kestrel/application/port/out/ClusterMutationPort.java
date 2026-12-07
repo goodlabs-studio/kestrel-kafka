@@ -6,6 +6,9 @@
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import java.util.Set;
 
 /** Changes logical cluster state directly. Capability: {@code CoreCapabilities.CLUSTER_MUTATION}. */
 public interface ClusterMutationPort {
@@ -24,4 +27,12 @@ public interface ClusterMutationPort {
      *     handle refuses a conflicting mutation on the same boundary until the session ends
      */
     void execute(ClusterMutation mutation);
+
+    /** Proposed result-bearing mutation. Require the per-kind result capability before any effect;
+     * keep the same conflict boundary as execute. Never call execute and guess a result afterwards.
+     * The default refuses before changing state, including for old third-party backends. */
+    default ClusterMutationResult executeWithResult(ClusterMutation mutation) {
+        throw new BackendError.CapabilityMissing(Set.of(new CapabilityId("cluster.mutation.result." + mutation.kind())),
+                "result-bearing mutation is not implemented");
+    }
 }

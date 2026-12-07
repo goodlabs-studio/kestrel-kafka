@@ -42,6 +42,17 @@ public final class ScenarioValidation {
         }
     }
 
+    /** Shared pure inspection, including the requirements of every variant. Invalid definitions are refused. */
+    public static studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements inspect(PortableScenario definition) {
+        throw new UnsupportedOperationException("proposed structural inspection is not implemented");
+    }
+
+    /** Shared additive transformation; validate the entire output before returning it. */
+    public static PortableScenario compose(PortableScenario base,
+            studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension extension) {
+        throw new UnsupportedOperationException("proposed additive composition is not implemented");
+    }
+
     private static Optional<ScenarioOutcome> whole(Scenario scenario,
             java.util.function.Function<Scenario, Optional<ScenarioOutcome>> check) {
         if (scenario.isResolved()) {

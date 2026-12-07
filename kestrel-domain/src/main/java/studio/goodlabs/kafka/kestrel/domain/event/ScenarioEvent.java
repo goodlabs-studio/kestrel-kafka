@@ -386,8 +386,22 @@ public sealed interface ScenarioEvent {
             RequestPhase phase,
             String actionKind,
             Optional<EventId> causedBy,
-            OptionalLong arming)
+            OptionalLong arming,
+            Optional<Mechanism> mechanism,
+            Optional<ErrorOrigin> errorOrigin)
             implements ScenarioEvent {
+        /** ADR-0006 section 5: actual mechanism, not an inference from actionKind. */
+        public enum Mechanism { RESPONSE_INJECTION, TRANSPORT_INTERFERENCE, REQUEST_SCHEDULING, BROKER_STATE_MUTATION }
+        /** Only for a reported response injection, and only when substantiated. */
+        public enum ErrorOrigin { SYNTHETIC, BROKER }
+
+        /** Existing producers continue to report both fields absent until their contracts are implemented. */
+        public FaultApplied(EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId,
+                RequestPhase phase, String actionKind, Optional<EventId> causedBy, OptionalLong arming) {
+            this(eventId, sequence, timestamp, ruleId, requestId, phase, actionKind, causedBy, arming,
+                    Optional.empty(), Optional.empty());
+        }
+
         public FaultApplied(
                 EventId eventId, long sequence, Instant timestamp, RuleId ruleId, RequestId requestId, RequestPhase phase,
                 String actionKind, Optional<EventId> causedBy) {
@@ -395,6 +409,11 @@ public sealed interface ScenarioEvent {
         }
 
         public FaultApplied {
+            Objects.requireNonNull(mechanism, "mechanism");
+            Objects.requireNonNull(errorOrigin, "errorOrigin");
+            if (errorOrigin.isPresent() && !mechanism.equals(Optional.of(Mechanism.RESPONSE_INJECTION))) {
+                throw new IllegalArgumentException("error origin requires a reported response injection");
+            }
             Objects.requireNonNull(arming, "arming");
             if (arming.isPresent() && arming.getAsLong() < 1) {
                 throw new IllegalArgumentException("an arming is a positive generation: " + arming.getAsLong());
