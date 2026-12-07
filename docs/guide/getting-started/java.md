@@ -5,7 +5,7 @@ with a retriable error and has to recover, and to the two ways such a test fails
 excerpt or a complete file of a test that KESTREL's own CI compiles and runs; see
 [how the examples are kept true](#how-these-examples-are-kept-true).
 
-KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a *pin* (see below).
+KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified release archive or development pin (see below).
 
 ## What you will build
 
@@ -24,15 +24,16 @@ A test that, with a single-broker cluster and a topic `orders`:
 | Java 17 or later (`JAVA_HOME` set) | the KESTREL artifacts target Java 17 |
 | Gradle 8.x (or the Gradle wrapper of your project) | the build below is a Gradle build |
 | `bash`, `tar` and `sha256sum` or `shasum` | the pin script uses them (on Windows, Git Bash) |
-| A KESTREL pin: an archive, its version and its SHA-256 | how KESTREL reaches you until it is published |
+| A KESTREL archive, its version and its SHA-256 | obtain the release asset or a development pin |
 
 You do **not** need Go, Docker or a Kafka installation: the test backend (a Kafka protocol simulator, `kfake`) ships
 inside the pin as a per-platform executable that KESTREL extracts, verifies and starts for you, and stops when the
 test run ends.
 
-A pin is produced by the KESTREL maintainers (see [Pinned consumption](../../development/pinned-consumption.md) for
-what it is, how it is produced and its limits: it is not a release, it is not signed, and only `linux-amd64` is
-exercised by KESTREL's CI). That page is the authority on the commands below.
+Download the archive and checksum from the selected [GitHub release](https://github.com/goodlabs-studio/kestrel-kafka/releases),
+or obtain a development pin from a maintainer. The archive formats are the same; a development pin is not a release.
+See [release distribution](../../RELEASING.md) and [pinned consumption](../../development/pinned-consumption.md) for
+verification, platform limits and consumption commands. The archives are not signed.
 
 ## 1. Obtain KESTREL from the pin
 
@@ -208,6 +209,7 @@ file stops compiling and CI fails; the page cannot drift from it.
 
 ## Next
 
+* [Managed actor execution](../using/managed-actors.md): execute declared workloads with a supporting Java executor.
 * [Recipes](../recipes/index.md): experiments for different kinds of failure.
 * [Write and execute scenarios](../using/scenarios.md): compose your own test.
 * [Core concepts](../concepts/index.md): scenarios, faults, evidence, outcomes.

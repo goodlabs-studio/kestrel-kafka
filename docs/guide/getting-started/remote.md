@@ -5,14 +5,14 @@ own Kafka client against the cluster the host opens, and reads the outcome of th
 example here is written in Go with [franz-go](https://github.com/twmb/franz-go); the Java quickstart is
 [Quickstart: Java and JUnit](java.md).
 
-!!! warning "Status: experimental, accepted contract, not published"
+!!! warning "Status: experimental, accepted contract"
     The remote consumer API `kestrel.remote.v1` is **Accepted as an experimental, pre-1.0 API** in
     [ADR-0017](../../adr/0017-remote-control-api.md): the contract is accepted, but the wire may still change by a
     reviewed, owner-approved change, and it is not a stable release. The **implementation is complete only for the accepted surface**: the
     [ADR index](../../adr/README.md) and ADR-0017 describe the accepted and proposed boundaries, including run expiry, shared hosting,
-    host-listener TLS, durable recovery and attachments. **The host is not a published artifact**: it travels only in a
-    pin, see [pinned consumption](../../development/pinned-consumption.md). Nothing on this page is available from
-    Maven Central.
+    host-listener TLS, durable recovery and attachments. **The host is included in the verified release archive or development pin**, see
+    [pinned consumption](../../development/pinned-consumption.md) and [release distribution](../../RELEASING.md).
+    It is not published separately to Maven Central.
 
 ## How the remote model works
 
@@ -224,7 +224,7 @@ is read as a non-pass. See the [recipe](../recipes/remote-scenario.md) for how t
 | Is the contract accepted? | Yes, as an **experimental** pre-1.0 API ([ADR-0017](../../adr/0017-remote-control-api.md)). The wire may still change by a reviewed change. |
 | Is it fully implemented? | **Partial.** See the [ADR index](../../adr/README.md) for the built and not-built lists. |
 | What verifies the implementation? | The Go `conformance` suite and `HostContractTest` over the shared catalogue [`contracts.tsv`](../../../kestrel-tests/remote-go/contracts/contracts.tsv), `RemoteErrorsTest`, and `:kestrel-dist:acceptPinnedRemote` against the pinned artifacts. |
-| Is the host available to install? | No. It is **not a published artifact**; it travels only in a pin. |
+| Is the host available to install? | Yes, as part of the verified release archive or development pin; not separately through Maven Central. |
 | Which languages are verified? | Go (this suite). Others are not. |
 
 ## Next

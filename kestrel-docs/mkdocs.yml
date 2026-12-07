@@ -7,7 +7,7 @@
 # docs_dir is the staged tree (the repository's docs/, the pages of kestrel-docs/site and the generated references),
 # so nothing generated is checked in and no authoritative document is copied.
 site_name: KESTREL
-site_description: Repeatable Kafka failure and recovery scenarios against replaceable cluster backends
+site_description: Reusable Kafka behavioral and resilience experiments against replaceable cluster backends
 docs_dir: build/docs/stage
 site_dir: build/docs/site
 repo_url: https://github.com/goodlabs-studio/kestrel-kafka
@@ -84,6 +84,7 @@ nav:
       - Imperative cluster control: guide/using/imperative.md
       - Write and execute scenarios: guide/using/scenarios.md
       - Use the scenario catalogue: guide/using/catalogue.md
+      - Execute managed Java actors: guide/using/managed-actors.md
       - Integrate an external harness: guide/using/external-harness.md
       - Run many scenarios efficiently: guide/using/efficient-hosts.md
       - Author and share a portable scenario: guide/recipes/portable-scenarios.md

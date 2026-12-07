@@ -9,11 +9,16 @@ package studio.goodlabs.kafka.kestrel.backends.kafka;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
+import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 
 public final class GenerateInventory {
@@ -51,11 +56,14 @@ public final class GenerateInventory {
                 # Scenario catalogue reference
 
                 Generated from `Catalogue.list()` (default bound definitions, not arbitrary argument combinations).
-                The live remote validator additionally supplies canonical definition digests. This inventory is not a
-                claim that every definition runs on every backend. See [catalogue usage](../../guide/using/catalogue.md).
+                The live remote validator additionally supplies canonical definition digests and required feature IDs.
+                The actor tables summarize the declared vocabulary and order; inspect the bound definition for complete
+                action parameters, profiles and receipt obligations. Neither structural admission nor a listing here
+                establishes executor support, backend fidelity or behavioral qualification. See [catalogue usage](../../guide/using/catalogue.md).
 
                 """);
-        for (Catalogue.Entry entry : Catalogue.list()) {
+        for (Catalogue.Entry entry : Catalogue.list().stream()
+                .sorted(Comparator.comparing(Catalogue.Entry::id).thenComparing(Catalogue.Entry::revision)).toList()) {
             catalogue.append("## ").append(entry.id()).append(" — revision ").append(entry.revision()).append("\n\n")
                     .append(entry.description()).append("\n\n");
             if (entry.parameters().isEmpty()) {
@@ -72,18 +80,41 @@ public final class GenerateInventory {
                 }
                 catalogue.append('\n');
             }
-            catalogue.append("### Default workload phases\n\n| Operation | Checkpoint | Readback |\n|---|---|---|\n");
-            for (var phase : entry.phases()) {
-                catalogue.append("| ").append(phase.operation()).append(" | ").append(cell(phase.checkpoint()))
-                        .append(" | ").append(phase.readback().map(r -> r.isolation() + ": " + r.records().size() + " record(s)").orElse("—"))
-                        .append(" |\n");
+            if (entry.actorWorkload().isPresent()) {
+                ActorWorkload workload = entry.actorWorkload().orElseThrow();
+                catalogue.append("### Default actor workload\n\n| Actor | Role |\n|---|---|\n");
+                for (var actor : workload.actors()) {
+                    catalogue.append("| ").append(cell(actor.id())).append(" | ").append(actor.role()).append(" |\n");
+                }
+                catalogue.append("\n| Action ordinal | Operation | Checkpoint |\n|---|---|---|\n");
+                int ordinal = 0;
+                for (var action : workload.actions()) {
+                    catalogue.append("| ").append(++ordinal).append(" | ").append(action.getClass().getSimpleName())
+                            .append(" | ").append(action instanceof ActorWorkload.Checkpoint checkpoint
+                                    ? cell(checkpoint.name()) : "—").append(" |\n");
+                }
+                catalogue.append("\nIntervention checkpoints: ");
+                if (workload.interventionCheckpoints().isEmpty()) {
+                    catalogue.append("none");
+                } else {
+                    catalogue.append(workload.interventionCheckpoints().stream().map(GenerateInventory::cell)
+                            .collect(Collectors.joining(", ")));
+                }
+                catalogue.append(".\n");
+            } else {
+                catalogue.append("### Default workload phases\n\n| Operation | Checkpoint | Readback |\n|---|---|---|\n");
+                for (var phase : entry.phases()) {
+                    catalogue.append("| ").append(phase.operation()).append(" | ").append(cell(phase.checkpoint()))
+                            .append(" | ").append(phase.readback().map(r -> r.isolation() + ": " + r.records().size() + " record(s)").orElse("—"))
+                            .append(" |\n");
+                }
             }
             catalogue.append("\n### Workload instructions\n\n");
             for (String instruction : entry.instructions()) {
                 catalogue.append("- ").append(instruction.replace('\n', ' ')).append('\n');
             }
             catalogue.append("\n### Assertions\n\n");
-            entry.scenario().assertions().forEach(a -> catalogue.append("- ").append(a.name().replace('\n', ' ')).append('\n'));
+            entry.scenario().assertions().forEach(a -> catalogue.append("- ").append(assertionName(a).replace('\n', ' ')).append('\n'));
             catalogue.append("\n### Required capabilities (default definition)\n\n");
             List<String> required = entry.scenario().requiredCapabilities().stream().map(r -> r.id().value()).sorted().toList();
             for (String id : required) {
@@ -92,6 +123,22 @@ public final class GenerateInventory {
             catalogue.append('\n');
         }
         Files.writeString(output.resolve("catalogue.md"), catalogue);
+    }
+
+    // Assertion names can contain unordered sets. Render those sets deterministically here,
+    // without modifying the semantic assertion, its runtime name or its definition digest.
+    private static String assertionName(Assertion assertion) {
+        if (assertion instanceof CoordinatorRouteOracle route) {
+            return "coordinator route " + route.key() + " " + new TreeSet<>(route.apis());
+        }
+        if (assertion instanceof GroupTrafficOracle traffic) {
+            var expectations = traffic.expectations().stream().map(e ->
+                    "Expected[api=" + e.api() + ", minimum=" + e.minimum() + ", maximum=" + e.maximum()
+                            + ", coordinatorWitness=" + e.coordinatorWitness() + ", errors=" + new TreeSet<>(e.errors())
+                            + ", selectCoordinator=" + e.selectCoordinator() + "]").toList();
+            return "group " + traffic.group() + " traffic " + traffic.from() + ".." + traffic.to() + " " + expectations;
+        }
+        return assertion.name();
     }
 
     private static String cell(String value) {

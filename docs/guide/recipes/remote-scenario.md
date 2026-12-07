@@ -2,7 +2,7 @@
 
 !!! warning "Experimental"
     This recipe uses the remote consumer API `kestrel.remote.v1`, which is Accepted as an **experimental** pre-1.0
-    contract, with parts not yet built, and a host that is **not a published artifact**. See the status table
+    contract, with parts not yet built, and a host distributed in the verified release archive or development pin. See the status table
     in [Quickstart: remote control](../getting-started/remote.md#implementation-status-versus-contract-acceptance).
 
 ## Problem
@@ -100,7 +100,7 @@ is [Detect a producer that does not recover](producer-does-not-recover.md).
 
 ## Limitations
 
-- **Experimental, host not published, parts of the contract not built**; see the status above. The wire may change.
+- **Experimental, host distributed in the archive, parts of the contract not built**; see the status above. The wire may change.
 - The cluster is simulated by the kfake backend, not a real Kafka broker. The scenario shows how your client behaves
   against that simulation of a retriable error; it does not prove the same behaviour against a real cluster
   (real-Kafka conformance covers two fault-free baselines only).

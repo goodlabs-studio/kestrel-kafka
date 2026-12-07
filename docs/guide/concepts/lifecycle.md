@@ -10,7 +10,13 @@ For a Java and JUnit test, the KESTREL extension owns the resources:
 
 The packaged-consumer acceptance test checks that no Go toolchain is needed on the path, that the sidecar is extracted into the run's own cache and that no sidecar process or stray file is left behind ([acceptance project](../../../kestrel-consumer-acceptance/build.gradle.kts)).
 
-For the remote API the host is a separate process: it is started with a credential verifier on standard input, announces its address, serves `kestrel.remote.v1` and begins shutdown when its standard input is closed. Shutdown stops admitting new sessions and runs; the host attempts bounded run termination and releases owned clusters. Failed release or incomplete termination is a diagnostic, not evidence of successful cleanup. See the [remote quickstart](../getting-started/remote.md). The remote API is experimental and its host is not published ([ADR-0017](../../adr/0017-remote-control-api.md)).
+For the remote API the host is a separate process: it is started with a credential verifier on standard input, announces its address, serves `kestrel.remote.v1` and begins shutdown when its standard input is closed. Shutdown stops admitting new sessions and runs; the host attempts bounded run termination and releases owned clusters. Failed release or incomplete termination is a diagnostic, not evidence of successful cleanup. See the [remote quickstart](../getting-started/remote.md). The remote API is experimental and its host is distributed in the verified archive, not separately on Maven Central ([ADR-0017](../../adr/0017-remote-control-api.md)).
+
+For the standalone Java facade, close each `RunHandle` or `ExternalRun` and the owning `Kestrel` environment.
+A borrowed registry remains caller-owned; the facade owns the runs and clusters it opens. Managed actor sessions
+close their native clients on the workload thread, including after failures and cancellation. External workload
+clients remain caller-owned. A caller must stop its traffic and release its clients; cancellation is not evidence
+that a late response was consumed. See [managed actors](../using/managed-actors.md).
 
 ## Cleanup
 

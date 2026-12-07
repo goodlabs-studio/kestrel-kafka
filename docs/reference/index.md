@@ -27,4 +27,4 @@ Building and previewing the site locally: [`kestrel-docs/README.md`](../../kestr
 ## Runtime vocabulary inventories
 
 - [Backend capability matrix](../generated/inventory/capabilities.md): static advertisements from both backends.
-- [Scenario catalogue reference](../generated/inventory/catalogue.md): concrete default revisions, parameters, phases, assertions and derived requirements.
+- [Scenario catalogue reference](../generated/inventory/catalogue.md): concrete default revisions, parameters, ordered actor-action inventories or legacy phases, assertions and derived requirements.
