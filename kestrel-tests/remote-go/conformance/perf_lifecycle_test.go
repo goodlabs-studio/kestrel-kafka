@@ -8,6 +8,12 @@ package conformance
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +35,8 @@ import (
 //	BenchmarkLifecycleColdHost            a host of its own: JVM launch, the first cluster (which starts the sidecar), finish, clean exit
 //	BenchmarkLifecycleWarmSession         one more cluster on a host that is already up: create, finish
 //	BenchmarkLifecycleConcurrentSessions  the same, from N consumers at once (N is capped at four: the cost, not a stress test)
+//	BenchmarkLifecycleRetainedRuns        what a host keeps of each run that ended with its evidence retained (the host's live heap after a
+//	                                      collection, per run), so a process that shares one host across a large suite can bound it
 //	BenchmarkLifecycleWorkload            what one fixed Kafka workload costs through a KESTREL-managed cluster; the same workload on a
 //	                                      kfake cluster created directly is BenchmarkDirectWorkload in kestrel-backends/kfake/adapter/cluster
 //
@@ -265,4 +273,132 @@ func BenchmarkLifecycleWorkload(b *testing.B) {
 	b.ReportMetric(float64(produce.Microseconds())/1000/float64(b.N), "produce-ms/op")
 	b.ReportMetric(float64(consume.Microseconds())/1000/float64(b.N), "consume-ms/op")
 	b.ReportMetric(float64(finish.Microseconds())/1000/float64(b.N), "finish-ms/op")
+}
+
+// jcmdHeapUsedKB is the host JVM's live heap in kilobytes after a forced full collection: what the host keeps, not what it has not
+// yet collected. It needs the jcmd of the JDK that runs the host, which sits beside the java it was given.
+func jcmdHeapUsedKB(h *host) (int, error) {
+	exe := "jcmd"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	java, err := requireEnvValue("KESTREL_JAVA")
+	if err != nil {
+		return 0, err
+	}
+	jcmd := filepath.Join(filepath.Dir(java), exe)
+	if _, err := os.Stat(jcmd); err != nil {
+		return 0, fmt.Errorf("no jcmd beside %s: %w", java, err)
+	}
+	pid := strconv.Itoa(h.cmd.Process.Pid)
+	if out, err := exec.Command(jcmd, pid, "GC.run").CombinedOutput(); err != nil {
+		return 0, fmt.Errorf("jcmd GC.run: %v: %s", err, out)
+	}
+	out, err := exec.Command(jcmd, pid, "GC.heap_info").CombinedOutput()
+	if err != nil {
+		return 0, fmt.Errorf("jcmd GC.heap_info: %v: %s", err, out)
+	}
+	// "garbage-first heap   total 262144K, used 31456K [...]" (G1), or "... total 1234K, used 567K" for another collector.
+	m := regexp.MustCompile(`(?m)^\s*\S.*heap\s+total\s+\d+K,\s+used\s+(\d+)K`).FindSubmatch(out)
+	if m == nil {
+		return 0, fmt.Errorf("jcmd GC.heap_info said nothing about the heap used: %s", out)
+	}
+	return strconv.Atoi(string(m[1]))
+}
+
+// benchRetainedRun creates one run that keeps its terminal evidence, produces a few records to it, cancels it, and returns the size of
+// the evidence document it left. The run ends as a test of a consumer does when it is done with it.
+func benchRetainedRun(ctx context.Context, h *host, key string) (documentBytes int, err error) {
+	scenarios := remotev1.NewScenariosClient(h.conn)
+	features := []string{"scenario.assert.group-recovery.v1"}
+	op, err := scenarios.CreateRun(h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: scenarioDefinition("retained"), Target: kfakeTarget(),
+		RequiredFeatures: features, EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
+	if err != nil {
+		return 0, err
+	}
+	id := op.GetCreateRun().GetRunId()
+	if op.GetState() != remotev1.OperationState_SUCCEEDED || id == "" {
+		return 0, fmt.Errorf("the run was not created: %v", op)
+	}
+	var run *remotev1.Run
+	for until := time.Now().Add(60 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		if run, err = scenarios.GetRun(h.principal(), &remotev1.GetRunRequest{RunId: id}); err != nil {
+			return 0, err
+		}
+		if run.GetState() == remotev1.RunState_RUN_STATE_RUNNING && len(run.GetBootstrapServers()) > 0 {
+			break
+		}
+		if time.Now().After(until) {
+			return 0, fmt.Errorf("the run was not running within 60s: %v", run)
+		}
+	}
+	client, err := kgo.NewClient(kgo.SeedBrokers(run.GetBootstrapServers()[0]), kgo.DefaultProduceTopic("t"), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	if err != nil {
+		return 0, err
+	}
+	records := make([]*kgo.Record, 50)
+	for i := range records {
+		records[i] = &kgo.Record{Value: make([]byte, benchWorkloadBytes)}
+	}
+	produced := client.ProduceSync(ctx, records...).FirstErr()
+	client.Close()
+	if produced != nil {
+		return 0, produced
+	}
+	if _, err := scenarios.CancelRun(h.principal(), &remotev1.CancelRunRequest{RunId: id}); err != nil {
+		return 0, err
+	}
+	if run, err = scenarios.GetRun(h.principal(), &remotev1.GetRunRequest{RunId: id}); err != nil || run.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
+		return 0, fmt.Errorf("the run is not terminal after it was cancelled: %v %v", run.GetState(), err)
+	}
+	export, err := scenarios.ExportRunReport(h.principal(), &remotev1.ExportRunReportRequest{RunId: id})
+	if err != nil {
+		return 0, err
+	}
+	return len(export.GetDocument()), nil
+}
+
+// retainedSeries is the number of runs one iteration of BenchmarkLifecycleRetainedRuns makes, and retainedWarm the number of them that
+// warm the host up before its heap is first read.
+const (
+	retainedSeries = 200
+	retainedWarm   = 25
+)
+
+// BenchmarkLifecycleRetainedRuns answers: what does a host that serves many runs keep of the ones that ended? A run that retains its
+// terminal evidence leaves a record and a document for the life of the host (runs are never evicted, and the host's retained evidence is
+// bounded by a quota that each run reserves a share of). One iteration is a host of its own and retainedSeries runs one after another;
+// it reports the live heap the host holds after a forced collection, per run, once the first retainedWarm runs have warmed it up.
+func BenchmarkLifecycleRetainedRuns(b *testing.B) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	for iteration := 0; iteration < b.N; iteration++ {
+		func() {
+			h := benchHost(b)
+			var documentBytes, base int
+			began := time.Now()
+			for i := 0; i < retainedSeries; i++ {
+				n, err := benchRetainedRun(ctx, h, fmt.Sprintf("retained-%d", i))
+				if err != nil {
+					b.Fatalf("run %d: %v", i, err)
+				}
+				documentBytes += n
+				if i == retainedWarm-1 {
+					var err error
+					if base, err = jcmdHeapUsedKB(h); err != nil {
+						b.Skipf("the host's heap cannot be read here: %v", err)
+					}
+				}
+			}
+			elapsed := time.Since(began)
+			end, err := jcmdHeapUsedKB(h)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(end-base)/float64(retainedSeries-retainedWarm), "retained-heap-KB/run")
+			b.ReportMetric(float64(documentBytes)/float64(retainedSeries), "evidence-doc-bytes/run")
+			b.ReportMetric(float64(end)/1024, "heap-used-MB-at-end")
+			b.ReportMetric(float64(elapsed.Milliseconds())/retainedSeries, "ms/run")
+		}()
+	}
 }

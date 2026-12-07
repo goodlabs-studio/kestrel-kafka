@@ -28,14 +28,19 @@ A backend process belongs to the registry, not to a session ([ADR-0016](../../ad
 Sharing moves one responsibility to you. A host that you start for a test is released with the test: whatever the test left behind goes when the host exits, including a run whose creation answer was lost. A host that outlives the test releases nothing until it exits, so a test must account for what it created and fail itself, not a later test and not the end of the run, when it cannot. The conformance suite of this repository does exactly that (`kestrel-tests/remote-go/conformance/shared_host_test.go`, the reference to follow), and a consumer needs the same four rules:
 
 1. **Record before you send.** Note the idempotency key of a creation before the call, so that a call whose answer is lost is still one you made.
-2. **Reconcile a lost answer by asking** (`Operations.Get` by the creation scope): *succeeded* means a resource exists and must be released, *not found* or *failed* means nothing was created, and *pending* or *unresolved* mean you do not know yet. Wait for pending; never read "unknown" as "nothing".
-3. **Release and verify.** Close the session or cancel the run, then ask again: a run that is not terminal, or a session that still answers, is a failure of this test.
+2. **Reconcile a lost answer by asking** (`Operations.Get` by the creation scope): *succeeded* means a resource exists and must be released, *failed* means nothing was created, and *pending* or *unresolved* mean you do not know yet. Wait for pending; never read "unknown" as "nothing". *Not found* is **not** proof that nothing will be created: the host admits a creation in one step and records it in that step, so a lookup that finds no record says only that the creation has not been admitted *yet*, and the call whose answer you lost may still be in flight. Settle it the way the contract retries: send the same key and the same request again. The host returns the one run of that key, whichever of the two calls was admitted first, and you release it; if the repeat is refused or fails, you still do not know, so go to rule 4.
+3. **Release and verify.** Close the session or cancel the run, then always ask again, whatever the release answered: a run that is not terminal, or a session that still answers, is a failure of this test. Cancelling a run waits a bounded time for it to end and then returns its state as it stands, so a run that is still going after the cancel is read again until your own bound, not at once and not once.
 4. **Fail closed.** If something cannot be accounted for, retire the host: every test that would use it afterwards, and the run as a whole, must fail, naming the first reason.
 
-Two limits of the host bound how far one host can go, and both are advertised by `GetCapabilities`:
+Three limits of the host bound how far one host can go, and all are advertised by `GetCapabilities`:
 
 - **At most 1,000 runs per host lifetime** (`max_runs_per_principal`). Runs are never evicted ([ADR-0017](../../adr/0017-remote-control-api.md), run expiry is deferred), so a process that creates more runs than that must start a further host, or start the host with a higher `--max-runs`.
+- **At most 64 MiB of retained terminal evidence** (`max_retained_run_evidence_bytes`), of at most 4 MiB for one run. A run that asks for its evidence to be retained reserves a share when it is created and holds its actual size once it ends; a creation that would overrun the total is refused (`RESOURCE_EXHAUSTED`, nothing created), never silently dropped.
 - **At most eight runs that are not yet terminal** (`max_concurrent_runs`). A ninth is refused as retryable and nothing is queued. A consumer that runs scenarios concurrently bounds them itself; the conformance suite gives each of its tests a slot out of four before its first run.
+
+### What a host keeps of the runs that ended
+
+Nothing is evicted, so a host that serves many runs holds a record, and the evidence of those that retained it, for its whole life. That is bounded (a thousand runs, 64 MiB of evidence), and it is small: one host served 200 runs one after another, each producing 50 records and cancelled with its evidence retained, and held **43 KB of live heap per run** after a forced collection (19.7 MB in all at the end, the JVM's baseline included), with an evidence document of 773 bytes a run and 25 ms of wall-clock per run. At that rate the run cap, not memory, is what ends a long-lived host. A consumer with larger runs should measure its own with `BenchmarkLifecycleRetainedRuns`.
 
 ## Run scenarios concurrently
 
@@ -62,6 +67,7 @@ These are the numbers a consumer of a managed cluster can reasonably be held to.
 | One host process per test binary (or per bounded group of scenarios), not per scenario | the count of host launches of the process after N scenarios is 1 |
 | A warm session costs at most one tenth of a cold host (it costs about a hundred and sixtieth here, open and finish together against a whole cold host: 7.9 ms against 1,288 ms), and does not grow with the scenarios that ran before it | `BenchmarkLifecycleWarmSession` against `BenchmarkLifecycleColdHost`, and the same benchmark at a larger `-benchtime` |
 | A managed cluster's workload is within 10 % of a direct cluster's | `BenchmarkLifecycleWorkload` (`produce-ms/op`, `consume-ms/op`) against `BenchmarkDirectWorkload` |
+| A host keeps a bounded, small amount per ended run (here about 43 KB, and never more than the 64 MiB quota in all) | `BenchmarkLifecycleRetainedRuns` (`retained-heap-KB/run`) |
 | Every run a test created is terminal, and every session closed, when the test ends | the release step above, as a failure of that test |
 | No scenario waits for time that an event, or a witness, would have settled | the time a scenario spends in its windows, against the time the run needed |
 
@@ -70,6 +76,7 @@ These are the numbers a consumer of a managed cluster can reasonably be held to.
 ```text
 ./gradlew :kestrel-tests:remote-go:goBench                      # cold host, warm session, concurrent sessions (1, 2, 4), workload
 ./gradlew :kestrel-tests:remote-go:goBench -Pkestrel.goBench=Workload -Pkestrel.goBenchtime=10x
+./gradlew :kestrel-tests:remote-go:goBench -Pkestrel.goBench=RetainedRuns -Pkestrel.goBenchtime=1x   # one iteration is a host and 200 runs; needs the JDK's jcmd
 cd kestrel-backends/kfake && go test ./adapter/cluster -run '^$' -bench Direct -benchtime 10x   # the direct baselines
 ```
 
