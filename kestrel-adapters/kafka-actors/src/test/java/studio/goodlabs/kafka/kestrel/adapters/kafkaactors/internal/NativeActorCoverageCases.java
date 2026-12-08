@@ -10,7 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.Map;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorObligations;
@@ -27,6 +31,38 @@ final class NativeActorCoverageCases {
     static final String END = "<!-- END GENERATED COVERAGE -->";
     private static final Path DOC = Path.of("..", "..", "docs", "development", "workload-execution-coverage.md");
 
+    /** Every refusal reason must map to the issue that tracks it; first match wins, so the specific rules come first. */
+    private static final List<Map.Entry<Pattern, Integer>> TRACKING = List.of(
+            rule("native CreateTopics against kfake", 379),
+            rule("SUBSCRIBED_CONSUMER|OpenSubscription|PollTopicRecords|StartPollWindow|JoinPollWindow", 359),
+            rule("EXTERNAL_NATIVE|ExternalOpen|ExternalSend|ExternalFinish|ProbeApiVersions", 360),
+            rule("external interventions|static group membership", 361),
+            rule("initTransactions|topic ID|FENCED_LEADER_EPOCH|heartbeat cadence|group expiry", 362),
+            rule("producer profile", 372),
+            rule("ProduceAttempt", 373),
+            rule("PollRecords|PollNative", 374),
+            rule("WireBatchProduce|WireAcksProduce|WireThrottleProbe|WireMetadata|WirePartitionRead|WireInitProducerId|NativeTimedProduce|MetadataPipeline"
+                    + "|OpenRawProducer|StartRawProduce|AwaitRawProduce|CheckRawConnection|EstablishRouting|ProtocolProbePair|ScopedTopicExchange"
+                    + "|MemberRequest|AwaitMemberRequest|exact controller|bounded group recovery", 375),
+            rule("GROUP_TRANSACTION|SeedRecord|ProcessOne|StageTransactionalOffset|StableOffsetFetch|FinalizedFeature|ResolveTransaction"
+                    + "|SettleTransaction|RecoverTransaction|StartTransactionInit|AwaitTransactionInit|ProbeSupersededTransaction|ObserveProducerIdentity", 376),
+            rule("LookupCoordinator|InitAtCoordinator|BindGroupCoordinator|BatchOffsetFetch|OffsetRequest|ShareCoordinatorLookup|ControllerExchange", 377),
+            rule("OpenDiscovery|AwaitDiscovery|OpenDirectConsumer|OpenKeyedProducer|ProduceKeyed|PollProduced|OpenGroupConsumer|MANUAL_GROUP_CONSUMER"
+                    + "|OpenAbandonablePoll|ResetAbandonablePoll|CaptureLeaderEpoch|EpochEndOffset|ReadTopics|CommitRecord|AwaitDirectFetch|action: Produce$", 378));
+
+    private static Map.Entry<Pattern, Integer> rule(String regex, int issue) { return Map.entry(Pattern.compile(regex), issue); }
+
+    /** The issues tracking a plan's refusal; fails when a reason has no tracking issue, so no refusal is untracked. */
+    static List<Integer> tracking(String plan, List<String> reasons) {
+        var issues = new LinkedHashSet<Integer>();
+        for (var reason : reasons) {
+            var hit = TRACKING.stream().filter(r -> r.getKey().matcher(reason).find()).findFirst();
+            if (hit.isEmpty()) throw new AssertionError("refusal of " + plan + " has no tracking issue: " + reason);
+            issues.add(hit.get().getValue());
+        }
+        return new ArrayList<>(issues);
+    }
+
     static String table() {
         var target = ExecutionTarget.of("kfake");
         var plans = Catalogue.list().stream().filter(e -> e.actorWorkload().isPresent())
@@ -39,10 +75,11 @@ final class NativeActorCoverageCases {
             var kinds = ActorObligations.of(e.actorWorkload().orElseThrow()).stream().map(Enum::name).sorted().collect(Collectors.joining(", "));
             rows.append("| `").append(e.id()).append("` | ").append(kinds).append(" | ")
                 .append(blockers.isEmpty() ? "executable" : "refused").append(" | ")
-                .append(blockers.isEmpty() ? "" : String.join("; ", blockers).replace("|", "/")).append(" |\n");
+                .append(blockers.isEmpty() ? "" : String.join("; ", blockers).replace("|", "/")).append(" | ")
+                .append(blockers.isEmpty() ? "" : tracking(e.id(), blockers).stream().map(i -> "#" + i).collect(Collectors.joining(", "))).append(" |\n");
         }
         return BEGIN + "\n\n" + plans.size() + " default actor plans: **" + executable + " executable** by the Java native executor, "
-                + (plans.size() - executable) + " refused.\n\n| Plan | Obligations | Java native executor | Reasons refused |\n|---|---|---|---|\n"
+                + (plans.size() - executable) + " refused.\n\n| Plan | Obligations | Java native executor | Reasons refused | Tracked in |\n|---|---|---|---|---|\n"
                 + rows + "\n" + END;
     }
 
