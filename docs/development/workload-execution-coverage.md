@@ -33,7 +33,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **30 executable** by the Java native executor, 132 refused.
+162 default actor plans: **38 executable** by the Java native executor, 124 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused |
 |---|---|---|---|
@@ -51,7 +51,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `client.native-version-broker-roll` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
 | `client.new-broker-discovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
 | `client.sarama-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish |
-| `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce |
+| `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce |
 | `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.commit-coordinator-loading` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CommitConsumed |
@@ -92,15 +92,15 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll |
 | `fetch.compaction-offset-gaps` | NATIVE_CLIENT | executable |  |
 | `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WirePartitionRead |
-| `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WirePartitionRead |
+| `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
+| `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
 | `fetch.latest-offset-election` | NATIVE_CLIENT | refused | unsupported native action: AwaitDirectFetch |
-| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WirePartitionRead |
+| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) |
 | `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied |
 | `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied |
-| `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WireListOffset |
-| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: PollRecords; unsupported native action: WireConnect; unsupported native action: WireListOffset |
+| `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
+| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: PollRecords |
 | `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
 | `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
 | `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
@@ -109,28 +109,28 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
 | `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
 | `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | unsupported native action: PollNative |
-| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WireConnect; unsupported native action: WirePartitionRead |
+| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WirePartitionRead |
 | `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | unsupported native action: PollRecords |
-| `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata |
-| `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata; unsupported native action: OpenDiscovery |
-| `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: WireMetadata |
+| `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
+| `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery |
+| `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer |
 | `metadata.concurrent-auto-create` | NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery |
 | `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange |
 | `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; unsupported native action: PollNative; unsupported native action: AwaitDiscovery |
-| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords; unsupported native action: WireMetadata |
-| `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata |
-| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: WireConnect; unsupported native action: EpochEndOffset |
+| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords |
+| `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
+| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset |
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |
-| `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WireMetadata; unsupported native action: OpenDiscovery |
-| `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata |
-| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; unsupported native action: TopicAdmin; unsupported native action: WireMetadata |
-| `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline; unsupported native action: WireMetadata |
-| `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline; unsupported native action: WireMetadata |
-| `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WireConnect; unsupported native action: WireMetadata; unsupported native action: WirePartitionRead |
-| `produce.acknowledgment-modes` | EXACT_WIRE | refused | unsupported native action: WireConnect; unsupported native action: WireAcksProduce |
+| `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery |
+| `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
+| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; unsupported native action: TopicAdmin |
+| `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
+| `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
+| `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead |
+| `produce.acknowledgment-modes` | EXACT_WIRE | refused | unsupported native action: WireAcksProduce |
 | `produce.acks-all-idempotent-rolls` | NATIVE_CLIENT | executable |  |
 | `produce.acks-all-plain-rolls` | NATIVE_CLIENT | executable |  |
-| `produce.after-append-replica-shortfall` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WireProduce |
+| `produce.after-append-replica-shortfall` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `produce.before-apply-disconnect-idempotent` | NATIVE_CLIENT | executable |  |
 | `produce.before-apply-disconnect-plain` | NATIVE_CLIENT | executable |  |
 | `produce.compressed-leader-roll-gzip` | NATIVE_CLIENT | executable |  |
@@ -139,7 +139,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `produce.compressed-leader-roll-zstd` | NATIVE_CLIENT | executable |  |
 | `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollRecords |
 | `produce.delivery-timeout-outage` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: ProduceAttempt |
-| `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireConnect; unsupported native action: WireProduce |
+| `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |
 | `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer |
 | `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt; unsupported native action: PollNative |
@@ -148,13 +148,13 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
 | `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata; unsupported native action: ProduceAttempt |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control |
-| `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireConnect; unsupported native action: WireMetadata; unsupported native action: WireBatchProduce |
+| `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireBatchProduce |
 | `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt |
 | `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt |
 | `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: EstablishRouting; unsupported native action: WireInitProducerId |
 | `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |
 | `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |
-| `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native; unsupported native action: WireConnect; unsupported native action: WireProduce |
+| `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native |
 | `produce.sequence-error-route-stability` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control |
 | `produce.spurious-unknown-topic` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
 | `produce.stale-leader-answer` | NATIVE_CLIENT | executable |  |

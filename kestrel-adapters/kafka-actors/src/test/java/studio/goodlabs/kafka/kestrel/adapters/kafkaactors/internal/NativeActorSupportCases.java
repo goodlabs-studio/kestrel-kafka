@@ -35,6 +35,8 @@ final class NativeActorSupportCases {
         expectRefusal("consumer.concurrent-produce-poll", "SUBSCRIBED_CONSUMER", target);
         expectRefusal("client.java37-broker-roll", "EXTERNAL_NATIVE", target);
         expectRefusal("admin.validate-only", "TopicAdmin", target);
+        expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
+        expectRefusal("metadata.pipeline-fifo", "MetadataPipeline", target);
     }
     private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
         var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();

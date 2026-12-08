@@ -68,6 +68,7 @@ public final class NativeActorSupport {
         metadataReadiness(plan.actions(), roles, reasons);
         heldTransactionIdentity(definition, roles, reasons);
         topicIdFetchFaults(definition, reasons);
+        epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
     }
 
@@ -122,6 +123,19 @@ public final class NativeActorSupport {
         }
     }
 
+    /**
+     * Run against kfake, a pending FENCED_LEADER_EPOCH (74) Fetch fault aimed at a native Java consumer is not applied the
+     * declared number of times before the step deadline. The cause is not established, so the plan is not claimed.
+     */
+    private static void epochFetchFaultsOnNativeConsumer(PortableScenario definition, Map<String, Role> roles, Set<String> reasons) {
+        if (!roles.containsValue(Role.DIRECT_CONSUMER)) return;
+        for (var step : definition.scenario().steps()) {
+            if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
+                    && inject.rule().action() instanceof RuleAction.ReturnError e && e.error().value() == 74)
+                reasons.add("the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established)");
+        }
+    }
+
     private static String actorOf(Action a) {
         if (a instanceof Produce p) return p.actor();
         if (a instanceof QueueProduce p) return p.actor();
@@ -142,6 +156,10 @@ public final class NativeActorSupport {
                 && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
+        // Exact wire at the stated version. Fetch at v13 or later is addressed by topic ID, which needs the typed identity receipts.
+        if (a instanceof WireMetadata m) return !m.retryFreshTransport();
+        if (a instanceof WirePartitionRead r) return r.version() < 13;
+        if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
         if (a instanceof PollRecords p) return p.expectedError() == 0 && p.errorPolicy() == PollErrors.STRICT;
         if (a instanceof PollNative p) return !p.tolerateErrors();

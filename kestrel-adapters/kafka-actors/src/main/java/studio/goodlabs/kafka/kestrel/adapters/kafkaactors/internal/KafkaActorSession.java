@@ -29,6 +29,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.NativeConsumerAdmission;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ProtocolExchangeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProducerOutcomeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
@@ -53,6 +54,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
+    private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -245,6 +247,34 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                     : new CoordinatorDiscoveryReport.Key(got.key(), got.errorCode(), -1, ""));
         }
         lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), a.version(), 1, List.of(), keys));
+    }
+    private WireConnection wire(String actor) { return Objects.requireNonNull(wires.get(actor), "wire actor not open: " + actor); }
+    /** Replace the retained bootstrap socket with one to the leader the SUT advertises for the partition. */
+    private void wireConnect(WireConnect a) throws Exception {
+        var current = wire(a.actor());
+        var address = WireOperations.leaderAddress(current, a.routeTopic().isEmpty() ? plan.topic() : a.routeTopic(), a.partition(), a.timeoutMillis());
+        var leader = WireConnection.open(address, a.timeoutMillis());
+        current.close();
+        wires.put(a.actor(), leader);
+    }
+    private void wireMetadata(int ordinal, WireMetadata a) throws Exception {
+        var receipt = WireOperations.metadata(wire(a.actor()), ordinal, a);
+        ProtocolExchangeAdmission.validate(Map.of(ordinal, a), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
+        exchanges.add(receipt);
+    }
+    private void wireProduce(WireProduce a) throws Exception {
+        int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
+        require(error == a.expectedError(), "exact Produce answered error " + error + ", expected " + a.expectedError());
+    }
+    private void wireListOffset(WireListOffset a) throws Exception {
+        var result = WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), a.timestamp(), -1, a.timeoutMillis());
+        require(result[0] == 0 && result[1] == a.expectedOffset(), "exact ListOffsets answered error " + result[0] + " offset " + result[1]
+                + ", expected offset " + a.expectedOffset());
+    }
+    private void wirePartitionRead(WirePartitionRead a) throws Exception {
+        int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), plan.topic(), a)
+                : (int) WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
+        require(error == a.expectedError(), "exact partition read answered error " + error + ", expected " + a.expectedError());
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -462,6 +492,11 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof OpenDirectConsumer a) openDirect(a);
         else if (action instanceof Close a) closeActor(a.actor());
         else if (action instanceof LookupCoordinator a) lookup(ordinal, a);
+        else if (action instanceof WireConnect a) wireConnect(a);
+        else if (action instanceof WireMetadata a) wireMetadata(ordinal, a);
+        else if (action instanceof WireProduce a) wireProduce(a);
+        else if (action instanceof WireListOffset a) wireListOffset(a);
+        else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
         else if (action instanceof Metadata a) metadata(a);
         else if (action instanceof BeginTransaction a) begin(a);
         else if (action instanceof EndTransaction a) end(a);
@@ -496,6 +531,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls,Map.of()));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
+        if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         return List.copyOf(result);
     }
     private void closeActor(String id) {
