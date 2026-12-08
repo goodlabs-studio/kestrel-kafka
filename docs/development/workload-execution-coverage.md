@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **78 executable** by the Java native executor, 84 refused.
+162 default actor plans: **80 executable** by the Java native executor, 82 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -97,7 +97,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator | #377 |
 | `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord | #378 |
 | `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
-| `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
+| `consumer.late-join-after-removal` | EXACT_WIRE | executable |  |  |
 | `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |  |
 | `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |  |
 | `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |  |
@@ -107,7 +107,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
-| `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
+| `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | executable |  |  |
 | `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member | #361 |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch | #376 |

@@ -67,6 +67,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
     private final List<WireAcksReport.Receipt> acknowledgments = new ArrayList<>();
+    private final List<OutstandingRequestReport.Member> memberReceipts = new ArrayList<>();
+    private final Map<Integer, OutstandingMember> outstandingMembers = new LinkedHashMap<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
@@ -446,6 +448,42 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                 : Objects.requireNonNull(bindings.get(((Bound) p).name()), "unbound partition")).sorted().toList()).toList();
         require(expected.equals(events), "revocation callbacks differ: " + events);
         controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), events));
+    }
+    /**
+     * An exact group request that carries one member's identity on another actor's coordinator connection. An outstanding request
+     * runs on its own thread so the actor returns while the response is still withheld; AwaitMemberRequest joins it. The receipt
+     * is the client's own observation of the response, never evidence of group state.
+     */
+    private void memberRequest(int ordinal, MemberRequest a) throws Exception {
+        var on = groupWire(a.actor());
+        var owner = groupWire(a.memberActor());
+        String id = owner.memberId();
+        int generation = a.operation() == MemberOperation.HEARTBEAT ? groupWire(a.generationActor()).generation() : -1;
+        java.util.concurrent.Callable<OutstandingRequestReport.Member> work = () -> {
+            var joined = new String[2];
+            int error = switch (a.operation()) {
+                case JOIN -> on.joinNamed(id, a.actor().equals(a.memberActor()), a.timeoutMillis(), joined);
+                case HEARTBEAT -> on.heartbeatNamed(id, generation, a.timeoutMillis());
+                case LEAVE -> on.leaveNamed(id, a.timeoutMillis());
+            };
+            require(error == a.expectedError(), "exact member " + a.operation() + " answered error " + error + ", expected " + a.expectedError());
+            boolean joinedOk = a.operation() == MemberOperation.JOIN && error == 0;
+            return new OutstandingRequestReport.Member(a.actor(), ordinal, id,
+                    a.operation() == MemberOperation.HEARTBEAT ? OptionalInt.of(generation) : OptionalInt.empty(), error,
+                    joinedOk ? joined[0] : "", joinedOk ? OptionalInt.of(Integer.parseInt(joined[1])) : OptionalInt.empty());
+        };
+        if (!a.outstanding()) { memberReceipts.add(work.call()); return; }
+        var task = new java.util.concurrent.FutureTask<>(work);
+        var thread = new Thread(task, "kestrel-member-request-" + a.actor());
+        thread.setDaemon(true);
+        thread.start();
+        outstandingMembers.put(ordinal, new OutstandingMember(task, thread, a.timeoutMillis()));
+    }
+    private record OutstandingMember(java.util.concurrent.FutureTask<OutstandingRequestReport.Member> task, Thread thread, int timeoutMillis) {}
+    private void awaitMemberRequest(AwaitMemberRequest a) throws Exception {
+        var pending = Objects.requireNonNull(outstandingMembers.remove(a.startOrdinal()), "no outstanding member request at " + a.startOrdinal());
+        try { memberReceipts.add(pending.task().get(pending.timeoutMillis() + 5_000L, TimeUnit.MILLISECONDS)); }
+        catch (ExecutionException failure) { throw failure.getCause() instanceof Exception e ? e : failure; }
     }
     private GroupWire groupWire(String id) { return Objects.requireNonNull(groupWires.get(id), "classic group actor not open: " + id); }
     private void groupExchange(GroupExchange a) throws Exception {
@@ -840,6 +878,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof EstablishRouting a) establishRouting(a);
         else if (action instanceof WireBatchProduce a) wireBatchProduce(ordinal, a);
         else if (action instanceof WireAcksProduce a) wireAcksProduce(ordinal, a);
+        else if (action instanceof MemberRequest a) memberRequest(ordinal, a);
+        else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
@@ -891,6 +931,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
+        require(outstandingMembers.isEmpty(), "an outstanding member request was never awaited");
+        if (!memberReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, List.of()));
         return List.copyOf(result);
     }
     private void closeActor(String id) {
