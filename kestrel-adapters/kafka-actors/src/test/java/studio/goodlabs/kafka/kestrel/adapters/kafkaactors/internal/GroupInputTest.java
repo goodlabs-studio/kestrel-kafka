@@ -1,0 +1,97 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.clients.producer.MockProducer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import org.junit.jupiter.api.Test;
+
+/** The consuming half of a consume-transform-produce session, against the client library's own mocks: no clock, no sockets. */
+class GroupInputTest {
+    private static final TopicPartition INPUT = new TopicPartition("in", 0);
+
+    private static MockConsumer<byte[], byte[]> consumer(String... values) {
+        var consumer = new MockConsumer<byte[], byte[]>(OffsetResetStrategy.EARLIEST);
+        consumer.assign(List.of(INPUT));
+        consumer.updateBeginningOffsets(Map.of(INPUT, 0L));
+        long offset = 0;
+        for (var value : values) consumer.addRecord(new ConsumerRecord<>("in", 0, offset++, null, value.getBytes(StandardCharsets.UTF_8)));
+        return consumer;
+    }
+    private static MockProducer<byte[], byte[]> producer() {
+        return new MockProducer<>(true, new ByteArraySerializer(), new ByteArraySerializer());
+    }
+
+    @Test void theConsumedPositionIsStagedAsTheNextOffsetOnce() throws Exception {
+        try (var input = new GroupInput(consumer("a")); var producer = producer()) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            var record = input.consume("a", new KafkaActorSession.Deadline(5000));
+            assertThat(record.offset()).isZero();
+            assertThat(input.holdsRecord()).isTrue();
+            input.stage(producer);
+            input.stage(producer); // a retried commit stages again; nothing new is sent
+            assertThat(producer.consumerGroupOffsetsHistory()).hasSize(0); // not visible until the transaction commits
+            producer.commitTransaction();
+            assertThat(producer.consumerGroupOffsetsHistory()).hasSize(1);
+            assertThat(producer.consumerGroupOffsetsHistory().get(0).values().iterator().next().get(INPUT)).isEqualTo(new OffsetAndMetadata(1));
+        }
+    }
+
+    @Test void aRecordWithAnotherValueFailsExplicitlyAndStagesNothing() {
+        try (var input = new GroupInput(consumer("other")); var producer = producer()) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            assertThatThrownBy(() -> input.consume("a", new KafkaActorSession.Deadline(5000)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("differs from the expected input");
+            input.stage(producer);
+            producer.commitTransaction();
+            assertThat(producer.consumerGroupOffsetsHistory()).isEmpty();
+        }
+    }
+
+    @Test void twoRecordsDeliveredToASingleRecordTransactionFailExplicitly() {
+        try (var input = new GroupInput(consumer("a", "b"))) {
+            assertThatThrownBy(() -> input.consume("a", new KafkaActorSession.Deadline(5000)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("more than one record");
+        }
+    }
+
+    @Test void aSecondConsumeInTheSameTransactionIsRefused() throws Exception {
+        try (var input = new GroupInput(consumer("a"))) {
+            input.consume("a", new KafkaActorSession.Deadline(5000));
+            assertThatThrownBy(() -> input.consume("b", new KafkaActorSession.Deadline(5000)))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("already staged");
+        }
+    }
+
+    @Test void anAbortedTransactionRewindsItsPositionAndACommittedOneKeepsIt() throws Exception {
+        var consumer = consumer("a");
+        try (var input = new GroupInput(consumer)) {
+            input.consume("a", new KafkaActorSession.Deadline(5000));
+            assertThat(consumer.position(INPUT)).isEqualTo(1);
+            input.ended(false);
+            assertThat(input.holdsRecord()).isFalse();
+            assertThat(consumer.position(INPUT)).as("the aborted record is read again").isZero();
+            consumer.seek(INPUT, 1);
+            consumer.addRecord(new ConsumerRecord<>("in", 0, 1L, null, "b".getBytes(StandardCharsets.UTF_8)));
+            input.consume("b", new KafkaActorSession.Deadline(5000));
+            input.ended(true);
+            assertThat(consumer.position(INPUT)).as("a committed record is not rewound").isEqualTo(2);
+        }
+    }
+}
