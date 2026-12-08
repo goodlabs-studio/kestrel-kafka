@@ -171,7 +171,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
 | `produce.inflight-backend-disconnect` | NATIVE_CLIENT | executable |  |  |
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |
-| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] unsupported native action: WireMetadata | #375 |
+| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] unsupported native action: WireMetadata; [client limit] a Java producer fails an undeliverable record only when its delivery.timeout.ms (120 s by default) expires; the plan requires a native Produce to fail within seconds and states no client settings, so the failure cannot be reached without choosing configuration the plan does not state | #375, #362 |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control | #361 |
 | `produce.mixed-topic-outcomes` | EXACT_WIRE | executable |  |  |
 | `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
