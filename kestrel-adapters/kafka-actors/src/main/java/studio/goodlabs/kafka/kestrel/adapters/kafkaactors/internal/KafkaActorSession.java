@@ -11,6 +11,15 @@ import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
+import org.apache.kafka.clients.admin.CreateTopicsOptions;
+import org.apache.kafka.clients.admin.CreatePartitionsOptions;
+import org.apache.kafka.clients.admin.NewPartitions;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -55,6 +64,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
+    // Native administration: one retained Admin client per actor, owned and closed like every other client.
+    private final Map<String, Admin> admins = new LinkedHashMap<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -275,6 +286,82 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), plan.topic(), a)
                 : (int) WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
         require(error == a.expectedError(), "exact partition read answered error " + error + ", expected " + a.expectedError());
+    }
+    private Admin admin(String actor, int timeoutMillis) {
+        return admins.computeIfAbsent(actor, id -> {
+            var config = common(id);
+            config.put("default.api.timeout.ms", timeoutMillis);
+            config.put("request.timeout.ms", Math.min(timeoutMillis, 30_000));
+            return Admin.create(config);
+        });
+    }
+    /** The Kafka error a per-resource future completed with: zero on success, the client's mapping otherwise. */
+    private static int outcome(KafkaFuture<?> future, long timeoutMillis) throws Exception {
+        try { future.get(timeoutMillis, TimeUnit.MILLISECONDS); return 0; }
+        catch (ExecutionException failure) {
+            var cause = failure.getCause();
+            if (cause instanceof org.apache.kafka.common.errors.TimeoutException || !(cause instanceof ApiException))
+                throw failure;
+            var errors = Errors.forException(cause);
+            require(errors != Errors.UNKNOWN_SERVER_ERROR, "unmapped administration failure: " + cause.getClass().getName());
+            return errors.code();
+        }
+    }
+    private void adminReceipt(int ordinal, Action action, String actor, List<ProtocolExchangeReport.Verdict> verdicts) {
+        var receipt = new ProtocolExchangeReport.Admin(actor, ordinal, verdicts, ProtocolExchangeReport.Route.NATIVE, OptionalInt.empty());
+        ProtocolExchangeAdmission.validate(Map.of(ordinal, action), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
+        exchanges.add(receipt);
+    }
+    /** One native multi-resource CreateTopics, never split per topic; each resource's own verdict is reported. */
+    private void createTopics(int ordinal, CreateTopics a) throws Exception {
+        var admin = admin(a.actor(), a.timeoutMillis());
+        var topics = a.topics().stream().map(t -> new NewTopic(t.topic(), Optional.of(t.partitions()), Optional.<Short>empty())).toList();
+        var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+        var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
+        for (var t : a.topics()) verdicts.add(new ProtocolExchangeReport.Verdict(t.topic(), outcome(result.values().get(t.topic()), a.timeoutMillis()), Optional.empty()));
+        adminReceipt(ordinal, a, a.actor(), verdicts);
+    }
+    private void topicAdmin(int ordinal, TopicAdmin a) throws Exception {
+        require(a.route() == AdminRoute.NATIVE, "only native administration is executed");
+        var admin = admin(a.actor(), a.timeoutMillis());
+        var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
+        switch (a.kind()) {
+            case CREATE -> {
+                var topics = a.resources().stream().map(r -> new NewTopic(r.topic(), Optional.of(r.partitions()), Optional.<Short>empty())).toList();
+                var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+            }
+            case DELETE -> {
+                var result = admin.deleteTopics(a.resources().stream().map(TopicAdminResource::topic).toList(),
+                        new org.apache.kafka.clients.admin.DeleteTopicsOptions().timeoutMs(a.timeoutMillis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.topicNameValues().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+            }
+            case EXPAND -> {
+                var counts = new LinkedHashMap<String, NewPartitions>();
+                for (var r : a.resources()) counts.put(r.topic(), NewPartitions.increaseTo(r.partitions()));
+                var result = admin.createPartitions(counts, new CreatePartitionsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+            }
+            case SET_CONFIG -> {
+                var changes = new LinkedHashMap<ConfigResource, Collection<AlterConfigOp>>();
+                for (var r : a.resources()) changes.put(new ConfigResource(ConfigResource.Type.TOPIC, r.topic()),
+                        List.of(new AlterConfigOp(new ConfigEntry(r.configKey(), r.configValue()), AlterConfigOp.OpType.SET)));
+                var result = admin.incrementalAlterConfigs(changes, new org.apache.kafka.clients.admin.AlterConfigsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(),
+                        outcome(result.values().get(new ConfigResource(ConfigResource.Type.TOPIC, r.topic())), a.timeoutMillis()), Optional.empty()));
+            }
+            case DESCRIBE_CONFIG -> {
+                var resources = a.resources().stream().map(r -> new ConfigResource(ConfigResource.Type.TOPIC, r.topic())).toList();
+                var result = admin.describeConfigs(resources, new org.apache.kafka.clients.admin.DescribeConfigsOptions().timeoutMs(a.timeoutMillis()));
+                for (var r : a.resources()) {
+                    var key = new ConfigResource(ConfigResource.Type.TOPIC, r.topic());
+                    int error = outcome(result.values().get(key), a.timeoutMillis());
+                    var entry = error != 0 ? null : result.values().get(key).get().get(r.configKey());
+                    verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), error, error != 0 ? Optional.empty() : Optional.of(entry == null || entry.value() == null ? "" : entry.value())));
+                }
+            }
+        }
+        adminReceipt(ordinal, a, a.actor(), verdicts);
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -497,6 +584,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WireProduce a) wireProduce(a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
+        else if (action instanceof CreateTopics a) createTopics(ordinal, a);
+        else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
         else if (action instanceof Metadata a) metadata(a);
         else if (action instanceof BeginTransaction a) begin(a);
         else if (action instanceof EndTransaction a) end(a);
@@ -524,7 +613,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         interrupted();
     }
     @Override public List<WorkloadObservations> reports() {
-        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
@@ -535,9 +624,15 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return List.copyOf(result);
     }
     private void closeActor(String id) {
+        var admin = admins.remove(id);
+        if (admin != null) admin.close(CLOSE);
         var wire = wires.remove(id);
         if (wire != null) {
             wire.close();
+            require(closed.add(id), "actor closed twice");
+            return;
+        }
+        if (admin != null && !writers.containsKey(id) && !readers.containsKey(id)) {
             require(closed.add(id), "actor closed twice");
             return;
         }
@@ -570,6 +665,11 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             try { closeConsumer(r,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
             catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
         }
+        for (var admin : admins.values()) {
+            try { admin.close(Duration.ofNanos(Math.max(0, CLOSE.toNanos() - (System.nanoTime() - start)))); }
+            catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+        }
+        admins.clear();
         writers.clear(); readers.clear();
         wires.values().forEach(WireConnection::close);
         wires.clear();

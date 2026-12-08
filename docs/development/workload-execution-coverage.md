@@ -43,15 +43,15 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **38 executable** by the Java native executor, 124 refused.
+162 default actor plans: **40 executable** by the Java native executor, 122 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused |
 |---|---|---|---|
-| `admin.expand-alter-topic` | EXACT_WIRE | refused | unsupported native action: TopicAdmin |
-| `admin.multi-resource-create-topics` | EXACT_WIRE | refused | unsupported native action: CreateTopics |
-| `admin.multi-resource-delete-topics` | EXACT_WIRE | refused | unsupported native action: TopicAdmin |
-| `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: TopicAdmin |
-| `admin.validate-only` | EXACT_WIRE | refused | unsupported native action: TopicAdmin |
+| `admin.expand-alter-topic` | EXACT_WIRE | executable |  |
+| `admin.multi-resource-create-topics` | EXACT_WIRE | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
+| `admin.multi-resource-delete-topics` | EXACT_WIRE | executable |  |
+| `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
+| `admin.validate-only` | EXACT_WIRE | refused | exact controller administration route (CONTROLLER) is not executed; exact controller administration route (DIRECT_CONTROLLER) is not executed; native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
 | `authorization.scoped-topic-batch` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: ScopedTopicExchange |
 | `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
 | `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
@@ -133,7 +133,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |
 | `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery |
 | `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; unsupported native action: TopicAdmin |
+| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; exact controller administration route (DIRECT_CONTROLLER) is not executed |
 | `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
 | `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
 | `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead |
