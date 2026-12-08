@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **76 executable** by the Java native executor, 86 refused.
+162 default actor plans: **77 executable** by the Java native executor, 85 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -151,7 +151,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
 | `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
 | `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead | #361, #375 |
-| `produce.acknowledgment-modes` | EXACT_WIRE | refused | unsupported native action: WireAcksProduce | #375 |
+| `produce.acknowledgment-modes` | EXACT_WIRE | executable |  |  |
 | `produce.acks-all-idempotent-rolls` | NATIVE_CLIENT | executable |  |  |
 | `produce.acks-all-plain-rolls` | NATIVE_CLIENT | executable |  |  |
 | `produce.after-append-replica-shortfall` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
