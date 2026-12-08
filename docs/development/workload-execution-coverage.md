@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **100 executable** by the Java native executor, 62 refused.
+162 default actor plans: **101 executable** by the Java native executor, 61 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -92,7 +92,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | [client limit] group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override | #362 |
 | `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.departed-offset-commit` | EXACT_WIRE | refused | [not implemented] external interventions and barriers need explicit consumer control; [not implemented] unsupported native action: OffsetRequest | #361, #377 |
-| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | [not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; [not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; [kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #361, #362 |
+| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | executable |  |  |
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.group-capacity-retained` | EXACT_WIRE | executable |  |  |
@@ -109,7 +109,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | executable |  |  |
-| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control; [not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member | #361 |
+| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control | #361 |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `consumer.transactional-offset-stability` | EXACT_WIRE | executable |  |  |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |  |
