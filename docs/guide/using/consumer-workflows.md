@@ -46,7 +46,7 @@ Extend an existing generic experiment at a named pause. The extension only adds:
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:compose"
 ```
 
-Remotely, `ComposeScenario` returns a new concrete definition (new name, no catalogue revision, no recipe identity) with the digest of the base it was made from. A composed definition that the remote encoding cannot carry losslessly (for example one with stated capability requirements, which have no wire field) is refused `UNSUPPORTED`, never approximated.
+Remotely, `ComposeScenario` returns a new concrete definition (new name, no catalogue revision, no recipe identity) with the digest of the base it was made from. Stated capability requirements, variants, premises, compatibility requirements and a declared client are all carried (`stated_capability_ids` needs the `scenario.stated-requirements.v1` feature); a definition the encoding cannot carry losslessly is refused, never approximated.
 
 ## Author a new experiment
 
