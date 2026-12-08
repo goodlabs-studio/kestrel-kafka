@@ -1,6 +1,6 @@
 # Consumer SDK — contract-first implementation boundary
 
-**Status: Proposed; owner review required.** Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
+**Status: Accepted by the owner for the SDK tranche (PRs #351 to #354); implemented and verified as described under Implementation status at the end.** The sections below distinguish four things: the accepted architectural contracts (Design decisions), implemented and verified behaviour (Implementation status), representational contracts that no backend supports yet (`BROKER` origin, further mutation-result kinds), and remaining work (#338, #57, #340). Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
 
 ## Design decisions
 
@@ -62,7 +62,7 @@ Remote additions require feature IDs `scenario.catalogue.descriptors.v1`, `scena
 
 * ADR-0006 mechanism/origin: new optional typed fields on `FaultApplied`, capability IDs `observation.field.fault-applied.mechanism` and `observation.field.fault-applied.error-origin`. Absent means not reported. When mechanism is advertised it is actually established for each applicable event; origin is reported only for a known response injection and must not be inferred from the action name or error code. A genuine broker-induced error must not be mislabeled synthetic. Existing constructors continue to report absence. Update internal sidecar wire, decoders, event evidence export, trace checks and field-capability honesty tests before advertising. This is a reviewed pre-1.0 record shape change, not a binary compatibility promise.
 * #143: `ClusterMutationPort.executeWithResult` reuses the existing direct mutation contract and per-kind result capability `cluster.mutation.result.<kind>`. No backend may call legacy `execute` and fabricate the result. For add-broker the returned `BrokerAdded` must carry the allocated identity from the acknowledged operation, including broker zero; for other supported kinds return `Applied(kind)` only after established effect. A subsequent topology read is not an allocated-id result. Unresolved effect retains the existing conflict guard; no automatic repeat. `ExecuteMutationWithResult` uses the existing operation kind/ledger and a populated effect oneof; absent/mismatched kind is not success. Old method stays unchanged. Implement the handle's existing guard wrapper as well as backend ports, not only the raw implementation. A result is not an independent witness.
-* ADR-0008 Inapplicable: propose both no-policy domain and JUnit defaults fail the build, with explicit skip opt-in retained and the actual scenario outcome unchanged. The existing differing defaults are **accepted** behavior, so this skeleton deliberately changes neither. Owner acceptance of this amendment must precede implementation. Never equate skip/abort with Passed.
+* ADR-0008 Inapplicable: propose both no-policy domain and JUnit defaults fail the build, with explicit skip opt-in retained and the actual scenario outcome unchanged. **Decided and implemented in the SDK tranche:** `SuitePolicy.failsBuild(outcome)` with no policy fails `Inapplicable`, matching the JUnit default; `InapplicablePolicy.INAPPLICABLE_IS_SKIP` is the explicit opt-in, and the `Inapplicable` outcome itself is never rewritten (the remote result carries the `inapplicable` kind and no policy). ADR-0008 is amended. Never equate skip/abort with Passed.
 
 ## Desired consumer code
 
@@ -170,3 +170,41 @@ The patch is intentionally contract-only: new method bodies refuse (or delegate 
 ```
 
 Use the repository-pinned toolchain and commit the generated Go sources alongside the schema when integrating. Until handlers exist new RPCs remain unimplemented. Run the relevant JVM contract tests, remote Go conformance, backend field/result contracts, distribution verification and applicable real Kafka checks as each slice is implemented. Follow repository verification levels and report exact commands, outcomes and unverified behavior. Do not claim qualification of this skeleton or infer it from compilation. If an owner-approved contract cannot be implemented faithfully, escalate rather than weakening the test or adding silent fallback.
+
+## Implementation status (what is delivered, verified and intentionally unavailable)
+
+The skeleton's contracts are implemented and accepted, with the ADR amendments recorded. Two review corrections are part of the delivered behaviour: a malformed acknowledged mutation result (for example a negative broker id) is classified as an unresolved effect and held by the unresolved-effect guard, and the remote host refuses, before provisioning, a managed plan whose completion receipts it cannot export.
+
+| Contract | State | Verified by |
+| --- | --- | --- |
+| Catalogue descriptors, exact references, shared inspection, `include`, `buildExternalPortable` | Implemented (Java; remote `scenario.catalogue.descriptors.v1`) | `CatalogueDescriptorTest`, `CatalogueAndAuthoringTest`, `HostContractTest` |
+| Managed providers, registry, shared admission and driver, run provenance | Implemented | `ManagedProviderTest`, `ExternalRunTest`, `ManagedReuseWorkflowTest` |
+| Managed host (`scenario.managed-execution.v1`, `HostMain --managed-executor`) | Implemented | `ManagedHostWorkflowTest`, Go `managed_test.go` |
+| Optional Kafka adapter | 5 of 162 plans: four native (producer, direct consumer) and one exact-wire (`coordinator.ordered-directory-batches`); the rest refused with a reason | `NativeActorSupportCases`, `KafkaActorExecutorTest`; classification in the generated catalogue (`ActorObligations`) |
+| Additive composition (`scenario.additive-composition.v1`) | Implemented; the remote encoding carries variants, premises, compatibility requirements and a declared client, and carries stated capability requirements too (`stated_capability_ids`, `scenario.stated-requirements.v1`), so no valid Java definition is refused | `CompositionContractTest`, `ComposeScenarioTest`, Go `consumer_workflow_test.go` |
+| Four workflows | Executable examples | `ConsumerWorkflowsTest`, Go `consumer_workflow_test.go`, [workflows](../guide/using/consumer-workflows.md) |
+| Result-bearing mutations (`cluster.mutation.results.v1`, `cluster.mutation.result.<kind>`) | add-broker, remove-broker, create-topic, delete-topic, move-leader on kfake | Go `mutation_result_test.go`, `MutationResultContract`, `MutationResultTest`, `HostContractTest` |
+| `FaultApplied.mechanism` and `errorOrigin` | kfake reports mechanism always and origin only for rule-fabricated errors; real Kafka reports neither | Go `fault_mechanism_test.go`, `FaultMechanismContract`, wire tests |
+
+### Decisions of this tranche
+
+| Decision | Result |
+| --- | --- |
+| `Inapplicable` default | Fails by default in Java (`SuitePolicy`), JUnit and for any remote consumer applying the domain policy; skipping is an explicit `InapplicablePolicy.INAPPLICABLE_IS_SKIP`. The outcome is never rewritten. Verified by `SuitePolicyTest`, `OutcomeMappingTest` and `RemoteScenariosTest`. |
+| Stated capability requirements | New additive field `ScenarioDefinition.stated_capability_ids = 18` behind `scenario.stated-requirements.v1`. A set (order and repetition are not identity, and a definition that states none keeps its digest). Combined with the derived requirements in inspection, validation, admission and preflight, so an unadvertised id ends the run `UNSUPPORTED` before provisioning, and a caller that does not negotiate the feature is refused rather than having the field dropped. Verified by `HostContractTest`, `ComposeScenarioTest` and Go `stated_requirements_test.go`. |
+| `BROKER` origin and further result kinds | Retained as representational contracts (the `ErrorOrigin` and `MutationResult` types and wire fields stay). Nothing is advertised for them: no backend reports `BROKER` origin, and results exist only for the five kfake kinds. Tracked in #57 (mutation kinds and real-backend results) and #340 (observation fields on real backends). |
+| Kafka adapter coverage | Representative coverage is accepted for this tranche. See the two-column inventory below. Remaining workload implementation is tracked in #338. |
+
+### Adapter coverage, stated separately
+
+| Measure | Value | Evidence |
+| --- | --- | --- |
+| Plans the provider reports it can execute | 5 of 162 actor plans (4 native, 1 exact-wire) | `KafkaActorExecutorProvider` preflight; classification in `ActorObligations` |
+| Executed end to end against kfake and judged `Passed` on independent engine evidence | 5 of 5 executable plans: `produce.held-head-pipeline`, `produce.before-apply-disconnect-idempotent`, `produce.before-apply-disconnect-plain`, `fetch.compaction-offset-gaps`, `coordinator.ordered-directory-batches` | `KafkaActorExecutorTest` |
+| Reused through the managed registry and the remote host with a consumer-visible provenance record | 1: `produce.before-apply-disconnect-idempotent` | `ManagedReuseWorkflowTest`, `ManagedHostWorkflowTest`, Go `managed_test.go` |
+| Qualified against real Kafka | 0 | not claimed |
+| Plans refused with a reason | the remaining 157 | `Unsupported` at `PREFLIGHT` |
+
+"Qualified" here means judged `Passed` on kfake, a simulator; it is not a claim about real Kafka, and a pass on one plan says nothing about the other 157.
+
+Intentionally unavailable: results for mutation kinds other than the five; origin `BROKER` (no backend reports a broker-induced error as an injection yet); managed execution of the other 157 plans; a published distribution of the optional adapter; real-Kafka support for any of the above.

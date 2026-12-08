@@ -152,10 +152,14 @@ const (
 	SASLScram512  = "cluster.security.sasl.scram-sha-512"
 	Authorisation = "cluster.security.authorisation"
 
-	RuleArmed        = "observation.event.rule-armed"
-	RequestObserved  = "observation.event.request-observed"
-	RuleMatched      = "observation.event.rule-matched"
-	FaultApplied     = "observation.event.fault-applied"
+	RuleArmed       = "observation.event.rule-armed"
+	RequestObserved = "observation.event.request-observed"
+	RuleMatched     = "observation.event.rule-matched"
+	FaultApplied    = "observation.event.fault-applied"
+	// FaultMechanism and FaultErrorOrigin are the typed fields of a FaultApplied (ADR-0006 section 5): what the executing code
+	// actually did, and, for a rule that fabricates an error answer, that it did. Never derived from the action name.
+	FaultMechanism   = "observation.field.fault-applied.mechanism"
+	FaultErrorOrigin = "observation.field.fault-applied.error-origin"
 	ResponseWritten  = "observation.event.response-written"
 	ConnectionClosed = "observation.event.connection-closed"
 	// ConnectionStalled is the effect of a stall rule on an accepted connection (accept-then-silence), caused by the RuleArmed.
@@ -540,7 +544,7 @@ func Advertised() []string {
 		StateInspection, StateCommittedOffsets, StatePartitionOffsets, StateLog, StateLastStableOffset, TransactionIsolation, StateGroupState, StateTopology, StateTransactionCoordinator, StateShareCoordinator, StateConnectionStats, StateTLSHandshakes, StateTransactionState, StateLeaderEpoch, StateGroupProtocol, StateAtLeastFrontier,
 		CreateTopic, DeleteTopic, TopicConfig, TopicMaxMessageBytes, TopicAutoCreate, AddBroker, RemoveBroker,
 		AdvanceLogStart, RehashCoordinators, MoveGroupCoordinator, MoveTransactionCoordinator, SetFollowers, CompactLogs, SetBrokerAvailability, SetBrokerAvailabilityCrashed, CloseBrokerConnections, SetApiVersionCeiling, SetAdvertisedHost, ChangeScramCredential, SetController, ReplaceTLSCertificate, AcquireResponseSnapshot, SetControllerForwarding,
-		RuleArmed, RequestObserved, RuleMatched, FaultApplied, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
+		RuleArmed, RequestObserved, RuleMatched, FaultApplied, FaultMechanism, FaultErrorOrigin, ResponseWritten, ConnectionClosed, ConnectionStalled, ResponseSnapshotAcquired, ControllerRequestDelegated, ControllerMoved, AddBrokerNewEndpoint, ConnectionMatchBroker, ConnectionMatchOpen,
 		RequestHoldResolved, ResponseWithheld, ResponseReleased,
 		ProducerIdentity, FetchSession, GroupMember, CoordinatorKeys, RequestGroups, RequestTopics, ProduceAcks, ProduceCompression, EndTxnCommit,
 		ResponseErrors, RequestBytes, ResponseBytes,
@@ -568,6 +572,9 @@ func Advertised() []string {
 		StopReadingConnection, StallInputConnection, StallOutputConnection, BlackholeConnection,
 		// Pacing: the broker's own bytes, whole and in order, written in pieces or no faster than a rate.
 		FragmentOutputConnection, ThrottleOutputConnection,
+	}
+	for _, kind := range ResultKinds {
+		ids = append(ids, MutationResultID(kind))
 	}
 	for _, api := range HoldAPIs {
 		ids = append(ids, HoldID(api), WithholdID(api), HoldBoundID(api), WithholdBoundID(api))
@@ -741,6 +748,14 @@ func WithholdBoundID(api int16) string {
 func SurvivePeerCloseID(api int16) string {
 	return fmt.Sprintf("fault.%s.withhold.api-%d.survive-peer-close", PhaseBeforeSend, api)
 }
+
+// ResultKinds are the mutations whose established effect kfake reports when asked (a result-bearing mutation): add-broker with the
+// broker identity it actually allocated, and the others as applied once the effect is established. Each has its own capability and
+// its own conformance test; a kind is added here only with one. The rest stay unadvertised and refuse a request for a result.
+var ResultKinds = []string{"add-broker", "remove-broker", "create-topic", "delete-topic", "move-leader"}
+
+// MutationResultID is the capability to ask for the established effect of one kind of mutation, such as add-broker.
+func MutationResultID(kind string) string { return "cluster.mutation.result." + kind }
 
 // MatchID is the capability to select requests of api by a predicate beyond the API, topic and partition.
 func MatchID(api int16, predicate string) string {

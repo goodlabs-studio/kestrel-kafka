@@ -120,6 +120,8 @@ public final class HostCore {
     static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
     static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
+    static final String FEATURE_COMPOSE = "scenario.additive-composition.v1";
+    static final String FEATURE_MUTATION_RESULTS = "cluster.mutation.results.v1";
     private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
     static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
@@ -130,6 +132,7 @@ public final class HostCore {
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
+    static final String FEATURE_STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
     /** The provenance every run states of its definition (D8-19). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
     /** Cluster mutation steps (D8-11). */
@@ -208,6 +211,9 @@ public final class HostCore {
             all.addAll(FAULT_FEATURES);
         }
         if (faults) {
+            all.add(FEATURE_MUTATION_RESULTS);
+        }
+        if (faults) {
             all.addAll(CONNECTION_FEATURES);
         }
         if (faults) {
@@ -224,6 +230,7 @@ public final class HostCore {
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_VARIANTS);
+            all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
             all.add(FEATURE_MUTATE);
             all.add("scenario.mutate-during-workload.v1");
@@ -310,6 +317,7 @@ public final class HostCore {
             all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
+            all.add(FEATURE_COMPOSE);
             // Advertised only when this host actually has a locally installed provider to run on.
             if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
@@ -1328,6 +1336,47 @@ public final class HostCore {
                 });
     }
 
+    /**
+     * Executes one cluster mutation and returns the effect the backend established, once per key, on the same operation ledger,
+     * conflict boundary and refusal rules as {@link #executeMutation}. A mutation whose kind the session does not report a result
+     * for is refused UNSUPPORTED naming {@code cluster.mutation.result.<kind>} before any record and before the backend is called.
+     * The result is the backend's own report of the acknowledged operation, not an independent witness.
+     */
+    public RemoteProto.Operation executeMutationWithResult(HostSession session, RemoteProto.ExecuteMutationRequest request) {
+        if (!faults) {
+            throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_MUTATION_RESULTS));
+        }
+        studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation mutation = RemoteScenarios.mutation("mutation", request.getMutation(), true);
+        String key = request.getIdempotencyKey();
+        CapabilityId resultCapability = new CapabilityId("cluster.mutation.result." + mutation.kind());
+        return mutate(session, key, Fingerprint.ofMutation(session.id(), mutation) + ":with-result", CLUSTER_BOUNDARY, true,
+                () -> {
+                    java.util.TreeSet<String> missing = new java.util.TreeSet<>();
+                    for (CapabilityId needed : mutation.requiredCapabilities()) {
+                        if (!session.handle().capabilities().supports(needed)) missing.add(needed.value());
+                    }
+                    if (!session.handle().capabilities().supports(resultCapability)) missing.add(resultCapability.value());
+                    if (!missing.isEmpty()) {
+                        throw RemoteErrors.refusal(RemoteProto.ErrorDetail.newBuilder()
+                                .setKind(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED)
+                                .setHint("this session does not advertise what the mutation or its result needs; nothing was changed")
+                                .addAllMissingCapabilityIds(missing)
+                                .build());
+                    }
+                },
+                () -> {
+                    var effect = session.handle().mutations().executeWithResult(mutation);
+                    var result = RemoteProto.ExecuteMutationResult.newBuilder().setKind(effect.kind());
+                    if (effect instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded added) {
+                        result.setBrokerAdded(RemoteProto.AddedBrokerEffect.newBuilder().setBrokerId(added.brokerId().value()));
+                    } else {
+                        result.setApplied(com.google.protobuf.Empty.getDefaultInstance());
+                    }
+                    return RemoteProto.Operation.newBuilder().setIdempotencyKey(key)
+                            .setState(RemoteProto.OperationState.SUCCEEDED).setExecuteMutation(result);
+                });
+    }
+
     public RemoteProto.Operation disarmConnection(HostSession session, RemoteProto.DisarmConnectionRuleRequest request) {
         requireConnectionFaults();
         String ruleId = request.getRuleId();
@@ -1611,6 +1660,41 @@ public final class HostCore {
     }
 
 
+    // ---- additive composition (feature scenario.additive-composition.v1) -------------------------------------------------------
+
+    /**
+     * Pure composition of a new authored definition from an admitted base and a concrete extension, through the one shared
+     * transformation. Nothing is provisioned or recorded. The base is decoded and bound by the ordinary decoder; the result is
+     * encoded losslessly or refused UNSUPPORTED (never approximated), re-admitted exactly as a submitted definition would be,
+     * and the response says which base digest it was made from. The output has a new name and inherits no catalogue revision.
+     */
+    public RemoteProto.ComposeScenarioResponse composeScenario(RemoteProto.ComposeScenarioRequest request) {
+        var base = admitScenario(request.getBase(), request.getRequiredFeaturesList());
+        var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
+        final studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario composed;
+        try {
+            composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.compose(base.plan().definition(), extension);
+        } catch (IllegalArgumentException refused) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, refused.getMessage());
+        }
+        final RemoteProto.ScenarioDefinition encoded;
+        try {
+            encoded = RemoteCatalogue.authored(composed);
+            // Lossless by construction and by check: the encoding decodes, and encodes again to exactly itself.
+            var decoded = RemoteScenarios.toPlan(encoded, holds);
+            if (!RemoteCatalogue.authored(decoded.definition()).equals(encoded))
+                throw new IllegalArgumentException("the composed definition does not survive its own encoding");
+        } catch (IllegalArgumentException cannot) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED, "the composed definition cannot be encoded losslessly: " + cannot.getMessage());
+        }
+        var admitted = admitScenario(encoded, request.getRequiredFeaturesList());
+        var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
+                .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
+                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
+        return RemoteProto.ComposeScenarioResponse.newBuilder().setDefinition(encoded).setInspection(inspection)
+                .setBaseDefinitionDigest(base.plan().provenance().getDigest()).build();
+    }
+
     // ---- managed execution (feature scenario.managed-execution.v1) ---------------------------------------------------------
 
     /** Largest provider snapshot returned; a larger one is refused RESOURCE_EXHAUSTED, never truncated. */
@@ -1667,7 +1751,7 @@ public final class HostCore {
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
         if (refusal.isPresent()) {
             if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported unsupported) {
                 var wire = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
@@ -1706,7 +1790,7 @@ public final class HostCore {
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
         if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchManaged(request, admitted.plan(), target, descriptor));

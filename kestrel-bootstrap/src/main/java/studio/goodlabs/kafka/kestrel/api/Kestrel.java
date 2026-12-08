@@ -142,7 +142,7 @@ public final class Kestrel implements AutoCloseable {
         /** Add generic steps/assertions at explicit checkpoints without editing or weakening the base.
          * No target, workload implementation, provisioning or side effects; validates the complete result. */
         public PortableScenario compose(PortableScenario base, ScenarioExtension extension) {
-            throw new UnsupportedOperationException("proposed additive composition is not implemented");
+            return ScenarioValidation.compose(base, extension);
         }
         /** Snapshot of locally registered providers sorted by reference: not an assertion of per-plan support. */
         public List<ActorExecutorProvider.Descriptor> managedExecutors() { return managed.descriptors(); }

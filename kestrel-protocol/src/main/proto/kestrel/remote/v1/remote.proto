@@ -2323,6 +2323,12 @@ message ScenarioDefinition {
   // scenario.actor-workload.v1: a concrete finite operation plan, part of the definition identity.
   // The external binding executes it. This is not a backend-side Kafka client or proof of client observations.
   ActorWorkload actor_workload = 17;
+  // scenario.stated-requirements.v1: capabilities the author states IN ADDITION to the ones KESTREL derives from the steps,
+  // assertions and cluster (never instead of them). Open capability ids, a set: order and repetition carry no meaning, and
+  // validation, run admission and the backend's preflight treat the union of derived and stated ids as the requirement, so a
+  // capability the target does not advertise ends the run UNSUPPORTED before anything is provisioned. A host that does not
+  // negotiate the feature refuses a definition that sets this (feature-gated, so it is never silently dropped).
+  repeated string stated_capability_ids = 18;
 }
 
 // A finite ordered control lane with concurrently active native client actors. All actors are

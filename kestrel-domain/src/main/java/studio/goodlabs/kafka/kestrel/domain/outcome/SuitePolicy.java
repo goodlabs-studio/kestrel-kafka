@@ -16,9 +16,14 @@ public enum SuitePolicy {
     /** Unsupported scenarios fail the build, for suites where every scenario must be runnable. */
     UNSUPPORTED_IS_FAILURE;
 
-    /** Inapplicable results are skipped (see {@link #failsBuild(ScenarioOutcome, InapplicablePolicy)}). */
+    /**
+     * Asked without an inapplicable policy, an {@code Inapplicable} result fails the build: a
+     * scenario that did not run is an unproven recovery, so skipping it is an explicit decision
+     * made with {@link #failsBuild(ScenarioOutcome, InapplicablePolicy)}. This is the same default
+     * the JUnit adapter enforces (ADR-0008). The outcome itself is never rewritten.
+     */
     public boolean failsBuild(ScenarioOutcome outcome) {
-        return failsBuild(outcome, InapplicablePolicy.INAPPLICABLE_IS_SKIP);
+        return failsBuild(outcome, InapplicablePolicy.INAPPLICABLE_IS_FAILURE);
     }
 
     /**

@@ -21,3 +21,5 @@ kestrel-tests/remote-go/conformance/hold_test.go
 
 kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java
 kestrel-tests/remote-go/quickstart/imperative_test.go
+kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java
+kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ManagedReuseWorkflowTest.java

@@ -97,6 +97,22 @@ class RemoteScenariosTest {
         }
     }
 
+    @Test
+    void anInapplicableOutcomeStaysItsOwnWireKindAndIsNeverRewrittenByAConsumerPolicy() {
+        ScenarioOutcome inapplicable = new ScenarioOutcome.Inapplicable("not here", List.of());
+        RemoteProto.RunOutcome wire = RemoteScenarios.toWire(inapplicable);
+
+        // The wire carries the behavioural kind only; the policy is the consumer's and is not part of the result.
+        assertThat(wire.getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INAPPLICABLE);
+        assertThat(RemoteScenarios.toWire(inapplicable)).isEqualTo(wire);
+        // A consumer applying the domain default fails the build; skipping is its explicit choice and changes nothing above.
+        for (var policy : studio.goodlabs.kafka.kestrel.domain.outcome.SuitePolicy.values()) {
+            assertThat(policy.failsBuild(inapplicable)).isTrue();
+            assertThat(policy.failsBuild(inapplicable, studio.goodlabs.kafka.kestrel.domain.outcome.InapplicablePolicy.INAPPLICABLE_IS_SKIP)).isFalse();
+        }
+        assertThat(RemoteScenarios.toWire(inapplicable).getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INAPPLICABLE);
+    }
+
     private static RemoteProto.ScenarioDefinition.Builder definition() {
         return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))

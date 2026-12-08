@@ -127,8 +127,78 @@ final class RemoteCatalogue {
         for(var step:s.steps()) d.addSteps(step(step));
         for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
         portable.actorWorkload().ifPresent(plan->d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
+        s.requirements().stream().map(r->r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
         return d.build();
     }
+    private static CompatibilityRequirementSpec requirement(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement requirement) {
+        var b = CompatibilityRequirementSpec.newBuilder();
+        if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions api) {
+            b.setApiVersions(ApiVersionsRequirement.newBuilder().setApiKey(api.api().value()).setMin(api.accepted().min()).setMax(api.accepted().max()));
+        } else if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.Feature feature) {
+            var f = FeatureRequirement.newBuilder().setFeature(feature.feature().value());
+            switch (feature.required()) {
+                case ENABLED -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED);
+                case DISABLED -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED);
+                case ABSENT -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ABSENT);
+                default -> throw new IllegalArgumentException("a feature requirement on an unknown state cannot be encoded");
+            }
+            feature.minLevel().ifPresent(f::setMinLevel);
+            b.setFeature(f);
+        } else if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ClientMode mode) {
+            b.setClientMode(ClientModeRequirement.newBuilder().setMode(mode.mode().value()));
+        } else throw new IllegalArgumentException("unsupported compatibility requirement " + requirement);
+        return b.build();
+    }
+
+    private static PremiseSpec premise(studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise premise) {
+        if (premise instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise.ApiVersionObserved observed) {
+            return PremiseSpec.newBuilder().setApiVersionObserved(ApiVersionObservedPremise.newBuilder().setApiKey(observed.api().value())
+                    .setMin(observed.versions().min()).setMax(observed.versions().max())).build();
+        }
+        throw new IllegalArgumentException("unsupported runtime premise " + premise);
+    }
+
+    /**
+     * The concrete wire form of an authored (composed) definition: a new name, no catalogue revision, no recipe parameters or
+     * arguments. It is encoded only for the vocabulary this projection actually carries, and a definition using anything it does
+     * not carry (a step or assertion outside the
+     * closed vocabulary) is refused with {@link IllegalArgumentException}, never approximated or silently dropped.
+     */
+    static ScenarioDefinition authored(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable) {
+        var s = portable.scenario();
+        if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
+        var cluster = s.cluster(); var release = cluster.target().release();
+        var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
+                .setDeadlineMillis((int) s.deadline().toMillis()).setExternalWorkload(portable.externalWorkload());
+        var c = ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder()
+                .setMajor(release.major()).setMinor(release.minor())).putAllBrokerSettings(cluster.target().brokerSettings());
+        for (var topic : cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
+        if (cluster.autoCreation().enabled()) c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
+        d.setCluster(c);
+        for (var requirement : s.compatibility().requirements().all()) d.addRequirements(requirement(requirement));
+        s.requirements().stream().map(r -> r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
+        if (s.compatibility().client().declared()) {
+            var client = ClientProfileSpec.newBuilder().setLibrary(s.compatibility().client().library());
+            s.compatibility().client().selectedModes().stream().map(m -> m.value()).sorted().forEach(client::addModes);
+            d.setClient(client);
+        }
+        try {
+            for (var variant : s.variants()) {
+                var v = VariantSpec.newBuilder().setName(variant.name());
+                for (var requirement : variant.applicability().all()) v.addApplicability(requirement(requirement));
+                for (var premise : variant.premises()) v.addPremises(premise(premise));
+                for (var step : variant.steps()) v.addSteps(step(step));
+                d.addVariants(v);
+            }
+            for (var step : s.steps()) d.addSteps(step(step));
+            for (var assertion : s.assertions()) d.addAssertions(assertion(assertion));
+        } catch (IllegalStateException outside) {
+            throw new IllegalArgumentException(outside.getMessage());
+        }
+        portable.actorWorkload().ifPresent(plan -> d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
+        return d.build();
+    }
+
     private static TopicPartitionRef partition(TopicPartition p) { return TopicPartitionRef.newBuilder().setTopic(p.topic()).setPartition(p.partition()).build(); }
     static ScenarioStep step(Step step) {
         var b=ScenarioStep.newBuilder();
@@ -258,7 +328,7 @@ final class RemoteCatalogue {
         } else throw new IllegalStateException("unsupported catalogue step "+step);
         return b.build();
     }
-    private static ScenarioAssertion assertion(Assertion a) {
+    static ScenarioAssertion assertion(Assertion a) {
         var b=ScenarioAssertion.newBuilder();
         if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
         else if(a instanceof FaultApplicationWindowOracle x) b.setFaultApplicationWindow(FaultApplicationWindowAssertion.newBuilder().setRuleId(x.rule().value()).setApiKey(x.api().value()).setExactly(x.exactly()).setAfterWitness(x.afterWitness()).setThroughWitness(x.throughWitness()));

@@ -32,6 +32,8 @@ EXECUTED_ROOTS = (
     "kestrel-consumer-acceptance/build.gradle.kts",
     "kestrel-consumer-acceptance/settings.gradle.kts",
     "kestrel-tests/remote-go/",
+    # The repository integration fixtures run by checkBackend against the real sidecar (consumer-workflow examples).
+    "kestrel-tests/kfake-backend/src/test/",
 )
 # Fences of these languages are free text (commands, console output); every other fence must be a snippet include.
 FREE_FENCES = {"sh", "bash", "shell", "console", "text", "txt", "output", ""}

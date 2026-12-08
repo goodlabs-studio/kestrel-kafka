@@ -15,6 +15,8 @@ import studio.goodlabs.kafka.kestrel.contract.ConnectionFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.CoreBackendContract;
 import studio.goodlabs.kafka.kestrel.contract.EndTxnCommitContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultAppliedEventContract;
+import studio.goodlabs.kafka.kestrel.contract.FaultMechanismContract;
+import studio.goodlabs.kafka.kestrel.contract.MutationResultContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultArmingContract;
 import studio.goodlabs.kafka.kestrel.contract.FaultExecutionContract;
 import studio.goodlabs.kafka.kestrel.contract.FetchSessionContract;
@@ -61,6 +63,8 @@ class KfakeBackendContractCoreTest extends KfakeContractPartition
         RequestObservedEventContract,
         RuleMatchedEventContract,
         FaultAppliedEventContract,
+        FaultMechanismContract,
+        MutationResultContract,
         ResponseWrittenEventContract,
         ConnectionClosedEventContract,
         ConnectionFaultContract,

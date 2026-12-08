@@ -1586,6 +1586,44 @@ class HostContractTest {
                 .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
     }
 
+    private RemoteProto.Operation mutateWithResult(String sessionId, String key, RemoteProto.MutateStep mutation) {
+        return session.cluster.executeMutationWithResult(RemoteProto.ExecuteMutationRequest.newBuilder()
+                .setSessionId(sessionId).setIdempotencyKey(key).setMutation(mutation).build());
+    }
+
+    @Test
+    void aResultBearingMutationReportsTheEffectTheBackendEstablishedAndRefusesWhatItCannotReportBeforeAnyChange() {
+        backend.mutationResultsAdvertised = true;
+        String id = openWithMutations("results");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("cluster.mutation.results.v1");
+        var add = RemoteProto.MutateStep.newBuilder().setAddBroker(RemoteProto.AddBrokerMutation.getDefaultInstance()).build();
+        var added = mutateWithResult(id, "add-1", add);
+        assertThat(added.getState()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
+        assertThat(added.getExecuteMutation().getKind()).isEqualTo("add-broker");
+        assertThat(added.getExecuteMutation().getEffectCase()).isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.BROKER_ADDED);
+        assertThat(added.getExecuteMutation().getBrokerAdded().hasBrokerId()).as("zero is a real broker identity: presence is explicit").isTrue();
+        assertThat(added.getExecuteMutation().getBrokerAdded().getBrokerId()).isZero();
+        var topic = RemoteProto.MutateStep.newBuilder().setCreateTopic(RemoteProto.CreateTopicMutation.newBuilder().setTopic(RemoteProto.TopicSpec.newBuilder().setName("results-topic").setPartitions(1))).build();
+        assertThat(mutateWithResult(id, "topic-1", topic).getExecuteMutation().getEffectCase())
+                .isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.APPLIED);
+        int applied = backend.mutationsApplied.size();
+
+        // A replay is the original operation and the backend is not asked again; the plain RPC cannot take over the key.
+        assertThat(mutateWithResult(id, "add-1", add)).isEqualTo(added);
+        assertThat(backend.mutationsApplied).hasSize(applied);
+        assertThat(refusedWith(() -> mutate(id, "add-1", add))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+
+        // The session supports the mutation but reports no result for its kind: refused UNSUPPORTED naming that capability, nothing changed.
+        var refusal = refusal(() -> mutateWithResult(id, "no-result", availability(1, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)));
+        assertThat(RemoteClient.kindOf(refusal)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(refusal).getMissingCapabilityIdsList()).containsExactly("cluster.mutation.result.set-broker-availability");
+        assertThat(backend.mutationsApplied).as("a refused request changed nothing").hasSize(applied);
+        // The unrequested form of the same mutation is unaffected and answers without an effect.
+        assertThat(mutate(id, "plain", availability(1, RemoteProto.BrokerAvailability.BROKER_AVAILABILITY_UNAVAILABLE)).getExecuteMutation().getEffectCase())
+                .isEqualTo(RemoteProto.ExecuteMutationResult.EffectCase.EFFECT_NOT_SET);
+    }
+
     private String openWithMutations(String key) {
         backend.faultsAdvertised = true;
         backend.mutationsAdvertised = true;
@@ -4301,6 +4339,29 @@ class HostContractTest {
     }
 
     @Test
+    void statedCapabilityRequirementsJoinTheDerivedOnesAndAnUnadvertisedOneEndsTheRunUnsupportedBeforeProvisioning() {
+        RemoteProto.ScenarioDefinition stated = definition("stated").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addStatedCapabilityIds("no.such.capability").addStatedCapabilityIds("no.such.capability").addStatedCapabilityIds("a.capability").build();
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).contains("scenario.stated-requirements.v1");
+
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                .setDefinition(stated).addAllRequiredFeatures(features).build());
+        assertThat(validated.getRequiredCapabilityIdsList()).contains("a.capability", "no.such.capability").doesNotHaveDuplicates();
+
+        // A caller that does not negotiate the feature is refused: the field is never silently dropped.
+        assertThatThrownBy(() -> createRun("k0", stated)).isInstanceOf(io.grpc.StatusRuntimeException.class)
+                .hasMessageContaining("scenario.stated-requirements.v1");
+        String runId = runIdOf(principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1")
+                .setDefinition(stated).setTarget(target("scripted").build()).addRequiredFeatures("scenario.stated-requirements.v1").build()));
+        RemoteProto.Run done = awaitTerminal(runId);
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(done.getOutcome().getMissingCapabilityIdsList()).contains("no.such.capability", "a.capability");
+        assertThat(RUNS.isRunPass(done)).isFalse();
+        assertThat(backend.sessions).as("refused at preflight, before any cluster was provisioned").isEmpty();
+    }
+
+    @Test
     void c79_aConclusivelyFailingAssertionEndsTheRunFailedAndNeverPassed() {
         RemoteProto.ScenarioDefinition fiveProduces = definition("c79").clearAssertions().addAssertions(produceAtLeast(5)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", fiveProduces));
@@ -4599,12 +4660,9 @@ class HostContractTest {
                     .setId(entry.id()).setRevision(entry.revision()).addAllRequiredFeatures(features).build());
             var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                     .setDefinition(wire.getDefinition()).addAllRequiredFeatures(features).build());
-            // Author-stated Scenario.requirements have no wire field (known limitation, docs/design/java-remote-mapping.md): the
-            // remote definition reports what the steps, assertions and cluster derive, which is what Java inspection reports
-            // for every recipe that states nothing extra, and a strict subset for the one that does.
-            var stated = entry.scenario().requirements();
+            // Author-stated requirements travel as stated_capability_ids and join the derived ones, so the two agree exactly.
             assertThat(validated.getRequiredCapabilityIdsList()).as(entry.id()).isEqualTo(inspected.union().stream()
-                    .filter(r -> !stated.contains(r)).map(r -> r.id().value()).sorted().toList());
+                    .map(r -> r.id().value()).sorted().toList());
             assertThat(validated.getVariantsList()).as(entry.id()).hasSameSizeAs(inspected.variants());
         }
     }

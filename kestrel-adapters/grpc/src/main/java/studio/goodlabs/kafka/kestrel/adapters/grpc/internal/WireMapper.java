@@ -1387,6 +1387,8 @@ public final class WireMapper {
                     .setPhase(toWire(e.phase()))
                     .setActionKind(e.actionKind());
             e.arming().ifPresent(applied::setArming);
+            e.mechanism().ifPresent(m -> applied.setMechanism(ControlProto.FaultMechanism.valueOf("FAULT_MECHANISM_" + m.name())));
+            e.errorOrigin().ifPresent(o -> applied.setErrorOrigin(ControlProto.FaultErrorOrigin.valueOf("FAULT_ERROR_ORIGIN_" + o.name())));
             builder.setFaultApplied(applied);
         } else if (event instanceof ScenarioEvent.ResponseWritten e) {
             ControlProto.ScenarioEvent.ResponseWritten.Builder written =
@@ -1783,7 +1785,9 @@ public final class WireMapper {
                             fromWire(e.getPhase()),
                             e.getActionKind(),
                             causedBy,
-                            arming(e.hasArming(), e.getArming()));
+                            arming(e.hasArming(), e.getArming()),
+                            faultMechanism(e),
+                            faultErrorOrigin(e));
                 }
                 case RESPONSE_WRITTEN: {
                     ControlProto.ScenarioEvent.ResponseWritten e = event.getResponseWritten();
@@ -2484,4 +2488,25 @@ public final class WireMapper {
     }
     private static ControlProto.ShareCoordinatorKey shareKey(studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key){return ControlProto.ShareCoordinatorKey.newBuilder().setGroup(key.group()).setTopic(key.topic()).setPartition(key.partition()).build();}
     private static studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey shareKey(ControlProto.ShareCoordinatorKey key){return new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(key.getGroup(),key.getTopic(),key.getPartition());}
+
+    /** Absent stays absent: an unset or unrecognised mechanism is never reported as one, and never derived from the action. */
+    private static java.util.Optional<ScenarioEvent.FaultApplied.Mechanism> faultMechanism(ControlProto.ScenarioEvent.FaultApplied e) {
+        if (!e.hasMechanism()) return java.util.Optional.empty();
+        switch (e.getMechanism()) {
+            case FAULT_MECHANISM_RESPONSE_INJECTION: return java.util.Optional.of(ScenarioEvent.FaultApplied.Mechanism.RESPONSE_INJECTION);
+            case FAULT_MECHANISM_TRANSPORT_INTERFERENCE: return java.util.Optional.of(ScenarioEvent.FaultApplied.Mechanism.TRANSPORT_INTERFERENCE);
+            case FAULT_MECHANISM_REQUEST_SCHEDULING: return java.util.Optional.of(ScenarioEvent.FaultApplied.Mechanism.REQUEST_SCHEDULING);
+            case FAULT_MECHANISM_BROKER_STATE_MUTATION: return java.util.Optional.of(ScenarioEvent.FaultApplied.Mechanism.BROKER_STATE_MUTATION);
+            default: return java.util.Optional.empty();
+        }
+    }
+
+    private static java.util.Optional<ScenarioEvent.FaultApplied.ErrorOrigin> faultErrorOrigin(ControlProto.ScenarioEvent.FaultApplied e) {
+        if (!e.hasErrorOrigin()) return java.util.Optional.empty();
+        switch (e.getErrorOrigin()) {
+            case FAULT_ERROR_ORIGIN_SYNTHETIC: return java.util.Optional.of(ScenarioEvent.FaultApplied.ErrorOrigin.SYNTHETIC);
+            case FAULT_ERROR_ORIGIN_BROKER: return java.util.Optional.of(ScenarioEvent.FaultApplied.ErrorOrigin.BROKER);
+            default: return java.util.Optional.empty();
+        }
+    }
 }

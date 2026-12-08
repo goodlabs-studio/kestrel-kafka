@@ -55,6 +55,18 @@ class SuitePolicyTest {
     }
 
     @Test
+    void inapplicableFailsTheBuildByDefaultUnderEveryUnsupportedPolicyAndSkippingIsAnExplicitOptIn() {
+        ScenarioOutcome inapplicable = new ScenarioOutcome.Inapplicable("no KIP-848 on 3.6", List.of());
+
+        for (SuitePolicy policy : SuitePolicy.values()) {
+            assertThat(policy.failsBuild(inapplicable)).as("no policy given under %s", policy).isTrue();
+            assertThat(policy.failsBuild(inapplicable, InapplicablePolicy.INAPPLICABLE_IS_SKIP)).isFalse();
+        }
+        // Skipping changes the build decision only; the behavioural outcome is the same object and status.
+        assertThat(inapplicable.status()).isEqualTo(ReportStatus.INAPPLICABLE);
+    }
+
+    @Test
     void invalidAlwaysFailsTheBuildUnderEveryPolicy() {
         ScenarioOutcome invalid = new ScenarioOutcome.Invalid("ambiguous variants");
 

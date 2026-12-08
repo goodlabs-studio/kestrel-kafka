@@ -138,10 +138,14 @@ Beyond the rules above, the surfaces follow: every resource has an owner, a life
 
 ## Open findings of the API audit
 
-Two findings of the audit are not resolved by an ADR: the remote `FaultApplied.action_kind` is an untyped string in an otherwise typed event set (ADR-0015 mechanism and origin, not implemented), and JUnit's `Inapplicable` fails by default while `SuitePolicy.failsBuild` skips it (a deliberate, recorded inconsistency in ADR-0008).
+Two findings of the audit are not resolved by an ADR: the remote `FaultApplied.action_kind` is an untyped string in an otherwise typed event set (ADR-0015 mechanism and origin, not implemented),. The former JUnit/domain `Inapplicable` default mismatch is resolved in ADR-0008 (both fail by default).
 
 ## Consequences
 
 - The Java and remote surfaces can be designed against one vocabulary, and the lifecycle and distributed-control questions are settled before signatures and endpoints.
 - The model fixes only what the workflows demand, and leaves mechanisms open that need adversarial testing first.
 - Accepting this ADR accepts a foundation, not a coherent whole API; the whole remote surface was reviewed and accepted as ADR-0017.
+
+## Amendment: result-bearing direct mutations (accepted, implemented)
+
+`ClusterMutationPort.executeWithResult` returns the effect the backend established (`BrokerAdded` with the allocated identity, zero included, or `Applied`), behind `cluster.mutation.result.<kind>`, with the same conflict guard as `execute`. A missing or mismatched result is an unresolved effect, never a success. A result is not an independent witness. Implemented for the kfake kinds add-broker, remove-broker, create-topic, delete-topic and move-leader.

@@ -350,6 +350,14 @@ public final class RemoteServices {
         }
 
         @Override
+        public void composeScenario(RemoteProto.ComposeScenarioRequest request, StreamObserver<RemoteProto.ComposeScenarioResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_COMPOSE));
+                return core.composeScenario(request);
+            });
+        }
+
+        @Override
         public void listManagedExecutors(RemoteProto.ListManagedExecutorsRequest request,
                 StreamObserver<RemoteProto.ListManagedExecutorsResponse> out) {
             unary(out, () -> {
@@ -468,6 +476,19 @@ public final class RemoteServices {
                 core.checkInstance(request.getHostInstanceId());
                 core.checkFeatures(request.getRequiredFeaturesList());
                 return core.executeMutation(core.authorised(request.getSessionId(), secret()), request);
+            });
+        }
+
+        @Override
+        public void executeMutationWithResult(RemoteProto.ExecuteMutationRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                requireCredential();
+                core.checkInstance(request.getHostInstanceId());
+                var required = new java.util.ArrayList<>(request.getRequiredFeaturesList());
+                // A new operation is its own feature: an older host refuses it explicitly and never runs a plain mutation instead.
+                if (!required.contains(HostCore.FEATURE_MUTATION_RESULTS)) required.add(HostCore.FEATURE_MUTATION_RESULTS);
+                core.checkFeatures(required);
+                return core.executeMutationWithResult(core.authorised(request.getSessionId(), secret()), request);
             });
         }
     }

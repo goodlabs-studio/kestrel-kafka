@@ -26,6 +26,46 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 final class ManagedCompletions {
     private ManagedCompletions() {}
 
+    /**
+     * Managed admission as the remote host applies it: the shared canonical preflight, then the host's own limit. A plan whose
+     * completion this host cannot export is refused {@code Unsupported} at {@code PREFLIGHT}, before anything is provisioned,
+     * rather than run to a completion the encoder would then refuse. The canonical receipt contract is not narrowed: Java
+     * embedding still admits the wider vocabulary.
+     */
+    static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome> admit(
+            studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
+            studio.goodlabs.kafka.kestrel.api.RunOptions options, studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) {
+        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, options, executor);
+        if (refusal.isPresent()) return refusal;
+        var plan = definition.actorWorkload().orElseThrow();
+        var unexportable = plan.actions().stream().filter(action -> !exportable(action)).map(a -> a.getClass().getSimpleName()).distinct().sorted().toList();
+        if (unexportable.isEmpty()) return java.util.Optional.empty();
+        return java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported(java.util.Set.of(),
+                studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT,
+                "this host cannot export the completion receipts of " + unexportable + "; managed execution over the remote API is refused before provisioning"));
+    }
+
+    /** The actions whose receipts {@link #encode} carries completely, or that have none; every other action is refused. */
+    static boolean exportable(ActorWorkload.Action action) {
+        return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Checkpoint
+                || action instanceof ActorWorkload.WireConnect
+                // opening a client yields no receipt
+                || action instanceof ActorWorkload.OpenDirectConsumer
+                // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
+                || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange
+                || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
+                || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
+                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
+                || action instanceof ActorWorkload.NoCommittedRecords || action instanceof ActorWorkload.EstablishRouting
+                || action instanceof ActorWorkload.WaitInterval || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.ReadTopics
+                || action instanceof ActorWorkload.ReadValuesWindow || action instanceof ActorWorkload.AbandonTransaction
+                // receipts the encoder carries
+                || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
+                || action instanceof ActorWorkload.ProduceAttempt
+                || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
+                || action instanceof ActorWorkload.LookupCoordinator;
+    }
+
     static ActorCompletionReport encode(ActorWorkload plan, ActorReportContract.Completion completion) {
         var report = ActorCompletionReport.newBuilder().addAllCompletedActions(completion.completedActions());
         Map<String, ActorObservation.Builder> actors = new LinkedHashMap<>();

@@ -17,10 +17,12 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 
@@ -71,6 +73,121 @@ public final class ScenarioValidation {
             variants.add(new ScenarioRequirements.Variant(variant.name(), requirements));
         }
         return new ScenarioRequirements(union, variants);
+    }
+
+    /**
+     * Shared additive composition: a new authored definition that carries the whole base plus the extension's steps and
+     * assertions, never an edit of it. Each named checkpoint is stated once and must identify exactly one top-level
+     * {@code AwaitWorkloadCheckpoint}/{@code ResumeWorkload} pair in the concrete base, or exactly one in every declared variant;
+     * an absent, ambiguous, nested or unmatched anchor is refused. The extension's steps are inserted immediately before that
+     * resume, after the base steps of the pause, so base order and every actor ordinal are preserved. They may not create or
+     * consume workload checkpoints, start or await the workload, or wait for an external signal, so no synchronization
+     * obligation is added; actor operations are never changed. The appended assertions are conjunctive with the base's.
+     * {@code declareIntervention} only adds an existing actor checkpoint to the plan's intervention set and needs a typed plan.
+     * The complete output is validated like any definition, and any refusal is atomic: {@link IllegalArgumentException}, no
+     * partial result. A new extension may change the outcome; it cannot waive what the base expects.
+     */
+    public static PortableScenario compose(PortableScenario base, ScenarioExtension extension) {
+        Objects.requireNonNull(base, "base");
+        Objects.requireNonNull(extension, "extension");
+        if (extension.name().isBlank()) throw new IllegalArgumentException("an extended experiment needs a nonblank name");
+        var scenario = base.scenario();
+        var seen = new java.util.HashSet<String>();
+        for (var checkpoint : extension.checkpoints()) {
+            if (checkpoint.name().isBlank()) throw new IllegalArgumentException("an extension checkpoint needs a name");
+            if (!seen.add(checkpoint.name())) throw new IllegalArgumentException("checkpoint " + checkpoint.name() + " is stated twice in the extension");
+            for (var step : checkpoint.beforeResume()) forbidden(step, checkpoint.name());
+        }
+        var baseNames = new java.util.HashSet<String>();
+        scenario.assertions().forEach(assertion -> baseNames.add(assertion.name()));
+        for (var assertion : extension.assertions()) {
+            if (!baseNames.add(assertion.name())) throw new IllegalArgumentException("assertion " + assertion.name()
+                    + " would repeat a name, so a verdict could not say which obligation it is");
+        }
+        Scenario composed;
+        if (scenario.hasVariants()) {
+            var variants = new java.util.ArrayList<ScenarioVariant>();
+            for (var variant : scenario.variants()) {
+                variants.add(new ScenarioVariant(variant.name(), variant.applicability(),
+                        insert(variant.steps(), extension, "variant '" + variant.name() + "'"), variant.premises()));
+            }
+            composed = new Scenario(extension.name(), scenario.cluster(), scenario.requirements(), scenario.steps(),
+                    appended(scenario, extension), scenario.deadline(), scenario.compatibility(), variants);
+        } else {
+            composed = new Scenario(extension.name(), scenario.cluster(), scenario.requirements(),
+                    insert(scenario.steps(), extension, "the definition"), appended(scenario, extension), scenario.deadline(),
+                    scenario.compatibility(), List.of());
+        }
+        var actors = base.actorWorkload();
+        for (var checkpoint : extension.checkpoints()) {
+            if (!checkpoint.declareIntervention()) continue;
+            var plan = actors.orElseThrow(() -> new IllegalArgumentException("declaring an intervention at " + checkpoint.name()
+                    + " needs a typed actor plan"));
+            if (!plan.checkpoints().contains(checkpoint.name())) throw new IllegalArgumentException("intervention checkpoint "
+                    + checkpoint.name() + " is not an actor checkpoint of the plan");
+            if (plan.interventionCheckpoints().contains(checkpoint.name())) continue;
+            var interventions = new java.util.ArrayList<>(plan.interventionCheckpoints());
+            interventions.add(checkpoint.name());
+            actors = Optional.of(new ActorWorkload(plan.topic(), plan.actors(), plan.actions(), interventions, plan.initiallyAbsentPartitions()));
+        }
+        final PortableScenario output;
+        try {
+            output = new PortableScenario(composed, base.externalWorkload(), actors);
+        } catch (IllegalArgumentException | NullPointerException malformed) {
+            throw new IllegalArgumentException("the composed definition is not valid: " + malformed.getMessage());
+        }
+        var invalid = validate(output);
+        if (invalid.isPresent()) {
+            throw new IllegalArgumentException("the composed definition is not valid: "
+                    + (invalid.get() instanceof ScenarioOutcome.Invalid detail ? detail.detail() : invalid.get().toString()));
+        }
+        return output;
+    }
+
+    private static List<Assertion> appended(Scenario base, ScenarioExtension extension) {
+        var all = new ArrayList<>(base.assertions());
+        all.addAll(extension.assertions());
+        return all;
+    }
+
+    private static void forbidden(Step step, String checkpoint) {
+        for (var nested : Steps.flatten(List.of(step))) {
+            if (nested instanceof Step.AwaitWorkloadCheckpoint || nested instanceof Step.ResumeWorkload
+                    || nested instanceof Step.StartWorkload || nested instanceof Step.AwaitWorkload || nested instanceof Step.AwaitSignal)
+                throw new IllegalArgumentException("an extension step at " + checkpoint + " may not create or consume workload checkpoints, "
+                        + "start or await the workload, or wait for a signal: " + nested.getClass().getSimpleName());
+        }
+    }
+
+    private static List<Step> insert(List<Step> base, ScenarioExtension extension, String where) {
+        var result = new ArrayList<>(base);
+        for (var checkpoint : extension.checkpoints()) {
+            int resume = anchor(result, checkpoint.name(), where);
+            result.addAll(resume, checkpoint.beforeResume());
+        }
+        return result;
+    }
+
+    /** The index of the one top-level resume of the checkpoint, after its one top-level await; otherwise a refusal. */
+    private static int anchor(List<Step> steps, String name, String where) {
+        int await = -1, resume = -1, awaits = 0, resumes = 0;
+        for (int i = 0; i < steps.size(); i++) {
+            var step = steps.get(i);
+            if (step instanceof Step.AwaitWorkloadCheckpoint a && a.name().equals(name)) { awaits++; await = i; }
+            if (step instanceof Step.ResumeWorkload r && r.name().equals(name)) { resumes++; resume = i; }
+        }
+        int nestedAwaits = 0, nestedResumes = 0;
+        for (var step : Steps.flatten(steps)) {
+            if (step instanceof Step.AwaitWorkloadCheckpoint a && a.name().equals(name)) nestedAwaits++;
+            if (step instanceof Step.ResumeWorkload r && r.name().equals(name)) nestedResumes++;
+        }
+        if (nestedAwaits == 0 && nestedResumes == 0) throw new IllegalArgumentException("checkpoint " + name + " is absent from " + where);
+        if (nestedAwaits != awaits || nestedResumes != resumes) throw new IllegalArgumentException("checkpoint " + name + " in " + where
+                + " is nested in a composite step; only a top-level pause can be extended");
+        if (awaits != 1 || resumes != 1) throw new IllegalArgumentException("checkpoint " + name + " is ambiguous or unmatched in " + where
+                + " (" + awaits + " await, " + resumes + " resume)");
+        if (await > resume) throw new IllegalArgumentException("checkpoint " + name + " in " + where + " resumes before it is awaited");
+        return resume;
     }
 
     private static Optional<ScenarioOutcome> whole(Scenario scenario,

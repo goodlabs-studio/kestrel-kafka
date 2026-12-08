@@ -42,6 +42,7 @@ final class ScenarioFeatureRequirements {
         var d = new Definition(scenario, actorWorkload);
         var features = new TreeSet<String>();
         if (actorWorkload.isPresent()) features.add("scenario.actor-workload.v1");
+        if (!scenario.requirements().isEmpty()) features.add(HostCore.FEATURE_STATED_REQUIREMENTS);
         if(actorWorkload.map(w->w.actions().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ActorReports.FEATURE);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");

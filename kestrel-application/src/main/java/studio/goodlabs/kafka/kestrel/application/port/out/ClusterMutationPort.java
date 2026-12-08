@@ -28,9 +28,18 @@ public interface ClusterMutationPort {
      */
     void execute(ClusterMutation mutation);
 
-    /** Proposed result-bearing mutation. Require the per-kind result capability before any effect;
-     * keep the same conflict boundary as execute. Never call execute and guess a result afterwards.
-     * The default refuses before changing state, including for old third-party backends. */
+    /**
+     * Applies {@code mutation} and returns the effect the backend itself established, not a later read of the cluster and
+     * not an independent witness. The per-kind capability {@code cluster.mutation.result.<kind>} is required before any
+     * effect; the conflict boundary is the same as {@link #execute}. For add-broker the result carries the identity the
+     * acknowledged operation actually allocated, broker zero included; other supported kinds answer
+     * {@link ClusterMutationResult.Applied} only once the effect is established. A backend never calls {@link #execute}
+     * and then guesses. The default refuses before changing state, so old third-party backends are unaffected.
+     *
+     * @throws BackendError.CapabilityMissing if the session does not advertise the result capability of this kind
+     * @throws BackendError.Unresolved as for {@link #execute}, and also when the backend acknowledged the mutation but
+     *     returned no result, or one of another kind: there is no "unknown success" result
+     */
     default ClusterMutationResult executeWithResult(ClusterMutation mutation) {
         throw new BackendError.CapabilityMissing(Set.of(new CapabilityId("cluster.mutation.result." + mutation.kind())),
                 "result-bearing mutation is not implemented");
