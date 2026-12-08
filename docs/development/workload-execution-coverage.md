@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **80 executable** by the Java native executor, 82 refused.
+162 default actor plans: **82 executable** by the Java native executor, 80 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -148,8 +148,8 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery | #361, #378 |
 | `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; exact controller administration route (DIRECT_CONTROLLER) is not executed | #378, #375 |
-| `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
-| `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
+| `metadata.pipeline-fifo` | EXACT_WIRE | executable |  |  |
+| `metadata.pipeline-isolation` | EXACT_WIRE | executable |  |  |
 | `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead | #361, #375 |
 | `produce.acknowledgment-modes` | EXACT_WIRE | executable |  |  |
 | `produce.acks-all-idempotent-rolls` | NATIVE_CLIENT | executable |  |  |

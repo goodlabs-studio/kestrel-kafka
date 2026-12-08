@@ -60,7 +60,7 @@ final class WireConnection implements AutoCloseable {
     String address() { return address; }
 
     /** Write one request and read nothing (acks=0 has no response). The caller owns what a missing answer means. */
-    synchronized void send(ApiKeys api, short version, AbstractRequest.Builder<?> builder, String clientId, int timeoutMillis) throws IOException {
+    synchronized int send(ApiKeys api, short version, AbstractRequest.Builder<?> builder, String clientId, int timeoutMillis) throws IOException {
         var header = new RequestHeader(api, version, clientId, ++correlation);
         ByteBuffer payload = builder.build(version).serializeWithHeader(header);
         socket.setSoTimeout(timeoutMillis);
@@ -69,6 +69,28 @@ final class WireConnection implements AutoCloseable {
         out.write(new byte[] {(byte) (frame.length >>> 24), (byte) (frame.length >>> 16), (byte) (frame.length >>> 8), (byte) frame.length});
         out.write(frame);
         out.flush();
+        return header.correlationId();
+    }
+
+    /** True when no byte arrives within the window: the connection stayed silent. A byte that does arrive is consumed and reported as not quiet. */
+    synchronized boolean quiet(int millis) throws IOException {
+        socket.setSoTimeout(millis);
+        try { in.read(); return false; }
+        catch (java.net.SocketTimeoutException silent) { return true; }
+    }
+
+    /** Read the next response frame as {@code api} at {@code version}, whatever its correlation: {correlation, response}. */
+    synchronized Object[] receive(Class<? extends AbstractResponse> type, ApiKeys api, short version, int timeoutMillis) throws IOException {
+        socket.setSoTimeout(timeoutMillis);
+        int length = in.readInt();
+        if (length < 4 || length > MAX_FRAME) throw new IOException("response frame length out of bounds: " + length);
+        var body = new byte[length];
+        in.readFully(body);
+        var buffer = ByteBuffer.wrap(body);
+        var responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
+        var response = AbstractResponse.parseResponse(api, buffer, version);
+        if (!type.isInstance(response)) throw new IOException("unexpected response type " + response.getClass().getSimpleName());
+        return new Object[] {responseHeader.correlationId(), response};
     }
 
     /** Send one request at {@code version} and return the correlated response, or fail; never retry or reinterpret. */

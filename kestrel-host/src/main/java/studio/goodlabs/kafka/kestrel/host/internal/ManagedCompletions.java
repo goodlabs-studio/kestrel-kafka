@@ -70,7 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
+                || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
@@ -140,6 +140,13 @@ final class ManagedCompletions {
                     } else if (receipt instanceof ProtocolExchangeReport.InitIdentity identity) {
                         actor(actors, identity.actor()).addProducerIdentities(ActorProducerIdentity.newBuilder().setProducerId(identity.producerId())
                                 .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()));
+                    } else if (receipt instanceof ProtocolExchangeReport.Pipeline pipeline) {
+                        var wire = studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorMetadataPipelineObservation.newBuilder()
+                                .setActionOrdinal(pipeline.ordinal()).addAllSentCorrelations(pipeline.sent());
+                        for (var r : pipeline.responses()) wire.addResponses(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.PipelineResponse.newBuilder()
+                                .setCorrelation(r.correlation()).setTopic(r.topic()));
+                        pipeline.quiet().ifPresent(wire::setQuiet);
+                        actor(actors, pipeline.actor()).addMetadataPipelines(wire);
                     } else if (receipt instanceof ProtocolExchangeReport.Admin admin) {
                         if (admin.route() != ProtocolExchangeReport.Route.NATIVE) throw unsupported(receipt);
                         var wire = ActorTopicAdminObservation.newBuilder().setActionOrdinal(admin.ordinal());
