@@ -43,7 +43,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **40 executable** by the Java native executor, 122 refused.
+162 default actor plans: **45 executable** by the Java native executor, 117 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused |
 |---|---|---|---|
@@ -64,37 +64,37 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce |
 | `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
-| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CommitConsumed |
-| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CommitConsumed |
+| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
+| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
 | `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow |
-| `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitAssignment; unsupported native action: AwaitValues; unsupported native action: CheckRevocations; unsupported native action: BindPartition; unsupported native action: Produce |
+| `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native action: Produce |
 | `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
-| `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native actor role: CONSUMER; unsupported native action: GroupExchange; unsupported native action: AwaitValues |
+| `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.coordinator-move-join` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.coordinator-move-leave` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.coordinator-move-sync` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
-| `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
+| `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override |
 | `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.departed-offset-commit` | EXACT_WIRE | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange; unsupported native action: OffsetRequest |
-| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CheckConsumerErrors |
-| `consumer.explicit-member-leave` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitAssignment; unsupported native action: AwaitValues |
+| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; unsupported native action: CheckConsumerErrors |
+| `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange |
 | `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator; unsupported native action: GroupExchange |
 | `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord; unsupported native action: PollRecords |
-| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CheckConsumerErrors |
+| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: CheckConsumerErrors |
 | `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange; unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
-| `consumer.live-illegal-generation` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
-| `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
-| `consumer.live-unknown-member` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
-| `consumer.membership-errors-then-move` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
+| `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |
+| `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |
+| `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |
+| `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: BindGroupCoordinator; unsupported native action: GroupExchange |
 | `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: BindGroupCoordinator; unsupported native action: GroupExchange; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator |
 | `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative; unsupported native action: ProduceAttempt |
-| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CommitConsumed |
-| `consumer.native-coordinator-move` | NATIVE_CLIENT | refused | unsupported native actor role: CONSUMER; unsupported native action: AwaitValues; unsupported native action: CommitConsumed |
+| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
+| `consumer.native-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native action: GroupExchange; unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
-| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: CONSUMER; unsupported native action: AwaitValues |
+| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
 | `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_GROUP_WIRE; unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: GroupExchange; unsupported native action: TransactionExchange; unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |

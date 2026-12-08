@@ -36,6 +36,7 @@ final class NativeActorSupportCases {
         expectRefusal("client.java37-broker-roll", "EXTERNAL_NATIVE", target);
         expectRefusal("admin.validate-only", "exact controller", target);
         expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
+        expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("metadata.pipeline-fifo", "MetadataPipeline", target);
     }
