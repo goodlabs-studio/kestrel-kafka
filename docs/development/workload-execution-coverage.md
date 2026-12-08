@@ -35,13 +35,23 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 ## Tracked blockers
 
+Every refusal reason maps to an issue, and the inventory test fails if one does not. The last column of the table names the issues for each plan.
+
 | Blocker | Issue |
 |---|---|
 | Subscribed-consumer plans need a groupless-subscription native binding | #359 |
 | External-native runtime plans need consumer-provided bindings | #360 |
-| Plans needing external interventions need consumer control | #361 |
-| Held InitProducerId, topic-ID Fetch and fenced-epoch faults the Java client cannot express or reproduce | #362 |
-| Remaining implementable operations (commit/error checks, group transactions, offset staging, Fetch v13+, exact controller admin) | #363 |
+| Plans needing external interventions (and static membership) need consumer control | #361 |
+| Held InitProducerId, topic-ID Fetch, fenced-epoch, heartbeat-window and group-expiry behaviour the Java client cannot express or reproduce | #362 |
+| Umbrella for the implementable operations below | #363 |
+| franz-go-specific producer profiles | #372 |
+| ProduceAttempt variants | #373 |
+| PollRecords/PollNative error policies | #374 |
+| Remaining exact-wire operations | #375 |
+| Group transactions, offset staging, transaction resolution | #376 |
+| Coordinator discovery, binding, batched offsets | #377 |
+| Remaining native client operations | #378 |
+| kfake CreateTopics response (Java Admin client NPE; needs ADR-0018 decision) | #379 |
 
 ## Inventory
 
@@ -49,169 +59,169 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 162 default actor plans: **63 executable** by the Java native executor, 99 refused.
 
-| Plan | Obligations | Java native executor | Reasons refused |
-|---|---|---|---|
-| `admin.expand-alter-topic` | EXACT_WIRE | executable |  |
-| `admin.multi-resource-create-topics` | EXACT_WIRE | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
-| `admin.multi-resource-delete-topics` | EXACT_WIRE | executable |  |
-| `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
-| `admin.validate-only` | EXACT_WIRE | refused | exact controller administration route (CONTROLLER) is not executed; exact controller administration route (DIRECT_CONTROLLER) is not executed; native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) |
-| `authorization.scoped-topic-batch` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: ScopedTopicExchange |
-| `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
-| `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
-| `client.java37-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish |
-| `client.java4-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish |
-| `client.librdkafka-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish |
-| `client.native-version-broker-roll` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
-| `client.new-broker-discovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords |
-| `client.sarama-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish |
-| `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce |
-| `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | executable |  |
-| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | executable |  |
-| `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow |
-| `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native action: Produce |
-| `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.coordinator-move-join` | EXACT_WIRE, NATIVE_CLIENT | refused | bounded group recovery operation JOIN_STABLE (a client algorithm, not one exact request) is not executed |
-| `consumer.coordinator-move-leave` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.coordinator-move-sync` | EXACT_WIRE, NATIVE_CLIENT | refused | bounded group recovery operation SYNC_OR_REJOIN (a client algorithm, not one exact request) is not executed |
-| `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override |
-| `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.departed-offset-commit` | EXACT_WIRE | refused | external interventions and barriers need explicit consumer control; unsupported native action: OffsetRequest |
-| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) |
-| `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |
-| `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator |
-| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord; unsupported native action: PollRecords |
-| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) |
-| `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
-| `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |
-| `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |
-| `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |
-| `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |
-| `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator |
-| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator |
-| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative; unsupported native action: ProduceAttempt |
-| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |
-| `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |
-| `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
-| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member |
-| `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch |
-| `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |
-| `coordinator.share-partition-isolation` | EXACT_WIRE | refused | unsupported native action: ShareCoordinatorLookup |
-| `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll |
-| `fetch.compaction-offset-gaps` | NATIVE_CLIENT | executable |  |
-| `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
-| `fetch.latest-offset-election` | NATIVE_CLIENT | refused | unsupported native action: AwaitDirectFetch |
-| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) |
-| `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied |
-| `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied |
-| `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: PollRecords |
-| `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
-| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
-| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
-| `fetch.session-pause-resume` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative |
-| `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | unsupported native action: PollNative |
-| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WirePartitionRead |
-| `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | unsupported native action: PollRecords |
-| `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery |
-| `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer |
-| `metadata.concurrent-auto-create` | NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery |
-| `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange |
-| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; unsupported native action: PollNative; unsupported native action: AwaitDiscovery |
-| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords |
-| `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset |
-| `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |
-| `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery |
-| `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; exact controller administration route (DIRECT_CONTROLLER) is not executed |
-| `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
-| `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline |
-| `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead |
-| `produce.acknowledgment-modes` | EXACT_WIRE | refused | unsupported native action: WireAcksProduce |
-| `produce.acks-all-idempotent-rolls` | NATIVE_CLIENT | executable |  |
-| `produce.acks-all-plain-rolls` | NATIVE_CLIENT | executable |  |
-| `produce.after-append-replica-shortfall` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `produce.before-apply-disconnect-idempotent` | NATIVE_CLIENT | executable |  |
-| `produce.before-apply-disconnect-plain` | NATIVE_CLIENT | executable |  |
-| `produce.compressed-leader-roll-gzip` | NATIVE_CLIENT | executable |  |
-| `produce.compressed-leader-roll-lz4` | NATIVE_CLIENT | executable |  |
-| `produce.compressed-leader-roll-snappy` | NATIVE_CLIENT | executable |  |
-| `produce.compressed-leader-roll-zstd` | NATIVE_CLIENT | executable |  |
-| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollRecords |
-| `produce.delivery-timeout-outage` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: ProduceAttempt |
-| `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |
-| `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer |
-| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt; unsupported native action: PollNative |
-| `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |
-| `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | unsupported native action: OpenRawProducer; unsupported native action: StartRawProduce; unsupported native action: AwaitRawProduce; unsupported native action: CheckRawConnection |
-| `produce.invalid-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata; unsupported native action: ProduceAttempt |
-| `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control |
-| `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireBatchProduce |
-| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt |
-| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt |
-| `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: EstablishRouting; unsupported native action: WireInitProducerId |
-| `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |
-| `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |
-| `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native |
-| `produce.sequence-error-route-stability` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control |
-| `produce.spurious-unknown-topic` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `produce.stale-leader-answer` | NATIVE_CLIENT | executable |  |
-| `produce.topic-authorization-isolation` | NATIVE_CLIENT | executable |  |
-| `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |
-| `produce.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |
-| `protocol.unknown-tag-equivalence` | EXACT_WIRE | refused | unsupported native action: ProtocolProbePair |
-| `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: FinalizedFeature |
-| `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: FinalizedFeature |
-| `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |
-| `transaction.broker-timeout-recovery` | NATIVE_CLIENT | executable |  |
-| `transaction.classic-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: ReadTopics |
-| `transaction.classic-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne |
-| `transaction.classic-protocol-order` | NATIVE_CLIENT | executable |  |
-| `transaction.competing-producer-fencing` | NATIVE_CLIENT | executable |  |
-| `transaction.concurrent-transactions-retry` | NATIVE_CLIENT | executable |  |
-| `transaction.coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: LookupCoordinator; unsupported native action: InitAtCoordinator |
-| `transaction.coordinator-restart-abort` | NATIVE_CLIENT | executable |  |
-| `transaction.coordinator-restart-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction |
-| `transaction.end-abort-response-loss` | NATIVE_CLIENT | executable |  |
-| `transaction.end-commit-response-loss` | NATIVE_CLIENT | executable |  |
-| `transaction.enrol-response-loss` | NATIVE_CLIENT | executable |  |
-| `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne; unsupported native action: ResolveTransaction; unsupported native action: RecoverTransaction |
-| `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: FinalizedFeature; unsupported native action: SeedRecord; unsupported native action: ProcessOne |
-| `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | unsupported native action: FinalizedFeature |
-| `transaction.init-response-loss` | NATIVE_CLIENT | refused | Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it |
-| `transaction.invalid-epoch-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.invalid-state-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.invalid-state-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.leader-crash-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction |
-| `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |
-| `transaction.native-produce-identity` | NATIVE_CLIENT | refused | unsupported native action: ObserveProducerIdentity |
-| `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction |
-| `transaction.producer-fenced-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.producer-fenced-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
-| `transaction.rejected-end-reuse` | NATIVE_CLIENT | executable |  |
-| `transaction.unknown-producer-recovery` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction |
-| `transaction.wire-commit-abort-continuity` | EXACT_WIRE | executable |  |
-| `transaction.wire-competing-sockets` | EXACT_WIRE | executable |  |
-| `transaction.wire-fenced-end-relay` | EXACT_WIRE | executable |  |
-| `transaction.wire-repeated-abort` | EXACT_WIRE | executable |  |
-| `transaction.wire-unknown-producer-reinit` | EXACT_WIRE | executable |  |
-| `transaction.wire-wrong-epoch-recovery` | EXACT_WIRE | executable |  |
+| Plan | Obligations | Java native executor | Reasons refused | Tracked in |
+|---|---|---|---|---|
+| `admin.expand-alter-topic` | EXACT_WIRE | executable |  |  |
+| `admin.multi-resource-create-topics` | EXACT_WIRE | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) | #379 |
+| `admin.multi-resource-delete-topics` | EXACT_WIRE | executable |  |  |
+| `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) | #379 |
+| `admin.validate-only` | EXACT_WIRE | refused | exact controller administration route (CONTROLLER) is not executed; exact controller administration route (DIRECT_CONTROLLER) is not executed; native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) | #375, #379 |
+| `authorization.scoped-topic-batch` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: ScopedTopicExchange | #361, #375 |
+| `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.java37-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
+| `client.java4-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
+| `client.librdkafka-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
+| `client.native-version-broker-roll` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.new-broker-discovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.sarama-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
+| `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce | #375 |
+| `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | executable |  |  |
+| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | executable |  |  |
+| `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow | #359 |
+| `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native action: Produce | #378 |
+| `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.coordinator-move-join` | EXACT_WIRE, NATIVE_CLIENT | refused | bounded group recovery operation JOIN_STABLE (a client algorithm, not one exact request) is not executed | #375 |
+| `consumer.coordinator-move-leave` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.coordinator-move-sync` | EXACT_WIRE, NATIVE_CLIENT | refused | bounded group recovery operation SYNC_OR_REJOIN (a client algorithm, not one exact request) is not executed | #375 |
+| `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override | #362 |
+| `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.departed-offset-commit` | EXACT_WIRE | refused | external interventions and barriers need explicit consumer control; unsupported native action: OffsetRequest | #361, #377 |
+| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #361, #362 |
+| `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
+| `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator | #377 |
+| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord; unsupported native action: PollRecords | #378, #374 |
+| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
+| `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
+| `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |  |
+| `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |  |
+| `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |  |
+| `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
+| `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator | #377 |
+| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator | #377 |
+| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative; unsupported native action: ProduceAttempt | #359, #374, #373 |
+| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
+| `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
+| `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
+| `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member | #361 |
+| `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch | #376 |
+| `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |  |
+| `coordinator.share-partition-isolation` | EXACT_WIRE | refused | unsupported native action: ShareCoordinatorLookup | #377 |
+| `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll | #361, #359, #378 |
+| `fetch.compaction-offset-gaps` | NATIVE_CLIENT | executable |  |  |
+| `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.latest-offset-election` | NATIVE_CLIENT | refused | unsupported native action: AwaitDirectFetch | #378 |
+| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) | #362 |
+| `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
+| `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
+| `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: PollRecords | #374 |
+| `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.session-pause-resume` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | unsupported native action: PollNative | #374 |
+| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WirePartitionRead | #359, #375 |
+| `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | unsupported native action: PollRecords | #374 |
+| `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
+| `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
+| `metadata.concurrent-auto-create` | NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
+| `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange | #377 |
+| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; unsupported native action: PollNative; unsupported native action: AwaitDiscovery | #359, #378, #374 |
+| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |
+| `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset | #378 |
+| `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |  |
+| `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery | #361, #378 |
+| `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenKeyedProducer; unsupported native action: OpenGroupConsumer; unsupported native action: ProduceKeyed; unsupported native action: PollProduced; exact controller administration route (DIRECT_CONTROLLER) is not executed | #378, #375 |
+| `metadata.pipeline-fifo` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
+| `metadata.pipeline-isolation` | EXACT_WIRE | refused | unsupported native action: MetadataPipeline | #375 |
+| `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: WirePartitionRead | #361, #375 |
+| `produce.acknowledgment-modes` | EXACT_WIRE | refused | unsupported native action: WireAcksProduce | #375 |
+| `produce.acks-all-idempotent-rolls` | NATIVE_CLIENT | executable |  |  |
+| `produce.acks-all-plain-rolls` | NATIVE_CLIENT | executable |  |  |
+| `produce.after-append-replica-shortfall` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `produce.before-apply-disconnect-idempotent` | NATIVE_CLIENT | executable |  |  |
+| `produce.before-apply-disconnect-plain` | NATIVE_CLIENT | executable |  |  |
+| `produce.compressed-leader-roll-gzip` | NATIVE_CLIENT | executable |  |  |
+| `produce.compressed-leader-roll-lz4` | NATIVE_CLIENT | executable |  |  |
+| `produce.compressed-leader-roll-snappy` | NATIVE_CLIENT | executable |  |  |
+| `produce.compressed-leader-roll-zstd` | NATIVE_CLIENT | executable |  |  |
+| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollRecords | #359, #374 |
+| `produce.delivery-timeout-outage` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: ProduceAttempt | #372, #373 |
+| `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |  |
+| `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
+| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt; unsupported native action: PollNative | #359, #373, #374 |
+| `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
+| `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | unsupported native action: OpenRawProducer; unsupported native action: StartRawProduce; unsupported native action: AwaitRawProduce; unsupported native action: CheckRawConnection | #375 |
+| `produce.invalid-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata; unsupported native action: ProduceAttempt | #375, #373 |
+| `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
+| `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireBatchProduce | #375 |
+| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt | #359, #373 |
+| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt | #359, #373 |
+| `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: EstablishRouting; unsupported native action: WireInitProducerId | #375 |
+| `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |  |
+| `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |  |
+| `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native | #372 |
+| `produce.sequence-error-route-stability` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
+| `produce.spurious-unknown-topic` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `produce.stale-leader-answer` | NATIVE_CLIENT | executable |  |  |
+| `produce.topic-authorization-isolation` | NATIVE_CLIENT | executable |  |  |
+| `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |  |
+| `produce.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |  |
+| `protocol.unknown-tag-equivalence` | EXACT_WIRE | refused | unsupported native action: ProtocolProbePair | #375 |
+| `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: FinalizedFeature | #361, #376 |
+| `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: FinalizedFeature | #361, #376 |
+| `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |  |
+| `transaction.broker-timeout-recovery` | NATIVE_CLIENT | executable |  |  |
+| `transaction.classic-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: ReadTopics | #378 |
+| `transaction.classic-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
+| `transaction.classic-protocol-order` | NATIVE_CLIENT | executable |  |  |
+| `transaction.competing-producer-fencing` | NATIVE_CLIENT | executable |  |  |
+| `transaction.concurrent-transactions-retry` | NATIVE_CLIENT | executable |  |  |
+| `transaction.coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: LookupCoordinator; unsupported native action: InitAtCoordinator | #377 |
+| `transaction.coordinator-restart-abort` | NATIVE_CLIENT | executable |  |  |
+| `transaction.coordinator-restart-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.end-abort-response-loss` | NATIVE_CLIENT | executable |  |  |
+| `transaction.end-commit-response-loss` | NATIVE_CLIENT | executable |  |  |
+| `transaction.enrol-response-loss` | NATIVE_CLIENT | executable |  |  |
+| `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne; unsupported native action: ResolveTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: FinalizedFeature; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
+| `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | unsupported native action: FinalizedFeature | #376 |
+| `transaction.init-response-loss` | NATIVE_CLIENT | refused | Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it | #362 |
+| `transaction.invalid-epoch-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.invalid-state-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.invalid-state-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.leader-crash-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction | #376 |
+| `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |  |
+| `transaction.native-produce-identity` | NATIVE_CLIENT | refused | unsupported native action: ObserveProducerIdentity | #376 |
+| `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction | #376 |
+| `transaction.producer-fenced-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.producer-fenced-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.rejected-end-reuse` | NATIVE_CLIENT | executable |  |  |
+| `transaction.unknown-producer-recovery` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.wire-commit-abort-continuity` | EXACT_WIRE | executable |  |  |
+| `transaction.wire-competing-sockets` | EXACT_WIRE | executable |  |  |
+| `transaction.wire-fenced-end-relay` | EXACT_WIRE | executable |  |  |
+| `transaction.wire-repeated-abort` | EXACT_WIRE | executable |  |  |
+| `transaction.wire-unknown-producer-reinit` | EXACT_WIRE | executable |  |  |
+| `transaction.wire-wrong-epoch-recovery` | EXACT_WIRE | executable |  |  |
 
 <!-- END GENERATED COVERAGE -->
