@@ -22,7 +22,7 @@ KESTREL_WRITE_COVERAGE=1 ./gradlew :kestrel-adapters:kafka-actors:test --tests '
 A refusal is a statement that this executor cannot do the plan faithfully, not that the plan is wrong. Each reason is prefixed with its kind, so that a restriction that only reflects what has been qualified so far is never mistaken for a limit of Java or Kafka. The kinds, each with a different remedy:
 
 * **Not yet implemented, implementable with the Java client or exact wire.** The action is named in the reason (`[not implemented] unsupported native action: X`). These are the work that remains in #338; the order is driven by how many plans each unlocks.
-* **The Java client cannot express the declared behaviour (`[client limit]`).** Examples: a subscription without a consumer group, forcing a Metadata exchange the client would answer from its cache, `initTransactions()` being synchronous while the plan requires a held identity response. The executor refuses rather than substitute different wire behaviour. These plans need a different native client binding, supplied through `startExternal` or a consumer-provided `ActorExecutor`.
+* **The Java client cannot express the declared behaviour (`[client limit]`).** Examples: a subscription without a consumer group, forcing a Metadata exchange the client would answer from its cache. A synchronous client call is not by itself such a limit: `initTransactions()` blocks, but the executor runs it on an owned operation when a plan queues work and reaches a checkpoint while the identity response is held, so that plan is executed. The executor refuses rather than substitute different wire behaviour. These plans need a different native client binding, supplied through `startExternal` or a consumer-provided `ActorExecutor`.
 * **kfake qualification restriction (`[kfake qualification]`).** The plan was run on the kfake sidecar and its declared fault or timing was not reproduced, or kfake itself fails the exchange. This is a statement about that backend and about what has been established, not a proven limit of the Java client or of Kafka: the cause is often not established, and the plan may well pass on real Kafka. These refusals are applied to the kfake target only (`NativeActorSupport.blockers` checks the target): on any other target the plan is admitted with no qualification claim, so that it can be qualified there, and admission is not support. They are to be re-examined when real-Kafka qualification runs, not treated as permanent.
 * **External intervention.** Plans that need the product under test to be acted on (restarts, configuration, listener changes) need the consumer to supply that intervention; a generic executor cannot.
 
@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **99 executable** by the Java native executor, 63 refused.
+162 default actor plans: **100 executable** by the Java native executor, 62 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -205,7 +205,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | executable |  |  |
 | `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #362 |
 | `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #362 |
-| `transaction.init-response-loss` | NATIVE_CLIENT | refused | [client limit] Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it | #362 |
+| `transaction.init-response-loss` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-epoch-end` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-state-end` | NATIVE_CLIENT | executable |  |  |

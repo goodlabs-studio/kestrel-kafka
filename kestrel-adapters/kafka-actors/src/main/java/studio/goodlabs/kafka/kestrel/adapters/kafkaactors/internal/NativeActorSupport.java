@@ -88,7 +88,6 @@ public final class NativeActorSupport {
             else if (!supports(a)) reasons.add("[not implemented] unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
-        heldTransactionIdentity(definition, roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
         undeliverableDuringOutage(definition, plan.actions(), reasons);
         nativeCreateOnKfake(plan.actions(), target, reasons);
@@ -117,21 +116,6 @@ public final class NativeActorSupport {
             }
             var actor = actorOf(action);
             if (actor != null) { fresh.remove(actor); }
-        }
-    }
-
-    /**
-     * {@code KafkaProducer.initTransactions()} is synchronous, so a plan cannot queue work or reach a live checkpoint
-     * while the identity exchange is outstanding. When the scenario withholds that response, the control lane that
-     * must release it can never be reached.
-     */
-    private static void heldTransactionIdentity(PortableScenario definition, Map<String, Role> roles, Set<String> reasons) {
-        if (!roles.containsValue(Role.TRANSACTIONAL_PRODUCER)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject
-                    && inject.rule().selector().api().equals(KnownKafkaIds.INIT_PRODUCER_ID)
-                    && inject.rule().action() instanceof RuleAction.WithholdResponse)
-                reasons.add("[client limit] Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it");
         }
     }
 
