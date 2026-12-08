@@ -22,6 +22,7 @@ dependencies {
     testImplementation(project(":kestrel-host"))
     testImplementation(libs.grpc.api)
     testImplementation(libs.grpc.stub)
+    testImplementation(libs.grpc.protobuf)
     testImplementation(libs.protobuf.java)
     testImplementation(libs.grpc.netty.shaded)
     testImplementation(libs.kafka.clients)

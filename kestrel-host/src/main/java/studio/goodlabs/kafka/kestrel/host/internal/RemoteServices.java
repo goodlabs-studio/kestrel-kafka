@@ -350,6 +350,39 @@ public final class RemoteServices {
         }
 
         @Override
+        public void listManagedExecutors(RemoteProto.ListManagedExecutorsRequest request,
+                StreamObserver<RemoteProto.ListManagedExecutorsResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
+                return core.listManagedExecutors();
+            });
+        }
+
+        @Override
+        public void validateManagedRun(RemoteProto.ValidateManagedRunRequest request,
+                StreamObserver<RemoteProto.ValidateManagedRunResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
+                return core.validateManagedRun(request);
+            });
+        }
+
+        @Override
+        public void createManagedRun(RemoteProto.CreateManagedRunRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
+                return core.createManagedRun(request);
+            });
+        }
+
+        /** A new operation is its own feature: an old or unconfigured host refuses it explicitly, never falls back. */
+        private static List<String> withFeature(List<String> required, String feature) {
+            var all = new java.util.ArrayList<>(required);
+            if (!all.contains(feature)) all.add(feature);
+            return all;
+        }
+
+        @Override
         public void validateScenario(RemoteProto.ValidateScenarioRequest request, StreamObserver<RemoteProto.ValidateScenarioResponse> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());

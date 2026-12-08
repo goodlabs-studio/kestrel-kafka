@@ -32,6 +32,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         }
     }
     static final Duration CLOSE_BOUND = Duration.ofSeconds(15);
+    private final RunProvenance provenance;
     private final StepProgress progress = StepProgress.create();
     private final Thread worker;
     private final Runnable onCancel;
@@ -40,16 +41,17 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     private boolean cancelled;
     private Result<R> terminal;
 
-    RunHandle(java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report) {
-        this(execute, report, RunOptions.EvidenceRetention.SUMMARY_ONLY);
+    RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report) {
+        this(provenance, execute, report, RunOptions.EvidenceRetention.SUMMARY_ONLY);
     }
 
-    RunHandle(java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
+    RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
             RunOptions.EvidenceRetention retention) {
-        this(execute, report, retention, () -> {}, () -> {});
+        this(provenance, execute, report, retention, () -> {}, () -> {});
     }
-    RunHandle(java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
+    RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
             RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
+        this.provenance = Objects.requireNonNull(provenance, "provenance");
         this.onCancel = Objects.requireNonNull(onCancel);
         this.onTerminal = Objects.requireNonNull(onTerminal);
         var evidence = new AtomicReference<Evidence>();
@@ -80,9 +82,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     void start() { worker.start(); }
     private synchronized boolean cancelled() { return cancelled; }
     /** Definition and execution identity; remains readable after terminal cleanup and close. */
-    public RunProvenance provenance() {
-        throw new UnsupportedOperationException("proposed run provenance is not implemented");
-    }
+    public RunProvenance provenance() { return provenance; }
     public synchronized State state() { return state; }
     public List<StepResult> steps() { return progress.snapshot(); }
     public synchronized Optional<Result<R>> outcome() { return Optional.ofNullable(terminal); }

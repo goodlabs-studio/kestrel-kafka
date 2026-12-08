@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.util.Objects;
 import java.util.List;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
+import studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry;
 import java.util.concurrent.TimeUnit;
 import studio.goodlabs.kafka.kestrel.host.internal.HostCore;
 import studio.goodlabs.kafka.kestrel.host.internal.RemoteServices;
@@ -46,10 +47,14 @@ public final class KestrelHost implements AutoCloseable {
      * @throws IOException if the port cannot be bound
      */
     public static KestrelHost start(HostOptions options) throws IOException {
+        return start(options, ManagedExecutorRegistry.empty());
+    }
+
+    private static KestrelHost start(HostOptions options, ManagedExecutorRegistry managed) throws IOException {
         Objects.requireNonNull(options, "options");
         HostCore core = new HostCore(
                 options.registry(), Verifier.parse(options.principalVerifier()), options.limits(), options.witnesses(), options.faults(), options.holds(),
-                options.scenarios(), options.runLimits());
+                options.scenarios(), options.runLimits(), managed);
         NettyServerBuilder builder = NettyServerBuilder.forAddress(
                 new InetSocketAddress(InetAddress.getLoopbackAddress(), options.port()), InsecureServerCredentials.create());
         RemoteServices.services(core)
@@ -58,10 +63,15 @@ public final class KestrelHost implements AutoCloseable {
         return new KestrelHost(core, server);
     }
 
-    /** Proposed explicit managed-executor allowlist. No remote loading of code, paths or commands.
-     * Existing start(options) retains its behavior and registers no managed executors. */
+    /**
+     * Starts a host that serves managed execution through exactly these locally installed providers: an explicit allowlist,
+     * with no remote loading of code, paths or commands and no global discovery. A duplicate exact reference is refused
+     * ({@link IllegalArgumentException}). {@link #start(HostOptions)} registers none, so the managed-execution feature is not
+     * advertised and a host never needs the optional adapter merely to start.
+     */
     public static KestrelHost start(HostOptions options, List<ActorExecutorProvider> executors) throws IOException {
-        throw new UnsupportedOperationException("proposed host managed execution is not implemented");
+        Objects.requireNonNull(executors, "executors");
+        return start(options, ManagedExecutorRegistry.of(executors));
     }
 
     /** The loopback port the host listens on. */

@@ -124,12 +124,32 @@ final class RemoteScenarios {
             Optional<studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity> security) {}
 
     /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
-    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest) {
+    record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest,
+            Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed) {
+
+        Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest) {
+            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, Optional.empty());
+        }
 
         RemoteProto.ExecutionProvenance provenance() {
             // The Java ports do not report the backend implementation's version, and the host never invents one.
-            return RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend()).build();
+            var wire = RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend());
+            // Fixed at admission and present only on a managed run; the profile is a declaration, not wire evidence.
+            managed.ifPresent(descriptor -> wire.setManagedExecutor(managedExecutor(descriptor)));
+            return wire.build();
         }
+    }
+
+    /** The non-secret wire form of an installed provider's declaration. */
+    static RemoteProto.ManagedExecutorDescriptor managedExecutor(studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor descriptor) {
+        var wire = RemoteProto.ManagedExecutorDescriptor.newBuilder().setReference(RemoteProto.ManagedExecutorReference.newBuilder()
+                .setId(descriptor.reference().id()).setRevision(descriptor.reference().revision())).setDescription(descriptor.description());
+        if (descriptor.clientProfile().declared()) {
+            var profile = RemoteProto.ClientProfileSpec.newBuilder().setLibrary(descriptor.clientProfile().library());
+            descriptor.clientProfile().selectedModes().stream().map(m -> m.value()).sorted().forEach(profile::addModes);
+            wire.setClientProfile(profile);
+        }
+        return wire.build();
     }
 
     /**
@@ -138,10 +158,14 @@ final class RemoteScenarios {
      * whose options it refuses ends {@code INVALID}.
      */
     static Target toTarget(RemoteProto.CreateRunRequest request, Set<String> backends) {
-        if (!request.hasTarget()) {
+        return toTarget(request.hasTarget(), request.getTarget(), backends);
+    }
+
+    static Target toTarget(boolean present, RemoteProto.ExecutionTarget target, Set<String> backends) {
+        if (!present) {
             throw invalid("the execution target is required: it names the backend the definition runs on (a definition never does)");
         }
-        RemoteProto.ExecutionTarget wire = request.getTarget();
+        RemoteProto.ExecutionTarget wire = target;
         if (wire.getBackend().isBlank()) {
             throw invalid("the execution target names no backend");
         }
@@ -183,6 +207,38 @@ final class RemoteScenarios {
         String bindingDigest = binding == null ? "" : Fingerprint.ofActorBinding(binding);
         return new Launch(plan, target, effective, binding == null ? baseFingerprint : baseFingerprint + ":" + bindingDigest,
                 retain, binding, request.getDefinition().getActorWorkload(), bindingDigest);
+    }
+
+    /**
+     * Binds a plan to a target for a managed run. There is no external actor binding: the provider is the client, so the run
+     * has no intervention receipt and no consumer completion. The request identity extends the creation identity with the
+     * execution mode and the exact provider, leaving every existing fingerprint unchanged.
+     */
+    static Launch launchManaged(RemoteProto.CreateManagedRunRequest request, Plan plan, Target target,
+            studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor descriptor) {
+        var asRun = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(request.getIdempotencyKey())
+                .setDefinition(request.getDefinition()).setTarget(request.getTarget()).setEvidencePolicy(request.getEvidencePolicy()).build();
+        var base = launchWithoutBinding(asRun, plan, target);
+        String fingerprint = base.fingerprint() + ":managed:" + descriptor.reference().id().length() + ":" + descriptor.reference().id()
+                + "@" + descriptor.reference().revision();
+        return new Launch(plan, target, base.scenario(), fingerprint, base.retainEvidence(), null, request.getDefinition().getActorWorkload(), "",
+                Optional.of(descriptor));
+    }
+
+    private static Launch launchWithoutBinding(RemoteProto.CreateRunRequest request, Plan plan, Target target) {
+        Scenario effective;
+        try {
+            var cluster = plan.scenario().cluster().withEndpoints(target.endpoints());
+            if (target.security().isPresent()) cluster = cluster.withSecurity(target.security().get());
+            effective = plan.definition().bindTarget(cluster);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the execution target is not valid with the definition's cluster: " + bad.getMessage());
+        }
+        var policy = request.getEvidencePolicy();
+        if (policy == RemoteProto.RunEvidencePolicy.UNRECOGNIZED) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "unknown evidence policy");
+        boolean retain = policy == RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL;
+        return new Launch(plan, target, effective, Fingerprint.ofRunCreation(request.getDefinition(), request.getTarget(), retain), retain, null,
+                request.getDefinition().getActorWorkload(), "");
     }
 
     /**

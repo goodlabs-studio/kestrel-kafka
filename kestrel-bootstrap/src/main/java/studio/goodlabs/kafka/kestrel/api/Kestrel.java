@@ -42,27 +42,37 @@ public final class Kestrel implements AutoCloseable {
     private final BackendRegistry registry;
     private final ExecutionTarget defaultTarget;
     private final boolean ownsRegistry;
+    private final ManagedExecutorRegistry managed;
     private final Set<RunHandle<?>> runs = new LinkedHashSet<>();
     private final Set<ClusterHandle> clusters = new LinkedHashSet<>();
     private boolean closed;
     private int openingClusters;
 
-    private Kestrel(BackendRegistry registry, boolean ownsRegistry, ExecutionTarget target) {
-        this.registry = registry; this.ownsRegistry = ownsRegistry; this.defaultTarget = target;
+    private Kestrel(BackendRegistry registry, boolean ownsRegistry, ExecutionTarget target, ManagedExecutorRegistry managed) {
+        this.registry = registry; this.ownsRegistry = ownsRegistry; this.defaultTarget = target; this.managed = managed;
     }
     public static Builder builder() { return new Builder(); }
     public static final class Builder {
         private BackendRegistry registry;
         private ExecutionTarget target;
+        private final List<ActorExecutorProvider> providers = new ArrayList<>();
         public Builder defaultTarget(ExecutionTarget value) { target = Objects.requireNonNull(value); return this; }
         /** Explicit borrowed registry: closing this facade never closes the shared registry. */
         public Builder sharedRegistry(BackendRegistry value) { registry = Objects.requireNonNull(value); return this; }
-        /** Register a locally installed managed executor. Duplicate exact references are invalid.
-         * Proposed contract: this skeleton does not register or discover providers. */
+        /** Register a locally installed managed executor. A duplicate exact reference is invalid. Nothing is selected,
+         * discovered or loaded implicitly: an unregistered executor does not exist for this facade. */
         public Builder actorExecutor(ActorExecutorProvider provider) {
-            throw new UnsupportedOperationException("proposed managed executor registration is not implemented");
+            Objects.requireNonNull(provider, "provider");
+            var reference = Objects.requireNonNull(provider.descriptor(), "provider descriptor").reference();
+            if (providers.stream().anyMatch(p -> p.descriptor().reference().equals(reference)))
+                throw new IllegalArgumentException("duplicate managed executor " + reference.id() + "@" + reference.revision());
+            providers.add(provider);
+            return this;
         }
-        public Kestrel build() { return new Kestrel(registry == null ? BackendRegistry.discover() : registry, registry == null, target); }
+        public Kestrel build() {
+            return new Kestrel(registry == null ? BackendRegistry.discover() : registry, registry == null, target,
+                    ManagedExecutorRegistry.of(providers));
+        }
     }
     public CatalogueAccess catalogue() { return new CatalogueAccess(); }
     public ScenarioAccess scenarios() { return new ScenarioAccess(); }
@@ -134,30 +144,43 @@ public final class Kestrel implements AutoCloseable {
         public PortableScenario compose(PortableScenario base, ScenarioExtension extension) {
             throw new UnsupportedOperationException("proposed additive composition is not implemented");
         }
-        /** Snapshot of locally registered providers, not an assertion of per-plan support. */
-        public List<ActorExecutorProvider.Descriptor> managedExecutors() {
-            throw new UnsupportedOperationException("proposed managed executor discovery is not implemented");
-        }
-        /** Pure validation of the complete plan against an exact registered provider, using validateActors.
-         * Empty means no known structural/binding refusal; it is not a verdict or backend qualification. */
+        /** Snapshot of locally registered providers sorted by reference: not an assertion of per-plan support. */
+        public List<ActorExecutorProvider.Descriptor> managedExecutors() { return managed.descriptors(); }
+        /** Pure validation of the complete plan against an exact registered provider, using the shared managed admission.
+         * Empty means no known structural or binding refusal; it is not a verdict or backend qualification. An unknown
+         * provider is {@link java.util.NoSuchElementException}. No client or backend session is opened. */
         public Optional<ScenarioOutcome> validateManaged(PortableScenario definition, RunOptions options,
                 ActorExecutorProvider.Reference executor) {
-            throw new UnsupportedOperationException("proposed managed preflight is not implemented");
+            Objects.requireNonNull(definition); Objects.requireNonNull(options);
+            return ManagedActorExecution.validate(definition, options, managed.create(executor));
         }
-        /** Execute through the registered provider on the same runner as startActors.
-         * No external actor signals, implicit provider selection, fallback or second runner. */
+        /** Execute through the registered provider on the same runner as startActors. A plan the provider cannot execute is a
+         * terminal Unsupported run created without provisioning. No external actor signals, implicit provider selection,
+         * fallback or second runner; an unknown provider is {@link java.util.NoSuchElementException} before any run exists. */
         public RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
                 ActorExecutorProvider.Reference executor) {
-            throw new UnsupportedOperationException("proposed managed execution is not implemented");
+            return startManaged(definition, options, executor, provenanceOf(definition, options, Optional.empty(), Map.of(),
+                    Optional.of(managed.descriptor(executor))));
         }
-        /** Preserve exact catalogue identity and bound parameters in run provenance. */
+        /** Preserve exact catalogue identity and bound parameters in run provenance. The entry is first checked against the
+         * catalogue's own registration of that exact revision. */
         public RunHandle<WorkloadObservations> startManaged(Catalogue.Entry entry, RunOptions options,
                 ActorExecutorProvider.Reference executor) {
-            throw new UnsupportedOperationException("proposed managed catalogue execution is not implemented");
+            Catalogue.verify(entry);
+            return startManaged(entry.definition(), options, executor, provenanceOf(entry.definition(), options,
+                    Optional.of(entry.revision()), entry.arguments(), Optional.of(managed.descriptor(executor))));
+        }
+        private RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
+                ActorExecutorProvider.Reference reference, RunProvenance provenance) {
+            Objects.requireNonNull(definition); Objects.requireNonNull(options);
+            var executor = managed.create(reference);
+            return startActors(definition, options, executor, provenance);
         }
         /** Preserve exact catalogue identity and bound parameters for the consumer-owned lane. */
         public ExternalRun startExternal(Catalogue.Entry entry, RunOptions options, ExternalWorkloadBinding binding) {
-            throw new UnsupportedOperationException("proposed catalogue external execution is not implemented");
+            Catalogue.verify(entry);
+            return startExternal(entry.definition(), options, binding, provenanceOf(entry.definition(), options,
+                    Optional.of(entry.revision()), entry.arguments(), Optional.empty()));
         }
         public Optional<ScenarioOutcome> validate(Scenario scenario) { return ScenarioValidation.validate(scenario, StepScenarioRunner.withoutWorkload()); }
         /** Pure validation of a portable experiment, not proof that a consumer can execute its actors. */
@@ -186,11 +209,16 @@ public final class Kestrel implements AutoCloseable {
         }
         /** The Java caller drives the declared operations through native clients, using the same control lane as remote execution. */
         public ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding) {
+            Objects.requireNonNull(definition); Objects.requireNonNull(options);
+            return startExternal(definition, options, binding, provenanceOf(definition, options, Optional.empty(), Map.of(), Optional.empty()));
+        }
+        private ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding,
+                RunProvenance provenance) {
             Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(binding);
             var target = options.target();
             var monitor = new Object();
             var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), change -> {});
-            var run = new RunHandle<WorkloadObservations>(progress -> {
+            var run = new RunHandle<WorkloadObservations>(provenance, progress -> {
                 var invalid = validateBinding(definition, binding);
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 final Scenario bound;
@@ -204,37 +232,23 @@ public final class Kestrel implements AutoCloseable {
         /** Check whether a managed native executor can run this portable definition. External
          * product interventions and barriers still require the explicit external control API. */
         public Optional<ScenarioOutcome> validateActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
-            Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(executor);
-            var invalid = ScenarioValidation.validate(definition);
-            if (invalid.isPresent()) return invalid;
-            if (definition.actorWorkload().isEmpty())
-                return Optional.of(new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"));
-            var plan = definition.actorWorkload().orElseThrow();
-            if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
-                return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                        "managed actor execution requires a plan without external interventions or barriers"));
-            if (!ActorReportContract.supportsJava(plan))
-                return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                        "Java typed receipt vocabulary does not cover this actor plan"));
-            var refusal = executor.unsupported(definition, options.target());
-            if (refusal.isPresent()) return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, refusal.orElseThrow()));
-            final Scenario bound;
-            try { bound = definition.bindTarget(options.target().bind(definition.scenario().cluster())); }
-            catch (IllegalArgumentException malformed) { return Optional.of(new ScenarioOutcome.Invalid(malformed.getMessage())); }
-            var targetInvalid = ScenarioValidation.validateTarget(bound);
-            if (targetInvalid.isPresent()) return targetInvalid;
-            return ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(actorDriver(plan, executor, new AtomicReference<>())));
+            return ManagedActorExecution.validate(definition, options, executor);
         }
         /** Execute a declared actor plan with native clients on the scenario runner's owned workload
          * thread. No consumer-owned checkpoint loop or manual completion signal is required. */
         public RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
+            return startActors(definition, options, executor, provenanceOf(definition, options, Optional.empty(), Map.of(), Optional.empty()));
+        }
+        private RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor,
+                RunProvenance provenance) {
             var report = new AtomicReference<WorkloadObservations>();
-            return submit(new RunHandle<>(progress -> {
+            return submit(new RunHandle<>(provenance, progress -> {
                 var invalid = validateActors(definition, options, executor);
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var target = options.target();
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                var driver = actorDriver(definition.actorWorkload().orElseThrow(), executor, report);
+                var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
+                        completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, progress);
             }, report::get, options.evidenceRetention()));
         }
@@ -252,7 +266,7 @@ public final class Kestrel implements AutoCloseable {
         public RunHandle<WorkloadObservations> start(Scenario scenario, RunOptions options) {
             var target = options.target();
             var bound = bind(scenario, target);
-            return submit(new RunHandle<>(p -> {
+            return submit(new RunHandle<>(provenanceOf(scenario, target), p -> {
                 var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withoutWorkload());
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var targetInvalid = ScenarioValidation.validateTarget(bound);
@@ -269,7 +283,7 @@ public final class Kestrel implements AutoCloseable {
             var report = new AtomicReference<R>();
             var bound = bind(definition.scenario(), target);
             var driver = driver(definition, workload, report);
-            return submit(new RunHandle<>(p -> {
+            return submit(new RunHandle<>(provenanceOf(definition.scenario(), target), p -> {
                 var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver));
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var targetInvalid = ScenarioValidation.validateTarget(bound);
@@ -290,33 +304,14 @@ public final class Kestrel implements AutoCloseable {
             try (var run = start(def, options, workload)) { return run.await(awaitBound); }
         }
     }
-    private static WorkloadDriver.Cooperative actorDriver(ActorWorkload plan, ActorExecutor executor,
-            AtomicReference<WorkloadObservations> retained) {
-        return new WorkloadDriver.Cooperative() {
-            @Override public ClientProfile clientProfile() { return executor.clientProfile(); }
-            @Override public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
-                    Checkpoints checkpoints) throws Exception {
-                if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
-                final WorkloadObservations observations;
-                var completed = new ArrayList<Integer>();
-                try (var session = executor.open(plan, endpoints)) {
-                    for (int i = 0; i < plan.actions().size(); i++) {
-                        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted");
-                        var action = plan.actions().get(i);
-                        if (action instanceof ActorWorkload.Checkpoint checkpoint) checkpoints.checkpoint(checkpoint.name());
-                        else session.execute(i + 1, action);
-                        completed.add(i + 1);
-                    }
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
-                    var completion = new ActorReportContract.Completion(completed, plan.actors().stream().map(ActorWorkload.Actor::id).toList(), session.reports());
-                    ActorReportContract.validateJava(plan, completion);
-                    observations = completion.observations().orElseGet(ExternalWorkloadControl.Done::new);
-                }
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted during cleanup");
-                retained.set(observations);
-                return observations;
-            }
-        };
+    /** Non-secret identity of what was admitted and where it runs; target options and credentials never appear. */
+    private static RunProvenance provenanceOf(PortableScenario definition, RunOptions options, Optional<String> revision,
+            Map<String, String> parameters, Optional<ActorExecutorProvider.Descriptor> executor) {
+        return new RunProvenance(definition.scenario().name(), revision, parameters, Optional.empty(),
+                options.target().backend(), Optional.empty(), executor);
+    }
+    private static RunProvenance provenanceOf(Scenario scenario, ExecutionTarget target) {
+        return new RunProvenance(scenario.name(), Optional.empty(), Map.of(), Optional.empty(), target.backend(), Optional.empty(), Optional.empty());
     }
     private static Scenario bind(Scenario scenario, ExecutionTarget target) {
         return scenario.withCluster(target.bind(scenario.cluster()));

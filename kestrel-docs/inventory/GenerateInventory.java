@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorRouteOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.GroupTrafficOracle;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorObligations;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 
@@ -147,7 +148,11 @@ public final class GenerateInventory {
             }
             if (entry.actorWorkload().isPresent()) {
                 ActorWorkload workload = entry.actorWorkload().orElseThrow();
-                catalogue.append("### Default actor workload\n\n| Actor | Role |\n|---|---|\n");
+                var obligations = ActorObligations.of(workload);
+                catalogue.append("### Default actor workload\n\nExecution obligations: ")
+                        .append(obligations.stream().map(k -> k.name().toLowerCase(Locale.ROOT).replace('_', '-')).sorted().collect(Collectors.joining(", ")))
+                        .append(ActorObligations.mixed(obligations) ? " (mixed)" : "")
+                        .append(". These describe what executing the plan requires, not which executor exists.\n\n| Actor | Role |\n|---|---|\n");
                 for (var actor : workload.actors()) {
                     catalogue.append("| ").append(cell(actor.id())).append(" | ").append(actor.role()).append(" |\n");
                 }

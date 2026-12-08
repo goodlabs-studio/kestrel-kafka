@@ -21,7 +21,8 @@ public final class NativeActorSupport {
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
             return Optional.of("external interventions and barriers need explicit consumer control");
         for (var a : plan.actors()) {
-            if (a.role() != Role.PRODUCER && a.role() != Role.IDEMPOTENT_PRODUCER && a.role() != Role.DIRECT_CONSUMER)
+            if (a.role() != Role.PRODUCER && a.role() != Role.IDEMPOTENT_PRODUCER && a.role() != Role.DIRECT_CONSUMER
+                    && a.role() != Role.WIRE)
                 return Optional.of("unsupported native actor role: " + a.role());
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
             // semantics cannot be silently translated into the Java client's different controls.
@@ -45,6 +46,8 @@ public final class NativeActorSupport {
         if (a instanceof QueueProduce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
         if (a instanceof ProduceAttempt p) return fixed(p.record()) && p.retryMillis() == 0
                 && p.outcome() != AttemptOutcome.ERROR_CODES && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
+        // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
+        if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
         if (a instanceof PollRecords p) return p.expectedError() == 0 && p.errorPolicy() == PollErrors.STRICT;
         if (a instanceof PollNative p) return !p.tolerateErrors();

@@ -38,6 +38,15 @@ val realKafkaHostClasspath: Configuration by configurations.creating {
     attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME)) }
 }
 
+// The host a Go harness reaches managed execution through: the ordinary host plus the optional Kafka client adapter, installed
+// only by an explicit --managed-executor argument. Separate from hostClasspath so the ordinary suite never carries a Kafka client.
+val managedHostClasspath: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    extendsFrom(hostClasspath)
+    attributes { attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME)) }
+}
+
 val nativeClassifier: String = run {
     val os = System.getProperty("os.name").lowercase()
     val arch = System.getProperty("os.arch").lowercase()
@@ -63,6 +72,8 @@ dependencies {
     hostClasspath(project(":kestrel-adapters:grpc"))
     // The real Kafka backend and its managed provisioner, for the opt-in goTestRealKafka only.
     realKafkaHostClasspath(project(":kestrel-backends:kafka-real-managed"))
+    // The optional Kafka client adapter, for the opt-in goTestManaged only.
+    managedHostClasspath(project(":kestrel-adapters:kafka-actors"))
 }
 
 val goDir = layout.projectDirectory
@@ -320,6 +331,25 @@ val goBench by tasks.registering(Exec::class) {
             "go", "test", "-count=1", "-run", "^$", "-bench", providers.gradleProperty("kestrel.goBench").orElse("Lifecycle").get(),
             "-benchtime", providers.gradleProperty("kestrel.goBenchtime").orElse("3x").get(), "-timeout", "30m", "./conformance/",
         )
+    }
+}
+
+// Managed execution from a Go consumer (#344): the host installs the optional Kafka provider and the Go test only lists, validates,
+// creates and observes a run; it implements no workload. Opt-in (the tag managed), over the real kfake sidecar, no Docker.
+val goTestManaged by tasks.registering(Exec::class) {
+    mustRunAfter(generateRemoteBindings)
+    description = "Runs the Go managed-execution consumer test against a host that installs the optional Kafka provider."
+    group = "verification"
+    dependsOn(buildSidecar, managedHostClasspath)
+    workingDir = goDir.asFile
+    inputs.files(fileTree(goDir) { include("**/*.go", "go.mod", "go.sum"); exclude("build/**") })
+    inputs.files(managedHostClasspath)
+    outputs.upToDateWhen { false }
+    doFirst {
+        environment("KESTREL_JAVA", javaBinary)
+        environment("KESTREL_HOST_CLASSPATH", managedHostClasspath.files.joinToString(File.pathSeparator) { it.absolutePath })
+        environment("KESTREL_SIDECAR_EXECUTABLE", buildSidecar.get().outputs.files.singleFile.absolutePath)
+        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-v", "-p", "1", "./conformance/")
     }
 }
 

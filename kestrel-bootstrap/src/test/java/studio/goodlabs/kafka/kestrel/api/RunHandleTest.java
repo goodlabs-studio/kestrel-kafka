@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RunHandleTest {
     @Test void waitTimeoutDoesNotCancelAndCancellationIsRetained() throws Exception {
         var entered=new CountDownLatch(1); var release=new CountDownLatch(1);
-        var run=new RunHandle<WorkloadObservations>(progress->{
+        var run=new RunHandle<WorkloadObservations>(TestProvenance.of(), progress->{
             entered.countDown();
             try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             return new ScenarioResult(new ScenarioOutcome.Passed(java.util.List.of()),Optional.empty());
