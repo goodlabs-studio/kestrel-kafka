@@ -59,9 +59,14 @@ public final class NativeActorSupport {
             }
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
             // semantics cannot be silently translated into the Java client's different controls.
-            if (a.producerProfile().isPresent() || a.metadataMinAgeMillis() != 0 || a.retryFirstReadEof()
-                    || a.idempotentDeliveryMillis() != 0)
-                reasons.add("[not implemented] unsupported native producer profile: " + a.id());
+            if (a.producerProfile().isPresent())
+                reasons.add("[client limit] producer profile of " + a.id() + " states a produce overhead (client socket time beyond the broker's timeout); the Java producer has one request.timeout.ms bounding both, so the profile is not translated faithfully");
+            if (a.metadataMinAgeMillis() != 0)
+                reasons.add("[client limit] " + a.id() + " requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully");
+            if (a.retryFirstReadEof())
+                reasons.add("[client limit] " + a.id() + " requires retrying a first read that ends in EOF, a franz-go connection behaviour for which the Java client has no stated equivalent setting");
+            if (a.idempotentDeliveryMillis() != 0)
+                reasons.add("[not implemented] explicit idempotent delivery timeout of " + a.id() + " (delivery.timeout.ms) is not qualified");
             if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
                 reasons.add("[not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
