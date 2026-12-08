@@ -64,7 +64,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StartTransactionInit || action instanceof ActorWorkload.AwaitTransactionInit || action instanceof ActorWorkload.ProbeSupersededTransaction || action instanceof ActorWorkload.ObserveProducerIdentity || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -202,6 +202,9 @@ final class ManagedCompletions {
                 }
                 for (var p : overlap.probes()) actor(actors, p.actor()).addSupersededTransactionReceipts(ActorSupersededTransactionReceipt.newBuilder()
                         .setActionOrdinal(p.ordinal()).addAllCodes(p.codes()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport identities) {
+                for (var o : identities.observations()) actor(actors, o.actor()).addNativeProducerIdentities(NativeProducerIdentityObservation.newBuilder()
+                        .setActionOrdinal(o.actionOrdinal()).setProducerId(o.producerId()).setProducerEpoch(o.producerEpoch()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport resolution) {
                 for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(ActorTransactionResolutionObservation.newBuilder()
                         .setActionOrdinal(r.ordinal()).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())

@@ -69,6 +69,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
+    private final List<NativeProducerIdentityReport.Observation> identities = new ArrayList<>();
     private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
     private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
     private final Map<String, OverlappingInitReport.Init> lastInit = new LinkedHashMap<>();
@@ -604,6 +605,23 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             codes.add(wire.end(true, 0, 3, a.timeoutMillis()));
         }
         probeReceipts.add(new OverlappingInitReport.Probe(a.actor(), ordinal, codes));
+    }
+    /**
+     * The producer ID and epoch the native client itself holds. The Kafka public API exposes neither, so this reads them, read-only, from
+     * the pinned client's transaction manager; it is the client's own claim and the broker trace and state witnesses judge it.
+     */
+    private void observeProducerIdentity(int ordinal, ObserveProducerIdentity a) throws Exception {
+        var w = writer(a.actor());
+        require(w.transactional && w.identified, "ObserveProducerIdentity needs a transactional producer that has initialized");
+        var field = KafkaProducer.class.getDeclaredField("transactionManager");
+        field.setAccessible(true);
+        var manager = Objects.requireNonNull(field.get(w.producer), "the producer has no transaction manager");
+        var method = manager.getClass().getDeclaredMethod("producerIdAndEpoch");
+        method.setAccessible(true);
+        var identity = method.invoke(manager);
+        long producerId = identity.getClass().getField("producerId").getLong(identity);
+        int epoch = identity.getClass().getField("epoch").getShort(identity);
+        identities.add(new NativeProducerIdentityReport.Observation(a.actor(), ordinal, producerId, epoch));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -1181,6 +1199,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
+        else if (action instanceof ObserveProducerIdentity a) observeProducerIdentity(ordinal, a);
         else if (action instanceof StartTransactionInit a) startTransactionInit(ordinal, a);
         else if (action instanceof AwaitTransactionInit a) awaitTransactionInit(ordinal, a);
         else if (action instanceof ProbeSupersededTransaction a) probeSuperseded(ordinal, a);
@@ -1243,6 +1262,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(operations.isEmpty(), "an outstanding operation was never awaited");
         if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
+        if (!identities.isEmpty()) result.add(new NativeProducerIdentityReport(identities));
         if (!resolutions.isEmpty()) result.add(new TransactionResolutionReport(resolutions.values().stream().map(s -> new TransactionResolutionReport.Resolution(
                 s.actor, s.ordinal, s.produced, s.produceError, s.commitAttempted, s.committed, s.commitError, s.abortAttempted, s.abortError, s.settlement)).toList(), recoveries));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
