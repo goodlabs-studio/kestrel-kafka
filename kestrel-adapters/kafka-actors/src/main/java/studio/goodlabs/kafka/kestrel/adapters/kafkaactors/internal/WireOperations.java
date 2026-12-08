@@ -62,6 +62,32 @@ final class WireOperations {
                 topic.errorCode() == 0 && a.version() >= 10 ? hex(topic.topicId()) : "", java.util.OptionalInt.empty());
     }
 
+    /** The advertised leader, its leader epoch and the topic ID of one partition, from one exact v12 Metadata exchange: {broker, epoch, topicId}. */
+    static Object[] leaderEpoch(WireConnection wire, String topic, int partition, int timeoutMillis) throws IOException {
+        var response = metadataOf(wire, topic, 12, false, timeoutMillis);
+        var entry = response.data().topics().stream().filter(t -> topic.equals(t.name())).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Metadata response does not name " + topic));
+        if (entry.errorCode() != 0) throw new IllegalStateException("Metadata for " + topic + " answered error " + entry.errorCode());
+        var p = entry.partitions().stream().filter(x -> x.partitionIndex() == partition).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no partition " + partition));
+        return new Object[] {p.leaderId(), p.leaderEpoch(), hex(entry.topicId())};
+    }
+
+    /** One exact v4 OffsetForLeaderEpoch (consumer form) on {@code wire}: the partition's error, the epoch it names and its end offset. */
+    static studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result epochEndOffset(WireConnection wire, String topic, int partition,
+            int currentEpoch, int requestedEpoch, int timeoutMillis) throws IOException {
+        var partitions = new org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderTopicCollection();
+        partitions.add(new org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderTopic().setTopic(topic).setPartitions(
+                List.of(new org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition().setPartition(partition)
+                        .setCurrentLeaderEpoch(currentEpoch).setLeaderEpoch(requestedEpoch))));
+        var response = wire.call(org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.class, ApiKeys.OFFSET_FOR_LEADER_EPOCH, (short) 4,
+                org.apache.kafka.common.requests.OffsetsForLeaderEpochRequest.Builder.forConsumer(partitions), CLIENT, timeoutMillis);
+        var result = response.data().topics().stream().filter(t -> topic.equals(t.topic())).flatMap(t -> t.partitions().stream())
+                .filter(x -> x.partition() == partition).findFirst()
+                .orElseThrow(() -> new IllegalStateException("OffsetForLeaderEpoch response names no partition " + partition));
+        return new studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result(result.errorCode(), result.leaderEpoch(), result.endOffset());
+    }
+
     /** Where the SUT advertises the leader of {@code partition}: the host and port a fresh connection must use. */
     static String leaderAddress(WireConnection wire, String topic, int partition, int timeoutMillis) throws IOException {
         var response = metadataOf(wire, topic, 9, false, timeoutMillis);

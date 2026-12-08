@@ -70,7 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
+                || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
@@ -159,6 +159,12 @@ final class ManagedCompletions {
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
                     } else throw unsupported(receipt);
                 }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport epochs) {
+                for (var c : epochs.captures()) actor(actors, c.actor()).addLeaderEpochs(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorLeaderEpochCapture.newBuilder()
+                        .setActionOrdinal(c.ordinal()).setPartition(c.partition()).setBroker(c.broker()).setEpoch(c.epoch()).setTopicId(c.topicId()));
+                for (var q : epochs.queries()) actor(actors, q.actor()).addEpochEndOffsets(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActorEpochEndOffsetObservation.newBuilder()
+                        .setActionOrdinal(q.ordinal()).setCurrentEpoch(q.currentEpoch()).setRequestedEpoch(q.requestedEpoch())
+                        .setSelected(epochResult(q.selected())).setDirect(epochResult(q.direct())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport outstanding) {
                 if (!outstanding.raw().isEmpty()) throw unsupported(claim);
                 for (var member : outstanding.members()) {
@@ -236,6 +242,10 @@ final class ManagedCompletions {
             return ActorControlReceipt.newBuilder().setActionOrdinal(revocations.ordinal()).setRevocations(wire);
         }
         throw unsupported(receipt);
+    }
+
+    private static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.EpochEndOffsetResult epochResult(studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result r) {
+        return studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.EpochEndOffsetResult.newBuilder().setErrorCode(r.error()).setEpoch(r.epoch()).setEndOffset(r.endOffset()).build();
     }
 
     private static IllegalStateException unsupported(Object claim) {

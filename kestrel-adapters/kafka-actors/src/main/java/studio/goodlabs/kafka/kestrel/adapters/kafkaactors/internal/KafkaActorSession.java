@@ -72,6 +72,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<WireAcksReport.Receipt> acknowledgments = new ArrayList<>();
     private final List<OutstandingRequestReport.Member> memberReceipts = new ArrayList<>();
     private final Map<String, List<Integer>> pipelined = new LinkedHashMap<>();
+    private final Map<Integer, LeaderEpochReport.Capture> epochCaptures = new LinkedHashMap<>();
+    private final List<LeaderEpochReport.Capture> captured = new ArrayList<>();
+    private final List<LeaderEpochReport.Query> queried = new ArrayList<>();
     private final Map<Integer, OutstandingMember> outstandingMembers = new LinkedHashMap<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
@@ -339,6 +342,43 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             default -> throw new IllegalArgumentException("unknown pipeline mode");
         }
         exchanges.add(receipt);
+    }
+    /**
+     * The leader epoch the cluster advertises for a partition, read by exact Metadata until it has advanced by the declared increment
+     * over a prior capture (or immediately, for the first). The receipt is the client's claim; the host's topology witnesses judge it.
+     */
+    private void captureLeaderEpoch(int ordinal, CaptureLeaderEpoch a) throws Exception {
+        var wire = wire(a.actor());
+        int required = 0;
+        if (a.priorOrdinal() != 0) {
+            var prior = Objects.requireNonNull(epochCaptures.get(a.priorOrdinal()), "no epoch capture at " + a.priorOrdinal());
+            required = prior.epoch() + a.increment();
+        }
+        var deadline = new Deadline(a.timeoutMillis());
+        while (true) {
+            var read = WireOperations.leaderEpoch(wire, plan.topic(), a.partition(), a.timeoutMillis());
+            if ((Integer) read[1] >= required && (Integer) read[0] >= 0) {
+                var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
+                epochCaptures.put(ordinal, capture);
+                captured.add(capture);
+                return;
+            }
+            deadline.remaining();
+            Thread.sleep(100);
+        }
+    }
+    /** Exact OffsetForLeaderEpoch on the retained leader route and on a fresh socket to the advertised leader; both answers are the receipt. */
+    private void epochEndOffset(int ordinal, EpochEndOffset a) throws Exception {
+        var current = Objects.requireNonNull(epochCaptures.get(a.currentOrdinal()), "no epoch capture at " + a.currentOrdinal());
+        var requested = Objects.requireNonNull(epochCaptures.get(a.requestedOrdinal()), "no epoch capture at " + a.requestedOrdinal());
+        var retained = wire(a.actor());
+        var selected = WireOperations.epochEndOffset(retained, plan.topic(), a.partition(), current.epoch(), requested.epoch(), a.timeoutMillis());
+        var address = WireOperations.leaderAddress(retained, plan.topic(), a.partition(), a.timeoutMillis());
+        LeaderEpochReport.Result direct;
+        try (var fresh = WireConnection.open(address, a.timeoutMillis())) {
+            direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), a.timeoutMillis());
+        }
+        queried.add(new LeaderEpochReport.Query(a.actor(), ordinal, current.epoch(), requested.epoch(), selected, direct));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -915,6 +955,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WireAcksProduce a) wireAcksProduce(ordinal, a);
         else if (action instanceof MemberRequest a) memberRequest(ordinal, a);
         else if (action instanceof MetadataPipeline a) metadataPipeline(ordinal, a);
+        else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
+        else if (action instanceof EpochEndOffset a) epochEndOffset(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
@@ -969,6 +1011,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
         require(outstandingMembers.isEmpty() && pipelined.isEmpty(), "an outstanding request was never awaited");
         if (!memberReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, List.of()));
+        if (!captured.isEmpty()) result.add(new LeaderEpochReport(captured, queried));
         return List.copyOf(result);
     }
     private void closeActor(String id) {
