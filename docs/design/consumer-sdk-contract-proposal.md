@@ -1,6 +1,6 @@
 # Consumer SDK — contract-first implementation boundary
 
-**Status: Proposed; owner review required. Implemented as described under Implementation status at the end; the contracts are not yet accepted.** Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
+**Status: Accepted by the owner for the SDK tranche (PRs #351 to #354); implemented and verified as described under Implementation status at the end.** The sections below distinguish four things: the accepted architectural contracts (Design decisions), implemented and verified behaviour (Implementation status), representational contracts that no backend supports yet (`BROKER` origin, further mutation-result kinds), and remaining work (#338, #57, #340). Issues #337, #338, #340, #341, #143 and #344–347. This is the design of the product, not an initial-release scope decision. The Java additions and explicitly proposed remote schema additions in the same change are a skeleton, not implemented capabilities. Existing accepted ADRs and executable behavior remain authoritative until amended. Do not merge, publish or advertise the skeleton as a usable SDK.
 
 ## Design decisions
 
@@ -173,7 +173,7 @@ Use the repository-pinned toolchain and commit the generated Go sources alongsid
 
 ## Implementation status (what is delivered, verified and intentionally unavailable)
 
-The skeleton's contracts are implemented; owner acceptance of the proposal and of the ADR amendments is still required.
+The skeleton's contracts are implemented and accepted, with the ADR amendments recorded. Two review corrections are part of the delivered behaviour: a malformed acknowledged mutation result (for example a negative broker id) is classified as an unresolved effect and held by the unresolved-effect guard, and the remote host refuses, before provisioning, a managed plan whose completion receipts it cannot export.
 
 | Contract | State | Verified by |
 | --- | --- | --- |

@@ -205,23 +205,30 @@ public final class GrpcSession implements ClusterSession {
                 // The call was acknowledged, so the mutation may have taken effect: an answer that is missing, of the wrong
                 // kind or incomplete is an unknown effect, never a success and never a guessed identity.
                 boolean adds = mutation.kind().equals("add-broker");
-                switch (response.getEffectCase()) {
-                    case BROKER_ADDED:
-                        if (adds && response.getBrokerAdded().hasBrokerId()) {
-                            return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded(
-                                    new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(response.getBrokerAdded().getBrokerId()));
-                        }
-                        break;
-                    case APPLIED:
-                        if (!adds) {
-                            return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.Applied(mutation.kind());
-                        }
-                        break;
-                    default:
-                        break;
+                String malformed = null;
+                try {
+                    switch (response.getEffectCase()) {
+                        case BROKER_ADDED:
+                            if (adds && response.getBrokerAdded().hasBrokerId()) {
+                                return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.BrokerAdded(
+                                        new studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId(response.getBrokerAdded().getBrokerId()));
+                            }
+                            break;
+                        case APPLIED:
+                            if (!adds) {
+                                return new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutationResult.Applied(mutation.kind());
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // An identity the domain rejects (a negative broker id) is a malformed effect, not an escaping defect.
+                    malformed = " with an invalid effect (" + invalid.getMessage() + ")";
                 }
                 throw new BackendError.Unresolved(operation, BackendError.Unresolved.Cause.BACKEND_REPORTED,
-                        "the backend acknowledged the mutation but returned " + response.getEffectCase() + " instead of its effect", null);
+                        "the backend acknowledged the mutation but returned " + response.getEffectCase()
+                                + (malformed == null ? " instead of its effect" : malformed), null);
             }
         };
     }

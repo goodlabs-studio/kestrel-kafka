@@ -1751,7 +1751,7 @@ public final class HostCore {
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
         if (refusal.isPresent()) {
             if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported unsupported) {
                 var wire = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
@@ -1790,7 +1790,7 @@ public final class HostCore {
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(admitted.plan().definition(), managedOptions(target), executor);
+        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
         if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchManaged(request, admitted.plan(), target, descriptor));

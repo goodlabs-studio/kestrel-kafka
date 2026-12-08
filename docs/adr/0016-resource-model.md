@@ -146,6 +146,6 @@ Two findings of the audit are not resolved by an ADR: the remote `FaultApplied.a
 - The model fixes only what the workflows demand, and leaves mechanisms open that need adversarial testing first.
 - Accepting this ADR accepts a foundation, not a coherent whole API; the whole remote surface was reviewed and accepted as ADR-0017.
 
-## Amendment: result-bearing direct mutations (proposed, implemented, awaiting acceptance)
+## Amendment: result-bearing direct mutations (accepted, implemented)
 
 `ClusterMutationPort.executeWithResult` returns the effect the backend established (`BrokerAdded` with the allocated identity, zero included, or `Applied`), behind `cluster.mutation.result.<kind>`, with the same conflict guard as `execute`. A missing or mismatched result is an unresolved effect, never a success. A result is not an independent witness. Implemented for the kfake kinds add-broker, remove-broker, create-topic, delete-topic and move-leader.

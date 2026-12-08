@@ -77,6 +77,18 @@ class ClusterHandleMutationResultTest {
         assertThat(backend.mutationsReceived).hasSize(1);
     }
 
+    @Test void aMalformedAcknowledgedResultIsAnUnknownEffectThatHoldsTheBoundaryAndForbidsAConflictingMutationOrRetry() {
+        var handle = open(ADD_RESULT);
+        // What an adapter that decodes an acknowledged answer throws when the effect is invalid, e.g. a negative broker id.
+        backend.resultScript = m -> new ClusterMutationResult.BrokerAdded(new BrokerId(-1));
+        assertThatThrownBy(() -> handle.mutations().executeWithResult(add())).isInstanceOf(BackendError.Unresolved.class);
+        assertThatThrownBy(() -> handle.mutations().execute(new ClusterMutation.RemoveBroker(new BrokerId(1))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("unresolved");
+        assertThatThrownBy(() -> handle.mutations().executeWithResult(add())).as("never retried automatically")
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("unresolved");
+        assertThat(backend.mutationsReceived).hasSize(1);
+    }
+
     @Test void anUnresolvedEffectIsNeverTurnedIntoAResult() {
         var handle = open(ADD_RESULT);
         var unknown = new BackendError.Unresolved("executing mutation", BackendError.Unresolved.Cause.TIMEOUT, "no answer", null);

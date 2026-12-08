@@ -257,4 +257,66 @@ class ManagedHostWorkflowTest {
             assertThat(done.hasActorReport()).isFalse();
         });
     }
+
+    /** A provider that claims every plan, so that only the host's own limits decide what is admitted. */
+    private static ActorExecutorProvider permissive() {
+        var reference = new ActorExecutorProvider.Reference("permissive-test", "1");
+        var descriptor = new ActorExecutorProvider.Descriptor(reference, "claims every plan", ClientProfile.undeclared());
+        return new ActorExecutorProvider() {
+            @Override public Descriptor descriptor() { return descriptor; }
+            @Override public ActorExecutor create() {
+                return new ActorExecutor() {
+                    @Override public ClientProfile clientProfile() { return ClientProfile.undeclared(); }
+                    @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return java.util.Optional.empty(); }
+                    @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) { throw new AssertionError("a refused plan must never be provisioned or opened"); }
+                };
+            }
+        };
+    }
+
+    @Test void aPlanWhoseCompletionTheHostCannotExportIsRefusedBeforeProvisioningAndTheCanonicalAdmissionIsNotNarrowed() throws Exception {
+        withHost(List.of(permissive()), wire -> {
+            var executor = RemoteProto.ManagedExecutorReference.newBuilder().setId("permissive-test").setRevision("1").build();
+            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(wire.features()).build());
+            int refused = 0, admitted = 0;
+            for (var entry : listed.getScenariosList()) {
+                var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream().filter(e -> e.id().equals(entry.getId())).findFirst().orElseThrow();
+                if (known.actorWorkload().isEmpty()) continue;
+                var request = RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, entry.getId()))
+                        .setTarget(target()).setExecutor(executor).addAllRequiredFeatures(wire.features()).build();
+                var canonical = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(known.definition(),
+                        new studio.goodlabs.kafka.kestrel.api.RunOptions(new ExecutionTarget("kfake", java.util.Map.of()),
+                                studio.goodlabs.kafka.kestrel.api.RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE),
+                        permissive().create());
+                if (canonical.isPresent()) continue; // not admitted by the canonical Java contract either
+                var response = wire.scenarios().validateManagedRun(request);
+                if (response.getResultCase() == RemoteProto.ValidateManagedRunResponse.ResultCase.UNSUPPORTED) {
+                    refused++;
+                    assertThat(response.getUnsupported().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+                    assertThat(response.getUnsupported().getDetail()).contains("cannot export");
+                    // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
+                    var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
+                            .setIdempotencyKey("refused-" + entry.getId()).setDefinition(request.getDefinition()).setTarget(target())
+                            .setExecutor(executor).addAllRequiredFeatures(wire.features()).build());
+                    var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+                    assertThat(done.getBootstrapServersList()).isEmpty();
+                    assertThat(done.hasActorReport()).as("no evidence was invented").isFalse();
+                } else admitted++;
+            }
+            assertThat(refused).as("the catalogue has plans the Java contract admits but this host cannot export").isPositive();
+            assertThat(admitted).as("exportable plans stay admitted").isPositive();
+        });
+    }
+
+    @Test void everyPlanTheShippedProviderExecutesIsStillAdmittedByTheHost() throws Exception {
+        withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
+            for (var id : List.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
+                    "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps", "coordinator.ordered-directory-batches")) {
+                var ready = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, id))
+                        .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+                assertThat(ready.getResultCase()).as(id + ": " + ready).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.READY);
+            }
+        });
+    }
 }

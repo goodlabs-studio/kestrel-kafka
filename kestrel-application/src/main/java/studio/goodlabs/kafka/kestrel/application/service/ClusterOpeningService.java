@@ -173,7 +173,17 @@ public final class ClusterOpeningService implements OpenCluster {
                             "this session does not report the established effect of a " + mutation.kind() + " mutation");
                 }
                 return guarded(mutation, () -> {
-                    ClusterMutationResult result = open().mutations().executeWithResult(mutation);
+                    ClusterMutationResult result;
+                    try {
+                        result = open().mutations().executeWithResult(mutation);
+                    } catch (BackendError known) {
+                        throw known;
+                    } catch (RuntimeException defect) {
+                        // Past the capability check the mutation may have been sent: whatever escapes the backend that is not
+                        // a typed error leaves the effect unknown, which the guard records, never a boundary released clean.
+                        throw new BackendError.Unresolved("executing mutation " + mutation.kind(),
+                                BackendError.Unresolved.Cause.BACKEND_REPORTED, "the backend failed while reporting the effect: " + defect, defect);
+                    }
                     if (result == null || !result.kind().equals(mutation.kind())) {
                         // The effect was acknowledged but its report is unusable: unknown (recorded by the guard), not a success.
                         throw new BackendError.Unresolved("executing mutation " + mutation.kind(),
