@@ -28,7 +28,7 @@ public final class NativeActorSupport {
     private NativeActorSupport() {}
 
     private static final Set<Role> ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER,
-            Role.DIRECT_CONSUMER, Role.WIRE);
+            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER);
     private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
 
     /** First reason, or empty when this executor can run the plan on the target. */
@@ -58,6 +58,8 @@ public final class NativeActorSupport {
             if (a.producerProfile().isPresent() || a.metadataMinAgeMillis() != 0 || a.retryFirstReadEof()
                     || a.idempotentDeliveryMillis() != 0)
                 reasons.add("unsupported native producer profile: " + a.id());
+            if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
+                reasons.add("static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
                 reasons.add("Java idempotent producer requires at most five in-flight requests");
         }
@@ -71,6 +73,7 @@ public final class NativeActorSupport {
         heldTransactionIdentity(definition, roles, reasons);
         topicIdFetchFaults(definition, reasons);
         nativeCreateOnKfake(plan.actions(), target, reasons);
+        groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
         epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
     }
@@ -152,6 +155,19 @@ public final class NativeActorSupport {
         }
     }
 
+    /**
+     * A group-expiry wait shorter than the Java consumer's default session timeout (45 s) can never be met by a member that
+     * declares no session timeout: the member is not expired until that timeout elapses. The plan declares no timing profile
+     * for it, so the executor will not invent one.
+     */
+    private static void groupExpiryBeforeDefaultSession(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
+        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.sessionTimeoutMillis() == 0)) return;
+        for (var step : definition.scenario().steps()) {
+            if (step instanceof Step.AwaitGroupEmpty wait && wait.timeout().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
+                reasons.add("group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override");
+        }
+    }
+
     private static String actorOf(Action a) {
         if (a instanceof Produce p) return p.actor();
         if (a instanceof QueueProduce p) return p.actor();
@@ -176,6 +192,9 @@ public final class NativeActorSupport {
         // Native administration through the retained Admin client; exact controller routes are not executed.
         if (a instanceof TopicAdmin t) return t.route() == AdminRoute.NATIVE;
         if (a instanceof CreateTopics) return true;
+        // Classic group members: a native consumer per member on its own poll thread.
+        if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
+        if (a instanceof AwaitValues) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();
         if (a instanceof WirePartitionRead r) return r.version() < 13;
         if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;

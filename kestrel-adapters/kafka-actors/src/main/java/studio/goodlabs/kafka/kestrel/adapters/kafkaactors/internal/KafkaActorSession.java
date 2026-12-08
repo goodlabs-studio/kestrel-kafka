@@ -66,6 +66,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
+    // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
+    private final Map<String, GroupMember> members = new LinkedHashMap<>();
+    private final Map<String, Integer> bindings = new HashMap<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -222,12 +225,13 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaConsumer<byte[],byte[]> reader(String id) { return Objects.requireNonNull(readers.get(id), "consumer not open: " + id); }
     private void open(String id) {
         var actor = Objects.requireNonNull(declarations.get(id));
-        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !closed.contains(id), "actor already opened");
+        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !members.containsKey(id) && !closed.contains(id), "actor already opened");
         if (actor.role() == Role.WIRE) {
             try { wires.put(id, WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS)); }
             catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
             return;
         }
+        if (actor.role() == Role.CONSUMER) { openMember(actor); return; }
         require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER
                 || actor.role() == Role.TRANSACTIONAL_PRODUCER, "unsupported Open role");
         writers.put(id, new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER));
@@ -362,6 +366,59 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             }
         }
         adminReceipt(ordinal, a, a.actor(), verdicts);
+    }
+    private void openMember(Actor actor) {
+        var config = common(actor.id());
+        config.put("group.id", actor.group());
+        config.put("enable.auto.commit", true);
+        config.put("auto.commit.interval.ms", 1000);
+        config.put("allow.auto.create.topics", false);
+        config.put("auto.offset.reset", "earliest");
+        config.put("fetch.max.wait.ms", 500);
+        if (actor.cooperative()) config.put("partition.assignment.strategy", org.apache.kafka.clients.consumer.CooperativeStickyAssignor.class.getName());
+        var member = new GroupMember(actor.id(), plan.topic(), new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer()));
+        members.put(actor.id(), member);
+        member.start();
+    }
+    private GroupMember member(String id) { return Objects.requireNonNull(members.get(id), "group member not open: " + id); }
+    private void awaitAssignment(int ordinal, AwaitAssignment a) throws Exception {
+        var expected = new LinkedHashMap<String, Integer>();
+        for (var m : a.assignments()) expected.put(m.actor(), m.count());
+        var wanted = new TreeSet<>(a.partitions());
+        var deadline = new Deadline(a.timeoutMillis());
+        for (var m : a.assignments()) {
+            // Each member must hold its declared share; together they must be exactly the declared, disjoint partitions.
+            member(m.actor()).await(() -> member(m.actor()).assignment().size() == m.count(), deadline.left() / 1_000_000, "its declared assignment");
+        }
+        var report = new ArrayList<ControlLaneReport.Member>();
+        var all = new TreeSet<Integer>();
+        for (var m : a.assignments()) {
+            var owned = member(m.actor()).assignment();
+            require(owned.size() == expected.get(m.actor()), "assignment count differs for " + m.actor());
+            for (var p : owned) require(all.add(p), "overlapping assignment of partition " + p);
+            report.add(new ControlLaneReport.Member(m.actor(), owned));
+        }
+        require(all.equals(wanted), "members do not cover exactly the declared partitions: " + all);
+        controls.add(new ControlLaneReport.Assignment(ordinal, report));
+    }
+    private void bindPartition(int ordinal, BindPartition a) {
+        var owned = member(a.actor()).assignment();
+        require(owned.size() == 1 && bindings.putIfAbsent(a.name(), owned.get(0)) == null, "a binding needs exactly one owned partition and a new name");
+        controls.add(new ControlLaneReport.PartitionBinding(ordinal, a.actor(), a.name(), owned));
+    }
+    private void awaitValues(int ordinal, AwaitValues a) throws Exception {
+        var m = member(a.actor());
+        m.await(() -> a.exact() ? m.received().size() >= a.values().size() : m.received().containsAll(a.values()), a.timeoutMillis(), "its declared values");
+        var got = m.received();
+        require(a.exact() ? got.equals(a.values()) : got.containsAll(a.values()), "consumer values differ from the declared values");
+        controls.add(new ControlLaneReport.Values(ordinal, a.actor(), got, m.errorsSoFar()));
+    }
+    private void checkRevocations(int ordinal, CheckRevocations a) {
+        var events = member(a.actor()).revocationsSoFar();
+        var expected = a.events().stream().map(event -> event.stream().map(p -> p instanceof Fixed f ? f.partition()
+                : Objects.requireNonNull(bindings.get(((Bound) p).name()), "unbound partition")).sorted().toList()).toList();
+        require(expected.equals(events), "revocation callbacks differ: " + events);
+        controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), events));
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -586,6 +643,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
         else if (action instanceof CreateTopics a) createTopics(ordinal, a);
         else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
+        else if (action instanceof AwaitAssignment a) awaitAssignment(ordinal, a);
+        else if (action instanceof BindPartition a) bindPartition(ordinal, a);
+        else if (action instanceof AwaitValues a) awaitValues(ordinal, a);
+        else if (action instanceof CheckRevocations a) checkRevocations(ordinal, a);
         else if (action instanceof Metadata a) metadata(a);
         else if (action instanceof BeginTransaction a) begin(a);
         else if (action instanceof EndTransaction a) end(a);
@@ -613,7 +674,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         interrupted();
     }
     @Override public List<WorkloadObservations> reports() {
-        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && members.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
@@ -624,6 +685,12 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return List.copyOf(result);
     }
     private void closeActor(String id) {
+        var member = members.remove(id);
+        if (member != null) {
+            member.close();
+            require(closed.add(id), "actor closed twice");
+            return;
+        }
         var admin = admins.remove(id);
         if (admin != null) admin.close(CLOSE);
         var wire = wires.remove(id);
@@ -670,6 +737,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
         }
         admins.clear();
+        for (var member : members.values()) {
+            try { member.close(); } catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+        }
+        members.clear();
         writers.clear(); readers.clear();
         wires.values().forEach(WireConnection::close);
         wires.clear();
