@@ -48,7 +48,8 @@ final class NativeActorCoverageCases {
 
     static void inventoryIsCurrent() throws IOException {
         var current = table();
-        var text = Files.readString(DOC, StandardCharsets.UTF_8);
+        // A Windows checkout may use CRLF; the generated block is always LF.
+        var text = Files.readString(DOC, StandardCharsets.UTF_8).replace("\r\n", "\n");
         int from = text.indexOf(BEGIN), to = text.indexOf(END);
         if (from < 0 || to < from) throw new AssertionError("coverage document lacks its generated block");
         var committed = text.substring(from, to + END.length());
