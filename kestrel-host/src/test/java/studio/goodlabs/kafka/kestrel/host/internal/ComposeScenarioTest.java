@@ -116,4 +116,24 @@ class ComposeScenarioTest {
                 .setExtension(extension("baseline", false)).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
     }
+
+    @Test void aBaseWithVariantsAndADeclaredClientIsComposedAndEncodedLosslessly() {
+        java.util.List<Step> paused = java.util.List.of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("pause"),
+                new Step.ResumeWorkload("pause"), new Step.AwaitWorkload());
+        var client = studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.declared("my-client", Set.of());
+        var scenario = new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("variants", new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification(
+                1, List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("orders", 1)), studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget.of(3, 7)),
+                Set.of(), List.of(), List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1)),
+                java.time.Duration.ofSeconds(30), new studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility(
+                        studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), client),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("a", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused),
+                        new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("b", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused)));
+        var base = RemoteCatalogue.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, true, java.util.Optional.empty()));
+        var ext = RemoteProto.ScenarioExtension.newBuilder().setName("extended").addCheckpoints(RemoteProto.CheckpointExtension.newBuilder()
+                .setCheckpoint("pause").addBeforeResume(RemoteCatalogue.step(witness("check")))).build();
+        var out = core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).setExtension(ext).addAllRequiredFeatures(core.features()).build());
+        assertThat(out.getDefinition().getVariantsCount()).isEqualTo(2);
+        assertThat(out.getDefinition().getVariants(1).getStepsCount()).isEqualTo(5);
+        assertThat(out.getDefinition().getClient().getLibrary()).isEqualTo("my-client");
+    }
 }

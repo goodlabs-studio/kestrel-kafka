@@ -137,10 +137,10 @@ final class RemoteCatalogue {
      */
     static ScenarioDefinition authored(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable) {
         var s = portable.scenario();
-        if (s.hasVariants()) throw new IllegalArgumentException("a definition with variants cannot yet be encoded losslessly");
-        if (!s.premises().isEmpty() || !s.requirements().isEmpty() || s.compatibility().client().declared()
-                || !s.compatibility().requirements().equals(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none()))
-            throw new IllegalArgumentException("premises, stated capability requirements, compatibility requirements and a client profile cannot yet be encoded losslessly");
+        var none = studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none();
+        if (!s.premises().isEmpty() || !s.requirements().isEmpty() || !s.compatibility().requirements().equals(none)
+                || s.variants().stream().anyMatch(v -> !v.premises().isEmpty() || !v.applicability().equals(none)))
+            throw new IllegalArgumentException("premises, stated capability requirements and compatibility requirements cannot yet be encoded losslessly");
         if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
         var cluster = s.cluster(); var release = cluster.target().release();
         var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
@@ -150,7 +150,17 @@ final class RemoteCatalogue {
         for (var topic : cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
         if (cluster.autoCreation().enabled()) c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
         d.setCluster(c);
+        if (s.compatibility().client().declared()) {
+            var client = ClientProfileSpec.newBuilder().setLibrary(s.compatibility().client().library());
+            s.compatibility().client().selectedModes().stream().map(m -> m.value()).sorted().forEach(client::addModes);
+            d.setClient(client);
+        }
         try {
+            for (var variant : s.variants()) {
+                var v = VariantSpec.newBuilder().setName(variant.name());
+                for (var step : variant.steps()) v.addSteps(step(step));
+                d.addVariants(v);
+            }
             for (var step : s.steps()) d.addSteps(step(step));
             for (var assertion : s.assertions()) d.addAssertions(assertion(assertion));
         } catch (IllegalStateException outside) {
