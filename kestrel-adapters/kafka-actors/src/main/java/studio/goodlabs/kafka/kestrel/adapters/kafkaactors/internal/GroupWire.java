@@ -170,8 +170,7 @@ final class GroupWire {
                 .setMemberId(memberless ? "" : memberId)
                 .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topic).setPartitions(List.of(partition))));
         var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, new OffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
-        return response.data().topics().stream().flatMap(t -> t.partitions().stream()).findFirst()
-                .orElseThrow(() -> new IllegalStateException("OffsetCommit response names no partition")).errorCode();
+        return WireResponses.offsetCommit(response.data(), topic, 0);
     }
 
     /**

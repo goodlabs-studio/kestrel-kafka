@@ -42,42 +42,42 @@ public final class NativeActorSupport {
         var reasons = new LinkedHashSet<String>();
         if (definition.actorWorkload().isEmpty()) return List.of("native adapter requires an actor plan");
         if (!target.security().orElse(definition.scenario().cluster().security()).isNone())
-            reasons.add("native adapter currently supports plaintext only");
+            reasons.add("[not implemented] native adapter currently supports plaintext only");
         var plan = definition.actorWorkload().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
-            reasons.add("external interventions and barriers need explicit consumer control");
+            reasons.add("[not implemented] external interventions and barriers need explicit consumer control");
         var roles = new HashMap<String, Role>();
         for (var a : plan.actors()) {
             roles.put(a.id(), a.role());
             if (!ROLES.contains(a.role())) {
                 reasons.add(a.role() == Role.SUBSCRIBED_CONSUMER
-                        ? "unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)"
-                        : "unsupported native actor role: " + a.role());
+                        ? "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)"
+                        : "[not implemented] unsupported native actor role: " + a.role());
                 continue;
             }
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
             // semantics cannot be silently translated into the Java client's different controls.
             if (a.producerProfile().isPresent() || a.metadataMinAgeMillis() != 0 || a.retryFirstReadEof()
                     || a.idempotentDeliveryMillis() != 0)
-                reasons.add("unsupported native producer profile: " + a.id());
+                reasons.add("[not implemented] unsupported native producer profile: " + a.id());
             if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
-                reasons.add("static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
+                reasons.add("[not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
-                reasons.add("Java idempotent producer requires at most five in-flight requests");
+                reasons.add("[client limit] Java idempotent producer requires at most five in-flight requests");
         }
         for (int i = 0; i < plan.actions().size(); i++) {
             var a = plan.actions().get(i);
             if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT)
-                reasons.add("tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed: the plans declaring it did not pass on kfake (truncation fault never matched)");
+                reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed: the plans declaring it did not pass on kfake (truncation fault never matched)");
             else if (a instanceof PollNative n && n.tolerateErrors())
-                reasons.add("tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed)");
+                reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed)");
             else if (a instanceof GroupExchange g && !supports(g))
-                reasons.add("bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
+                reasons.add("[not implemented] bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
-                reasons.add("exact controller administration route (" + t.route() + ") is not executed");
+                reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
-                reasons.add("transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
-            else if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
+                reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
+            else if (!supports(a)) reasons.add("[not implemented] unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
         heldTransactionIdentity(definition, roles, reasons);
@@ -103,7 +103,7 @@ public final class NativeActorSupport {
                 var role = roles.get(m.actor());
                 if (role == null || !PRODUCER_ROLES.contains(role)) reasons.add("Metadata requires a native producer: " + m.actor());
                 else if (!fresh.remove(m.actor()) || !used.add(m.actor()))
-                    reasons.add("repeated or late Metadata on " + m.actor() + " would be answered from the Java producer's cache");
+                    reasons.add("[client limit] repeated or late Metadata on " + m.actor() + " would be answered from the Java producer's cache");
                 continue;
             }
             var actor = actorOf(action);
@@ -122,7 +122,7 @@ public final class NativeActorSupport {
             if (step instanceof Step.Inject inject
                     && inject.rule().selector().api().equals(KnownKafkaIds.INIT_PRODUCER_ID)
                     && inject.rule().action() instanceof RuleAction.WithholdResponse)
-                reasons.add("Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it");
+                reasons.add("[client limit] Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it");
         }
     }
 
@@ -136,7 +136,7 @@ public final class NativeActorSupport {
             if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
                     && inject.rule().action() instanceof RuleAction.ReturnError e
                     && (e.error().value() == 100 || e.error().value() == 103))
-                reasons.add("the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied");
+                reasons.add("[kfake qualification] the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied");
         }
     }
 
@@ -149,7 +149,7 @@ public final class NativeActorSupport {
         for (var step : definition.scenario().steps()) {
             if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
                     && inject.rule().action() instanceof RuleAction.ReturnError e && e.error().value() == 74)
-                reasons.add("the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established)");
+                reasons.add("[kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established)");
         }
     }
 
@@ -162,7 +162,7 @@ public final class NativeActorSupport {
         if (!"kfake".equals(target.backend())) return;
         for (var a : actions) {
             if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE)
-                reasons.add("native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
+                reasons.add("[kfake qualification] native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
         }
     }
 
@@ -175,7 +175,7 @@ public final class NativeActorSupport {
         if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.sessionTimeoutMillis() == 0)) return;
         for (var step : definition.scenario().steps()) {
             if (step instanceof Step.AwaitGroupEmpty wait && wait.timeout().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
-                reasons.add("group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override");
+                reasons.add("[client limit] group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override");
         }
     }
 
@@ -188,7 +188,7 @@ public final class NativeActorSupport {
         if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER)) return;
         for (var assertion : definition.scenario().assertions()) {
             if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle g && g.apis().contains(12) && g.error() > 0)
-                reasons.add("the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established)");
+                reasons.add("[kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established)");
         }
     }
 

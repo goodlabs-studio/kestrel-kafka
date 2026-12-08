@@ -136,6 +136,19 @@ A negative assertion ("no early release", "nothing recorded before the bound", "
 
 Use the existing infrastructure: `ObservingBackend` with its flaw enums and the `*BitesTest` classes (a flawless double fails nothing, each departure fails something), the Go negative controls (`bash negative-controls.sh` in `kestrel-backends/kfake`), and targeted temporary mutations of production code for temporal tests. Restore every mutation; `git diff` must show only intended changes. No general mutation-testing framework is used.
 
+## 8a. A completed action is not proof that its consequence was recorded
+
+An operation that returns, or a signal that was sent, establishes that operation or signal and nothing more. A component that relies on a downstream consequence must wait for evidence of that consequence. The boundaries where this has failed in KESTREL:
+
+| Boundary | Assumption that failed | What establishes the consequence |
+|---|---|---|
+| Consumer control lane to poll thread | `KafkaConsumer.wakeup()` interrupts the poll it was meant for. When the thread is not in `poll`, the next blocking call (a `commitSync`) takes it. | The commit is retried against one absolute deadline; the wake-up is not recorded as a client error (`GroupMember.commit`). |
+| Kafka response to observation recorder | A response a client has read has been recorded. A response is visible to its client before its `ResponseWritten` is recorded. | A state read drains the responses in flight before it fixes its frontier, and fails rather than answer short (`Session.begin`). |
+| Workload checkpoint to state witness | Reaching the checkpoint means the armed fault has occurred. | The experiment observes the event (`AwaitHold`, `AwaitFaultApplied`) before it takes the frontier witness that must include it. `WitnessCausalOrderTest` fails a catalogue scenario that waits for a rule already armed when its frontier was taken. |
+| Socket read to connection evidence | A completed read means the peer closed. | Only end-of-stream or a reset is closure; any other byte is a violation (`ControlledPeer`). |
+
+The state-read barrier is conservative by design. It waits for the writes already in flight when the read begins, so unrelated traffic that starts later cannot postpone it. It still waits for unrelated writes that began earlier, and a write whose client never reads can hold it until its bound (10 s), when the read fails with `ErrRecordingBehind` instead of answering with a frontier that may be short. It ends early, with the caller's own error, when the caller's context ends.
+
 ## 9. Real-time exceptions
 
 Legitimate and individually justified: watchdogs and hang guards; process supervision (`ManagedProcessTest`: a child that must really exit); real TLS and certificate validity; measurements that are the contract (a recorder's real throughput, a client's real reconnect); real Kafka conformance; distribution and consumer-acceptance runs. Where actual elapsed time is part of the contract, measure the operation or the transition, not when the observing thread resumed.
