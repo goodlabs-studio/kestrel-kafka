@@ -69,7 +69,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
     private final Map<String, GroupMember> members = new LinkedHashMap<>();
     private final Map<String, Integer> bindings = new HashMap<>();
+    // Every error a member surfaced, by actor, taken when the member closed: the terminal observation the receipts must agree with.
+    private final Map<String, List<String>> terminalErrors = new LinkedHashMap<>();
     // Classic group members driven by exact requests; the member identity belongs to the actor, not its socket.
+    private final Set<String> errorActors = new HashSet<>();
     private final Map<String, GroupWire> groupWires = new LinkedHashMap<>();
     // Classic transactional producers driven by exact requests; identity and sequence belong to the actor.
     private final Map<String, TransactionWire> txnWires = new LinkedHashMap<>();
@@ -384,7 +387,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private void openMember(Actor actor) {
         var config = common(actor.id());
         config.put("group.id", actor.group());
-        config.put("enable.auto.commit", true);
+        // A plan that commits explicitly owns every OffsetCommit; background commits would add requests it never declared.
+        config.put("enable.auto.commit", plan.actions().stream().noneMatch(x -> x instanceof CommitConsumed));
         config.put("auto.commit.interval.ms", 1000);
         config.put("allow.auto.create.topics", false);
         config.put("auto.offset.reset", "earliest");
@@ -474,6 +478,24 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             case NONZERO -> require(error != 0, "exact " + a.operation() + " answered success where a refusal was required");
             case ANY -> { }
         }
+    }
+    private void commitConsumed(int ordinal, CommitConsumed a) throws Exception {
+        member(a.actor()).commit(a.timeoutMillis());
+        admitPoll(ordinal, a, new NativeConsumerReport.Commit(a.actor(), ordinal));
+    }
+    private void checkConsumerErrors(int ordinal, CheckConsumerErrors a) throws Exception {
+        var m = member(a.actor());
+        if (a.expectedError().isPresent()) {
+            m.await(() -> m.faultsSoFar().stream().anyMatch(f -> f.code().isPresent() && f.code().getAsInt() == a.expectedError().getAsInt()
+                    && (!a.nonRetriable() || !f.retriable().orElse(true))), a.timeoutMillis(), "its declared consumer error");
+        }
+        var faults = m.faultsSoFar();
+        var observed = faults.stream().map(f -> new NativeConsumerReport.Error(f.message(), f.code(), f.retriable())).toList();
+        var receipt = new NativeConsumerReport.Errors(a.actor(), ordinal, observed);
+        NativeConsumerAdmission.validate(Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt),
+                Map.of(a.actor(), faults.stream().map(GroupMember.Fault::message).toList()))));
+        polls.add(receipt);
+        errorActors.add(a.actor());
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -700,6 +722,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
         else if (action instanceof GroupExchange a) groupExchange(a);
         else if (action instanceof TransactionExchange a) transactionExchange(a);
+        else if (action instanceof CommitConsumed a) commitConsumed(ordinal, a);
+        else if (action instanceof CheckConsumerErrors a) checkConsumerErrors(ordinal, a);
         else if (action instanceof AwaitAssignment a) awaitAssignment(ordinal, a);
         else if (action instanceof BindPartition a) bindPartition(ordinal, a);
         else if (action instanceof AwaitValues a) awaitValues(ordinal, a);
@@ -735,7 +759,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
-        if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls,Map.of()));
+        if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
@@ -757,6 +781,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var member = members.remove(id);
         if (member != null) {
             member.close();
+            if (errorActors.contains(id)) terminalErrors.put(id, member.faultsSoFar().stream().map(GroupMember.Fault::message).toList());
             require(closed.add(id), "actor closed twice");
             return;
         }

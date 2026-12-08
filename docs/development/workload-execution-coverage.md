@@ -47,7 +47,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **59 executable** by the Java native executor, 103 refused.
+162 default actor plans: **63 executable** by the Java native executor, 99 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused |
 |---|---|---|---|
@@ -68,8 +68,8 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce |
 | `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
-| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
-| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
+| `consumer.commit-coordinator-loading` | NATIVE_CLIENT | executable |  |
+| `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | executable |  |
 | `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow |
 | `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native action: Produce |
 | `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
@@ -81,12 +81,12 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override |
 | `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `consumer.departed-offset-commit` | EXACT_WIRE | refused | external interventions and barriers need explicit consumer control; unsupported native action: OffsetRequest |
-| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; unsupported native action: CheckConsumerErrors |
+| `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) |
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |
 | `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator |
 | `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord; unsupported native action: PollRecords |
-| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: CheckConsumerErrors |
+| `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) |
 | `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
 | `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |
 | `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |
@@ -95,8 +95,8 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator |
 | `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator |
 | `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative; unsupported native action: ProduceAttempt |
-| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
-| `consumer.native-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: CommitConsumed |
+| `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |
+| `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
 | `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
