@@ -576,7 +576,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
 
     /** The Kafka error the client reports for an exception it surfaced; empty when it has no protocol error. */
     private static OptionalInt kafkaCode(Throwable failure) {
-        if (!(failure instanceof ApiException)) return OptionalInt.empty();
+        // Not every client exception is an ApiException (OffsetOutOfRangeException is not), but the client maps each to a Kafka error.
+        // The consumer raises its own OffsetOutOfRangeException (not in the Errors registry) exactly for OFFSET_OUT_OF_RANGE.
+        if (failure instanceof org.apache.kafka.clients.consumer.OffsetOutOfRangeException) return OptionalInt.of(Errors.OFFSET_OUT_OF_RANGE.code());
         var errors = Errors.forException(failure);
         return errors == Errors.UNKNOWN_SERVER_ERROR || errors == Errors.NONE ? OptionalInt.empty() : OptionalInt.of(errors.code());
     }
@@ -650,29 +652,54 @@ public final class KafkaActorSession implements ActorExecutor.Session {
 
     private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
             java.util.function.Predicate<List<NativeConsumerReport.Record>> done) throws Exception {
+        return poll(reader, actor, deadline, done, false, new ArrayList<>(), new ArrayList<>());
+    }
+    /**
+     * Poll until {@code done}. When errors are tolerated, a native refusal raised by the client is recorded with the Kafka error it
+     * maps to and polling continues; a local timeout or interruption never is one. An error without a mapped code is recorded
+     * without it, which the shared receipt admission then refuses wherever a code is required.
+     */
+    private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
+            java.util.function.Predicate<List<NativeConsumerReport.Record>> done, boolean tolerate, List<String> errors, List<Integer> codes) throws Exception {
         var result = new ArrayList<NativeConsumerReport.Record>();
         do {
-            var batch = reader.poll(deadline.remaining());
-            interrupted();
-            for (var record : batch) {
-                require(record.topic().equals(plan.topic()), "foreign poll topic for " + actor);
-                result.add(new NativeConsumerReport.Record(record.partition(), record.offset(),text(record.value())));
-                require(result.size() <= MAX_RECORDS, "native poll receipt overflow");
+            try {
+                var batch = reader.poll(deadline.remaining());
+                interrupted();
+                for (var record : batch) {
+                    require(record.topic().equals(plan.topic()), "foreign poll topic for " + actor);
+                    result.add(new NativeConsumerReport.Record(record.partition(), record.offset(),text(record.value())));
+                    require(result.size() <= MAX_RECORDS, "native poll receipt overflow");
+                }
+            } catch (KafkaException refusal) {
+                if (!tolerate || localOutcome(refusal) || errors.size() >= MAX_RECORDS) throw refusal;
+                errors.add(refusal.getClass().getName());
+                kafkaCode(refusal).ifPresent(codes::add);
+                TimeUnit.MILLISECONDS.sleep(50); // a persistent error is observed, not spun on
             }
         } while (!done.test(result));
         return List.copyOf(result);
     }
     private void pollRecords(int ordinal, PollRecords a) throws Exception {
-        var records = poll(reader(a.actor()), a.actor(), new Deadline(a.timeoutMillis()), got -> got.size() >= a.records().size());
-        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,List.of(),List.of()));
+        var errors = new ArrayList<String>();
+        var codes = new ArrayList<Integer>();
+        boolean expectError = a.expectedError() != 0;
+        var records = poll(reader(a.actor()), a.actor(), new Deadline(a.timeoutMillis()),
+                got -> expectError ? !errors.isEmpty() : got.size() >= a.records().size(),
+                expectError || a.errorPolicy() != PollErrors.STRICT, errors, codes);
+        if (expectError) require(records.isEmpty() && !errors.isEmpty() && codes.size() == errors.size() && codes.stream().allMatch(c -> c == a.expectedError()),
+                "poll expected Kafka error " + a.expectedError() + " with no records, observed errors " + errors + " codes " + codes + " records " + records.size());
+        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void pollNative(int ordinal, PollNative a) throws Exception {
+        var errors = new ArrayList<String>();
+        var codes = new ArrayList<Integer>();
         var records = poll(reader(a.actor()),a.actor(),new Deadline(a.timeoutMillis()),got -> switch (a.mode()) {
             case ONE_CALL, EMPTY_CALL -> true;
             case NONEMPTY -> !got.isEmpty();
             case CONTAINS_VALUE -> got.stream().anyMatch(r -> r.value().equals(a.value()));
-        });
-        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,List.of(),List.of()));
+        }, a.tolerateErrors(), errors, codes);
+        admitPoll(ordinal,a,new NativeConsumerReport.Poll(a.actor(),ordinal,records,errors,codes));
     }
     private void listOffset(int ordinal, NativeListOffset a) throws Exception {
         var entity = tp(plan.topic(),a.partition());
