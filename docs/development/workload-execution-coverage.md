@@ -29,6 +29,10 @@ A refusal is a statement that this executor cannot do the plan faithfully, not t
 
 An executable plan has passed on **kfake** with the Apache Kafka Java client at the repository's pinned version. That is not real-Kafka fidelity: ADR-0009's conformance catalogue records which scenarios are reproduced against Apache Kafka, and none of the plans here is promoted by this table. Client acknowledgements and typed claims are never independent evidence; every verdict comes from the host's witnesses and oracles.
 
+## Java and remote parity
+
+`ManagedHostWorkflowTest` runs every plan the executor admits through the remote host. The host serves and passes 43 of the admitted plans; it refuses 16 before provisioning because it cannot yet export their completion receipts (control-lane, protocol-exchange and producer-outcome receipts), so those run only through the Java facade and are never run or passed remotely. The 16 are pinned in the test so the gap cannot grow silently (#368).
+
 ## Tracked blockers
 
 | Blocker | Issue |
@@ -37,7 +41,8 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | External-native runtime plans need consumer-provided bindings | #360 |
 | Plans needing external interventions need consumer control | #361 |
 | Held InitProducerId, topic-ID Fetch and fenced-epoch faults the Java client cannot express or reproduce | #362 |
-| Remaining implementable operations (group consumers, admin, classic wire, Fetch v13+) | #363 |
+| Remaining implementable operations (commit/error checks, group transactions, offset staging, Fetch v13+, exact controller admin) | #363 |
+| Host cannot export completion receipts for 16 admitted plans (remote parity) | #368 |
 
 ## Inventory
 
