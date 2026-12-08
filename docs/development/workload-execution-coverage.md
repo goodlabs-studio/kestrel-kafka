@@ -29,6 +29,16 @@ A refusal is a statement that this executor cannot do the plan faithfully, not t
 
 An executable plan has passed on **kfake** with the Apache Kafka Java client at the repository's pinned version. That is not real-Kafka fidelity: ADR-0009's conformance catalogue records which scenarios are reproduced against Apache Kafka, and none of the plans here is promoted by this table. Client acknowledgements and typed claims are never independent evidence; every verdict comes from the host's witnesses and oracles.
 
+## Tracked blockers
+
+| Blocker | Issue |
+|---|---|
+| Subscribed-consumer plans need a groupless-subscription native binding | #359 |
+| External-native runtime plans need consumer-provided bindings | #360 |
+| Plans needing external interventions need consumer control | #361 |
+| Held InitProducerId, topic-ID Fetch and fenced-epoch faults the Java client cannot express or reproduce | #362 |
+| Remaining implementable operations (group consumers, admin, classic wire, Fetch v13+) | #363 |
+
 ## Inventory
 
 <!-- BEGIN GENERATED COVERAGE -->
