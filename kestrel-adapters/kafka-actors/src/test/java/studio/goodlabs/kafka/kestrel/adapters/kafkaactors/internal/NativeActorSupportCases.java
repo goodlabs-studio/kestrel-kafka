@@ -39,7 +39,7 @@ final class NativeActorSupportCases {
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
         expectRefusal("consumer.coordinator-move-join", "bounded group recovery", target);
         expectRefusal("consumer.isolated-coordinator-move", "heartbeat cadence", target);
-        expectRefusal("transaction.coordinator-discovery", "unsupported native", target);
+        expectRefusal("transaction.coordinator-restart-atomicity", "unsupported native", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("transaction.native-produce-identity", "ObserveProducerIdentity", target);
     }

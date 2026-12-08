@@ -64,7 +64,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -190,7 +190,12 @@ final class ManagedCompletions {
             } else if (claim instanceof NamedLogReadReport reads) {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
-                if (!coordinators.inits().isEmpty() || !coordinators.groupBindings().isEmpty()) throw unsupported(coordinators);
+                for (var init : coordinators.inits()) actor(actors, init.actor()).addCoordinatorInits(ActorCoordinatorInitObservation.newBuilder()
+                        .setActionOrdinal(init.ordinal()).setLookupOrdinal(init.lookupOrdinal()).setKey(init.key()).setNode(init.node())
+                        .setErrorCode(init.error()).setEndpoint(init.endpoint()));
+                for (var binding : coordinators.groupBindings()) actor(actors, binding.actor()).addGroupBindings(ActorGroupBindingObservation.newBuilder()
+                        .setActionOrdinal(binding.ordinal()).setLookupActor(binding.lookupActor()).setLookupOrdinal(binding.lookupOrdinal())
+                        .setGroup(binding.group()).setNode(binding.node()).setEndpoint(binding.endpoint()));
                 for (var lookup : coordinators.lookups()) {
                     var wire = ActorCoordinatorLookupObservation.newBuilder().setActionOrdinal(lookup.ordinal())
                             .setKind(lookup.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP

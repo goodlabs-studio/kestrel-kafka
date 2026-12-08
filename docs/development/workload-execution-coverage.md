@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **83 executable** by the Java native executor, 79 refused.
+162 default actor plans: **86 executable** by the Java native executor, 76 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -94,7 +94,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.duplicate-static-fencing` | NATIVE_CLIENT | refused | static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: duplicate; the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #361, #362 |
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator | #377 |
+| `consumer.group-capacity-retained` | EXACT_WIRE | executable |  |  |
 | `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord | #378 |
 | `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
 | `consumer.late-join-after-removal` | EXACT_WIRE | executable |  |  |
@@ -102,8 +102,8 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.live-rebalance-in-progress` | NATIVE_CLIENT | executable |  |  |
 | `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |  |
 | `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
-| `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator | #377 |
-| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator | #377 |
+| `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
+| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BatchOffsetFetch | #377 |
 | `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
@@ -195,7 +195,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.classic-protocol-order` | NATIVE_CLIENT | executable |  |  |
 | `transaction.competing-producer-fencing` | NATIVE_CLIENT | executable |  |  |
 | `transaction.concurrent-transactions-retry` | NATIVE_CLIENT | executable |  |  |
-| `transaction.coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: LookupCoordinator; unsupported native action: InitAtCoordinator | #377 |
+| `transaction.coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `transaction.coordinator-restart-abort` | NATIVE_CLIENT | executable |  |  |
 | `transaction.coordinator-restart-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
 | `transaction.end-abort-response-loss` | NATIVE_CLIENT | executable |  |  |

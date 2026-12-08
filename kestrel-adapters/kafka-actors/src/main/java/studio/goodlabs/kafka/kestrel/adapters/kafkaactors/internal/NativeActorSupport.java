@@ -216,7 +216,7 @@ public final class NativeActorSupport {
         // delivery/refresh profile, so only discovery at the client's own defaults with auto-creation permitted is executed.
         if (a instanceof OpenDiscovery d) return d.allowAutoCreation() && d.unknownTopicRetries().isEmpty() && d.deliveryMillis() == 0
                 && d.metadataMinAgeMillis() == 0 && d.metadataMaxAgeMillis() == 0;
-        if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
+        if (a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator) return true;
         // Exact wire at the stated version. Fetch at v13 or later is addressed by topic ID, which needs the typed identity receipts.
         // Native administration through the retained Admin client; exact controller routes are not executed.
         if (a instanceof TopicAdmin t) return t.route() == AdminRoute.NATIVE;

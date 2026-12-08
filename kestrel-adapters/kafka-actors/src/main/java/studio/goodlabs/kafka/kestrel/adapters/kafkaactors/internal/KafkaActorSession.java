@@ -67,6 +67,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
+    private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
+    private final List<CoordinatorDiscoveryReport.GroupBinding> groupBindings = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
     private final List<WireAcksReport.Receipt> acknowledgments = new ArrayList<>();
@@ -274,6 +276,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     /** FindCoordinator v4 exactly as stated: one request naming every key, one response, answers in request order. */
     private void lookup(int ordinal, LookupCoordinator a) throws Exception {
         var wire = Objects.requireNonNull(wires.get(a.actor()), "wire actor not open: " + a.actor());
+        if (a.version() == 3) { lookupV3(ordinal, a, wire); return; }
         require(a.version() == 4 && !a.retryRetriable(), "only unretried FindCoordinator v4 is executed");
         var data = new org.apache.kafka.common.message.FindCoordinatorRequestData()
                 .setKeyType(a.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
@@ -379,6 +382,70 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), a.timeoutMillis());
         }
         queried.add(new LeaderEpochReport.Query(a.actor(), ordinal, current.epoch(), requested.epoch(), selected, direct));
+    }
+    /**
+     * Exact FindCoordinator v3 for one key. When the plan declares a retry, only the coordinator's own retriable answers (load in
+     * progress, not available) are repeated within the deadline, and every one is recorded in the receipt.
+     */
+    private void lookupV3(int ordinal, LookupCoordinator a, WireConnection wire) throws Exception {
+        var want = a.keys().get(0);
+        var deadline = new Deadline(a.timeoutMillis());
+        var preceding = new ArrayList<Integer>();
+        while (true) {
+            var data = new org.apache.kafka.common.message.FindCoordinatorRequestData()
+                    .setKeyType(a.kind() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind.GROUP
+                            ? org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP.id()
+                            : org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION.id())
+                    .setKey(want.key());
+            var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class,
+                    org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR, (short) 3,
+                    new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
+            int error = response.data().errorCode();
+            if (a.retryRetriable() && (error == 14 || error == 15)) {
+                preceding.add(error);
+                deadline.remaining();
+                Thread.sleep(100);
+                continue;
+            }
+            require(error == want.expectedError(), "coordinator key " + want.key() + " answered error " + error + ", expected " + want.expectedError());
+            var key = error == 0
+                    ? new CoordinatorDiscoveryReport.Key(want.key(), 0, response.data().nodeId(), response.data().host() + ":" + response.data().port())
+                    : new CoordinatorDiscoveryReport.Key(want.key(), error, -1, "");
+            lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), 3, preceding.size() + 1, preceding, List.of(key)));
+            return;
+        }
+    }
+    private CoordinatorDiscoveryReport.Key lookedUp(String actor, int ordinal, String key) {
+        var lookup = lookups.stream().filter(l -> l.actor().equals(actor) && l.ordinal() == ordinal).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no coordinator lookup by " + actor + " at " + ordinal));
+        var found = lookup.key(key);
+        require(found.error() == 0, "the lookup named no coordinator for " + key);
+        return found;
+    }
+    /** An exact InitProducerId v1 on a new socket to the endpoint the lookup advertised, or to a broker it did not. */
+    private void initAtCoordinator(int ordinal, InitAtCoordinator a) throws Exception {
+        var key = lookedUp(a.actor(), a.lookupOrdinal(), a.key());
+        int node = key.node();
+        String endpoint = key.endpoint();
+        if (a.route() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute.OTHER) {
+            var directory = WireOperations.brokers(wire(a.actor()), a.timeoutMillis());
+            var other = directory.entrySet().stream().filter(e -> e.getKey() != key.node()).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("the directory names no broker other than the coordinator"));
+            require(directory.size() == 2, "the other route is unambiguous only in a two-broker directory");
+            node = other.getKey();
+            endpoint = other.getValue();
+        }
+        int error;
+        try (var fresh = WireConnection.open(endpoint, a.timeoutMillis())) { error = WireOperations.initAt(fresh, a.key(), a.timeoutMillis()); }
+        require(error == a.expectedError(), "InitProducerId at " + endpoint + " answered error " + error + ", expected " + a.expectedError());
+        inits.add(new CoordinatorDiscoveryReport.Init(a.actor(), ordinal, a.lookupOrdinal(), a.key(), node, error, endpoint));
+    }
+    /** Move a group member's socket to the coordinator another actor's lookup advertised. */
+    private void bindGroupCoordinator(int ordinal, BindGroupCoordinator a) throws Exception {
+        var group = declarations.get(a.actor()).group();
+        var key = lookedUp(a.lookupActor(), a.lookupOrdinal(), group);
+        groupWire(a.actor()).rebind(key.endpoint(), a.timeoutMillis());
+        groupBindings.add(new CoordinatorDiscoveryReport.GroupBinding(a.actor(), ordinal, a.lookupActor(), a.lookupOrdinal(), group, key.node(), key.endpoint()));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -956,6 +1023,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof MemberRequest a) memberRequest(ordinal, a);
         else if (action instanceof MetadataPipeline a) metadataPipeline(ordinal, a);
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
+        else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
+        else if (action instanceof BindGroupCoordinator a) bindGroupCoordinator(ordinal, a);
         else if (action instanceof EpochEndOffset a) epochEndOffset(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
@@ -1005,7 +1074,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
-        if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
+        if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));

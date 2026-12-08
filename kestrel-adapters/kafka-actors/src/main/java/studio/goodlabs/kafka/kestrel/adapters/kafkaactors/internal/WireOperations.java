@@ -88,6 +88,23 @@ final class WireOperations {
         return new studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result(result.errorCode(), result.leaderEpoch(), result.endOffset());
     }
 
+    /** The broker directory one exact Metadata exchange advertises: node id to host:port. */
+    static java.util.Map<Integer, String> brokers(WireConnection wire, int timeoutMillis) throws IOException {
+        var response = wire.call(MetadataResponse.class, ApiKeys.METADATA, (short) 9,
+                new MetadataRequest.Builder(List.of(), false, (short) 9, (short) 9), CLIENT, timeoutMillis);
+        var directory = new java.util.TreeMap<Integer, String>();
+        for (var b : response.data().brokers()) directory.put(b.nodeId(), b.host() + ":" + b.port());
+        return directory;
+    }
+
+    /** One exact InitProducerId v1 for {@code transactionalId} on {@code wire}: the answer's error. */
+    static int initAt(WireConnection wire, String transactionalId, int timeoutMillis) throws IOException {
+        var data = new org.apache.kafka.common.message.InitProducerIdRequestData().setTransactionalId(transactionalId)
+                .setTransactionTimeoutMs(60_000).setProducerId(-1).setProducerEpoch((short) -1);
+        return wire.call(org.apache.kafka.common.requests.InitProducerIdResponse.class, ApiKeys.INIT_PRODUCER_ID, (short) 1,
+                new org.apache.kafka.common.requests.InitProducerIdRequest.Builder(data), CLIENT, timeoutMillis).data().errorCode();
+    }
+
     /** Where the SUT advertises the leader of {@code partition}: the host and port a fresh connection must use. */
     static String leaderAddress(WireConnection wire, String topic, int partition, int timeoutMillis) throws IOException {
         var response = metadataOf(wire, topic, 9, false, timeoutMillis);
