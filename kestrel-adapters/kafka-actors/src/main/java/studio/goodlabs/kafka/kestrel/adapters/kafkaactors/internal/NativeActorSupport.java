@@ -65,7 +65,11 @@ public final class NativeActorSupport {
         }
         for (int i = 0; i < plan.actions().size(); i++) {
             var a = plan.actions().get(i);
-            if (a instanceof GroupExchange g && !supports(g))
+            if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT)
+                reasons.add("tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed: the plans declaring it did not pass on kfake (truncation fault never matched)");
+            else if (a instanceof PollNative n && n.tolerateErrors())
+                reasons.add("tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed)");
+            else if (a instanceof GroupExchange g && !supports(g))
                 reasons.add("bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("exact controller administration route (" + t.route() + ") is not executed");
@@ -224,7 +228,9 @@ public final class NativeActorSupport {
         if (a instanceof WirePartitionRead r) return r.version() < 13;
         if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
-        if (a instanceof PollRecords p) return p.expectedError() == 0 && p.errorPolicy() == PollErrors.STRICT;
+        // An expected consumer error is observed as the client surfaces it, with the Kafka error it maps to. Tolerated-error
+        // policies are not executed: the plans that declare them did not pass on kfake and no passing plan verifies them.
+        if (a instanceof PollRecords p) return p.errorPolicy() == PollErrors.STRICT;
         if (a instanceof PollNative p) return !p.tolerateErrors();
         return a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof AwaitAcks || a instanceof NoAcks
                 || a instanceof Readback || a instanceof ReadValuesWindow || a instanceof NoCommittedRecords

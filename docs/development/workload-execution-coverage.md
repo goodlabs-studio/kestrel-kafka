@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **73 executable** by the Java native executor, 89 refused.
+162 default actor plans: **74 executable** by the Java native executor, 88 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -67,13 +67,13 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) | #379 |
 | `admin.validate-only` | EXACT_WIRE | refused | exact controller administration route (CONTROLLER) is not executed; exact controller administration route (DIRECT_CONTROLLER) is not executed; native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018) | #375, #379 |
 | `authorization.scoped-topic-batch` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: ScopedTopicExchange | #361, #375 |
-| `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
-| `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #372, #378, #374 |
+| `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #372, #378, #374 |
 | `client.java37-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
 | `client.java4-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
 | `client.librdkafka-broker-roll` | CONSUMER_OWNED, EXACT_WIRE | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ProbeApiVersions; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
-| `client.native-version-broker-roll` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
-| `client.new-broker-discovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; unsupported native action: PollRecords | #372, #378, #374 |
+| `client.native-version-broker-roll` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #372, #378, #374 |
+| `client.new-broker-discovery` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: OpenDirectConsumer; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #372, #378, #374 |
 | `client.sarama-broker-roll` | CONSUMER_OWNED | refused | unsupported native actor role: EXTERNAL_NATIVE; unsupported native action: ExternalOpen; unsupported native action: ExternalSend; unsupported native action: ExternalFinish | #360 |
 | `client.throttle-response-and-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireThrottleProbe; unsupported native action: NativeTimedProduce | #375 |
 | `consumer.applied-commit-timeout-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
@@ -95,7 +95,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.group-capacity-retained` | EXACT_WIRE | refused | unsupported native action: LookupCoordinator; unsupported native action: BindGroupCoordinator | #377 |
-| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord; unsupported native action: PollRecords | #378, #374 |
+| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | unsupported native actor role: MANUAL_GROUP_CONSUMER; unsupported native action: OpenGroupConsumer; unsupported native action: CommitRecord | #378 |
 | `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
 | `consumer.late-join-after-removal` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
 | `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |  |
@@ -104,7 +104,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator | #377 |
 | `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator | #377 |
-| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
@@ -118,29 +118,29 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
 | `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `fetch.latest-offset-election` | NATIVE_CLIENT | refused | unsupported native action: AwaitDirectFetch | #378 |
 | `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) | #362 |
 | `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
 | `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
 | `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: PollRecords | #374 |
+| `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
-| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
-| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `fetch.session-pause-resume` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
 | `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
-| `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | unsupported native action: PollNative | #374 |
+| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #374 |
 | `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WirePartitionRead | #359, #375 |
-| `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | unsupported native action: PollRecords | #374 |
+| `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | tolerated consumer-error poll policy DATA_LOSS_ONLY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #374 |
 | `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
 | `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
 | `metadata.concurrent-auto-create` | NATIVE_CLIENT | executable |  |  |
 | `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange | #377 |
-| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; unsupported native action: PollNative; unsupported native action: AwaitDiscovery | #359, #378, #374 |
+| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed); unsupported native action: AwaitDiscovery | #359, #378, #374 |
 | `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |
 | `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset | #378 |
@@ -161,12 +161,12 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.compressed-leader-roll-lz4` | NATIVE_CLIENT | executable |  |  |
 | `produce.compressed-leader-roll-snappy` | NATIVE_CLIENT | executable |  |  |
 | `produce.compressed-leader-roll-zstd` | NATIVE_CLIENT | executable |  |  |
-| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollRecords | #359, #374 |
+| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #359, #374 |
 | `produce.delivery-timeout-outage` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: ProduceAttempt | #372, #373 |
 | `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
-| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
+| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
 | `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | unsupported native action: OpenRawProducer; unsupported native action: StartRawProduce; unsupported native action: AwaitRawProduce; unsupported native action: CheckRawConnection | #375 |
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |

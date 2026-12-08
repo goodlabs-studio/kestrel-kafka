@@ -40,7 +40,7 @@ final class NativeActorCoverageCases {
             rule("initTransactions|topic ID|FENCED_LEADER_EPOCH|heartbeat cadence|group expiry", 362),
             rule("producer profile", 372),
             rule("ProduceAttempt", 373),
-            rule("PollRecords|PollNative", 374),
+            rule("PollRecords|PollNative|tolerated consumer", 374),
             rule("WireBatchProduce|WireAcksProduce|WireThrottleProbe|WireMetadata|WirePartitionRead|WireInitProducerId|NativeTimedProduce|MetadataPipeline"
                     + "|OpenRawProducer|StartRawProduce|AwaitRawProduce|CheckRawConnection|EstablishRouting|ProtocolProbePair|ScopedTopicExchange"
                     + "|MemberRequest|AwaitMemberRequest|exact controller|bounded group recovery", 375),
