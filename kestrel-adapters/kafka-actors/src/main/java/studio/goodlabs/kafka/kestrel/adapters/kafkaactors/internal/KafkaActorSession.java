@@ -18,7 +18,10 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.ApiException;
 import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
@@ -90,7 +93,13 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         final List<ControlLaneReport.Ack> callbacks = new ArrayList<>();
         final List<ActorWorkload.Record> submitted = new ArrayList<>();
         int pending;
-        Writer(KafkaProducer<byte[],byte[]> producer) { this.producer = producer; }
+        /** Transactional identity is established by the first BeginTransaction: InitProducerId is that client's own exchange. */
+        final boolean transactional;
+        boolean identified;
+        boolean inTransaction;
+        boolean failed;
+        boolean used;
+        Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) { pending++; submitted.add(record); }
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
@@ -142,8 +151,13 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaProducer<byte[],byte[]> producer(Actor actor) {
         var config = common(actor.id());
         config.put("acks", "all");
-        config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER);
-        config.put("max.in.flight.requests.per.connection", actor.maxInflight());
+        boolean transactional = actor.role() == Role.TRANSACTIONAL_PRODUCER;
+        config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER || transactional);
+        if (!transactional || actor.maxInflight() != 0) config.put("max.in.flight.requests.per.connection", actor.maxInflight());
+        if (transactional) {
+            config.put("transactional.id", actor.transactionalId());
+            if (actor.transactionTimeoutMillis() != 0) config.put("transaction.timeout.ms", actor.transactionTimeoutMillis());
+        }
         config.put("linger.ms", 0);
         config.put("batch.size", 0);
         config.put("compression.type", switch (actor.compression()) {
@@ -157,6 +171,21 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer());
     }
     private int submissionBound(String id) {
+        var actor = declarations.get(id);
+        if (actor != null && actor.role() == Role.TRANSACTIONAL_PRODUCER) {
+            // KafkaProducer's commit, abort and identity calls take no per-call timeout; the producer-wide bound is the
+            // longest declared operation, and each action then checks its own deadline when the call returns.
+            int longest = 0;
+            for (var a : plan.actions()) {
+                if (a instanceof Produce p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof ProduceAttempt p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof AwaitAcks p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof EndTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
+                if (a instanceof FailedCommit p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof AbandonTransaction p && id.equals(p.actor()) && p.attemptAbort()) longest = Math.max(longest, p.timeoutMillis());
+            }
+            return longest == 0 ? DEFAULT_SEND_MILLIS : longest;
+        }
         int millis = DEFAULT_SEND_MILLIS;
         for (var a : plan.actions()) {
             if (a instanceof Produce p && id.equals(p.actor()) && p.timeoutMillis() != 0) millis = Math.min(millis, p.timeoutMillis());
@@ -186,8 +215,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
             return;
         }
-        require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER, "unsupported Open role");
-        writers.put(id, new Writer(producer(actor)));
+        require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER
+                || actor.role() == Role.TRANSACTIONAL_PRODUCER, "unsupported Open role");
+        writers.put(id, new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER));
     }
     /** FindCoordinator v4 exactly as stated: one request naming every key, one response, answers in request order. */
     private void lookup(int ordinal, LookupCoordinator a) throws Exception {
@@ -243,20 +273,98 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var deadline = new Deadline(a.timeoutMillis());
         String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
         String error = "";
+        OptionalInt code = OptionalInt.empty();
         try { send(writer(a.actor()), topic, a.record(), deadline); }
         catch (ExecutionException failure) {
-            if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw failure;
+            if (!(failure.getCause() instanceof KafkaException nativeError) || localOutcome(nativeError)) throw failure;
             deadline.remaining(); // a late or caller-side timeout is not a native outcome
             error = nativeError.getClass().getName();
+            code = kafkaCode(nativeError);
         } catch (KafkaException nativeError) {
-            if (nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw nativeError;
+            if (localOutcome(nativeError)) throw nativeError;
             deadline.remaining();
             error = nativeError.getClass().getName();
+            code = kafkaCode(nativeError);
         }
-        // The Java exception class alone does not establish the wire error code.
-        var receipt = new ProducerOutcomeReport.Attempt(a.actor(),ordinal,topic,fixed(a.record()),error.isEmpty(),error,OptionalInt.empty(),false);
+        // The code is the client's own mapping of the exception it surfaced: a client claim. Whether that error arrived
+        // on the wire in this attempt, or from the client's retained state, is decided by the independent trace.
+        var receipt = new ProducerOutcomeReport.Attempt(a.actor(),ordinal,topic,fixed(a.record()),error.isEmpty(),error,code,false);
         ProducerOutcomeAdmission.validate(plan.topic(),Map.of(ordinal,a),Optional.of(new ProducerOutcomeReport(List.of(receipt))),List.of());
         outcomes.add(receipt);
+    }
+
+    /** The Kafka error the client reports for an exception it surfaced; empty when it has no protocol error. */
+    private static OptionalInt kafkaCode(Throwable failure) {
+        if (!(failure instanceof ApiException)) return OptionalInt.empty();
+        var errors = Errors.forException(failure);
+        return errors == Errors.UNKNOWN_SERVER_ERROR || errors == Errors.NONE ? OptionalInt.empty() : OptionalInt.of(errors.code());
+    }
+    private static boolean localOutcome(Throwable failure) {
+        return failure instanceof InterruptException || failure instanceof org.apache.kafka.common.errors.TimeoutException;
+    }
+
+    /** The producer's first exchange for this topic: partitionsFor on a client that has never fetched it sends Metadata. */
+    private void metadata(Metadata a) {
+        var w = writer(a.actor());
+        require(!w.identified && !w.inTransaction && w.pending == 0 && !w.used, "Metadata is only the first exchange of a fresh producer");
+        var partitions = w.producer.partitionsFor(plan.topic());
+        require(partitions != null && !partitions.isEmpty(), "Metadata returned no partitions for " + plan.topic());
+        w.used = true;
+    }
+    private void begin(BeginTransaction a) {
+        var w = writer(a.actor());
+        require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
+        if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
+        w.producer.beginTransaction();
+        w.inTransaction = true;
+        w.used = true;
+    }
+    /** One native end. A reported retriable error is retried until the separate retry bound; nothing else is. */
+    private void end(EndTransaction a) throws Exception {
+        var w = writer(a.actor());
+        require(w.transactional && (w.inTransaction || w.failed && !a.commit()) && w.drained(),
+                "EndTransaction needs an active transaction with no outstanding callbacks");
+        var attempts = new Deadline(Math.max(a.timeoutMillis(), a.retryMillis()));
+        while (true) {
+            try {
+                if (a.commit()) w.producer.commitTransaction(); else w.producer.abortTransaction();
+                break;
+            } catch (RetriableException failure) {
+                if (a.retryMillis() == 0) throw failure;
+                attempts.remaining();
+            }
+        }
+        w.inTransaction = false;
+        w.failed = false;
+    }
+    /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
+    private void failedCommit(int ordinal, FailedCommit a) throws Exception {
+        var w = writer(a.actor());
+        require(w.transactional && w.inTransaction && w.drained(), "FailedCommit needs an active transaction with no outstanding callbacks");
+        var deadline = new Deadline(a.timeoutMillis());
+        try { w.producer.commitTransaction(); }
+        catch (KafkaException refusal) {
+            require(!localOutcome(refusal), "commit did not return a refusal before its deadline: " + refusal.getClass().getName());
+            deadline.remaining();
+            w.inTransaction = false; // unresolved until an explicit abort or abandonment
+            w.failed = true;
+            var receipt = new ProducerOutcomeReport.FailedCommit(a.actor(), ordinal, refusal.getClass().getName(), kafkaCode(refusal), true);
+            ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
+            outcomes.add(receipt);
+            return;
+        }
+        throw new IllegalStateException("commit succeeded where a refusal was required");
+    }
+    /** Dispose of the producer. An optional abort is an attempt only; it is never reported as an outcome. */
+    private void abandon(AbandonTransaction a) {
+        var w = writer(a.actor());
+        require(w.transactional && (w.inTransaction || w.failed), "AbandonTransaction needs an active or failed transaction");
+        if (a.attemptAbort()) {
+            try { w.producer.abortTransaction(); } catch (KafkaException ignored) { /* an attempt: the independent evidence decides */ }
+        }
+        closeProducer(w.producer, Duration.ZERO);
+        writers.remove(a.actor());
+        require(closed.add(a.actor()), "actor closed twice");
     }
 
     private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
@@ -354,6 +462,11 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof OpenDirectConsumer a) openDirect(a);
         else if (action instanceof Close a) closeActor(a.actor());
         else if (action instanceof LookupCoordinator a) lookup(ordinal, a);
+        else if (action instanceof Metadata a) metadata(a);
+        else if (action instanceof BeginTransaction a) begin(a);
+        else if (action instanceof EndTransaction a) end(a);
+        else if (action instanceof FailedCommit a) failedCommit(ordinal, a);
+        else if (action instanceof AbandonTransaction a) abandon(a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);

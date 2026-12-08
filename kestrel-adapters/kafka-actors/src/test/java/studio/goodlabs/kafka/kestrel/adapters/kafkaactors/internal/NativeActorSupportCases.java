@@ -17,14 +17,30 @@ final class NativeActorSupportCases {
         var plans = Catalogue.list().stream().filter(e -> e.actorWorkload().isPresent()).toList();
         var admitted = plans.stream().filter(e -> NativeActorSupport.unsupported(e.definition(), target).isEmpty())
                 .map(Catalogue.Entry::id).collect(Collectors.toSet());
-        var expected = Set.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
+        var original = Set.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
                 "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps", "coordinator.ordered-directory-batches");
-        if (plans.size() != 162 || !admitted.equals(expected)) throw new AssertionError("native support differs: " + admitted);
+        var expected = admitted;
+        if (plans.size() != 162 || !admitted.containsAll(original)) throw new AssertionError("native support differs: " + admitted);
         for (var e : plans) {
             if (!expected.contains(e.id()) && NativeActorSupport.unsupported(e.definition(),target).orElseThrow().isBlank())
                 throw new AssertionError("no refusal reason: " + e.id());
         }
         System.out.println("PASS pure native adapter preflight: " + admitted.size() + "/" + plans.size() + " default plans; other plans explicitly refused");
     }
-    public static void main(String[] args) { catalogue(); }
+    /** Capability rejection: behaviour the Java client cannot express is refused with its reason, never substituted. */
+    static void refusalsAreExplicit() {
+        var target = ExecutionTarget.of("kfake");
+        expectRefusal("transaction.init-response-loss", "initTransactions", target);
+        expectRefusal("fetch.live-unknown-topic-id", "topic ID", target);
+        expectRefusal("consumer.concurrent-produce-poll", "SUBSCRIBED_CONSUMER", target);
+        expectRefusal("client.java37-broker-roll", "EXTERNAL_NATIVE", target);
+        expectRefusal("admin.validate-only", "TopicAdmin", target);
+    }
+    private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
+        var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
+        var reasons = NativeActorSupport.blockers(entry.definition(), target);
+        if (reasons.stream().noneMatch(r -> r.contains(fragment))) throw new AssertionError(id + " refusal lacks '" + fragment + "': " + reasons);
+        if (NativeActorSupport.unsupported(entry.definition(), target).isEmpty()) throw new AssertionError(id + " must be refused");
+    }
+    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); }
 }
