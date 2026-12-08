@@ -69,6 +69,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
+    private final Map<Integer, ResolutionState> resolutions = new LinkedHashMap<>();
+    private final List<TransactionResolutionReport.Recovery> recoveries = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.GroupBinding> groupBindings = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
@@ -226,6 +228,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                 if (a instanceof AwaitAcks p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof EndTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
                 if (a instanceof FailedCommit p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
+                if (a instanceof ResolveTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.produceMillis() + p.produceRetryMillis(), Math.max(p.commitMillis(), p.abortMillis())));
+                if (a instanceof RecoverTransaction p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
                 if (a instanceof AbandonTransaction p && id.equals(p.actor()) && p.attemptAbort()) longest = Math.max(longest, p.timeoutMillis());
             }
             return longest == 0 ? DEFAULT_SEND_MILLIS : longest;
@@ -483,6 +487,76 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                     "stable OffsetFetch answered {" + read[0] + "," + read[1] + "," + read[2] + "}");
             return;
         }
+    }
+    /** What one ResolveTransaction and its later settlement observed; the receipt is built from it when the reports are taken. */
+    private static final class ResolutionState {
+        final String actor; final int ordinal; final ResolveTransaction policy;
+        boolean produced; String produceError = ""; boolean commitAttempted; boolean committed; String commitError = "";
+        boolean abortAttempted; String abortError = ""; int settlement;
+        ResolutionState(String actor, int ordinal, ResolveTransaction policy) { this.actor = actor; this.ordinal = ordinal; this.policy = policy; }
+    }
+    /**
+     * Resolve an open native transaction within the declared budgets: an optional final Produce (waiting its produce and retry
+     * budgets), then a commit that is retried, when the plan says so, until its budget ends. The outcome is the client's own and is
+     * judged against independently witnessed logs; a failed commit leaves the abort to the later settlement.
+     */
+    private void resolveTransaction(int ordinal, ResolveTransaction a) throws Exception {
+        var w = writer(a.actor());
+        require(w.transactional && w.inTransaction && w.drained(), "ResolveTransaction needs an open transaction with no outstanding callbacks");
+        var state = new ResolutionState(a.actor(), ordinal, a);
+        state.produced = a.lastRecord().isPresent();
+        if (state.produced) {
+            var record = a.lastRecord().get();
+            try {
+                w.producer.send(new ProducerRecord<>(plan.topic(), fixed(record), bytes(record.key()), bytes(record.value())))
+                        .get(a.produceMillis() + (long) a.produceRetryMillis(), TimeUnit.MILLISECONDS);
+            } catch (ExecutionException failure) { state.produceError = failure.getCause().getClass().getName(); }
+            catch (TimeoutException | KafkaException failure) { state.produceError = failure.getClass().getName(); }
+        }
+        state.commitAttempted = state.produceError.isEmpty();
+        if (state.commitAttempted) {
+            var deadline = new Deadline(a.commitMillis());
+            while (true) {
+                try { w.producer.commitTransaction(); state.committed = true; state.commitError = ""; break; }
+                catch (KafkaException failure) {
+                    state.commitError = failure.getClass().getName();
+                    if (a.retryCommit() && failure instanceof RetriableException && deadline.left() > 0) continue;
+                    break;
+                }
+            }
+        }
+        if (state.committed) w.inTransaction = false;
+        resolutions.put(ordinal, state);
+    }
+    /** Abort the transaction an earlier resolution did not commit, after any declared restoration; a committed result is a no-op. */
+    private void settleTransaction(int ordinal, SettleTransaction a) throws Exception {
+        var state = Objects.requireNonNull(resolutions.get(a.priorOrdinal()), "no resolution at " + a.priorOrdinal());
+        require(state.actor.equals(a.actor()) && state.settlement == 0, "settlement names another actor or repeats");
+        state.settlement = ordinal;
+        if (state.committed) return;
+        var w = writer(a.actor());
+        state.abortAttempted = true;
+        try { w.producer.abortTransaction(); w.inTransaction = false; w.failed = false; }
+        catch (KafkaException failure) { state.abortError = failure.getClass().getName(); }
+        require(!state.policy.requireAbort() || state.abortError.isEmpty(), "the required abort failed: " + state.abortError);
+    }
+    /** A fresh producer reuses the original transaction ID only when the original did not commit; a committed original is skipped. */
+    private void recoverTransaction(int ordinal, RecoverTransaction a) throws Exception {
+        var prior = Objects.requireNonNull(resolutions.get(a.priorOrdinal()), "no resolution at " + a.priorOrdinal());
+        require(prior.actor.equals(a.priorActor()), "recovery names another prior actor");
+        boolean skipped = prior.committed;
+        if (!skipped) {
+            var producer = producer(declarations.get(a.actor()));
+            try {
+                producer.initTransactions();
+                producer.beginTransaction();
+                var record = a.record().orElseThrow();
+                producer.send(new ProducerRecord<>(plan.topic(), fixed(record), bytes(record.key()), bytes(record.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
+                producer.commitTransaction();
+            } finally { closeProducer(producer, Duration.ofSeconds(2)); }
+        }
+        require(closed.add(a.actor()), "actor closed twice");
+        recoveries.add(new TransactionResolutionReport.Recovery(a.actor(), ordinal, a.priorOrdinal(), skipped, !skipped));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -1062,6 +1136,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
+        else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
+        else if (action instanceof SettleTransaction a) settleTransaction(ordinal, a);
+        else if (action instanceof RecoverTransaction a) recoverTransaction(ordinal, a);
         else if (action instanceof StageTransactionalOffset a) stageTransactionalOffset(ordinal, a);
         else if (action instanceof StableOffsetFetch a) stableOffsetFetch(ordinal, a);
         else if (action instanceof BindGroupCoordinator a) bindGroupCoordinator(ordinal, a);
@@ -1117,6 +1194,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
+        if (!resolutions.isEmpty()) result.add(new TransactionResolutionReport(resolutions.values().stream().map(s -> new TransactionResolutionReport.Resolution(
+                s.actor, s.ordinal, s.produced, s.produceError, s.commitAttempted, s.committed, s.commitError, s.abortAttempted, s.abortError, s.settlement)).toList(), recoveries));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
         require(outstandingMembers.isEmpty() && pipelined.isEmpty(), "an outstanding request was never awaited");

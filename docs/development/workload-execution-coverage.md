@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **88 executable** by the Java native executor, 74 refused.
+162 default actor plans: **91 executable** by the Java native executor, 71 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -197,11 +197,11 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.concurrent-transactions-retry` | NATIVE_CLIENT | executable |  |  |
 | `transaction.coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `transaction.coordinator-restart-abort` | NATIVE_CLIENT | executable |  |  |
-| `transaction.coordinator-restart-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.coordinator-restart-atomicity` | NATIVE_CLIENT | executable |  |  |
 | `transaction.end-abort-response-loss` | NATIVE_CLIENT | executable |  |  |
 | `transaction.end-commit-response-loss` | NATIVE_CLIENT | executable |  |  |
 | `transaction.enrol-response-loss` | NATIVE_CLIENT | executable |  |  |
-| `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne; unsupported native action: ResolveTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
 | `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376, #362 |
 | `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #362 |
 | `transaction.init-response-loss` | NATIVE_CLIENT | refused | Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it | #362 |
@@ -209,14 +209,14 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-state-end` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-state-enrol` | NATIVE_CLIENT | executable |  |  |
-| `transaction.leader-crash-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction | #376 |
+| `transaction.leader-crash-atomicity` | NATIVE_CLIENT | executable |  |  |
 | `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `transaction.native-produce-identity` | NATIVE_CLIENT | refused | unsupported native action: ObserveProducerIdentity | #376 |
 | `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction | #376 |
 | `transaction.producer-fenced-end` | NATIVE_CLIENT | executable |  |  |
 | `transaction.producer-fenced-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.rejected-end-reuse` | NATIVE_CLIENT | executable |  |  |
-| `transaction.unknown-producer-recovery` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
+| `transaction.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |  |
 | `transaction.wire-commit-abort-continuity` | EXACT_WIRE | executable |  |  |
 | `transaction.wire-competing-sockets` | EXACT_WIRE | executable |  |  |
 | `transaction.wire-fenced-end-relay` | EXACT_WIRE | executable |  |  |

@@ -64,7 +64,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.ResolveTransaction || action instanceof ActorWorkload.SettleTransaction || action instanceof ActorWorkload.RecoverTransaction || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -193,6 +193,13 @@ final class ManagedCompletions {
                     receipt.error().ifPresent(wire::setErrorCode);
                     actor(actors, receipt.actor()).addWireAcks(wire);
                 }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.TransactionResolutionReport resolution) {
+                for (var r : resolution.resolutions()) actor(actors, r.actor()).addTransactionResolutions(ActorTransactionResolutionObservation.newBuilder()
+                        .setActionOrdinal(r.ordinal()).setProduced(r.produced()).setProduceError(r.produceError()).setCommitAttempted(r.commitAttempted())
+                        .setCommitted(r.committed()).setCommitError(r.commitError()).setAbortAttempted(r.abortAttempted()).setAbortError(r.abortError())
+                        .setSettlementOrdinal(r.settlementOrdinal()));
+                for (var r : resolution.recoveries()) actor(actors, r.actor()).addTransactionRecoveries(ActorTransactionRecoveryObservation.newBuilder()
+                        .setActionOrdinal(r.ordinal()).setPriorOrdinal(r.priorOrdinal()).setSkipped(r.skipped()).setCommitted(r.committed()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport batchOffsets) {
                 for (var receipt : batchOffsets.receipts()) {
                     var wire = ActorBatchOffsetObservation.newBuilder().setActionOrdinal(receipt.ordinal());
