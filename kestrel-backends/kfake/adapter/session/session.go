@@ -300,10 +300,11 @@ func (s *Session) Effective() map[int32][]cluster.APIRange { return s.effective 
 // Recorder is the session's event recorder.
 func (s *Session) Recorder() *recorder.Recorder { return s.rec }
 
-// AwaitRecorded waits until every response a client of this session could have read has been recorded, for at most limit, and
-// returns how many were still being recorded then. See Transport.AwaitRecorded.
-func (s *Session) AwaitRecorded(limit time.Duration) int {
-	return s.cl.Transport().AwaitRecorded(limit)
+// AwaitRecorded waits until every response write that had begun when it was called has been recorded, until ctx is done or for at most
+// limit, and returns how many of those were still being recorded then. It covers a finite boundary, not global quiescence: later
+// writes are not waited for. See Transport.AwaitRecorded.
+func (s *Session) AwaitRecorded(ctx context.Context, limit time.Duration) int {
+	return s.cl.Transport().AwaitRecorded(ctx, limit)
 }
 
 // Arm installs r and returns the sequence of its RuleArmed event. It returns only after the rule is

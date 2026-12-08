@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **71 executable** by the Java native executor, 91 refused.
+162 default actor plans: **73 executable** by the Java native executor, 89 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.commit-coordinator-loading` | NATIVE_CLIENT | executable |  |  |
 | `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | executable |  |  |
 | `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow | #359 |
-| `consumer.cooperative-member-churn` | NATIVE_CLIENT | refused | unsupported native action: Produce | #378 |
+| `consumer.cooperative-member-churn` | NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
@@ -138,7 +138,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
 | `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
-| `metadata.concurrent-auto-create` | NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
+| `metadata.concurrent-auto-create` | NATIVE_CLIENT | executable |  |  |
 | `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange | #377 |
 | `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; unsupported native action: PollNative; unsupported native action: AwaitDiscovery | #359, #378, #374 |
 | `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |

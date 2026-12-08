@@ -6,6 +6,7 @@
 package control
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,7 +24,7 @@ type fakeSession struct {
 	recordedByTheDrain uint64
 }
 
-func (f *fakeSession) AwaitRecorded(limit time.Duration) int {
+func (f *fakeSession) AwaitRecorded(_ context.Context, limit time.Duration) int {
 	f.drained = append(f.drained, limit)
 	if f.outstanding == 0 && f.recordedByTheDrain != 0 {
 		f.latest = f.recordedByTheDrain

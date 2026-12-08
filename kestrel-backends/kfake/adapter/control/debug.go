@@ -6,6 +6,7 @@
 package control
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,7 +26,8 @@ const recordedLimit = 10 * time.Second
 //	                                nothing more: it says nothing about work still in progress.
 //	GET /sessions/<id>/settled  ->  the same, once every response that has reached a client has been recorded. A response is visible
 //	                                to its client before its ResponseWritten is recorded, so this is the settled response watermark:
-//	                                the recorder has caught up with the responses clients were given. It is not a stimulus-completion
+//	                                the recorder has caught up with the responses whose writes began before the query. Writes that began
+//	                                later are not waited for; it is not global quiescence. It is not a stimulus-completion
 //	                                barrier. A connection closed or reset by the backend, a request still being processed, a response
 //	                                held, retained, withheld or dropped, or a request never acknowledged is not counted, and their
 //	                                events can be recorded after this answers: a test that needs such an effect waits for that event
@@ -43,7 +45,7 @@ func (s *Server) DebugHandler() http.Handler {
 // debugSession is what the debug handler needs of a session: the drain of responses that reached a client, and the watermark.
 type debugSession interface {
 	// AwaitRecorded returns once every response that reached a client is recorded, or after limit, and how many were still not.
-	AwaitRecorded(limit time.Duration) int
+	AwaitRecorded(ctx context.Context, limit time.Duration) int
 	// Latest is the sequence of the last event the recorder holds.
 	Latest() uint64
 }
@@ -75,7 +77,7 @@ func debugHandler(lookup func(id string) (debugSession, bool)) http.Handler {
 				http.Error(w, "no such session", http.StatusNotFound)
 				return
 			}
-			if n := sess.AwaitRecorded(recordedLimit); n > 0 {
+			if n := sess.AwaitRecorded(r.Context(), recordedLimit); n > 0 {
 				http.Error(w, fmt.Sprintf("%d responses are still being written and recorded", n), http.StatusServiceUnavailable)
 				return
 			}

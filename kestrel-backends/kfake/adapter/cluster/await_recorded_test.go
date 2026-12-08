@@ -6,6 +6,7 @@
 package cluster
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,13 +19,13 @@ import (
 func TestAwaitRecordedWaitsForTheResponseInFlightToBeRecordedAndReturnsAtOnceWhenNoneIs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr := newTransport()
-		if n := tr.AwaitRecorded(time.Minute); n != 0 {
+		if n := tr.AwaitRecorded(context.Background(), time.Minute); n != 0 {
 			t.Fatalf("with nothing in flight AwaitRecorded = %d, want 0", n)
 		}
 
-		tr.beginWrite() // a response has reached the socket; its record has not been made
+		first := tr.beginWrite() // a response has reached the socket; its record has not been made
 		done := make(chan int, 1)
-		go func() { done <- tr.AwaitRecorded(time.Minute) }()
+		go func() { done <- tr.AwaitRecorded(context.Background(), time.Minute) }()
 		synctest.Wait()
 		select {
 		case n := <-done:
@@ -32,7 +33,7 @@ func TestAwaitRecordedWaitsForTheResponseInFlightToBeRecordedAndReturnsAtOnceWhe
 		default:
 		}
 
-		tr.endWrite() // the response is recorded
+		tr.endWrite(first) // the response is recorded
 		synctest.Wait()
 		select {
 		case n := <-done:
@@ -49,10 +50,9 @@ func TestAwaitRecordedGivesUpExactlyAtItsLimitAndSaysHowManyAreOutstanding(t *te
 	synctest.Test(t, func(t *testing.T) {
 		const limit = 2 * time.Second
 		tr := newTransport()
-		tr.beginWrite()
-		tr.beginWrite()
+		a, b := tr.beginWrite(), tr.beginWrite()
 		done := make(chan int, 1)
-		go func() { done <- tr.AwaitRecorded(limit) }()
+		go func() { done <- tr.AwaitRecorded(context.Background(), limit) }()
 
 		time.Sleep(limit - time.Nanosecond)
 		synctest.Wait()
@@ -72,16 +72,16 @@ func TestAwaitRecordedGivesUpExactlyAtItsLimitAndSaysHowManyAreOutstanding(t *te
 		default:
 			t.Fatalf("AwaitRecorded did not give up at its limit of %v", limit)
 		}
-		tr.endWrite()
-		tr.endWrite()
+		tr.endWrite(a)
+		tr.endWrite(b)
 	})
 }
 
 func TestAnExpiredAwaitRecordedDoesNotMakeShutdownGiveUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr := newTransport()
-		tr.beginWrite()
-		go func() { tr.AwaitRecorded(time.Second) }()
+		id := tr.beginWrite()
+		go func() { tr.AwaitRecorded(context.Background(), time.Second) }()
 		time.Sleep(time.Second)
 		synctest.Wait()
 
@@ -91,7 +91,7 @@ func TestAnExpiredAwaitRecordedDoesNotMakeShutdownGiveUp(t *testing.T) {
 		if gaveUp {
 			t.Fatal("a query that gave up poisoned the give-up flag Shutdown's drain relies on")
 		}
-		tr.endWrite()
+		tr.endWrite(id)
 	})
 }
 
@@ -103,7 +103,7 @@ func TestAwaitRecordedOnARealWriteWhoseRecordingIsSuspendedCannotSucceedUntilItI
 		const limit = 30 * time.Second
 		start := time.Now()
 		done := make(chan int, 1)
-		go func() { done <- tr.AwaitRecorded(limit) }()
+		go func() { done <- tr.AwaitRecorded(context.Background(), limit) }()
 
 		time.Sleep(limit - time.Nanosecond)
 		synctest.Wait()
@@ -137,10 +137,64 @@ func TestAwaitRecordedOnARealWriteWhoseRecordingIsSuspendedCannotSucceedUntilItI
 func TestAwaitRecordedOnARealWriteStillSuspendedAtItsLimitReportsItOutstanding(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, obs := writeBlocked(t, time.Minute)
-		if n := tr.AwaitRecorded(time.Second); n != 1 {
+		if n := tr.AwaitRecorded(context.Background(), time.Second); n != 1 {
 			t.Fatalf("AwaitRecorded = %d at its limit with one unrecorded response, want 1", n)
 		}
 		obs.unblock()
 		synctest.Wait()
+	})
+}
+
+// The barrier covers the writes outstanding when it is called. A response begun afterwards, by unrelated traffic that never stops,
+// is not waited for: once the earlier writes are recorded the barrier returns although later ones are still being recorded.
+func TestAwaitRecordedIsNotPostponedByWritesBegunAfterItsBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		earlier := tr.beginWrite()
+		done := make(chan int, 1)
+		go func() { done <- tr.AwaitRecorded(context.Background(), time.Hour) }()
+		synctest.Wait()
+
+		later := tr.beginWrite() // unrelated traffic arrives after the boundary and is still in flight
+		tr.endWrite(earlier)
+		synctest.Wait()
+		select {
+		case n := <-done:
+			if n != 0 {
+				t.Fatalf("AwaitRecorded = %d, want 0: the write it covers was recorded", n)
+			}
+		default:
+			t.Fatal("a write begun after the boundary postponed the barrier")
+		}
+		tr.endWrite(later)
+	})
+}
+
+// The wait ends when its caller gives up, reporting what was still outstanding; it does not run on to its own limit.
+func TestAwaitRecordedEndsWhenItsContextIsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := newTransport()
+		id := tr.beginWrite()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan int, 1)
+		go func() { done <- tr.AwaitRecorded(ctx, time.Hour) }()
+		synctest.Wait()
+		select {
+		case n := <-done:
+			t.Fatalf("returned %d before the caller gave up", n)
+		default:
+		}
+
+		cancel()
+		synctest.Wait()
+		select {
+		case n := <-done:
+			if n != 1 {
+				t.Fatalf("AwaitRecorded = %d after cancellation, want the 1 still outstanding", n)
+			}
+		default:
+			t.Fatal("AwaitRecorded kept waiting after its context was cancelled")
+		}
+		tr.endWrite(id)
 	})
 }

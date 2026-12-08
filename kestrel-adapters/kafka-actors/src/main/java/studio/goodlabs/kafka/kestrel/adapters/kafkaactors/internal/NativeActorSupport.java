@@ -204,6 +204,10 @@ public final class NativeActorSupport {
         if (a instanceof ProduceAttempt p) return fixed(p.record()) && (p.retryMillis() == 0 || p.outcome() == AttemptOutcome.SUCCESS)
                 && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
+        // A Java producer cannot suppress auto-creation, retry unknown topics a declared number of times or take a discovery
+        // delivery/refresh profile, so only discovery at the client's own defaults with auto-creation permitted is executed.
+        if (a instanceof OpenDiscovery d) return d.allowAutoCreation() && d.unknownTopicRetries().isEmpty() && d.deliveryMillis() == 0
+                && d.metadataMinAgeMillis() == 0 && d.metadataMaxAgeMillis() == 0;
         if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
         // Exact wire at the stated version. Fetch at v13 or later is addressed by topic ID, which needs the typed identity receipts.
         // Native administration through the retained Admin client; exact controller routes are not executed.
@@ -231,6 +235,6 @@ public final class NativeActorSupport {
     }
 
     private static boolean fixed(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record r) {
-        return r.partition() instanceof Fixed;
+        return r.partition() instanceof Fixed || r.partition() instanceof Bound;
     }
 }

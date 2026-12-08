@@ -108,10 +108,16 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(Arrays.equals(value, bytes(decoded)), "record is not exact UTF-8");
         return decoded;
     }
-    private static int fixed(ActorWorkload.Record r) { return ((Fixed)r.partition()).partition(); }
+    /** A fixed partition, or the one a preceding BindPartition named for this plan; the plan admission guarantees the binding exists. */
+    private int fixed(ActorWorkload.Record r) {
+        if (r.partition() instanceof Fixed f) return f.partition();
+        var bound = bindings.get(((Bound) r.partition()).name());
+        require(bound != null, "partition binding not established: " + ((Bound) r.partition()).name());
+        return bound;
+    }
 
     /** Actual callback order, not submission-order future iteration. */
-    private static final class Writer {
+    private final class Writer {
         final KafkaProducer<byte[],byte[]> producer;
         final List<ControlLaneReport.Ack> callbacks = new ArrayList<>();
         final List<ActorWorkload.Record> submitted = new ArrayList<>();
@@ -734,6 +740,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     @Override public void execute(int ordinal, Action action) throws Exception {
         interrupted();
         if (action instanceof Open a) open(a.actor());
+        // Discovery at the client's own defaults: a Java producer always permits broker-side auto-creation.
+        else if (action instanceof OpenDiscovery a) open(a.actor());
         else if (action instanceof OpenDirectConsumer a) openDirect(a);
         else if (action instanceof Close a) closeActor(a.actor());
         else if (action instanceof LookupCoordinator a) lookup(ordinal, a);

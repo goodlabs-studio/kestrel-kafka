@@ -6,6 +6,7 @@
 package cluster
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
@@ -205,6 +206,8 @@ type Transport struct {
 	writeMu     sync.Mutex
 	writeCond   *sync.Cond
 	writing     int
+	writeSeq    uint64              // the ordinal of the latest write begun
+	inFlight    map[uint64]struct{} // the ordinals of the writes begun and not yet recorded
 	writeGaveUp bool
 }
 
@@ -244,17 +247,37 @@ func (t *Transport) mintConnectionID() string {
 	return t.mintConnectionIDLocked()
 }
 
-func (t *Transport) beginWrite() {
+// beginWrite counts a response on its way to a client and returns its ordinal, which endWrite takes back. Ordinals rise with
+// each write begun, so "the writes begun by now" is a bounded set that AwaitRecorded can wait for without waiting on later ones.
+func (t *Transport) beginWrite() uint64 {
 	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
 	t.writing++
+	t.writeSeq++
+	if t.inFlight == nil {
+		t.inFlight = make(map[uint64]struct{})
+	}
+	t.inFlight[t.writeSeq] = struct{}{}
+	return t.writeSeq
+}
+
+func (t *Transport) endWrite(id uint64) {
+	t.writeMu.Lock()
+	t.writing--
+	delete(t.inFlight, id)
+	t.writeCond.Broadcast()
 	t.writeMu.Unlock()
 }
 
-func (t *Transport) endWrite() {
-	t.writeMu.Lock()
-	t.writing--
-	t.writeCond.Broadcast()
-	t.writeMu.Unlock()
+// outstandingThrough is how many of the writes begun up to and including ordinal through are still being recorded. writeMu is held.
+func (t *Transport) outstandingThrough(through uint64) int {
+	n := 0
+	for id := range t.inFlight {
+		if id <= through {
+			n++
+		}
+	}
+	return n
 }
 
 // drainWrites waits for the responses in flight to be recorded, for at most writeDrainLimit: a write that
@@ -279,28 +302,41 @@ func (t *Transport) drainWrites() int {
 // AwaitRecorded returns once every response that has reached a client's socket has been recorded, or after limit, and reports how
 // many were still being written and recorded then (zero unless the limit expired). A response is visible to its client before its
 // ResponseWritten is recorded: beginWrite runs before the first byte, once every hold, retention and withholding has been passed,
-// and endWrite after the record. So once it returns zero, every response a client can have received is recorded.
+// and endWrite after the record. So once it returns zero, every response that began its write before the call is recorded: that is the
+// response a client call which has already returned received, which is the causal question a state read asks.
+//
+// The barrier covers the finite set of response writes that had begun when it was called: it returns zero once each of them has
+// finished its recording path. It is not global quiescence. A response begun afterwards may have reached its client with its
+// recording still to come, which is why continuous unrelated traffic cannot postpone the barrier. It ends early, with the count of
+// covered writes still outstanding, when ctx is done or limit passes.
 //
 // That is all it establishes. It is a drain of responses on their way to a client, not a completion boundary of a stimulus in
 // general: a request still being processed, or a response held or retained, is not in the count, and this says nothing about them.
 // It answers "has the recorder caught up with what clients have been given", which is the question after a client call returned;
 // a test that waits for the effect of anything else waits for that event by identity. It is the wait Shutdown makes
 // (drainWrites), without the give-up flag Shutdown keeps for itself.
-func (t *Transport) AwaitRecorded(limit time.Duration) int {
-	gaveUp := false // guarded by writeMu
-	giveUp := time.AfterFunc(limit, func() {
+func (t *Transport) AwaitRecorded(ctx context.Context, limit time.Duration) int {
+	t.writeMu.Lock()
+	through := t.writeSeq // the boundary: the writes begun by now. Writes begun later are not waited for.
+	t.writeMu.Unlock()
+
+	stop := false // guarded by writeMu
+	wake := func() {
 		t.writeMu.Lock()
-		gaveUp = true
+		stop = true
 		t.writeCond.Broadcast()
 		t.writeMu.Unlock()
-	})
+	}
+	giveUp := time.AfterFunc(limit, wake)
 	defer giveUp.Stop()
+	cancelled := context.AfterFunc(ctx, wake)
+	defer cancelled()
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-	for t.writing > 0 && !gaveUp {
+	for t.outstandingThrough(through) > 0 && !stop {
 		t.writeCond.Wait()
 	}
-	return t.writing
+	return t.outstandingThrough(through)
 }
 
 // frame is one request frame the transport has read from a connection.
@@ -952,15 +988,16 @@ func (c *tconn) Write(p []byte) (int, error) {
 	// the client, so it is not a response a client can have seen and the recorder not yet have, and it must not hold up a query about
 	// the others.
 	began := false
+	var writeID uint64
 	begin := func() {
 		if c.observed && !began {
 			began = true
-			c.t.beginWrite()
+			writeID = c.t.beginWrite()
 		}
 	}
 	defer func() {
 		if began {
-			c.t.endWrite()
+			c.t.endWrite(writeID)
 		}
 	}()
 	corr := int32(binary.BigEndian.Uint32(p[4:8]))

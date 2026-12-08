@@ -7,6 +7,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"time"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/adapter/cluster"
 )
@@ -14,7 +16,8 @@ import (
 // A state witness (ADR-0006 section 3, ADR-0012; #62) is read from kfake's own state, so it is a simulator-truth
 // witness: what kfake holds, not necessarily what a real broker's administrative API would answer.
 //
-// The frontier is the last event the recorder held BEFORE the state was read. kfake handles a request, and so
+// The frontier is the last event the recorder held BEFORE the state was read, once every response that had reached a client was
+// recorded (begin drains them first: a response is visible to its client before its ResponseWritten is recorded). kfake handles a request, and so
 // applies its effect, within one turn of its request loop, and it answers a state read between turns. Every
 // event recorded by that moment is therefore either about a request already applied (RequestObserved, RuleMatched,
 // FaultApplied, ResponseWritten) or about nothing that changes state (RuleArmed, ConnectionClosed), so the state
@@ -29,20 +32,48 @@ type StateRead struct {
 	Frontier uint64
 }
 
-// begin fixes the frontier and refuses a closed session.
-func (s *Session) begin() (StateRead, error) {
+// recordedLimit bounds how long a state read waits for responses in flight to be recorded.
+const recordedLimit = 10 * time.Second
+
+// ErrRecordingBehind is the answer of a state read that could not place its frontier: a response a client can already have read was
+// still not recorded after recordedLimit, so any frontier would be short of what the client had been given.
+var ErrRecordingBehind = errors.New("a response a client had received was not recorded in time; the state read has no sound frontier")
+
+// begin fixes the frontier and refuses a closed session or a caller that has given up.
+//
+// A response is visible to its client before its ResponseWritten is recorded, so the frontier is taken only once every response
+// that reached a client has been recorded. Otherwise a read made just after a client call returned could be placed before the
+// record of the very response that call received, and an observation correlated by frontier would find it "missing". If the
+// recorder does not catch up within recordedLimit the read fails; it never answers with a frontier that may be short.
+func (s *Session) begin(ctx context.Context) (StateRead, error) {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
 		return StateRead{}, ErrAborted
 	}
+	if err := awaitSettled(ctx, s.AwaitRecorded); err != nil {
+		return StateRead{}, err
+	}
 	return StateRead{Frontier: s.rec.Latest()}, nil
 }
 
+// awaitSettled drains the responses in flight with await (Session.AwaitRecorded). It refuses if the caller gave up first (the
+// caller's own error is the answer, not a verdict about the recorder) or if any response is still unrecorded afterwards.
+func awaitSettled(ctx context.Context, await func(context.Context, time.Duration) int) error {
+	outstanding := await(ctx, recordedLimit)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if outstanding > 0 {
+		return ErrRecordingBehind
+	}
+	return nil
+}
+
 // CommittedOffsets reads the offsets a group committed.
-func (s *Session) CommittedOffsets(group string, partitions []cluster.Partition) (map[cluster.Partition]int64, StateRead, error) {
-	at, err := s.begin()
+func (s *Session) CommittedOffsets(ctx context.Context, group string, partitions []cluster.Partition) (map[cluster.Partition]int64, StateRead, error) {
+	at, err := s.begin(ctx)
 	if err != nil {
 		return nil, at, err
 	}
@@ -51,8 +82,8 @@ func (s *Session) CommittedOffsets(group string, partitions []cluster.Partition)
 }
 
 // GroupState reads the state of a consumer group.
-func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
-	at, err := s.begin()
+func (s *Session) GroupState(ctx context.Context, group string) (cluster.Group, StateRead, error) {
+	at, err := s.begin(ctx)
 	if err != nil {
 		return cluster.Group{}, at, err
 	}
@@ -62,7 +93,7 @@ func (s *Session) GroupState(group string) (cluster.Group, StateRead, error) {
 
 // TransactionState reads the state of a transactional id, by asking the cluster (see cluster.TransactionState).
 func (s *Session) TransactionState(ctx context.Context, id string) (cluster.Transaction, StateRead, error) {
-	at, err := s.begin()
+	at, err := s.begin(ctx)
 	if err != nil {
 		return cluster.Transaction{}, at, err
 	}
@@ -71,8 +102,8 @@ func (s *Session) TransactionState(ctx context.Context, id string) (cluster.Tran
 }
 
 // Topology reads the brokers there are and the named topics and group coordinators.
-func (s *Session) Topology(topics, groups, transactionalIDs []string, shareKeys ...cluster.ShareCoordinatorKey) (cluster.Topology, StateRead, error) {
-	at, err := s.begin()
+func (s *Session) Topology(ctx context.Context, topics, groups, transactionalIDs []string, shareKeys ...cluster.ShareCoordinatorKey) (cluster.Topology, StateRead, error) {
+	at, err := s.begin(ctx)
 	if err != nil {
 		return cluster.Topology{}, at, err
 	}
@@ -81,8 +112,8 @@ func (s *Session) Topology(topics, groups, transactionalIDs []string, shareKeys 
 }
 
 // ConnectionStats reads the connection accounting of the named brokers, every broker when none is named.
-func (s *Session) ConnectionStats(brokers []int32) (map[int32]cluster.ConnStats, StateRead, error) {
-	at, err := s.begin()
+func (s *Session) ConnectionStats(ctx context.Context, brokers []int32) (map[int32]cluster.ConnStats, StateRead, error) {
+	at, err := s.begin(ctx)
 	if err != nil {
 		return nil, at, err
 	}
@@ -91,8 +122,8 @@ func (s *Session) ConnectionStats(brokers []int32) (map[int32]cluster.ConnStats,
 }
 
 // PartitionOffsets reads the log start, high watermark and last stable offset of partitions.
-func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.Partition]cluster.PartitionOffsets, StateRead, error) {
-	at, err := s.begin()
+func (s *Session) PartitionOffsets(ctx context.Context, partitions []cluster.Partition) (map[cluster.Partition]cluster.PartitionOffsets, StateRead, error) {
+	at, err := s.begin(ctx)
 	if err != nil {
 		return nil, at, err
 	}
@@ -102,7 +133,7 @@ func (s *Session) PartitionOffsets(partitions []cluster.Partition) (map[cluster.
 
 // ReadLog obtains actual record bytes without introducing SUT traffic.
 func (s *Session) ReadLog(ctx context.Context, p cluster.Partition, maxRecords int, committed bool) (cluster.LogRead, StateRead, error) {
-	at, err := s.begin()
+	at, err := s.begin(ctx)
 	if err != nil {
 		return cluster.LogRead{}, at, err
 	}
