@@ -189,7 +189,7 @@ class ManagedHostWorkflowTest {
 
     @Test void aPlanTheProviderCannotExecuteIsUnsupportedAtPreflightAndATerminalUnsupportedRunNeverAPass() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, "transaction.init-response-loss");
+            var definition = definition(wire, "consumer.concurrent-produce-poll");
             var preflight = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             assertThat(preflight.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.UNSUPPORTED);
