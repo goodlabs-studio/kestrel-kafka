@@ -63,11 +63,14 @@ public final class NativeActorSupport {
         }
         for (int i = 0; i < plan.actions().size(); i++) {
             var a = plan.actions().get(i);
-            if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
+            if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
+                reasons.add("exact controller administration route (" + t.route() + ") is not executed");
+            else if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
         heldTransactionIdentity(definition, roles, reasons);
         topicIdFetchFaults(definition, reasons);
+        nativeCreateOnKfake(plan.actions(), target, reasons);
         epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
     }
@@ -136,6 +139,19 @@ public final class NativeActorSupport {
         }
     }
 
+    /**
+     * The Java Admin client decodes a CreateTopics result with a non-null configuration list; kfake's response omits it, so
+     * the client fails inside its own decoder (NullPointerException). Changing kfake needs a further patch, which ADR-0018 does
+     * not authorise, so native topic creation is not executed against kfake. It is not refused on other backends.
+     */
+    private static void nativeCreateOnKfake(List<Action> actions, ExecutionTarget target, Set<String> reasons) {
+        if (!"kfake".equals(target.backend())) return;
+        for (var a : actions) {
+            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE)
+                reasons.add("native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
+        }
+    }
+
     private static String actorOf(Action a) {
         if (a instanceof Produce p) return p.actor();
         if (a instanceof QueueProduce p) return p.actor();
@@ -157,6 +173,9 @@ public final class NativeActorSupport {
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
         // Exact wire at the stated version. Fetch at v13 or later is addressed by topic ID, which needs the typed identity receipts.
+        // Native administration through the retained Admin client; exact controller routes are not executed.
+        if (a instanceof TopicAdmin t) return t.route() == AdminRoute.NATIVE;
+        if (a instanceof CreateTopics) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();
         if (a instanceof WirePartitionRead r) return r.version() < 13;
         if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;

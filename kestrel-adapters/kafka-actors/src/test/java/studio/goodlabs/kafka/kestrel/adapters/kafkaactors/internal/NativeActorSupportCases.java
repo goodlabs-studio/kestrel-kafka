@@ -34,7 +34,8 @@ final class NativeActorSupportCases {
         expectRefusal("fetch.live-unknown-topic-id", "topic ID", target);
         expectRefusal("consumer.concurrent-produce-poll", "SUBSCRIBED_CONSUMER", target);
         expectRefusal("client.java37-broker-roll", "EXTERNAL_NATIVE", target);
-        expectRefusal("admin.validate-only", "TopicAdmin", target);
+        expectRefusal("admin.validate-only", "exact controller", target);
+        expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("metadata.pipeline-fifo", "MetadataPipeline", target);
     }
