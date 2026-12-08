@@ -138,7 +138,7 @@ Beyond the rules above, the surfaces follow: every resource has an owner, a life
 
 ## Open findings of the API audit
 
-Two findings of the audit are not resolved by an ADR: the remote `FaultApplied.action_kind` is an untyped string in an otherwise typed event set (ADR-0015 mechanism and origin, not implemented), and JUnit's `Inapplicable` fails by default while `SuitePolicy.failsBuild` skips it (a deliberate, recorded inconsistency in ADR-0008).
+Two findings of the audit are not resolved by an ADR: the remote `FaultApplied.action_kind` is an untyped string in an otherwise typed event set (ADR-0015 mechanism and origin, not implemented),. The former JUnit/domain `Inapplicable` default mismatch is resolved in ADR-0008 (both fail by default).
 
 ## Consequences
 
