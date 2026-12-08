@@ -8,6 +8,7 @@ package studio.goodlabs.kafka.kestrel.api;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
@@ -39,7 +40,10 @@ public final class ScenarioBuilder {
     public ScenarioBuilder steps(Step... value) { steps.addAll(List.of(value)); return this; }
     /** Expand an existing typed fragment through the canonical Fragment contract, before build. */
     public ScenarioBuilder include(Fragment fragment, Map<String, String> arguments) {
-        throw new UnsupportedOperationException("proposed fragment authoring convenience is not implemented");
+        Objects.requireNonNull(fragment, "fragment");
+        Objects.requireNonNull(arguments, "arguments");
+        steps.addAll(fragment.expand(arguments));
+        return this;
     }
     public ScenarioBuilder assertions(Assertion... value) { assertions.addAll(List.of(value)); return this; }
     public ScenarioBuilder deadline(Duration value) { deadline = value; return this; }
@@ -52,9 +56,7 @@ public final class ScenarioBuilder {
     }
     public PortableScenario buildPortable() { return new PortableScenario(build(), false, Optional.empty()); }
     /** Author an external workload without the typed actor vocabulary. Uses the existing explicit control lane. */
-    public PortableScenario buildExternalPortable() {
-        throw new UnsupportedOperationException("proposed external authoring convenience is not implemented");
-    }
+    public PortableScenario buildExternalPortable() { return new PortableScenario(build(), true, Optional.empty()); }
     public PortableScenario buildPortable(ActorWorkload actors) {
         return new PortableScenario(build(), true, Optional.of(actors));
     }

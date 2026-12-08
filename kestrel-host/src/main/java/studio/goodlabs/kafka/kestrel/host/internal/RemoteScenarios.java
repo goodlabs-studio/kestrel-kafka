@@ -288,17 +288,13 @@ final class RemoteScenarios {
         if (invalidDefinition.isPresent()) {
             throw invalid(((ScenarioOutcome.Invalid) invalidDefinition.orElseThrow()).detail());
         }
+        var inspection = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.inspect(portable);
         List<RemoteProto.VariantCapabilities> variantCapabilities = new ArrayList<>();
-        Set<String> union = new java.util.TreeSet<>();
-        if (scenario.hasVariants()) {
-            for (ScenarioVariant variant : scenario.variants()) {
-                List<String> ids = capabilityIds(scenario.resolve(variant));
-                variantCapabilities.add(RemoteProto.VariantCapabilities.newBuilder().setVariant(variant.name()).addAllRequiredCapabilityIds(ids).build());
-                union.addAll(ids);
-            }
-        } else {
-            union.addAll(capabilityIds(scenario));
+        for (var variant : inspection.variants()) {
+            variantCapabilities.add(RemoteProto.VariantCapabilities.newBuilder().setVariant(variant.name())
+                    .addAllRequiredCapabilityIds(ids(variant.requirements())).build());
         }
+        Set<String> union = new java.util.TreeSet<>(ids(inspection.union()));
         String digest = Fingerprint.ofDefinition(definition);
         RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
                 .setDigest("sha-256:" + digest).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
@@ -308,8 +304,8 @@ final class RemoteScenarios {
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
     }
 
-    private static List<String> capabilityIds(Scenario resolved) {
-        return resolved.requiredCapabilities().stream().map(requirement -> requirement.id().value()).sorted().toList();
+    private static List<String> ids(Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement> requirements) {
+        return requirements.stream().map(requirement -> requirement.id().value()).sorted().toList();
     }
 
 

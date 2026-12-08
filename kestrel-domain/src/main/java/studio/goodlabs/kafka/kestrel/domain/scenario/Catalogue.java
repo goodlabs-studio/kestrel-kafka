@@ -154,89 +154,126 @@ public final class Catalogue {
             return phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION);
         }
     }
-    /** Defaults are complete executable instances, not unbound templates. */
-    /** Shared unbound metadata source for both consumer surfaces. No default instantiation. */
-    public static List<Descriptor> descriptors() {
-        throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
+    /** The single registration source: every exact (id, revision) the catalogue holds, in catalogue order. Discovery,
+     * lookup and instantiation all derive from it; there is no second index. */
+    private static final List<Reference> REFERENCES = registered();
+    private static final Set<Reference> REGISTERED = Set.copyOf(REFERENCES);
+
+    private static void add(List<Reference> refs, String id, String revision) { refs.add(new Reference(id, revision)); }
+
+    private static List<Reference> registered() {
+        var refs = new ArrayList<Reference>();
+        add(refs, PRODUCE, "1");
+        add(refs, PRODUCE, "2");
+        add(refs, TRANSACTION, "1");
+        add(refs, PRODUCE, "3");
+        add(refs, TRANSACTION, "2");
+        add(refs, OFFSET, "1");
+        add(refs, LEADER, "1");
+        add(refs, OFFSET, "2");
+        add(refs, PRODUCE, "4");
+        add(refs, DURABILITY, "1");
+        add(refs, ROUNDTRIP, "1");
+        add(refs, DISCOVERY, "1");
+        add(refs, METADATA_ISOLATION, "1");
+        add(refs, TRIGGERED_LEADER, "1");
+        add(refs, PARTIAL_COMMIT, "1");
+        add(refs, APPLIED_TIMEOUT, "1");
+        add(refs, ActorCatalogue.COOPERATIVE, "1");
+        add(refs, ActorCatalogue.LEAVE, "1");
+        add(refs, ActorCatalogue.PIPELINE, "1");
+        add(refs, ActorCatalogue.ABORT_FINALITY, "1");
+        add(refs, ActorCatalogue.LOST_COMMIT, "1");
+        add(refs, ActorCatalogue.LOST_ABORT, "1");
+        add(refs, ActorCatalogue.CONCURRENT, "1");
+        add(refs, ActorCatalogue.LOST_ENROL, "1");
+        add(refs, ActorCatalogue.LOST_INIT, "1");
+        add(refs, ActorCatalogue.UNAPPLIED_IDEMPOTENT, "1");
+        add(refs, ActorCatalogue.UNAPPLIED_PLAIN, "1");
+        add(refs, ActorCatalogue.SHORTFALL, "1");
+        add(refs, ActorCatalogue.DUPLICATE, "1");
+        OutcomeCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        GroupWireCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        RawTransactionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        TransactionProtocolCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        PartitionRecoveryCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        InterventionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        GroupContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        LogLifecycleCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        FetchLifetimeCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        add(refs, NativeIdentityCatalogue.ID, "1");
+        add(refs, TransactionalOffsetCatalogue.ID, "1");
+        add(refs, TransactionExpiryCatalogue.ID, "1");
+        AbortableTransactionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        add(refs, TransactionCoordinatorCatalogue.ID, "1");
+        add(refs, CoordinatorDiscoveryCatalogue.ID, "1");
+        add(refs, MixedCoordinatorCatalogue.ID, "1");
+        add(refs, BatchOffsetCatalogue.ID, "1");
+        add(refs, CoordinatorDirectoryCatalogue.ID, "1");
+        FetchLeaderCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        FetchSessionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        ProducerRoutingContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        LiveGroupCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        MetadataContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        RecoveryContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        NativeProducerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        NativeConsumerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        AdminCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        add(refs, LeaderEpochCatalogue.ID, "1");
+        add(refs, MultiTopicCatalogue.DELETE, "1");
+        add(refs, ControllerCatalogue.ID, "1");
+        add(refs, GroupCapacityCatalogue.ID, "1");
+        add(refs, ScopedAuthorizationCatalogue.ID, "1");
+        add(refs, TaggedProtocolCatalogue.ID, "1");
+        add(refs, ShareCoordinatorCatalogue.ID, "1");
+        add(refs, OverlappingInitCatalogue.ID, "1");
+        add(refs, DepartedCommitCatalogue.ID, "1");
+        add(refs, TopicIncarnationCatalogue.ID, "1");
+        OutstandingRequestCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        ExternalNativeCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        MetadataPipelineCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        AtomicRecoveryCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        BrokerLifecycleCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        OutageCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        ClientRecoveryCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        GroupIsolationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        FetchContinuityCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        TopicLifecycleCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        AdminExchangeCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        WireIdentityCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        DirectConsumerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        add(refs, PartitionGrowthCatalogue.ID, "1");
+        return List.copyOf(refs);
     }
 
+    private static final class Descriptors {
+        private static final List<Descriptor> ALL = REFERENCES.stream().map(Descriptors::of)
+                .sorted(Comparator.comparing((Descriptor d) -> d.reference().id()).thenComparing(d -> d.reference().revision())).toList();
+        private static Descriptor of(Reference reference) {
+            // Registered metadata is the declaration of the registered recipe; no default is bound into the descriptor.
+            var entry = instantiate(reference.id(), reference.revision(), Map.of());
+            var form = entry.actorWorkload().isPresent() ? WorkloadForm.ACTOR_PLAN
+                    : entry.phases().isEmpty() ? WorkloadForm.EXTERNAL : WorkloadForm.LEGACY_PHASES;
+            return new Descriptor(reference, entry.description(), entry.parameters(), form);
+        }
+    }
+
+    /** Unbound metadata of every registered exact revision, sorted by id then revision. Binds and allocates nothing. */
+    public static List<Descriptor> descriptors() { return Descriptors.ALL; }
+
+    /** Exact lookup. An unknown reference is not found; it never resolves to a latest or nearest revision. */
     public static Descriptor describe(Reference reference) {
-        throw new UnsupportedOperationException("proposed catalogue metadata lookup is not implemented");
+        Objects.requireNonNull(reference, "reference");
+        if (!REGISTERED.contains(reference)) throw new NoSuchElementException("unknown catalogue id or revision");
+        return Descriptors.ALL.stream().filter(d -> d.reference().equals(reference)).findFirst().orElseThrow();
     }
 
+    /** Defaults are complete executable instances, not unbound templates. */
     public static List<Entry> list() {
-        var entries=new java.util.ArrayList<>(List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
-                instantiate(TRANSACTION,"1",Map.of()), instantiate(PRODUCE,"3",Map.of()),
-                instantiate(TRANSACTION,"2",Map.of()), instantiate(OFFSET,"1",Map.of()),
-                instantiate(LEADER,"1",Map.of()), instantiate(OFFSET,"2",Map.of()),
-                instantiate(PRODUCE,"4",Map.of()), instantiate(DURABILITY,"1",Map.of()),
-                instantiate(ROUNDTRIP,"1",Map.of()), instantiate(DISCOVERY,"1",Map.of()),
-                instantiate(METADATA_ISOLATION,"1",Map.of()), instantiate(TRIGGERED_LEADER,"1",Map.of()),
-                instantiate(PARTIAL_COMMIT,"1",Map.of()), instantiate(APPLIED_TIMEOUT,"1",Map.of()),
-                instantiate(ActorCatalogue.COOPERATIVE,"1",Map.of()), instantiate(ActorCatalogue.LEAVE,"1",Map.of()),
-                instantiate(ActorCatalogue.PIPELINE,"1",Map.of()),
-                instantiate(ActorCatalogue.ABORT_FINALITY,"1",Map.of()), instantiate(ActorCatalogue.LOST_COMMIT,"1",Map.of()),
-                instantiate(ActorCatalogue.LOST_ABORT,"1",Map.of()), instantiate(ActorCatalogue.CONCURRENT,"1",Map.of()), instantiate(ActorCatalogue.LOST_ENROL,"1",Map.of()), instantiate(ActorCatalogue.LOST_INIT,"1",Map.of()),
-                instantiate(ActorCatalogue.UNAPPLIED_IDEMPOTENT,"1",Map.of()), instantiate(ActorCatalogue.UNAPPLIED_PLAIN,"1",Map.of()),
-                instantiate(ActorCatalogue.SHORTFALL,"1",Map.of()), instantiate(ActorCatalogue.DUPLICATE,"1",Map.of())));
-        OutcomeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        GroupWireCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        RawTransactionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        TransactionProtocolCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        PartitionRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        InterventionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        GroupContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        LogLifecycleCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        FetchLifetimeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        entries.add(instantiate(NativeIdentityCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(TransactionalOffsetCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(TransactionExpiryCatalogue.ID,"1",Map.of()));
-        AbortableTransactionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        entries.add(instantiate(TransactionCoordinatorCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(CoordinatorDiscoveryCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(MixedCoordinatorCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(BatchOffsetCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(CoordinatorDirectoryCatalogue.ID,"1",Map.of()));
-        FetchLeaderCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        FetchSessionCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        ProducerRoutingContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        LiveGroupCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        MetadataContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        RecoveryContinuationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        NativeProducerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        NativeConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        AdminCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        entries.add(instantiate(LeaderEpochCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(MultiTopicCatalogue.DELETE,"1",Map.of()));
-        entries.add(instantiate(ControllerCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(GroupCapacityCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(ScopedAuthorizationCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(TaggedProtocolCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(ShareCoordinatorCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(OverlappingInitCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(DepartedCommitCatalogue.ID,"1",Map.of()));
-        entries.add(instantiate(TopicIncarnationCatalogue.ID,"1",Map.of()));
-        OutstandingRequestCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        ExternalNativeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        MetadataPipelineCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        AtomicRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        BrokerLifecycleCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        OutageCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        ClientRecoveryCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        GroupIsolationCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        FetchContinuityCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        TopicLifecycleCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        AdminExchangeCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        WireIdentityCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        DirectConsumerCatalogue.IDS.forEach(id->entries.add(instantiate(id,"1",Map.of())));
-        entries.add(instantiate(PartitionGrowthCatalogue.ID,"1",Map.of()));
-        return List.copyOf(entries);
+        return REFERENCES.stream().map(r -> instantiate(r.id(), r.revision(), Map.of())).toList();
     }
     public static boolean contains(String id, String revision) {
-        return (PRODUCE.equals(id) && List.of("1","2","3","4").contains(revision))
-                || (TRANSACTION.equals(id) && List.of("1","2").contains(revision))
-                || (OFFSET.equals(id) && List.of("1","2").contains(revision))
-                || (LEADER.equals(id) && "1".equals(revision)) || (BASELINES.contains(id) && "1".equals(revision)) || ActorCatalogue.contains(id,revision) || "1".equals(revision) && (GroupWireCatalogue.IDS.contains(id) || OutcomeCatalogue.IDS.contains(id) || RawTransactionCatalogue.IDS.contains(id) || TransactionProtocolCatalogue.IDS.contains(id) || PartitionRecoveryCatalogue.IDS.contains(id) || InterventionCatalogue.IDS.contains(id) || LiveGroupCatalogue.IDS.contains(id) || DirectConsumerCatalogue.IDS.contains(id) || WireIdentityCatalogue.IDS.contains(id) || AdminCatalogue.IDS.contains(id) || LeaderEpochCatalogue.ID.equals(id) || MultiTopicCatalogue.DELETE.equals(id) || ControllerCatalogue.ID.equals(id) || GroupCapacityCatalogue.ID.equals(id) || ScopedAuthorizationCatalogue.ID.equals(id) || TaggedProtocolCatalogue.ID.equals(id) || ShareCoordinatorCatalogue.ID.equals(id) || OverlappingInitCatalogue.ID.equals(id) || DepartedCommitCatalogue.ID.equals(id) || TopicIncarnationCatalogue.ID.equals(id) || OutstandingRequestCatalogue.IDS.contains(id) || ExternalNativeCatalogue.IDS.contains(id) || MetadataPipelineCatalogue.IDS.contains(id) || AtomicRecoveryCatalogue.IDS.contains(id) || BrokerLifecycleCatalogue.IDS.contains(id) || PartitionGrowthCatalogue.ID.equals(id) || OutageCatalogue.IDS.contains(id) || ClientRecoveryCatalogue.IDS.contains(id) || GroupIsolationCatalogue.IDS.contains(id) || FetchContinuityCatalogue.IDS.contains(id) || TopicLifecycleCatalogue.IDS.contains(id) || AdminExchangeCatalogue.IDS.contains(id) || NativeConsumerCatalogue.IDS.contains(id) || NativeProducerCatalogue.IDS.contains(id) || RecoveryContinuationCatalogue.IDS.contains(id) || MetadataContinuationCatalogue.IDS.contains(id) || GroupContinuationCatalogue.IDS.contains(id) || ProducerRoutingContinuationCatalogue.IDS.contains(id) || LogLifecycleCatalogue.IDS.contains(id) || FetchSessionCatalogue.IDS.contains(id) || FetchLeaderCatalogue.IDS.contains(id) || FetchLifetimeCatalogue.IDS.contains(id) || NativeIdentityCatalogue.ID.equals(id) || TransactionalOffsetCatalogue.ID.equals(id) || TransactionExpiryCatalogue.ID.equals(id) || AbortableTransactionCatalogue.IDS.contains(id) || TransactionCoordinatorCatalogue.ID.equals(id) || CoordinatorDiscoveryCatalogue.ID.equals(id) || MixedCoordinatorCatalogue.ID.equals(id) || BatchOffsetCatalogue.ID.equals(id) || CoordinatorDirectoryCatalogue.ID.equals(id));
+        return id != null && revision != null && !id.isBlank() && !revision.isBlank() && REGISTERED.contains(new Reference(id, revision));
     }
     /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {

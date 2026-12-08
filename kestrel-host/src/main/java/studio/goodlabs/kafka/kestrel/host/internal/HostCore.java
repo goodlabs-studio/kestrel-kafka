@@ -117,6 +117,7 @@ public final class HostCore {
     static final List<String> HOLD_FEATURES = List.of(FEATURE_HOLD, FEATURE_HOLD_REQUEST, FEATURE_WITHHOLD_RESPONSE, "fault.hold.timed.v1",
             "fault.hold.retain.v1", "fault.hold.answer-error.v1");
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
+    static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
     static final String FEATURE_WORKLOAD_CHECKPOINT = "scenario.workload-checkpoint.v1";
     static final String FEATURE_EXPLICIT_WORKLOAD = "scenario.explicit-workload.v1";
@@ -298,6 +299,7 @@ public final class HostCore {
             all.add("scenario.assert.group-churn.v1");
             all.add("scenario.assert.partition-window.v1");
             all.add("scenario.catalogue.instantiate.v1");
+            all.add(FEATURE_CATALOGUE_DESCRIPTORS);
             all.add("scenario.definition-features.v1");
             all.add("scenario.evidence.v1");
             all.add("scenario.assert.retry-identity.v1");

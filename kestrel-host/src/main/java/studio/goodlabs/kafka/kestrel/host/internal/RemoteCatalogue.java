@@ -80,6 +80,39 @@ final class RemoteCatalogue {
         if (entry.actorWorkload().isEmpty()) result.setWorkload(workload);
         return result.build();
     }
+    private static ParameterDecl.Builder parameter(Fragment.Parameter parameter) {
+        var b=ParameterDecl.newBuilder().setName(parameter.name());
+        if(parameter.type()==Fragment.Type.STRING) b.setType(ParameterType.PARAMETER_TYPE_STRING).setPattern(parameter.pattern().orElseThrow().pattern());
+        else b.setType(ParameterType.PARAMETER_TYPE_INTEGER).setMin(parameter.min().orElseThrow()).setMax(parameter.max().orElseThrow());
+        parameter.defaultValue().ifPresent(b::setDefaultValue);
+        return b;
+    }
+
+    /** Largest descriptor snapshot returned; a larger one is refused RESOURCE_EXHAUSTED, never truncated or filtered. */
+    static final int MAX_DESCRIPTOR_BYTES = 2 * 1024 * 1024;
+
+    private static CatalogueDescriptor descriptor(Catalogue.Descriptor d) {
+        var b = CatalogueDescriptor.newBuilder().setId(d.reference().id()).setRevision(d.reference().revision())
+                .setDescription(d.description()).setWorkloadForm(CatalogueWorkloadForm.valueOf("CATALOGUE_WORKLOAD_FORM_" + d.workloadForm().name()));
+        d.parameters().forEach(p -> b.addParameters(parameter(p)));
+        return b.build();
+    }
+
+    /** Unbound metadata of every registered exact revision: no instantiation, feature or hold filter, no silent truncation. */
+    static ListScenarioDescriptorsResponse listDescriptors() {
+        var response = ListScenarioDescriptorsResponse.newBuilder();
+        Catalogue.descriptors().forEach(d -> response.addDescriptors(descriptor(d)));
+        if (response.build().getSerializedSize() > MAX_DESCRIPTOR_BYTES)
+            throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_RESOURCE_EXHAUSTED, "the descriptor snapshot exceeds " + MAX_DESCRIPTOR_BYTES + " bytes");
+        return response.build();
+    }
+
+    static CatalogueDescriptor describeDescriptor(String id, String revision) {
+        if (id.isBlank() || revision.isBlank() || !Catalogue.contains(id, revision))
+            throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
+        return descriptor(Catalogue.describe(new Catalogue.Reference(id, revision)));
+    }
+
     /** A closed projection of the supported catalogue vocabulary, not a general serializer of arbitrary Java scenarios. */
     static ScenarioDefinition definition(Catalogue.Entry entry) {
         var portable=entry.definition(); var s=portable.scenario(); var cluster=s.cluster(); var release=cluster.target().release();
@@ -89,12 +122,7 @@ final class RemoteCatalogue {
         for(var topic:cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
         if(cluster.autoCreation().enabled())c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
         d.setCluster(c);
-        for(var parameter:entry.parameters()) {
-            var b=ParameterDecl.newBuilder().setName(parameter.name());
-            if(parameter.type()==Fragment.Type.STRING) b.setType(ParameterType.PARAMETER_TYPE_STRING).setPattern(parameter.pattern().orElseThrow().pattern());
-            else b.setType(ParameterType.PARAMETER_TYPE_INTEGER).setMin(parameter.min().orElseThrow()).setMax(parameter.max().orElseThrow());
-            parameter.defaultValue().ifPresent(b::setDefaultValue); d.addParameters(b);
-        }
+        for(var parameter:entry.parameters()) d.addParameters(parameter(parameter));
         d.putAllArguments(entry.arguments());
         for(var step:s.steps()) d.addSteps(step(step));
         for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));

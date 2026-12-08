@@ -69,17 +69,17 @@ public final class Kestrel implements AutoCloseable {
     public ClusterAccess clusters() { return new ClusterAccess(); }
     public Set<String> backends() { return registry.names(); }
     public static final class CatalogueAccess {
-        /** Discover unbound metadata for every exact revision, without allocating or binding defaults. */
-        public List<Catalogue.Descriptor> listDescriptors() {
-            throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
-        }
-        /** Exact reference only; unknown references are rejected, never resolved to a latest revision. */
-        public Catalogue.Descriptor describe(Catalogue.Reference reference) {
-            throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
-        }
-        /** Bind all arguments using the same domain factory as the existing bind and remote InstantiateScenario. */
+        /** Unbound metadata for every registered exact revision, sorted by id then revision; nothing is bound or allocated. */
+        public List<Catalogue.Descriptor> listDescriptors() { return Catalogue.descriptors(); }
+        /** Exact reference only. An unknown reference is {@link java.util.NoSuchElementException}, never a latest revision. */
+        public Catalogue.Descriptor describe(Catalogue.Reference reference) { return Catalogue.describe(reference); }
+        /** Bind all arguments through the same domain factory as {@link #bind} and the remote InstantiateScenario. An unknown
+         * reference is {@link java.util.NoSuchElementException}; a missing, unknown or invalid argument is
+         * {@link IllegalArgumentException}. The entry retains every canonical bound argument, defaults included. */
         public Catalogue.Entry instantiate(Catalogue.Reference reference, Map<String, String> arguments) {
-            throw new UnsupportedOperationException("proposed catalogue reference overload is not implemented");
+            Objects.requireNonNull(arguments, "arguments");
+            Catalogue.describe(reference);
+            return Catalogue.instantiate(reference.id(), reference.revision(), arguments);
         }
         public List<Catalogue.Entry> list() { return Catalogue.list(); }
         public Catalogue.Entry get(String id, String revision) { return bind(id, revision, Map.of()); }
@@ -128,9 +128,7 @@ public final class Kestrel implements AutoCloseable {
     public final class ScenarioAccess {
         /** Pure definition admission and requirement inspection. Invalid definitions throw IllegalArgumentException;
          * this neither establishes backend support nor asserts that a workload can execute. */
-        public ScenarioRequirements inspect(PortableScenario definition) {
-            throw new UnsupportedOperationException("proposed definition inspection is not implemented");
-        }
+        public ScenarioRequirements inspect(PortableScenario definition) { return ScenarioValidation.inspect(definition); }
         /** Add generic steps/assertions at explicit checkpoints without editing or weakening the base.
          * No target, workload implementation, provisioning or side effects; validates the complete result. */
         public PortableScenario compose(PortableScenario base, ScenarioExtension extension) {

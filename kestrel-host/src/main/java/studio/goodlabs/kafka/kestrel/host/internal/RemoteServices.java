@@ -305,6 +305,26 @@ public final class RemoteServices {
                 return RemoteCatalogue.describe(core, request.getId(), request.getRevision(), request.getRequiredFeaturesList());
             });
         }
+        @Override public void listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest request,
+                StreamObserver<RemoteProto.ListScenarioDescriptorsResponse> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_CATALOGUE_DESCRIPTORS));
+                return RemoteCatalogue.listDescriptors();
+            });
+        }
+        @Override public void describeScenarioDescriptor(RemoteProto.DescribeScenarioRequest request,
+                StreamObserver<RemoteProto.CatalogueDescriptor> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_CATALOGUE_DESCRIPTORS));
+                return RemoteCatalogue.describeDescriptor(request.getId(), request.getRevision());
+            });
+        }
+        /** A new operation is always its own feature: an old or differently configured host refuses it explicitly. */
+        private static List<String> withFeature(List<String> required, String feature) {
+            var all = new java.util.ArrayList<>(required);
+            if (!all.contains(feature)) all.add(feature);
+            return all;
+        }
         @Override public void instantiateScenario(RemoteProto.InstantiateScenarioRequest request,
                 StreamObserver<RemoteProto.CatalogueScenario> out) {
             unary(out, () -> {

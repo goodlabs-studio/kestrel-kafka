@@ -5,15 +5,22 @@
 
 package studio.goodlabs.kafka.kestrel.application.service;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
+import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
 
@@ -42,15 +49,28 @@ public final class ScenarioValidation {
         }
     }
 
-    /** Shared pure inspection, including the requirements of every variant. Invalid definitions are refused. */
-    public static studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements inspect(PortableScenario definition) {
-        throw new UnsupportedOperationException("proposed structural inspection is not implemented");
-    }
-
-    /** Shared additive transformation; validate the entire output before returning it. */
-    public static PortableScenario compose(PortableScenario base,
-            studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension extension) {
-        throw new UnsupportedOperationException("proposed additive composition is not implemented");
+    /**
+     * Shared pure inspection: the capability requirements of a validated definition, the union and one set per variant
+     * (shared requirements included) in declaration order. No variant is selected and nothing is provisioned, so the union
+     * is informational; only the selected variant's requirements are demanded at execution. A definition that fails
+     * {@link #validate(PortableScenario)} is refused with {@link IllegalArgumentException}.
+     */
+    public static ScenarioRequirements inspect(PortableScenario definition) {
+        Objects.requireNonNull(definition, "definition");
+        var invalid = validate(definition);
+        if (invalid.isPresent()) {
+            throw new IllegalArgumentException(invalid.get() instanceof ScenarioOutcome.Invalid detail ? detail.detail() : invalid.get().toString());
+        }
+        var scenario = definition.scenario();
+        if (!scenario.hasVariants()) return new ScenarioRequirements(scenario.requiredCapabilities(), List.of());
+        Set<CapabilityRequirement> union = new LinkedHashSet<>();
+        List<ScenarioRequirements.Variant> variants = new ArrayList<>();
+        for (var variant : scenario.variants()) {
+            var requirements = scenario.resolve(variant).requiredCapabilities();
+            union.addAll(requirements);
+            variants.add(new ScenarioRequirements.Variant(variant.name(), requirements));
+        }
+        return new ScenarioRequirements(union, variants);
     }
 
     private static Optional<ScenarioOutcome> whole(Scenario scenario,
