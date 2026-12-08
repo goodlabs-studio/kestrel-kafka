@@ -69,6 +69,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
+    private final Map<Integer, OutstandingInit> outstandingInits = new LinkedHashMap<>();
+    private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
+    private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
+    private final Map<String, OverlappingInitReport.Init> lastInit = new LinkedHashMap<>();
     private final Map<Integer, ResolutionState> resolutions = new LinkedHashMap<>();
     private final List<TransactionResolutionReport.Recovery> recoveries = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.GroupBinding> groupBindings = new ArrayList<>();
@@ -557,6 +561,44 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         }
         require(closed.add(a.actor()), "actor closed twice");
         recoveries.add(new TransactionResolutionReport.Recovery(a.actor(), ordinal, a.priorOrdinal(), skipped, !skipped));
+    }
+    /**
+     * An exact InitProducerId left outstanding on its own thread, so a held response does not block the control lane that must
+     * release it. AwaitTransactionInit joins it; a rejected response adopts no identity, and only the answer is the receipt.
+     */
+    private void startTransactionInit(int ordinal, StartTransactionInit a) {
+        var wire = txnWire(a.actor());
+        var task = new java.util.concurrent.FutureTask<>(() -> wire.init(3, 60_000, false, a.timeoutMillis()));
+        var thread = new Thread(task, "kestrel-txn-init-" + a.actor());
+        thread.setDaemon(true);
+        thread.start();
+        outstandingInits.put(ordinal, new OutstandingInit(a.actor(), task, a.timeoutMillis()));
+    }
+    private record OutstandingInit(String actor, java.util.concurrent.FutureTask<Integer> task, int timeoutMillis) {}
+    private void awaitTransactionInit(int ordinal, AwaitTransactionInit a) throws Exception {
+        var pending = Objects.requireNonNull(outstandingInits.remove(a.startOrdinal()), "no outstanding initialization at " + a.startOrdinal());
+        require(pending.actor().equals(a.actor()), "await names another actor");
+        int error;
+        try { error = pending.task().get(pending.timeoutMillis() + 5_000L, TimeUnit.MILLISECONDS); }
+        catch (ExecutionException failure) { throw failure.getCause() instanceof Exception e ? e : failure; }
+        var wire = txnWire(a.actor());
+        var receipt = new OverlappingInitReport.Init(a.actor(), ordinal, a.startOrdinal(), error,
+                error == 0 ? OptionalLong.of(wire.producerId()) : OptionalLong.empty(), error == 0 ? OptionalInt.of(wire.epoch()) : OptionalInt.empty());
+        initReceipts.add(receipt);
+        lastInit.put(a.actor(), receipt);
+        require(!a.requireSuccess() || error == 0, "the required initialization answered error " + error);
+    }
+    /** With only the identity an older initialization actually returned, probe enrol, Produce and commit; a rejected initialization sends nothing. */
+    private void probeSuperseded(int ordinal, ProbeSupersededTransaction a) throws Exception {
+        var init = Objects.requireNonNull(lastInit.get(a.actor()), "no initialization receipt for " + a.actor());
+        var codes = new ArrayList<Integer>();
+        if (init.error() == 0) {
+            var wire = txnWire(a.actor());
+            codes.add(wire.enrol(a.timeoutMillis()));
+            codes.add(wire.produce(a.value(), a.timeoutMillis()));
+            codes.add(wire.end(true, 0, 3, a.timeoutMillis()));
+        }
+        probeReceipts.add(new OverlappingInitReport.Probe(a.actor(), ordinal, codes));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -1137,6 +1179,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
+        else if (action instanceof StartTransactionInit a) startTransactionInit(ordinal, a);
+        else if (action instanceof AwaitTransactionInit a) awaitTransactionInit(ordinal, a);
+        else if (action instanceof ProbeSupersededTransaction a) probeSuperseded(ordinal, a);
         else if (action instanceof SettleTransaction a) settleTransaction(ordinal, a);
         else if (action instanceof RecoverTransaction a) recoverTransaction(ordinal, a);
         else if (action instanceof StageTransactionalOffset a) stageTransactionalOffset(ordinal, a);
@@ -1193,6 +1238,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
+        require(outstandingInits.isEmpty(), "an outstanding initialization was never awaited");
+        if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
         if (!resolutions.isEmpty()) result.add(new TransactionResolutionReport(resolutions.values().stream().map(s -> new TransactionResolutionReport.Resolution(
                 s.actor, s.ordinal, s.produced, s.produceError, s.commitAttempted, s.committed, s.commitError, s.abortAttempted, s.abortError, s.settlement)).toList(), recoveries));
