@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **82 executable** by the Java native executor, 80 refused.
+162 default actor plans: **83 executable** by the Java native executor, 79 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -143,7 +143,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenDiscovery; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed); unsupported native action: AwaitDiscovery | #359, #378, #374 |
 | `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |
 | `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset | #378 |
+| `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |  |
 | `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: OpenDiscovery | #361, #378 |
 | `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
