@@ -73,6 +73,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup
                 || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
                 || action instanceof ActorWorkload.AwaitRawProduce || action instanceof ActorWorkload.CheckRawConnection
+                || action instanceof ActorWorkload.OpenGroupConsumer || action instanceof ActorWorkload.CommitRecord
                 || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
@@ -131,6 +132,9 @@ final class ManagedCompletions {
                                 .setActionOrdinal(list.ordinal()).setPartition(list.partition()).setOffset(list.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Commit commit) {
                         actor(actors, commit.actor()).addCompletedNativeCommits(commit.ordinal());
+                    } else if (receipt instanceof NativeConsumerReport.SelectedCommit selected) {
+                        actor(actors, selected.actor()).addCommittedRecords(ActorCommittedRecordObservation.newBuilder()
+                                .setActionOrdinal(selected.ordinal()).setPartition(selected.partition()).setOffset(selected.offset()));
                     } else if (receipt instanceof NativeConsumerReport.Errors errors) {
                         var wire = ActorConsumerErrorObservation.newBuilder().setActionOrdinal(errors.ordinal());
                         for (var e : errors.errors()) {

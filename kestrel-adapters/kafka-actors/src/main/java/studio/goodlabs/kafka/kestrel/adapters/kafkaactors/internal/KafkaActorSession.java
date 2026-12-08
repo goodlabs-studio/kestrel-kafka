@@ -270,7 +270,12 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return millis;
     }
     private KafkaConsumer<byte[],byte[]> consumer(String id, ReadIsolation isolation, ResetPolicy reset, int bytes, int metadataMaxAge) {
+        return consumer(id, isolation, reset, bytes, metadataMaxAge, "");
+    }
+    /** A consumer that names a group only to commit and resume under it; it never subscribes, so it is never a member. */
+    private KafkaConsumer<byte[],byte[]> consumer(String id, ReadIsolation isolation, ResetPolicy reset, int bytes, int metadataMaxAge, String group) {
         var config = common(id);
+        if (!group.isEmpty()) config.put("group.id", group);
         config.put("enable.auto.commit", false);
         config.put("allow.auto.create.topics", false);
         config.put("isolation.level", isolation == ReadIsolation.READ_COMMITTED ? "read_committed" : "read_uncommitted");
@@ -992,6 +997,28 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             else client.seek(entity, p.offset());
         }
     }
+    /**
+     * A native consumer that names a group but is assigned the topic's partitions directly: it resumes from the group's committed
+     * offsets, resets by the declared policy when that position is out of range, and commits without ever joining the group.
+     */
+    private void openGroupConsumer(OpenGroupConsumer a) {
+        var actor = Objects.requireNonNull(declarations.get(a.actor()));
+        require(actor.role() == Role.MANUAL_GROUP_CONSUMER && !readers.containsKey(a.actor()) && !closed.contains(a.actor()), "invalid group consumer Open");
+        var client = consumer(a.actor(), ReadIsolation.READ_UNCOMMITTED, a.reset(), 0, a.metadataMaxAgeMillis(), actor.group());
+        // Register ownership before any operation that can throw.
+        readers.put(a.actor(), client);
+        var partitions = Objects.requireNonNull(client.partitionsFor(plan.topic()), "no partitions for " + plan.topic());
+        require(!partitions.isEmpty(), "Metadata returned no partitions for " + plan.topic());
+        client.assign(partitions.stream().map(info -> tp(plan.topic(), info.partition())).toList());
+    }
+    /** Commit the position after a record this actor was actually handed: the offset names the consumed record, the group stores the next. */
+    private void commitRecord(int ordinal, CommitRecord a) {
+        boolean consumed = polls.stream().anyMatch(r -> r instanceof NativeConsumerReport.Poll poll && poll.actor().equals(a.actor())
+                && poll.records().stream().anyMatch(x -> x.partition() == a.partition() && x.offset() == a.offset()));
+        require(consumed, "the record at offset " + a.offset() + " was never consumed by " + a.actor());
+        reader(a.actor()).commitSync(Map.of(tp(plan.topic(), a.partition()), new OffsetAndMetadata(a.offset() + 1)), Duration.ofMillis(a.timeoutMillis()));
+        polls.add(new NativeConsumerReport.SelectedCommit(a.actor(), ordinal, a.partition(), a.offset()));
+    }
     private static TopicPartition tp(String topic,int partition) { return new TopicPartition(topic,partition); }
 
     private RecordMetadata send(Writer writer, String topic, ActorWorkload.Record record, Deadline deadline) throws Exception {
@@ -1301,6 +1328,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(a);
+        else if (action instanceof OpenGroupConsumer a) openGroupConsumer(a);
+        else if (action instanceof CommitRecord a) commitRecord(ordinal, a);
         else if (action instanceof OpenRawProducer a) openRawProducer(a);
         else if (action instanceof StartRawProduce a) startRawProduce(ordinal, a);
         else if (action instanceof AwaitRawProduce a) awaitRawProduce(a);
