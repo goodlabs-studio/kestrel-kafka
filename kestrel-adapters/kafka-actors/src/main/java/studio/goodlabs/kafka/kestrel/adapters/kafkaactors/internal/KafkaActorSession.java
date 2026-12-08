@@ -69,6 +69,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
     private final Map<String, GroupMember> members = new LinkedHashMap<>();
     private final Map<String, Integer> bindings = new HashMap<>();
+    // Classic group members driven by exact requests; the member identity belongs to the actor, not its socket.
+    private final Map<String, GroupWire> groupWires = new LinkedHashMap<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -225,13 +227,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaConsumer<byte[],byte[]> reader(String id) { return Objects.requireNonNull(readers.get(id), "consumer not open: " + id); }
     private void open(String id) {
         var actor = Objects.requireNonNull(declarations.get(id));
-        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !members.containsKey(id) && !closed.contains(id), "actor already opened");
+        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !members.containsKey(id) && !groupWires.containsKey(id) && !closed.contains(id), "actor already opened");
         if (actor.role() == Role.WIRE) {
             try { wires.put(id, WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS)); }
             catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
             return;
         }
         if (actor.role() == Role.CONSUMER) { openMember(actor); return; }
+        if (actor.role() == Role.CLASSIC_GROUP_WIRE) {
+            try { groupWires.put(id, new GroupWire(actor.group(), plan.topic(), WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS))); }
+            catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
+            return;
+        }
         require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER
                 || actor.role() == Role.TRANSACTIONAL_PRODUCER, "unsupported Open role");
         writers.put(id, new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER));
@@ -419,6 +426,25 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                 : Objects.requireNonNull(bindings.get(((Bound) p).name()), "unbound partition")).sorted().toList()).toList();
         require(expected.equals(events), "revocation callbacks differ: " + events);
         controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), events));
+    }
+    private GroupWire groupWire(String id) { return Objects.requireNonNull(groupWires.get(id), "classic group actor not open: " + id); }
+    private void groupExchange(GroupExchange a) throws Exception {
+        var member = groupWire(a.actor());
+        int t = a.timeoutMillis();
+        long[] fetched = null;
+        int error = switch (a.operation()) {
+            case DISCOVER -> member.discover(t);
+            case JOIN -> member.join(false, t);
+            case JOIN_PHASE_ONE -> member.join(true, t);
+            case SYNC -> member.sync(t);
+            case HEARTBEAT -> member.heartbeat(t);
+            case LEAVE -> member.leave(t);
+            case COMMIT -> member.commit(a.offset().orElseThrow(), a.memberless(), t);
+            case FETCH -> { fetched = member.fetch(t); yield (int) fetched[0]; }
+            default -> throw new IllegalArgumentException("unsupported group operation " + a.operation());
+        };
+        require(error == a.expectedError(), "exact " + a.operation() + " answered error " + error + ", expected " + a.expectedError());
+        if (fetched != null && a.expectedError() == 0) require(fetched[1] == a.offset().orElseThrow(), "committed offset " + fetched[1] + " differs from " + a.offset().getAsLong());
     }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
@@ -643,6 +669,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
         else if (action instanceof CreateTopics a) createTopics(ordinal, a);
         else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
+        else if (action instanceof GroupExchange a) groupExchange(a);
         else if (action instanceof AwaitAssignment a) awaitAssignment(ordinal, a);
         else if (action instanceof BindPartition a) bindPartition(ordinal, a);
         else if (action instanceof AwaitValues a) awaitValues(ordinal, a);
@@ -674,7 +701,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         interrupted();
     }
     @Override public List<WorkloadObservations> reports() {
-        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && members.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && members.isEmpty() && groupWires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
@@ -685,6 +712,12 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return List.copyOf(result);
     }
     private void closeActor(String id) {
+        var groupWire = groupWires.remove(id);
+        if (groupWire != null) {
+            groupWire.close();
+            require(closed.add(id), "actor closed twice");
+            return;
+        }
         var member = members.remove(id);
         if (member != null) {
             member.close();
@@ -741,6 +774,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             try { member.close(); } catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
         }
         members.clear();
+        groupWires.values().forEach(GroupWire::close);
+        groupWires.clear();
         writers.clear(); readers.clear();
         wires.values().forEach(WireConnection::close);
         wires.clear();

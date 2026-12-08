@@ -37,6 +37,7 @@ final class NativeActorSupportCases {
         expectRefusal("admin.validate-only", "exact controller", target);
         expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
+        expectRefusal("consumer.coordinator-move-join", "bounded group recovery", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("metadata.pipeline-fifo", "MetadataPipeline", target);
     }
