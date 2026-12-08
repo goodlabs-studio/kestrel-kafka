@@ -150,6 +150,25 @@ final class WireOperations {
         return broker.host() + ":" + broker.port();
     }
 
+    /**
+     * One raw acks=all Produce of a single record, as a client that is not the actor's native producer would send it. The broker is told
+     * to give up after {@code requestMillis}; the socket read is bounded by {@code socketMillis}. The partition error is returned, and a
+     * connection the peer ends surfaces as the exception the read raised, for the caller to classify; nothing is retried.
+     */
+    static int rawProduce(WireConnection wire, String topic, int partition, String value, int requestMillis, int socketMillis) throws IOException {
+        final int version = 7;
+        var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE,
+                org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(value.getBytes(StandardCharsets.UTF_8)));
+        var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(requestMillis);
+        data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
+                List.of(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records))));
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) version, ProduceRequest.forMagic(
+                ProduceRequest.requiredMagicForVersion((short) version), data), CLIENT, socketMillis);
+        return response.data().responses().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitionResponses().stream())
+                .filter(p -> p.index() == partition).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Produce response names no partition " + partition)).errorCode();
+    }
+
     /** One non-idempotent, acks=all Produce of a single record at the stated version; returns the partition error. */
     static int produce(WireConnection wire, String topic, WireProduce a) throws IOException {
         var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(a.value().getBytes(StandardCharsets.UTF_8)));

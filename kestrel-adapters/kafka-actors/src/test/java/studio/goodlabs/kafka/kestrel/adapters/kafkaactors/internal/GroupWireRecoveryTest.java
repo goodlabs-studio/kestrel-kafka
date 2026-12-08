@@ -39,68 +39,6 @@ import org.junit.jupiter.api.Test;
  * request. Every assertion is on the requests the broker actually received and the answers the client returned; nothing waits for time.
  */
 class GroupWireRecoveryTest {
-    /** One connection; each request is answered from the script for its API, and every request is recorded as it arrives. */
-    private static final class ScriptedBroker {
-        private final ServerSocket server;
-        private final Map<ApiKeys, Deque<ApiMessage>> script = new EnumMap<>(ApiKeys.class);
-        private final List<String> joinedAs = Collections.synchronizedList(new ArrayList<>());
-        private final List<ApiKeys> received = Collections.synchronizedList(new ArrayList<>());
-        private final Thread serving;
-        private volatile Throwable failure;
-
-        ScriptedBroker() throws Exception {
-            server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-            serving = new Thread(this::serve, "scripted-broker");
-            serving.setDaemon(true);
-            serving.start();
-        }
-        String address() { return "127.0.0.1:" + server.getLocalPort(); }
-        ScriptedBroker answer(ApiKeys api, ApiMessage... answers) {
-            script.computeIfAbsent(api, k -> new ArrayDeque<>()).addAll(List.of(answers));
-            return this;
-        }
-        private void serve() {
-            try (Socket socket = server.accept(); var in = new DataInputStream(socket.getInputStream()); var out = new DataOutputStream(socket.getOutputStream())) {
-                while (true) {
-                    int length = in.readInt();
-                    var frame = new byte[length];
-                    in.readFully(frame);
-                    var buffer = ByteBuffer.wrap(frame);
-                    var header = RequestHeader.parse(buffer);
-                    var api = header.apiKey();
-                    received.add(api);
-                    if (api == ApiKeys.JOIN_GROUP) {
-                        var request = (JoinGroupRequest) org.apache.kafka.common.requests.AbstractRequest.parseRequest(api, header.apiVersion(), buffer).request;
-                        joinedAs.add(request.data().memberId());
-                    }
-                    var next = script.get(api) == null ? null : script.get(api).poll();
-                    if (next == null) throw new IllegalStateException("the script has no answer left for " + api);
-                    var responseHeader = new ResponseHeader(header.correlationId(), api.responseHeaderVersion(header.apiVersion()));
-                    var cache = new ObjectSerializationCache();
-                    var data = responseHeader.data();
-                    int size = data.size(cache, responseHeader.headerVersion()) + next.size(cache, header.apiVersion());
-                    var out0 = ByteBuffer.allocate(size);
-                    var writer = new ByteBufferAccessor(out0);
-                    data.write(writer, cache, responseHeader.headerVersion());
-                    next.write(writer, cache, header.apiVersion());
-                    out.writeInt(size);
-                    out.write(out0.array());
-                    out.flush();
-                }
-            } catch (java.io.EOFException | java.net.SocketException closed) {
-                // the client ended the connection
-            } catch (Throwable invalid) {
-                failure = invalid;
-            }
-        }
-        void close() throws Exception {
-            server.close();
-            serving.join(5_000);
-            assertThat(serving.isAlive()).as("the scripted broker stopped").isFalse();
-            assertThat(failure).as("the scripted broker saw only scripted traffic").isNull();
-        }
-    }
-
     private static JoinGroupResponseData join(int error, String memberId, int generation) {
         return new JoinGroupResponseData().setErrorCode((short) error).setMemberId(memberId).setGenerationId(generation)
                 .setProtocolName("range").setLeader(memberId);

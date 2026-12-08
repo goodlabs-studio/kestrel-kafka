@@ -71,6 +71,8 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
                 || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup
+                || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
+                || action instanceof ActorWorkload.AwaitRawProduce || action instanceof ActorWorkload.CheckRawConnection
                 || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
@@ -180,7 +182,13 @@ final class ManagedCompletions {
                         .setActionOrdinal(q.ordinal()).setCurrentEpoch(q.currentEpoch()).setRequestedEpoch(q.requestedEpoch())
                         .setSelected(epochResult(q.selected())).setDirect(epochResult(q.direct())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport outstanding) {
-                if (!outstanding.raw().isEmpty()) throw unsupported(claim);
+                for (var raw : outstanding.raw()) {
+                    var wire = ActorRawProduceReceipt.newBuilder().setStartOrdinal(raw.ordinal()).setPeerClosed(raw.peerClosed())
+                            .setDisconnectsBefore(raw.before()).setDisconnectsObserved(raw.observed()).setDisconnectsAfter(raw.after())
+                            .setElapsedMillis(raw.elapsedMillis());
+                    raw.responseError().ifPresent(wire::setResponseError);
+                    actor(actors, raw.actor()).addRawProduceReceipts(wire);
+                }
                 for (var member : outstanding.members()) {
                     var wire = ActorMemberReceipt.newBuilder().setStartOrdinal(member.ordinal()).setMember(member.member()).setErrorCode(member.error())
                             .setJoinedMember(member.joinedMember());

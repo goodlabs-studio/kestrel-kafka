@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **98 executable** by the Java native executor, 64 refused.
+162 default actor plans: **99 executable** by the Java native executor, 63 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -169,7 +169,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | [not implemented] unsupported native producer profile: writer | #372 |
 | `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); [kfake qualification] tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
-| `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | [not implemented] unsupported native action: OpenRawProducer; [not implemented] unsupported native action: StartRawProduce; [not implemented] unsupported native action: AwaitRawProduce; [not implemented] unsupported native action: CheckRawConnection | #375 |
+| `produce.inflight-backend-disconnect` | NATIVE_CLIENT | executable |  |  |
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |
 | `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] unsupported native action: WireMetadata | #375 |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control | #361 |
