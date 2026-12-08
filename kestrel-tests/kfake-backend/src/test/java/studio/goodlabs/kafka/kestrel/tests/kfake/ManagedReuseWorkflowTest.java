@@ -71,7 +71,7 @@ class ManagedReuseWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             // No sidecar is started and the address is unreachable: a refused plan must not try to connect.
             var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1")));
-            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "1"), Map.of());
+            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.init-response-loss", "1"), Map.of());
             var refusal = kestrel.scenarios().validateManaged(unsupported.definition(), options, KafkaActorExecutorProvider.REFERENCE).orElseThrow();
             assertThat(refusal).isInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(((ScenarioOutcome.Unsupported) refusal).stage()).isEqualTo(UnsupportedStage.PREFLIGHT);

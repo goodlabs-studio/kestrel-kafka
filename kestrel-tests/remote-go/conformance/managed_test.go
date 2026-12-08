@@ -103,7 +103,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 
 func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", features)
+	definition := f.catalogueDefinition(t, "transaction.init-response-loss", features)
 	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
 		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
 	if err != nil || preflight.GetUnsupported() == nil || preflight.GetUnsupported().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
@@ -117,5 +117,30 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 	run := f.awaitTerminal(t, runIDOf(t, op))
 	if run.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED || isRunPass(run) {
 		t.Fatalf("the unsupported run is classified, never a pass: %v", run.GetOutcome())
+	}
+}
+
+// Parity with the Java facade: a newly admitted native-transaction plan runs through the same provider over the remote host,
+// and its verdict rests on the host's independent witnesses, not on anything the Go caller or the provider reports.
+func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) {
+	f, features := managedHost(t)
+	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", features)
+	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
+		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
+	if err != nil || preflight.GetReady() == nil {
+		t.Fatalf("the transaction plan is admitted for the provider: %v %v", preflight, err)
+	}
+	op, err := f.scenarios().CreateManagedRun(f.h.principal(), &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-txn",
+		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features,
+		EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
+	if err != nil {
+		t.Fatalf("creating the managed run: %v", err)
+	}
+	run := f.awaitTerminal(t, runIDOf(t, op))
+	if !isRunPass(run) {
+		t.Fatalf("every assertion of the managed transaction run passes: %v", run.GetOutcome())
+	}
+	if run.GetEvidence() == nil {
+		t.Fatalf("the verdict rests on a judged complete trace")
 	}
 }
