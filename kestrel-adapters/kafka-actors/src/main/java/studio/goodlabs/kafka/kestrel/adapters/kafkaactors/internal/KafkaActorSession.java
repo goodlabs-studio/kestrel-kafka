@@ -66,6 +66,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
+    private final List<WireAcksReport.Receipt> acknowledgments = new ArrayList<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
@@ -533,6 +534,32 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         ActorReportContract.validateBatchProduce(a.actor(), a.entities(), new BatchProduceReport.Receipt(a.actor(), ordinal, errors));
         batches.add(new BatchProduceReport.Receipt(a.actor(), ordinal, errors));
     }
+    /**
+     * Exact Produce under an acknowledgment policy. ACKED reads the answer; SEND_ONLY (acks=0) writes and reads nothing; UNAVAILABLE and
+     * RECOVERED use a new socket to the retained peer, where a refused connection or closed socket is the transport outcome and not a
+     * Kafka result. The receipt is the client socket observation, never evidence of a durable append.
+     */
+    private void wireAcksProduce(int ordinal, WireAcksProduce a) throws Exception {
+        var current = wire(a.actor());
+        boolean fresh = a.mode() == AcksMode.UNAVAILABLE || a.mode() == AcksMode.RECOVERED;
+        WireConnection socket = current;
+        boolean sent = false;
+        java.util.OptionalInt error = java.util.OptionalInt.empty();
+        String transport = "";
+        try {
+            if (fresh) socket = WireConnection.open(current.address(), a.timeoutMillis());
+            sent = true;
+            error = WireOperations.produceWithAcks(socket, plan.topic(), a.partition(), a.version(), a.acks(), a.value(), a.timeoutMillis());
+        } catch (java.io.IOException failure) {
+            if (a.mode() != AcksMode.UNAVAILABLE) throw failure;
+            transport = failure.getClass().getSimpleName() + ": " + failure.getMessage();
+        } finally {
+            if (fresh && socket != null && socket != current) socket.close();
+        }
+        var receipt = new WireAcksReport.Receipt(a.actor(), ordinal, sent, error, transport);
+        ActorReportContract.validateAcks(a.actor(), a.mode(), receipt);
+        acknowledgments.add(receipt);
+    }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
         require(actor.role() == Role.DIRECT_CONSUMER && !readers.containsKey(d.actor()) && !closed.contains(d.actor()), "invalid direct Open");
@@ -807,6 +834,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WireProduce a) wireProduce(a);
         else if (action instanceof EstablishRouting a) establishRouting(a);
         else if (action instanceof WireBatchProduce a) wireBatchProduce(ordinal, a);
+        else if (action instanceof WireAcksProduce a) wireAcksProduce(ordinal, a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
@@ -856,6 +884,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
+        if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
         return List.copyOf(result);
     }
     private void closeActor(String id) {

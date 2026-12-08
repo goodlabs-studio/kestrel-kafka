@@ -73,7 +73,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
-                || action instanceof ActorWorkload.WireInitProducerId || action instanceof ActorWorkload.WireBatchProduce
+                || action instanceof ActorWorkload.WireInitProducerId || action instanceof ActorWorkload.WireBatchProduce || action instanceof ActorWorkload.WireAcksProduce
                 // name-addressed Fetch and ListOffsets carry no receipt; Fetch v13 and later is topic-ID addressed
                 || action instanceof ActorWorkload.WirePartitionRead r && r.version() < 13;
     }
@@ -150,6 +150,12 @@ final class ManagedCompletions {
                         admin.version().ifPresent(wire::setWireVersion);
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
                     } else throw unsupported(receipt);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksReport acks) {
+                for (var receipt : acks.receipts()) {
+                    var wire = ActorWireAcksObservation.newBuilder().setActionOrdinal(receipt.ordinal()).setSent(receipt.sent()).setTransport(receipt.transport());
+                    receipt.error().ifPresent(wire::setErrorCode);
+                    actor(actors, receipt.actor()).addWireAcks(wire);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceReport batch) {
                 for (var receipt : batch.receipts()) {

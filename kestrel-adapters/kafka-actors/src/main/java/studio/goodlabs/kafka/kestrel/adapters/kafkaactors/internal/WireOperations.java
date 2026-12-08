@@ -90,6 +90,23 @@ final class WireOperations {
                 .orElseThrow(() -> new IllegalStateException("Produce response does not name partition " + a.partition())).errorCode();
     }
 
+    /** One single-record Produce at the stated version and acks; empty when acks is zero, which has no response to read. */
+    static java.util.OptionalInt produceWithAcks(WireConnection wire, String topic, int partition, int version, int acks, String value, int timeoutMillis) throws IOException {
+        var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE,
+                new SimpleRecord(value.getBytes(StandardCharsets.UTF_8)));
+        var data = new ProduceRequestData().setAcks((short) acks).setTimeoutMs(timeoutMillis);
+        data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
+                List.of(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records))));
+        var builder = ProduceRequest.forMagic(ProduceRequest.requiredMagicForVersion((short) version), data);
+        if (acks == 0) {
+            wire.send(ApiKeys.PRODUCE, (short) version, builder, CLIENT, timeoutMillis);
+            return java.util.OptionalInt.empty();
+        }
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) version, builder, CLIENT, timeoutMillis);
+        return java.util.OptionalInt.of(response.data().responses().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitionResponses().stream())
+                .filter(p -> p.index() == partition).findFirst().orElseThrow(() -> new IllegalStateException("Produce response names no partition " + partition)).errorCode());
+    }
+
     /** One Produce at the stated version and acks naming several topic-partitions; the error of each entity, by partition. */
     static java.util.Map<studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition, Integer> batchProduce(WireConnection wire, WireBatchProduce a) throws IOException {
         var data = new ProduceRequestData().setAcks((short) a.acks()).setTimeoutMs(a.timeoutMillis());

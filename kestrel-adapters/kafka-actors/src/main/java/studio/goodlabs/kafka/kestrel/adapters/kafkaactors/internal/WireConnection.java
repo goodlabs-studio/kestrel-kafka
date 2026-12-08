@@ -30,6 +30,7 @@ final class WireConnection implements AutoCloseable {
     private final DataInputStream in;
     private final OutputStream out;
     private int correlation;
+    private String address = "";
 
     private WireConnection(Socket socket) throws IOException {
         this.socket = socket;
@@ -46,11 +47,28 @@ final class WireConnection implements AutoCloseable {
         try {
             socket.connect(new InetSocketAddress(first.substring(0, colon), Integer.parseInt(first.substring(colon + 1))), timeoutMillis);
             socket.setTcpNoDelay(true);
-            return new WireConnection(socket);
+            var connection = new WireConnection(socket);
+            connection.address = first;
+            return connection;
         } catch (IOException | RuntimeException failed) {
             try { socket.close(); } catch (IOException ignored) { failed.addSuppressed(ignored); }
             throw failed;
         }
+    }
+
+    /** The host:port this connection was opened to: the retained peer. */
+    String address() { return address; }
+
+    /** Write one request and read nothing (acks=0 has no response). The caller owns what a missing answer means. */
+    synchronized void send(ApiKeys api, short version, AbstractRequest.Builder<?> builder, String clientId, int timeoutMillis) throws IOException {
+        var header = new RequestHeader(api, version, clientId, ++correlation);
+        ByteBuffer payload = builder.build(version).serializeWithHeader(header);
+        socket.setSoTimeout(timeoutMillis);
+        var frame = new byte[payload.remaining()];
+        payload.get(frame);
+        out.write(new byte[] {(byte) (frame.length >>> 24), (byte) (frame.length >>> 16), (byte) (frame.length >>> 8), (byte) frame.length});
+        out.write(frame);
+        out.flush();
     }
 
     /** Send one request at {@code version} and return the correlated response, or fail; never retry or reinterpret. */
