@@ -70,8 +70,7 @@ final class TransactionWire {
                         .setPartitions(List.of(partition))));
         var response = groupCoordinator.call(org.apache.kafka.common.requests.TxnOffsetCommitResponse.class, ApiKeys.TXN_OFFSET_COMMIT, (short) 3,
                 new org.apache.kafka.common.requests.TxnOffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
-        return response.data().topics().stream().flatMap(t -> t.partitions().stream()).findFirst()
-                .orElseThrow(() -> new IllegalStateException("TxnOffsetCommit response names no partition")).errorCode();
+        return WireResponses.txnOffsetCommit(response.data(), topic, 0);
     }
     short epoch() { return epoch; }
 
@@ -112,8 +111,7 @@ final class TransactionWire {
     int enrol(int timeoutMillis) throws IOException {
         var builder = AddPartitionsToTxnRequest.Builder.forClient(transactionalId, producerId, epoch, List.of(new TopicPartition(topic, 0)));
         var response = coordinator.call(AddPartitionsToTxnResponse.class, ApiKeys.ADD_PARTITIONS_TO_TXN, (short) 3, builder, CLIENT, timeoutMillis);
-        return response.errors().values().stream().flatMap(m -> m.values().stream()).findFirst()
-                .orElseThrow(() -> new IllegalStateException("AddPartitionsToTxn response names no partition")).code();
+        return WireResponses.enrolment(response.data(), topic, 0);
     }
 
     /** A transactional Produce (v7) of one record at the next sequence, sent to the partition leader. */
@@ -125,8 +123,7 @@ final class TransactionWire {
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
                 List.of(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records))));
         var response = leader.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) 7, ProduceRequest.forMagic(RecordBatch.CURRENT_MAGIC_VALUE, data), CLIENT, timeoutMillis);
-        int error = response.data().responses().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitionResponses().stream())
-                .filter(p -> p.index() == 0).findFirst().orElseThrow(() -> new IllegalStateException("Produce response names no partition zero")).errorCode();
+        int error = WireResponses.produce(response.data(), topic, 0);
         if (error == 0) sequence++;
         return error;
     }

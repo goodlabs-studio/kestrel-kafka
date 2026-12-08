@@ -69,7 +69,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
-    private final Map<Integer, OutstandingInit> outstandingInits = new LinkedHashMap<>();
     private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
     private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
     private final Map<String, OverlappingInitReport.Init> lastInit = new LinkedHashMap<>();
@@ -84,7 +83,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final Map<Integer, LeaderEpochReport.Capture> epochCaptures = new LinkedHashMap<>();
     private final List<LeaderEpochReport.Capture> captured = new ArrayList<>();
     private final List<LeaderEpochReport.Query> queried = new ArrayList<>();
-    private final Map<Integer, OutstandingMember> outstandingMembers = new LinkedHashMap<>();
+    /** Operations that outlive their starting action, keyed by that action's ordinal; each stays tracked until its thread has terminated. */
+    private final OperationRegistry operations = new OperationRegistry();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
@@ -98,7 +98,17 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Classic transactional producers driven by exact requests; identity and sequence belong to the actor.
     private final Map<String, TransactionWire> txnWires = new LinkedHashMap<>();
 
+    /** Builds the group member for an actor from its consumer configuration; replaced only by lifecycle tests. */
+    interface MemberFactory { GroupMember create(String id, String topic, Map<String, Object> config); }
+    private final MemberFactory memberFactory;
+
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
+        this(plan, endpoints, (id, topic, config) -> new GroupMember(id, topic,
+                MemberConsumer.of(new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer()))));
+    }
+
+    KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints, MemberFactory memberFactory) {
+        this.memberFactory = Objects.requireNonNull(memberFactory);
         this.plan = Objects.requireNonNull(plan);
         seeds = endpoints.asBootstrapServers();
         for (var actor : plan.actors()) declarations.put(actor.id(), actor);
@@ -568,19 +578,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
      */
     private void startTransactionInit(int ordinal, StartTransactionInit a) {
         var wire = txnWire(a.actor());
-        var task = new java.util.concurrent.FutureTask<>(() -> wire.init(3, 60_000, false, a.timeoutMillis()));
-        var thread = new Thread(task, "kestrel-txn-init-" + a.actor());
-        thread.setDaemon(true);
-        thread.start();
-        outstandingInits.put(ordinal, new OutstandingInit(a.actor(), task, a.timeoutMillis()));
+        operations.launch(ordinal, a.actor(), "kestrel-txn-init-" + a.actor(), () -> wire.init(3, 60_000, false, a.timeoutMillis()), wire::close, a.timeoutMillis());
     }
-    private record OutstandingInit(String actor, java.util.concurrent.FutureTask<Integer> task, int timeoutMillis) {}
     private void awaitTransactionInit(int ordinal, AwaitTransactionInit a) throws Exception {
-        var pending = Objects.requireNonNull(outstandingInits.remove(a.startOrdinal()), "no outstanding initialization at " + a.startOrdinal());
-        require(pending.actor().equals(a.actor()), "await names another actor");
-        int error;
-        try { error = pending.task().get(pending.timeoutMillis() + 5_000L, TimeUnit.MILLISECONDS); }
-        catch (ExecutionException failure) { throw failure.getCause() instanceof Exception e ? e : failure; }
+        var tracked = Objects.requireNonNull(operations.get(a.startOrdinal()), "no outstanding initialization at " + a.startOrdinal());
+        require(tracked.managed().owner().equals(a.actor()), "await names another actor");
+        // The record is dropped only once the result is in and the worker has terminated; a timeout leaves it tracked for cleanup.
+        int error = (Integer) tracked.op().await(tracked.timeoutMillis() + 5_000L);
+        operations.release(a.startOrdinal());
         var wire = txnWire(a.actor());
         var receipt = new OverlappingInitReport.Init(a.actor(), ordinal, a.startOrdinal(), error,
                 error == 0 ? OptionalLong.of(wire.producerId()) : OptionalLong.empty(), error == 0 ? OptionalInt.of(wire.epoch()) : OptionalInt.empty());
@@ -700,11 +705,11 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         config.put("auto.offset.reset", "earliest");
         config.put("fetch.max.wait.ms", 500);
         if (actor.cooperative()) config.put("partition.assignment.strategy", org.apache.kafka.clients.consumer.CooperativeStickyAssignor.class.getName());
-        var member = new GroupMember(actor.id(), plan.topic(), new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer()));
+        var member = memberFactory.create(actor.id(), plan.topic(), config);
         members.put(actor.id(), member);
         member.start();
     }
-    private GroupMember member(String id) { return Objects.requireNonNull(members.get(id), "group member not open: " + id); }
+    GroupMember member(String id) { return Objects.requireNonNull(members.get(id), "group member not open: " + id); }
     private void awaitAssignment(int ordinal, AwaitAssignment a) throws Exception {
         var expected = new LinkedHashMap<String, Integer>();
         for (var m : a.assignments()) expected.put(m.actor(), m.count());
@@ -768,17 +773,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                     joinedOk ? joined[0] : "", joinedOk ? OptionalInt.of(Integer.parseInt(joined[1])) : OptionalInt.empty());
         };
         if (!a.outstanding()) { memberReceipts.add(work.call()); return; }
-        var task = new java.util.concurrent.FutureTask<>(work);
-        var thread = new Thread(task, "kestrel-member-request-" + a.actor());
-        thread.setDaemon(true);
-        thread.start();
-        outstandingMembers.put(ordinal, new OutstandingMember(task, thread, a.timeoutMillis()));
+        operations.launch(ordinal, a.actor(), "kestrel-member-request-" + a.actor(), work, on::close, a.timeoutMillis());
     }
-    private record OutstandingMember(java.util.concurrent.FutureTask<OutstandingRequestReport.Member> task, Thread thread, int timeoutMillis) {}
     private void awaitMemberRequest(AwaitMemberRequest a) throws Exception {
-        var pending = Objects.requireNonNull(outstandingMembers.remove(a.startOrdinal()), "no outstanding member request at " + a.startOrdinal());
-        try { memberReceipts.add(pending.task().get(pending.timeoutMillis() + 5_000L, TimeUnit.MILLISECONDS)); }
-        catch (ExecutionException failure) { throw failure.getCause() instanceof Exception e ? e : failure; }
+        var tracked = Objects.requireNonNull(operations.get(a.startOrdinal()), "no outstanding member request at " + a.startOrdinal());
+        require(tracked.managed().owner().equals(a.actor()), "await names another actor");
+        var receipt = (OutstandingRequestReport.Member) tracked.op().await(tracked.timeoutMillis() + 5_000L);
+        operations.release(a.startOrdinal());
+        memberReceipts.add(receipt);
     }
     private GroupWire groupWire(String id) { return Objects.requireNonNull(groupWires.get(id), "classic group actor not open: " + id); }
     private void groupExchange(GroupExchange a) throws Exception {
@@ -1238,19 +1240,28 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
-        require(outstandingInits.isEmpty(), "an outstanding initialization was never awaited");
+        require(operations.isEmpty(), "an outstanding operation was never awaited");
         if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
         if (!resolutions.isEmpty()) result.add(new TransactionResolutionReport(resolutions.values().stream().map(s -> new TransactionResolutionReport.Resolution(
                 s.actor, s.ordinal, s.produced, s.produceError, s.commitAttempted, s.committed, s.commitError, s.abortAttempted, s.abortError, s.settlement)).toList(), recoveries));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
-        require(outstandingMembers.isEmpty() && pipelined.isEmpty(), "an outstanding request was never awaited");
+        require(pipelined.isEmpty(), "an outstanding pipelined request was never awaited");
         if (!memberReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, List.of()));
         if (!captured.isEmpty()) result.add(new LeaderEpochReport(captured, queried));
         return List.copyOf(result);
     }
+    /**
+     * Cancel, unblock and join every outstanding operation an actor owns, within the cleanup budget. An operation that will not stop
+     * stays registered, so ownership is never given up while it may still be running, and the failure is reported.
+     */
+    private void terminateOperations(String owner, long deadlineNanos) {
+        var failures = operations.terminate(owner, deadlineNanos);
+        require(failures.isEmpty(), String.join("; ", failures));
+    }
     private void closeActor(String id) {
+        terminateOperations(id, System.nanoTime() + CLOSE.toNanos());
         var txnWire = txnWires.remove(id);
         if (txnWire != null) {
             txnWire.close();
@@ -1263,11 +1274,16 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             require(closed.add(id), "actor closed twice");
             return;
         }
-        var member = members.remove(id);
+        var member = members.get(id);
         if (member != null) {
-            member.close();
-            if (errorActors.contains(id)) terminalErrors.put(id, member.faultsSoFar().stream().map(GroupMember.Fault::message).toList());
+            // The member stays owned until it has actually stopped and closed; a failure here leaves it for the session cleanup to retry.
+            member.close(System.nanoTime() + CLOSE.toNanos());
+            members.remove(id);
             require(closed.add(id), "actor closed twice");
+            // The worker has stopped, so these checks cannot race an observation. They apply to every normally completed member, whether
+            // or not the plan ever read its errors.
+            member.verifyTerminal();
+            if (errorActors.contains(id)) terminalErrors.put(id, member.faultsSoFar().stream().map(GroupMember.Fault::message).toList());
             return;
         }
         var admin = admins.remove(id);
@@ -1302,6 +1318,16 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     @Override public void close() {
         long start = System.nanoTime();
         RuntimeException failure = null;
+        long deadline = start + CLOSE.toNanos();
+        // Phase one, signal: every outstanding operation is cancelled (unblocking the sockets it waits on) and every group member is
+        // asked to stop, before any resource is waited for. Phase two reaps them against the one shared deadline.
+        operations.signal(null);
+        members.values().forEach(GroupMember::requestStop);
+        // Outstanding operations are cancelled first (which unblocks the sockets they wait on), then joined against the one shared budget.
+        for (var stuck : operations.terminate(null, deadline)) {
+            var unstopped = new IllegalStateException(stuck);
+            if (failure == null) failure = unstopped; else failure.addSuppressed(unstopped);
+        }
         // One cleanup budget for all clients, not a new multi-second budget for every actor.
         for (var w : writers.values()) {
             try { closeProducer(w.producer,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
@@ -1316,10 +1342,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
         }
         admins.clear();
-        for (var member : members.values()) {
-            try { member.close(); } catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
-        }
-        members.clear();
+        // Every member is signalled before any is waited for, and one that does not stop stays owned (and the failure is reported).
+        for (var e : GroupMember.closeAll(members, deadline)) { if (failure == null) failure = e; else failure.addSuppressed(e); }
         groupWires.values().forEach(GroupWire::close);
         groupWires.clear();
         txnWires.values().forEach(TransactionWire::close);
