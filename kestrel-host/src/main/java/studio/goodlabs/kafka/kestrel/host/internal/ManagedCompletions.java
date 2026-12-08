@@ -64,7 +64,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -179,6 +179,16 @@ final class ManagedCompletions {
                     var wire = ActorWireAcksObservation.newBuilder().setActionOrdinal(receipt.ordinal()).setSent(receipt.sent()).setTransport(receipt.transport());
                     receipt.error().ifPresent(wire::setErrorCode);
                     actor(actors, receipt.actor()).addWireAcks(wire);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport batchOffsets) {
+                for (var receipt : batchOffsets.receipts()) {
+                    var wire = ActorBatchOffsetObservation.newBuilder().setActionOrdinal(receipt.ordinal());
+                    for (var g : receipt.groups()) {
+                        var result = GroupOffsetResult.newBuilder().setGroup(g.group()).setErrorCode(g.error());
+                        g.offset().ifPresent(result::setOffset);
+                        wire.addGroups(result);
+                    }
+                    actor(actors, receipt.actor()).addBatchOffsets(wire);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceReport batch) {
                 for (var receipt : batch.receipts()) {

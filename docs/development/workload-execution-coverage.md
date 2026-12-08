@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **86 executable** by the Java native executor, 76 refused.
+162 default actor plans: **87 executable** by the Java native executor, 75 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.live-unknown-member` | NATIVE_CLIENT | executable |  |  |
 | `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BatchOffsetFetch | #377 |
+| `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
