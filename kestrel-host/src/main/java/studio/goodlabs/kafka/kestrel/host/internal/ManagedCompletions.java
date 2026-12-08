@@ -68,7 +68,8 @@ final class ManagedCompletions {
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
-                || action instanceof ActorWorkload.FailedCommit
+                || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
+                || action instanceof ActorWorkload.CheckConsumerErrors
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics
@@ -110,9 +111,21 @@ final class ManagedCompletions {
                     } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
                         actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
                                 .setActionOrdinal(list.ordinal()).setPartition(list.partition()).setOffset(list.offset()));
+                    } else if (receipt instanceof NativeConsumerReport.Commit commit) {
+                        actor(actors, commit.actor()).addCompletedNativeCommits(commit.ordinal());
+                    } else if (receipt instanceof NativeConsumerReport.Errors errors) {
+                        var wire = ActorConsumerErrorObservation.newBuilder().setActionOrdinal(errors.ordinal());
+                        for (var e : errors.errors()) {
+                            var error = ActorConsumerError.newBuilder().setMessage(e.message());
+                            e.kafkaCode().ifPresent(error::setKafkaCode);
+                            e.retriable().ifPresent(error::setRetriable);
+                            wire.addErrors(error);
+                        }
+                        actor(actors, errors.actor()).addConsumerErrors(wire);
                     } else throw unsupported(receipt);
                 }
-                if (!consumer.terminalErrors().isEmpty()) throw unsupported(consumer);
+                // The terminal observation the typed error receipts must agree with, by actor.
+                consumer.terminalErrors().forEach((id, messages) -> actor(actors, id).addAllErrors(messages));
             } else if (claim instanceof ProtocolExchangeReport exchanges) {
                 for (var receipt : exchanges.receipts()) {
                     if (receipt instanceof ProtocolExchangeReport.Metadata metadata) {

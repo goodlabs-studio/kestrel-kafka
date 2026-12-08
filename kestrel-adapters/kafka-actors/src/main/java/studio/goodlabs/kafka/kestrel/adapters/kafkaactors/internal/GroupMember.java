@@ -10,7 +10,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -30,6 +35,13 @@ final class GroupMember implements AutoCloseable {
     private final Thread thread;
     private final List<String> values = new ArrayList<>();
     private final List<String> errors = new ArrayList<>();
+    private final List<Fault> faults = new ArrayList<>();
+    // Work that must run on the poll thread, which alone may touch the consumer.
+    private final ConcurrentLinkedQueue<FutureTask<Void>> tasks = new ConcurrentLinkedQueue<>();
+    private static final int MAX_FAULTS = 4096;
+
+    /** An error the client surfaced: its class, and the Kafka error and retriability when it maps to one. */
+    record Fault(String message, OptionalInt code, Optional<Boolean> retriable) {}
     private final List<List<Integer>> revocations = new ArrayList<>();
     private List<Integer> assigned = List.of();
     private volatile boolean closing;
@@ -68,8 +80,10 @@ final class GroupMember implements AutoCloseable {
                 } catch (WakeupException wake) {
                     if (closing) break;
                 } catch (org.apache.kafka.common.KafkaException failure) {
-                    synchronized (this) { errors.add(failure.getClass().getName()); notifyAll(); }
+                    record(failure);
+                    Thread.sleep(50); // a persistent error is observed, not spun on
                 }
+                for (var task = tasks.poll(); task != null; task = tasks.poll()) task.run();
                 var now = new TreeSet<Integer>();
                 for (var p : consumer.assignment()) now.add(p.partition());
                 synchronized (this) { assigned = List.copyOf(now); notifyAll(); }
@@ -77,6 +91,34 @@ final class GroupMember implements AutoCloseable {
         } catch (Throwable unexpected) {
             synchronized (this) { fatal = unexpected; notifyAll(); }
         }
+    }
+
+    private void record(org.apache.kafka.common.KafkaException failure) {
+        synchronized (this) {
+            if (faults.size() < MAX_FAULTS) {
+                errors.add(failure.getClass().getName());
+                var api = failure instanceof org.apache.kafka.common.errors.ApiException;
+                var mapped = api ? org.apache.kafka.common.protocol.Errors.forException(failure) : null;
+                boolean known = mapped != null && mapped != org.apache.kafka.common.protocol.Errors.UNKNOWN_SERVER_ERROR
+                        && mapped != org.apache.kafka.common.protocol.Errors.NONE;
+                faults.add(new Fault(failure.getClass().getName(), known ? OptionalInt.of(mapped.code()) : OptionalInt.empty(),
+                        known ? Optional.of(failure instanceof org.apache.kafka.common.errors.RetriableException) : Optional.empty()));
+            }
+            notifyAll();
+        }
+    }
+
+    /** Commit the positions this member actually consumed, on its own poll thread; a failed commit is also an observed error. */
+    void commit(long timeoutMillis) throws Exception {
+        var task = new FutureTask<Void>(() -> {
+            try { consumer.commitSync(Duration.ofMillis(timeoutMillis)); }
+            catch (org.apache.kafka.common.KafkaException failure) { record(failure); throw failure; }
+            return null;
+        });
+        tasks.add(task);
+        consumer.wakeup();
+        try { task.get(timeoutMillis + 5_000, TimeUnit.MILLISECONDS); }
+        catch (ExecutionException failure) { throw failure.getCause() instanceof Exception e ? e : failure; }
     }
 
     private void check() {
@@ -98,6 +140,7 @@ final class GroupMember implements AutoCloseable {
     synchronized List<Integer> assignment() { return assigned; }
     synchronized List<String> received() { return List.copyOf(values); }
     synchronized List<String> errorsSoFar() { return List.copyOf(errors); }
+    synchronized List<Fault> faultsSoFar() { return List.copyOf(faults); }
     synchronized List<List<Integer>> revocationsSoFar() { return List.copyOf(revocations); }
 
     /** Leave the group explicitly (the consumer's close sends LeaveGroup) and release the client. */

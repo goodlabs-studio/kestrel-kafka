@@ -76,6 +76,7 @@ public final class NativeActorSupport {
         topicIdFetchFaults(definition, reasons);
         nativeCreateOnKfake(plan.actions(), target, reasons);
         groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
+        heartbeatRefusalWindow(definition, plan.actors(), reasons);
         epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
     }
@@ -170,6 +171,19 @@ public final class NativeActorSupport {
         }
     }
 
+    /**
+     * A plan that requires a refused Heartbeat response inside a bounded window needs the member to heartbeat inside it. A native
+     * Java consumer heartbeats on its own cadence from a background thread; run against kfake it did not produce the declared
+     * response in the window (cause not established), so the plan is not claimed.
+     */
+    private static void heartbeatRefusalWindow(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
+        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER)) return;
+        for (var assertion : definition.scenario().assertions()) {
+            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle g && g.apis().contains(12) && g.error() > 0)
+                reasons.add("the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established)");
+        }
+    }
+
     private static String actorOf(Action a) {
         if (a instanceof Produce p) return p.actor();
         if (a instanceof QueueProduce p) return p.actor();
@@ -200,7 +214,7 @@ public final class NativeActorSupport {
         if (a instanceof TransactionExchange) return true;
         if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
-        if (a instanceof AwaitValues) return true;
+        if (a instanceof AwaitValues || a instanceof CommitConsumed || a instanceof CheckConsumerErrors) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();
         if (a instanceof WirePartitionRead r) return r.version() < 13;
         if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;
