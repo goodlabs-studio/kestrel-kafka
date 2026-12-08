@@ -224,7 +224,7 @@ public final class NativeActorSupport {
         // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
         if (a instanceof TransactionExchange) return true;
         if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
-        if (a instanceof ReadTopics) return true;
+        if (a instanceof ReadTopics || a instanceof FinalizedFeature) return true;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
         if (a instanceof AwaitValues || a instanceof CommitConsumed || a instanceof CheckConsumerErrors) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();

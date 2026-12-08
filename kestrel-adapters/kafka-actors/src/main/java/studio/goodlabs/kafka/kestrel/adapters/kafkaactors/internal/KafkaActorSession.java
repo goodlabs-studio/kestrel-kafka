@@ -440,6 +440,28 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(a.exact() ? got.equals(a.values()) : got.containsAll(a.values()), "consumer values differ from the declared values");
         controls.add(new ControlLaneReport.Values(ordinal, a.actor(), got, m.errorsSoFar()));
     }
+    /**
+     * The cluster's finalized feature level, read by the native Admin client (DescribeFeatures) until it equals the level the plan
+     * declares or the deadline passes. The Admin client is opened and closed within the action, so no client outlives it.
+     */
+    private void finalizedFeature(int ordinal, FinalizedFeature a) throws Exception {
+        var config = common("feature-probe");
+        config.put("default.api.timeout.ms", a.timeoutMillis());
+        config.put("request.timeout.ms", Math.min(a.timeoutMillis(), 30_000));
+        var deadline = new Deadline(a.timeoutMillis());
+        int level = -1;
+        try (var client = Admin.create(config)) {
+            while (true) {
+                var features = client.describeFeatures().featureMetadata().get(Math.max(1, deadline.left() / 1_000_000), TimeUnit.MILLISECONDS);
+                var finalized = features.finalizedFeatures().get(a.feature());
+                level = finalized == null ? -1 : finalized.maxVersionLevel();
+                if (level == a.level()) break;
+                deadline.remaining();
+                Thread.sleep(100);
+            }
+        }
+        controls.add(new ControlLaneReport.Feature(ordinal, a.feature(), level));
+    }
     private void checkRevocations(int ordinal, CheckRevocations a) {
         var events = member(a.actor()).revocationsSoFar();
         var expected = a.events().stream().map(event -> event.stream().map(p -> p instanceof Fixed f ? f.partition()
@@ -845,6 +867,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
         else if (action instanceof CreateTopics a) createTopics(ordinal, a);
         else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
+        else if (action instanceof FinalizedFeature a) finalizedFeature(ordinal, a);
         else if (action instanceof GroupExchange a) groupExchange(a);
         else if (action instanceof TransactionExchange a) transactionExchange(a);
         else if (action instanceof CommitConsumed a) commitConsumed(ordinal, a);

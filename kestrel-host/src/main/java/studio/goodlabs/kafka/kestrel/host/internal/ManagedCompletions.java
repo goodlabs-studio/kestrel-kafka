@@ -69,7 +69,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
-                || action instanceof ActorWorkload.CheckConsumerErrors
+                || action instanceof ActorWorkload.CheckConsumerErrors || action instanceof ActorWorkload.FinalizedFeature
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
@@ -212,6 +212,10 @@ final class ManagedCompletions {
         if (receipt instanceof ControlLaneReport.Values values) {
             return ActorControlReceipt.newBuilder().setActionOrdinal(values.ordinal()).setValues(ActorValuesSnapshot.newBuilder()
                     .setActor(values.actor()).addAllValues(values.values()).addAllErrors(values.errors()));
+        }
+        if (receipt instanceof ControlLaneReport.Feature feature) {
+            return ActorControlReceipt.newBuilder().setActionOrdinal(feature.ordinal())
+                    .setFeature(ActorFinalizedFeatureObservation.newBuilder().setName(feature.name()).setLevel(feature.level()));
         }
         if (receipt instanceof ControlLaneReport.Revocations revocations) {
             var wire = ActorRevocationSnapshot.newBuilder().setActor(revocations.actor());
