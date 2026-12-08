@@ -309,13 +309,67 @@ class ManagedHostWorkflowTest {
         });
     }
 
-    @Test void everyPlanTheShippedProviderExecutesIsStillAdmittedByTheHost() throws Exception {
+    /** The plans the shipped provider admits, from the executor itself, so this can never lag its admission. */
+    private static List<String> admittedByTheProvider() {
+        var executor = new KafkaActorExecutor();
+        var target = new ExecutionTarget("kfake", java.util.Map.of());
+        return studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
+                .filter(e -> e.actorWorkload().isPresent()).filter(e -> executor.unsupported(e.definition(), target).isEmpty())
+                .map(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Entry::id).toList();
+    }
+
+    /**
+     * Admitted plans whose typed completion this host cannot export. Over the remote API they are refused before provisioning
+     * (never run, never passed) while the Java facade executes them: a known, tracked parity gap (#368). Pinned so it cannot grow
+     * silently, and so closing it is visible as a shrinking list.
+     */
+    private static final java.util.Set<String> REFUSED_BY_THE_HOST = java.util.Set.of("admin.expand-alter-topic", "admin.multi-resource-delete-topics", "consumer.coordinator-move-fetch", "consumer.explicit-member-leave", "consumer.live-illegal-generation", "consumer.live-rebalance-in-progress", "consumer.live-unknown-member", "consumer.membership-errors-then-move", "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "metadata.absent-leader-recovery", "metadata.election-window", "metadata.offline-replica-routing", "transaction.broker-timeout-recovery", "transaction.competing-producer-fencing", "transaction.rejected-end-reuse");
+
+    private static RemoteProto.ValidateManagedRunResponse preflight(Wire wire, String id) {
+        return wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, id))
+                .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+    }
+
+    @Test void everyPlanTheShippedProviderExecutesIsAdmittedByTheHostExceptTheTrackedExportGap() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            for (var id : List.of("produce.held-head-pipeline", "produce.before-apply-disconnect-idempotent",
-                    "produce.before-apply-disconnect-plain", "fetch.compaction-offset-gaps", "coordinator.ordered-directory-batches")) {
-                var ready = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, id))
-                        .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
-                assertThat(ready.getResultCase()).as(id + ": " + ready).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.READY);
+            var admitted = admittedByTheProvider();
+            assertThat(admitted).as("the provider admits plans").isNotEmpty();
+            var refused = new java.util.TreeSet<String>();
+            for (var id : admitted) {
+                var result = preflight(wire, id);
+                if (result.getResultCase() == RemoteProto.ValidateManagedRunResponse.ResultCase.READY) continue;
+                assertThat(result.getUnsupported().getStage()).as(id).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+                assertThat(result.getUnsupported().getDetail()).as(id).contains("cannot export the completion receipts");
+                refused.add(id);
+            }
+            assertThat(refused).as("host-refused admitted plans, to be pinned: " + refused).isEqualTo(new java.util.TreeSet<>(REFUSED_BY_THE_HOST));
+        });
+    }
+
+    /**
+     * Java and remote parity for every admitted plan the host can serve: it runs each through the same provider and the verdict
+     * rests on its independent witnesses, with the typed completion retained. A plan passing only through the Java facade does
+     * not count; the plans the host refuses are pinned above, and a refused run is never a pass.
+     */
+    @Test void everyPlanTheShippedProviderExecutesAndTheHostServesPassesThroughTheRemoteHost() throws Exception {
+        withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
+            for (var id : admittedByTheProvider()) {
+                if (REFUSED_BY_THE_HOST.contains(id)) {
+                    var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("refused-" + id)
+                            .setDefinition(definition(wire, id)).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+                    var refused = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    assertThat(refused.getOutcome().getKind()).as(id).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+                    continue;
+                }
+                var definition = definition(wire, id);
+                var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("parity-" + id)
+                        .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
+                        .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build());
+                var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                assertThat(done.getOutcome().getKind()).as(id + ": " + done.getOutcome().getDetail())
+                        .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
+                assertThat(done.hasEvidence()).as(id + " has judged evidence").isTrue();
+                assertThat(done.getActorReport().getCompletedActionsCount()).as(id).isEqualTo(definition.getActorWorkload().getActionsCount());
             }
         });
     }
