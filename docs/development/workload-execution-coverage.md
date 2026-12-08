@@ -31,7 +31,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 ## Java and remote parity
 
-`ManagedHostWorkflowTest` runs every plan the executor admits through the remote host. The host serves and passes 43 of the admitted plans; it refuses 16 before provisioning because it cannot yet export their completion receipts (control-lane, protocol-exchange and producer-outcome receipts), so those run only through the Java facade and are never run or passed remotely. The 16 are pinned in the test so the gap cannot grow silently (#368).
+`ManagedHostWorkflowTest` runs **every** plan the executor admits through the remote host and requires a Passed verdict, judged evidence and the typed completion. The host exports each receipt family the executor produces (control-lane snapshots, refused commits, exact Metadata, native administration). A plan admitted without host export would be refused by the host before provisioning, never run or passed remotely; such a plan must be named in the test's pinned set, which is empty.
 
 ## Tracked blockers
 
@@ -42,7 +42,6 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | Plans needing external interventions need consumer control | #361 |
 | Held InitProducerId, topic-ID Fetch and fenced-epoch faults the Java client cannot express or reproduce | #362 |
 | Remaining implementable operations (commit/error checks, group transactions, offset staging, Fetch v13+, exact controller admin) | #363 |
-| Host cannot export completion receipts for 16 admitted plans (remote parity) | #368 |
 
 ## Inventory
 

@@ -319,11 +319,12 @@ class ManagedHostWorkflowTest {
     }
 
     /**
-     * Admitted plans whose typed completion this host cannot export. Over the remote API they are refused before provisioning
-     * (never run, never passed) while the Java facade executes them: a known, tracked parity gap (#368). Pinned so it cannot grow
-     * silently, and so closing it is visible as a shrinking list.
+     * Admitted plans whose typed completion this host cannot export. Over the remote API such a plan is refused before
+     * provisioning (never run, never passed) while the Java facade executes it, a Java/remote parity gap. It is empty now that
+     * the host exports every receipt the executor produces; it stays as a guard so a plan admitted without host export must
+     * be named here, visibly, rather than silently losing remote parity.
      */
-    private static final java.util.Set<String> REFUSED_BY_THE_HOST = java.util.Set.of("admin.expand-alter-topic", "admin.multi-resource-delete-topics", "consumer.coordinator-move-fetch", "consumer.explicit-member-leave", "consumer.live-illegal-generation", "consumer.live-rebalance-in-progress", "consumer.live-unknown-member", "consumer.membership-errors-then-move", "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "metadata.absent-leader-recovery", "metadata.election-window", "metadata.offline-replica-routing", "transaction.broker-timeout-recovery", "transaction.competing-producer-fencing", "transaction.rejected-end-reuse");
+    private static final java.util.Set<String> REFUSED_BY_THE_HOST = java.util.Set.<String>of();
 
     private static RemoteProto.ValidateManagedRunResponse preflight(Wire wire, String id) {
         return wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, id))
