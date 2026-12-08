@@ -771,13 +771,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         polls.add(receipt);
     }
 
-    private void readback(Readback a) throws Exception {
+    private void readback(Readback a) throws Exception { readExpected(plan.topic(), a.isolation(), a.records(), 30_000); }
+    /** A fresh native subscriber reads the exact per-partition prefix of every declared topic, in the declared isolation. */
+    private void readTopics(ReadTopics a) throws Exception {
+        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), a.timeoutMillis());
+    }
+    private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, int timeoutMillis) throws Exception {
         var expected = new LinkedHashMap<TopicPartition,Deque<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>>();
-        for (var record : a.records()) expected.computeIfAbsent(tp(plan.topic(),record.partition()),ignored -> new ArrayDeque<>()).add(record);
-        var client = consumer("readback",a.isolation(),ResetPolicy.EARLIEST,0,0);
+        for (var record : records) expected.computeIfAbsent(tp(topic,record.partition()),ignored -> new ArrayDeque<>()).add(record);
+        var client = consumer("readback",isolation,ResetPolicy.EARLIEST,0,0);
         try {
             client.assign(expected.keySet()); for (var p : expected.keySet()) client.seek(p,0);
-            var deadline = new Deadline(30_000);
+            var deadline = new Deadline(timeoutMillis);
             while (expected.values().stream().anyMatch(q -> !q.isEmpty())) {
                 for (ConsumerRecord<byte[],byte[]> got : client.poll(deadline.remaining())) {
                     var queue = expected.get(tp(got.topic(),got.partition()));
@@ -868,6 +873,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             require(client.assignment().containsAll(partitions),"cannot pause or resume unassigned partitions");
             if (a.paused()) client.pause(partitions); else client.resume(partitions);
         } else if (action instanceof Readback a) readback(a);
+        else if (action instanceof ReadTopics a) readTopics(a);
         else if (action instanceof ReadValuesWindow a) window(a);
         else if (action instanceof NoCommittedRecords a) window(new ReadValuesWindow(a.partition(),ReadIsolation.READ_COMMITTED,List.of(),a.durationMillis()));
         else if (action instanceof WaitInterval a) interval(a.durationMillis());
