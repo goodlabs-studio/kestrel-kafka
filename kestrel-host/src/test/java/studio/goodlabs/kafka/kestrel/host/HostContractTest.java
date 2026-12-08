@@ -4339,6 +4339,29 @@ class HostContractTest {
     }
 
     @Test
+    void statedCapabilityRequirementsJoinTheDerivedOnesAndAnUnadvertisedOneEndsTheRunUnsupportedBeforeProvisioning() {
+        RemoteProto.ScenarioDefinition stated = definition("stated").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addStatedCapabilityIds("no.such.capability").addStatedCapabilityIds("no.such.capability").addStatedCapabilityIds("a.capability").build();
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).contains("scenario.stated-requirements.v1");
+
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
+                .setDefinition(stated).addAllRequiredFeatures(features).build());
+        assertThat(validated.getRequiredCapabilityIdsList()).contains("a.capability", "no.such.capability").doesNotHaveDuplicates();
+
+        // A caller that does not negotiate the feature is refused: the field is never silently dropped.
+        assertThatThrownBy(() -> createRun("k0", stated)).isInstanceOf(io.grpc.StatusRuntimeException.class)
+                .hasMessageContaining("scenario.stated-requirements.v1");
+        String runId = runIdOf(principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1")
+                .setDefinition(stated).setTarget(target("scripted").build()).addRequiredFeatures("scenario.stated-requirements.v1").build()));
+        RemoteProto.Run done = awaitTerminal(runId);
+        assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(done.getOutcome().getMissingCapabilityIdsList()).contains("no.such.capability", "a.capability");
+        assertThat(RUNS.isRunPass(done)).isFalse();
+        assertThat(backend.sessions).as("refused at preflight, before any cluster was provisioned").isEmpty();
+    }
+
+    @Test
     void c79_aConclusivelyFailingAssertionEndsTheRunFailedAndNeverPassed() {
         RemoteProto.ScenarioDefinition fiveProduces = definition("c79").clearAssertions().addAssertions(produceAtLeast(5)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         String runId = runIdOf(createRun("k1", fiveProduces));
@@ -4637,12 +4660,9 @@ class HostContractTest {
                     .setId(entry.id()).setRevision(entry.revision()).addAllRequiredFeatures(features).build());
             var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                     .setDefinition(wire.getDefinition()).addAllRequiredFeatures(features).build());
-            // Author-stated Scenario.requirements have no wire field (known limitation, docs/design/java-remote-mapping.md): the
-            // remote definition reports what the steps, assertions and cluster derive, which is what Java inspection reports
-            // for every recipe that states nothing extra, and a strict subset for the one that does.
-            var stated = entry.scenario().requirements();
+            // Author-stated requirements travel as stated_capability_ids and join the derived ones, so the two agree exactly.
             assertThat(validated.getRequiredCapabilityIdsList()).as(entry.id()).isEqualTo(inspected.union().stream()
-                    .filter(r -> !stated.contains(r)).map(r -> r.id().value()).sorted().toList());
+                    .map(r -> r.id().value()).sorted().toList());
             assertThat(validated.getVariantsList()).as(entry.id()).hasSameSizeAs(inspected.variants());
         }
     }

@@ -127,6 +127,7 @@ final class RemoteCatalogue {
         for(var step:s.steps()) d.addSteps(step(step));
         for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
         portable.actorWorkload().ifPresent(plan->d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
+        s.requirements().stream().map(r->r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
         return d.build();
     }
     private static CompatibilityRequirementSpec requirement(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement requirement) {
@@ -160,13 +161,11 @@ final class RemoteCatalogue {
     /**
      * The concrete wire form of an authored (composed) definition: a new name, no catalogue revision, no recipe parameters or
      * arguments. It is encoded only for the vocabulary this projection actually carries, and a definition using anything it does
-     * not carry (variants, premises, stated or compatibility requirements, a declared client, a step or assertion outside the
+     * not carry (a step or assertion outside the
      * closed vocabulary) is refused with {@link IllegalArgumentException}, never approximated or silently dropped.
      */
     static ScenarioDefinition authored(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable) {
         var s = portable.scenario();
-        if (!s.requirements().isEmpty())
-            throw new IllegalArgumentException("stated capability requirements have no wire field and cannot be encoded losslessly");
         if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
         var cluster = s.cluster(); var release = cluster.target().release();
         var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
@@ -177,6 +176,7 @@ final class RemoteCatalogue {
         if (cluster.autoCreation().enabled()) c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
         d.setCluster(c);
         for (var requirement : s.compatibility().requirements().all()) d.addRequirements(requirement(requirement));
+        s.requirements().stream().map(r -> r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
         if (s.compatibility().client().declared()) {
             var client = ClientProfileSpec.newBuilder().setLibrary(s.compatibility().client().library());
             s.compatibility().client().selectedModes().stream().map(m -> m.value()).sorted().forEach(client::addModes);

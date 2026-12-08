@@ -662,6 +662,9 @@ final class Fingerprint {
         field(canonical, "assertions", framedAll(assertions));
         // No maps or unknown fields in the actor-plan vocabulary; preserve action order and oneof presence.
         if (definition.hasActorWorkload()) field(canonical,"actor-workload/v1",RemoteActorWorkloads.encode(RemoteActorWorkloads.decode(definition.getActorWorkload())).toString());
+        // A set: order and repetition are not meaning. Absent when empty, so a definition that states none keeps its digest.
+        if (definition.getStatedCapabilityIdsCount() > 0)
+            field(canonical, "stated-capabilities/v1", framedAll(new java.util.TreeSet<>(definition.getStatedCapabilityIdsList()).stream().toList()));
         List<String> parameters = new ArrayList<>();
         for (RemoteProto.ParameterDecl parameter : definition.getParametersList()) {
             parameters.add(canonicalParameter(parameter));

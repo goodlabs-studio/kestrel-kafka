@@ -132,6 +132,7 @@ public final class HostCore {
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
+    static final String FEATURE_STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
     /** The provenance every run states of its definition (D8-19). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
     /** Cluster mutation steps (D8-11). */
@@ -229,6 +230,7 @@ public final class HostCore {
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_VARIANTS);
+            all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
             all.add(FEATURE_MUTATE);
             all.add("scenario.mutate-during-workload.v1");

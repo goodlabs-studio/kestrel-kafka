@@ -287,6 +287,7 @@ final class RemoteScenarios {
         List<ScenarioVariant> variants = new ArrayList<>();
         Map<String, String> bound = new TreeMap<>();
         ScenarioCompatibility compatibility;
+        Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement> stated = new java.util.LinkedHashSet<>();
         try {
             // Parameters, fragments and arguments are expanded here, once: the engine runs plain steps and has no variable.
             List<Fragment.Parameter> declared = parameters(definition.getParametersList());
@@ -323,13 +324,16 @@ final class RemoteScenarios {
                             definition.getClient().getModesList().stream().map(ClientProtocolMode::new).collect(java.util.stream.Collectors.toSet()))
                     : ClientProfile.undeclared();
             compatibility = new ScenarioCompatibility(requirements("the definition", definition.getRequirementsList()), client);
+            for (String id : definition.getStatedCapabilityIdsList()) {
+                stated.add(studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of(id));
+            }
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the definition is not valid: " + bad.getMessage());
         }
         Scenario scenario;
         try {
             scenario = new Scenario(
-                    definition.getName(), cluster, Set.of(), steps, assertions,
+                    definition.getName(), cluster, stated, steps, assertions,
                     Duration.ofMillis(Integer.toUnsignedLong(definition.getDeadlineMillis())), compatibility, variants);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the scenario is not valid: " + bad.getMessage());

@@ -143,4 +143,23 @@ class ComposeScenarioTest {
         assertThat(out.getDefinition().getVariants(0).getApplicabilityCount()).as("applicability survives").isEqualTo(1);
         assertThat(out.getDefinition().getVariants(0).getPremisesCount()).as("premises survive").isEqualTo(1);
     }
+
+    @Test void statedCapabilityRequirementsSurviveCompositionAndRoundTripThroughTheWire() {
+        var scenario = new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("stated", new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification(
+                1, List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("orders", 1)), studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget.of(3, 7)),
+                Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("z.extra"), studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("a.extra")),
+                List.of(new Step.StartWorkload(), new Step.AwaitWorkload()),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1)), java.time.Duration.ofSeconds(30));
+        var wire = RemoteCatalogue.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, true, java.util.Optional.empty()));
+        assertThat(wire.getStatedCapabilityIdsList()).containsExactly("a.extra", "z.extra");
+
+        var decoded = RemoteScenarios.toPlan(wire, true);
+        assertThat(decoded.definition().scenario().requirements()).isEqualTo(scenario.requirements());
+        assertThat(studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.inspect(decoded.definition()).union())
+                .containsAll(scenario.requirements());
+        // Identity covers the set, not its order or repetition, and a definition that states none keeps its digest.
+        var reordered = wire.toBuilder().clearStatedCapabilityIds().addStatedCapabilityIds("z.extra").addStatedCapabilityIds("a.extra").addStatedCapabilityIds("a.extra").build();
+        assertThat(Fingerprint.ofDefinition(reordered)).isEqualTo(Fingerprint.ofDefinition(wire));
+        assertThat(Fingerprint.ofDefinition(wire.toBuilder().clearStatedCapabilityIds().build())).isNotEqualTo(Fingerprint.ofDefinition(wire));
+    }
 }
