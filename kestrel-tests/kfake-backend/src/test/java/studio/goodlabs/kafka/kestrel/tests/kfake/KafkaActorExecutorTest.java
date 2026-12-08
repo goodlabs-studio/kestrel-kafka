@@ -65,6 +65,9 @@ class KafkaActorExecutorTest {
     @Test void groupTransactionSurvivesACoordinatorMoveOnItsOffsetCommit() throws Exception { run("transaction.group-coordinator-move-atomicity"); }
     /** The share key carries the topic UUID the broker advertised; placement is judged by an independent witness and the request trace. */
     @Test void shareCoordinatorLookupUsesTheAdvertisedTopicIdAndIsJudgedByPlacement() throws Exception { run("coordinator.share-partition-isolation"); }
+    /** Bounded client recovery after a coordinator move: the wire traffic must stay inside the plan's declared request counts and error sets. */
+    @Test void joinRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-join"); }
+    @Test void syncRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-sync"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();

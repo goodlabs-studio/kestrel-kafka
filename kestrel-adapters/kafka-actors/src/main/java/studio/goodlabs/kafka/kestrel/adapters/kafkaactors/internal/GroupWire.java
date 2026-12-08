@@ -139,6 +139,60 @@ final class GroupWire {
         return first.data().errorCode();
     }
 
+    /** JoinGroup attempts a bounded join may send, counting a MEMBER_ID_REQUIRED round as the two requests it is. */
+    static final int MAX_JOINS = 5;
+    /** SyncGroup attempts a bounded sync may send. */
+    static final int MAX_SYNCS = 2;
+    private static final int MEMBER_ID_REQUIRED = 79, UNKNOWN_MEMBER_ID = 25, REBALANCE_IN_PROGRESS = 27, ILLEGAL_GENERATION = 22;
+
+    /**
+     * The client's join recovery, bounded: ask to join; adopt the member ID the coordinator assigns (79) and ask again; start over
+     * without an identity when the coordinator does not know it (25); ask again while a rebalance is in progress (27). Any other
+     * answer is returned as it came. At most {@link #MAX_JOINS} JoinGroup requests are sent, and each request is bounded by what is
+     * left of {@code budgetMillis}; there is no pause between attempts, so no outcome depends on elapsed time.
+     */
+    int joinStable(int budgetMillis) throws IOException {
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMillis);
+        String id = memberId;
+        for (int sent = 0; sent < MAX_JOINS; sent++) {
+            var response = join(id, remaining(end));
+            int error = response.data().errorCode();
+            switch (error) {
+                case 0 -> {
+                    memberId = response.data().memberId();
+                    generation = response.data().generationId();
+                    leader = memberId.equals(response.data().leader());
+                    return 0;
+                }
+                case MEMBER_ID_REQUIRED -> { id = response.data().memberId(); memberId = id; }
+                case UNKNOWN_MEMBER_ID -> { id = ""; memberId = ""; }
+                case REBALANCE_IN_PROGRESS -> { }
+                default -> { return error; }
+            }
+        }
+        throw new IllegalStateException("the group did not stabilise within " + MAX_JOINS + " JoinGroup requests");
+    }
+
+    /**
+     * Sync; when the coordinator no longer holds this generation or member (22, 25) or is rebalancing (27), join again (bounded as
+     * {@link #joinStable}) and sync once more. At most {@link #MAX_SYNCS} SyncGroup requests are sent.
+     */
+    int syncOrRejoin(int budgetMillis) throws IOException {
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(budgetMillis);
+        int error = sync(remaining(end));
+        if (error != ILLEGAL_GENERATION && error != UNKNOWN_MEMBER_ID && error != REBALANCE_IN_PROGRESS) return error;
+        if (error == UNKNOWN_MEMBER_ID) { memberId = ""; }
+        int joined = joinStable(remaining(end));
+        if (joined != 0) return joined;
+        return sync(remaining(end));
+    }
+
+    private static int remaining(long endNanos) throws IOException {
+        long left = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(endNanos - System.nanoTime());
+        if (left <= 0) throw new java.net.SocketTimeoutException("the bounded group operation's budget ended");
+        return (int) Math.min(left, Integer.MAX_VALUE);
+    }
+
     /** SyncGroup; the leader assigns partition zero of the topic to itself, as the plan's single member does. */
     int sync(int timeoutMillis) throws IOException {
         var data = new SyncGroupRequestData().setGroupId(group).setGenerationId(generation).setMemberId(memberId)

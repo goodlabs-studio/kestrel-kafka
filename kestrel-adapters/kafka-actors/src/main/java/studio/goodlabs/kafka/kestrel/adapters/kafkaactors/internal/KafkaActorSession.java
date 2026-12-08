@@ -834,6 +834,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             case DISCOVER -> member.discover(t);
             case JOIN -> member.join(false, t);
             case JOIN_PHASE_ONE -> member.join(true, t);
+            case JOIN_STABLE -> member.joinStable(t);
+            case SYNC_OR_REJOIN -> member.syncOrRejoin(t);
             case SYNC -> member.sync(t);
             case HEARTBEAT -> member.heartbeat(t);
             case LEAVE -> member.leave(t);
