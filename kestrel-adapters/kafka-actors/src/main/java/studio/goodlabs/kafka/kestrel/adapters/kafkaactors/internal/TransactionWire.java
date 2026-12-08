@@ -51,6 +51,28 @@ final class TransactionWire {
     }
 
     long producerId() { return producerId; }
+
+    /** AddOffsetsToTxn (v3) enrolling {@code group} in the open transaction at this transaction's coordinator. Returns the error. */
+    int addOffsets(String group, int timeoutMillis) throws IOException {
+        var data = new org.apache.kafka.common.message.AddOffsetsToTxnRequestData().setTransactionalId(transactionalId)
+                .setProducerId(producerId).setProducerEpoch(epoch).setGroupId(group);
+        return coordinator.call(org.apache.kafka.common.requests.AddOffsetsToTxnResponse.class, ApiKeys.ADD_OFFSETS_TO_TXN, (short) 3,
+                new org.apache.kafka.common.requests.AddOffsetsToTxnRequest.Builder(data), CLIENT, timeoutMillis).data().errorCode();
+    }
+
+    /** TxnOffsetCommit (v3) of partition zero at {@code offset}, sent on {@code groupCoordinator} with this producer identity. Returns the partition error. */
+    int commitOffset(WireConnection groupCoordinator, String group, long offset, int timeoutMillis) throws IOException {
+        var partition = new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition()
+                .setPartitionIndex(0).setCommittedOffset(offset).setCommittedLeaderEpoch(-1).setCommittedMetadata("");
+        var data = new org.apache.kafka.common.message.TxnOffsetCommitRequestData().setTransactionalId(transactionalId).setGroupId(group)
+                .setProducerId(producerId).setProducerEpoch(epoch).setGenerationId(-1).setMemberId("")
+                .setTopics(List.of(new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic().setName(topic)
+                        .setPartitions(List.of(partition))));
+        var response = groupCoordinator.call(org.apache.kafka.common.requests.TxnOffsetCommitResponse.class, ApiKeys.TXN_OFFSET_COMMIT, (short) 3,
+                new org.apache.kafka.common.requests.TxnOffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
+        return response.data().topics().stream().flatMap(t -> t.partitions().stream()).findFirst()
+                .orElseThrow(() -> new IllegalStateException("TxnOffsetCommit response names no partition")).errorCode();
+    }
     short epoch() { return epoch; }
 
     void close() {

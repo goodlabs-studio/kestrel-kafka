@@ -196,6 +196,16 @@ final class GroupWire {
         return results;
     }
 
+    /** RequireStable OffsetFetch (v7) of partition zero: {top error, partition error, offset}; the offset is -1 unless the partition answered cleanly. */
+    long[] fetchStable(int timeoutMillis) throws IOException {
+        var builder = new OffsetFetchRequest.Builder(group, true, List.of(new TopicPartition(topic, 0)), false);
+        var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, builder, CLIENT, timeoutMillis);
+        if (response.error().code() != 0) return new long[] {response.error().code(), 0, -1};
+        var data = response.partitionDataMap(group).get(new TopicPartition(topic, 0));
+        if (data == null) throw new IllegalStateException("OffsetFetch response names no partition zero");
+        return new long[] {0, data.error.code(), data.error.code() == 0 ? data.offset : -1};
+    }
+
     /** OffsetFetch of partition zero: {error, offset}. */
     long[] fetch(int timeoutMillis) throws IOException {
         var builder = new OffsetFetchRequest.Builder(group, false, List.of(new TopicPartition(topic, 0)), false);

@@ -64,7 +64,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
+                || action instanceof ActorWorkload.LookupCoordinator || action instanceof ActorWorkload.StageTransactionalOffset || action instanceof ActorWorkload.StableOffsetFetch || action instanceof ActorWorkload.BatchOffsetFetch || action instanceof ActorWorkload.InitAtCoordinator || action instanceof ActorWorkload.BindGroupCoordinator
                 // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
                 || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
@@ -93,6 +93,19 @@ final class ManagedCompletions {
                                 .setReturnedBeforeDeadline(refused.returnedBeforeDeadline());
                         refused.kafkaCode().ifPresent(wire::setKafkaErrorCode);
                         actor(actors, refused.actor()).addFailedCommits(wire);
+                        continue;
+                    }
+                    if (receipt instanceof ProducerOutcomeReport.StagedOffset staged) {
+                        actor(actors, staged.actor()).addStagedOffsets(ActorStagedOffsetObservation.newBuilder().setActionOrdinal(staged.ordinal())
+                                .setGroupActor(staged.groupActor()).setProducerId(staged.producerId()).setProducerEpoch(staged.producerEpoch())
+                                .setAddOffsetsError(staged.addOffsetsError()).setTxnOffsetCommitError(staged.txnOffsetCommitError()));
+                        continue;
+                    }
+                    if (receipt instanceof ProducerOutcomeReport.StableOffset stable) {
+                        var wire = ActorStableOffsetObservation.newBuilder().setActionOrdinal(stable.ordinal()).setTopError(stable.topError())
+                                .setPartitionError(stable.partitionError()).setAttempts(stable.attempts());
+                        stable.offset().ifPresent(wire::setOffset);
+                        actor(actors, stable.actor()).addStableOffsets(wire);
                         continue;
                     }
                     if (!(receipt instanceof ProducerOutcomeReport.Attempt attempt)) throw unsupported(receipt);

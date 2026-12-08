@@ -455,6 +455,35 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(results.equals(a.groups()), "batched OffsetFetch answered " + results + ", expected " + a.groups());
         batchOffsets.add(new BatchOffsetFetchReport.Receipt(a.actor(), ordinal, results));
     }
+    /**
+     * A pending transactional offset: the transaction actor enrols the group (AddOffsetsToTxn at its own coordinator) and commits the
+     * offset (TxnOffsetCommit on the group actor's coordinator connection), both with its real producer identity.
+     */
+    private void stageTransactionalOffset(int ordinal, StageTransactionalOffset a) throws Exception {
+        var txn = txnWire(a.transactionActor());
+        var group = groupWire(a.groupActor());
+        int add = txn.addOffsets(groupId(a.groupActor()), a.timeoutMillis());
+        int commit = add == 0 ? txn.commitOffset(group.connection(), groupId(a.groupActor()), a.offset(), a.timeoutMillis()) : -1;
+        outcomes.add(new ProducerOutcomeReport.StagedOffset(a.transactionActor(), ordinal, a.groupActor(), txn.producerId(), txn.epoch(), add, Math.max(commit, 0)));
+        require(add == 0 && commit == 0, "staging the transactional offset answered AddOffsetsToTxn " + add + " and TxnOffsetCommit " + commit);
+    }
+    private String groupId(String actor) { return declarations.get(actor).group(); }
+    /** RequireStable OffsetFetch on the group member's coordinator connection; unstable replies are retried only when the plan says so. */
+    private void stableOffsetFetch(int ordinal, StableOffsetFetch a) throws Exception {
+        var group = groupWire(a.actor());
+        var deadline = new Deadline(a.timeoutMillis());
+        int attempts = 0;
+        while (true) {
+            attempts++;
+            var read = group.fetchStable(a.timeoutMillis());
+            if (a.retryUnstable() && read[1] == 88) { deadline.remaining(); Thread.sleep(100); continue; }
+            outcomes.add(new ProducerOutcomeReport.StableOffset(a.actor(), ordinal, (int) read[0], (int) read[1],
+                    read[1] == 0 && read[0] == 0 ? OptionalLong.of(read[2]) : OptionalLong.empty(), attempts));
+            require(read[0] == 0 && read[1] == a.partitionError() && (a.partitionError() != 0 || read[2] == a.offset().orElseThrow()),
+                    "stable OffsetFetch answered {" + read[0] + "," + read[1] + "," + read[2] + "}");
+            return;
+        }
+    }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
         require(error == a.expectedError(), "exact Produce answered error " + error + ", expected " + a.expectedError());
@@ -1033,6 +1062,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
+        else if (action instanceof StageTransactionalOffset a) stageTransactionalOffset(ordinal, a);
+        else if (action instanceof StableOffsetFetch a) stableOffsetFetch(ordinal, a);
         else if (action instanceof BindGroupCoordinator a) bindGroupCoordinator(ordinal, a);
         else if (action instanceof EpochEndOffset a) epochEndOffset(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
