@@ -65,13 +65,13 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 	switch kind {
 	case capability.StateCommittedOffsets:
 		var offsets map[cluster.Partition]int64
-		offsets, at, err = sess.CommittedOffsets(group, partitions)
+		offsets, at, err = sess.CommittedOffsets(ctx, group, partitions)
 		if err == nil {
 			value = committedValue(offsets)
 		}
 	case capability.StateGroupState:
 		var g cluster.Group
-		g, at, err = sess.GroupState(group)
+		g, at, err = sess.GroupState(ctx, group)
 		if err == nil {
 			value = groupValue(group, g)
 		}
@@ -88,13 +88,13 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		for _, key := range query.GetTopology().GetShareKeys() {
 			shares = append(shares, cluster.ShareCoordinatorKey{Group: key.GetGroup(), Topic: key.GetTopic(), Partition: key.GetPartition()})
 		}
-		topology, at, err = sess.Topology(query.GetTopology().GetTopics(), query.GetTopology().GetGroups(), query.GetTopology().GetTransactionalIds(), shares...)
+		topology, at, err = sess.Topology(ctx, query.GetTopology().GetTopics(), query.GetTopology().GetGroups(), query.GetTopology().GetTransactionalIds(), shares...)
 		if err == nil {
 			value = topologyValue(topology)
 		}
 	case capability.StateConnectionStats:
 		var stats map[int32]cluster.ConnStats
-		stats, at, err = sess.ConnectionStats(query.GetConnectionStats().GetBrokers())
+		stats, at, err = sess.ConnectionStats(ctx, query.GetConnectionStats().GetBrokers())
 		if err == nil {
 			value = connectionStatsValue(stats)
 		}
@@ -112,7 +112,7 @@ func (s *Server) ReadState(ctx context.Context, req *wire.ReadStateRequest) (*wi
 		}
 	case capability.StatePartitionOffsets:
 		var offsets map[cluster.Partition]cluster.PartitionOffsets
-		offsets, at, err = sess.PartitionOffsets(partitions)
+		offsets, at, err = sess.PartitionOffsets(ctx, partitions)
 		if err == nil {
 			value = offsetsValue(offsets)
 		}
