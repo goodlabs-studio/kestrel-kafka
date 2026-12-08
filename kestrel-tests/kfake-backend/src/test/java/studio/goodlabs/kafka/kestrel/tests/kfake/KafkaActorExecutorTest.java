@@ -8,10 +8,7 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
@@ -22,12 +19,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * End-to-end BDD acceptance, not a simulated client or report injection. The gate for executor admission: every plan
- * the Java native executor admits is run here against the real kfake sidecar and must pass on independent evidence, so
- * a plan cannot be advertised as executable without a real run. Refused plans are not run; their reasons are pinned by
- * the pure coverage inventory.
- */
+/** End-to-end BDD acceptance, not a simulated client or report injection. */
 class KafkaActorExecutorTest {
     private static void run(String id) throws Exception {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
@@ -44,23 +36,9 @@ class KafkaActorExecutorTest {
             assertThat(result.report()).isPresent();
         }
     }
-    /** Every admitted plan, judged by the backend's independent witnesses and oracles. */
-    @TestFactory Stream<DynamicTest> everyAdmittedPlanPasses() {
-        var executor = new KafkaActorExecutor();
-        var target = ExecutionTarget.of("kfake");
-        return Catalogue.list().stream()
-                .filter(e -> e.actorWorkload().isPresent())
-                .filter(e -> executor.unsupported(e.definition(), target).isEmpty())
-                .map(e -> DynamicTest.dynamicTest(e.id(), () -> run(e.id())));
-    }
-
-    /** The first admitted capabilities remain named, so a regression in any of them is visible by name. */
-    @Test void heldHeadPipelineIsAdmitted() { assertAdmitted("produce.held-head-pipeline"); }
-    @Test void exactWireCoordinatorDirectoryBatchesIsAdmitted() { assertAdmitted("coordinator.ordered-directory-batches"); }
-    @Test void nativeTransactionCommitIsAdmitted() { assertAdmitted("transaction.acknowledged-abort-finality"); }
-
-    private static void assertAdmitted(String id) {
-        var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
-        assertThat(new KafkaActorExecutor().unsupported(definition, ExecutionTarget.of("kfake"))).isEmpty();
-    }
+    @Test void heldHeadPipeline() throws Exception { run("produce.held-head-pipeline"); }
+    @Test void idempotentBeforeApplyDisconnect() throws Exception { run("produce.before-apply-disconnect-idempotent"); }
+    @Test void plainBeforeApplyDisconnect() throws Exception { run("produce.before-apply-disconnect-plain"); }
+    @Test void compactedOffsets() throws Exception { run("fetch.compaction-offset-gaps"); }
+    @Test void exactWireCoordinatorDirectoryBatches() throws Exception { run("coordinator.ordered-directory-batches"); }
 }

@@ -5,229 +5,56 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
-import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
-import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
-import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
-/**
- * Pure, conservative admission for the actual native implementation, not receipt vocabulary. Every reason a plan
- * cannot be executed faithfully is reported, so the same table is the executable coverage inventory; nothing here
- * is advertised unless {@link KafkaActorSession} implements it and a real-backend test runs it.
- */
+/** Pure, conservative admission for the actual native implementation, not receipt vocabulary. */
 public final class NativeActorSupport {
     private NativeActorSupport() {}
 
-    private static final Set<Role> ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER,
-            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE);
-    private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
-
-    /** First reason, or empty when this executor can run the plan on the target. */
     public static Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
-        var all = blockers(definition, target);
-        return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
-    }
-
-    /** Every distinct reason, in plan order; empty exactly when {@link #unsupported} is empty. */
-    public static List<String> blockers(PortableScenario definition, ExecutionTarget target) {
-        var reasons = new LinkedHashSet<String>();
-        if (definition.actorWorkload().isEmpty()) return List.of("native adapter requires an actor plan");
-        if (!target.security().orElse(definition.scenario().cluster().security()).isNone())
-            reasons.add("native adapter currently supports plaintext only");
+        if (definition.actorWorkload().isEmpty()) return Optional.of("native adapter requires an actor plan");
+        if (!target.security().orElse(definition.scenario().cluster().security()).isNone()) return Optional.of("native adapter currently supports plaintext only");
         var plan = definition.actorWorkload().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
-            reasons.add("external interventions and barriers need explicit consumer control");
-        var roles = new HashMap<String, Role>();
+            return Optional.of("external interventions and barriers need explicit consumer control");
         for (var a : plan.actors()) {
-            roles.put(a.id(), a.role());
-            if (!ROLES.contains(a.role())) {
-                reasons.add("unsupported native actor role: " + a.role());
-                continue;
-            }
+            if (a.role() != Role.PRODUCER && a.role() != Role.IDEMPOTENT_PRODUCER && a.role() != Role.DIRECT_CONSUMER
+                    && a.role() != Role.WIRE)
+                return Optional.of("unsupported native actor role: " + a.role());
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
             // semantics cannot be silently translated into the Java client's different controls.
             if (a.producerProfile().isPresent() || a.metadataMinAgeMillis() != 0 || a.retryFirstReadEof()
                     || a.idempotentDeliveryMillis() != 0)
-                reasons.add("unsupported native producer profile: " + a.id());
-            if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
-                reasons.add("static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
+                return Optional.of("unsupported native producer profile: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
-                reasons.add("Java idempotent producer requires at most five in-flight requests");
+                return Optional.of("Java idempotent producer requires at most five in-flight requests");
         }
         for (int i = 0; i < plan.actions().size(); i++) {
             var a = plan.actions().get(i);
-            if (a instanceof GroupExchange g && !supports(g))
-                reasons.add("bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
-            else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
-                reasons.add("exact controller administration route (" + t.route() + ") is not executed");
-            else if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
+            if (!supports(a)) return Optional.of("unsupported native action " + (i+1) + ": " + a.getClass().getSimpleName());
         }
-        metadataReadiness(plan.actions(), roles, reasons);
-        heldTransactionIdentity(definition, roles, reasons);
-        topicIdFetchFaults(definition, reasons);
-        nativeCreateOnKfake(plan.actions(), target, reasons);
-        groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
-        heartbeatRefusalWindow(definition, plan.actors(), reasons);
-        epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
-        return List.copyOf(reasons);
-    }
-
-    /**
-     * A KafkaProducer exposes no operation that forces a Metadata exchange. {@code partitionsFor} on a client that has
-     * never fetched the topic does send one, and that is the only case it is the declared exchange: later calls are
-     * answered from the client's cache, which is not a substitute for the exchange.
-     */
-    private static void metadataReadiness(List<Action> actions, Map<String, Role> roles, Set<String> reasons) {
-        var fresh = new HashSet<String>();
-        var used = new HashSet<String>();
-        for (var action : actions) {
-            if (action instanceof Open o) { fresh.add(o.actor()); continue; }
-            if (action instanceof Metadata m) {
-                var role = roles.get(m.actor());
-                if (role == null || !PRODUCER_ROLES.contains(role)) reasons.add("Metadata requires a native producer: " + m.actor());
-                else if (!fresh.remove(m.actor()) || !used.add(m.actor()))
-                    reasons.add("repeated or late Metadata on " + m.actor() + " would be answered from the Java producer's cache");
-                continue;
-            }
-            var actor = actorOf(action);
-            if (actor != null) { fresh.remove(actor); }
-        }
-    }
-
-    /**
-     * {@code KafkaProducer.initTransactions()} is synchronous, so a plan cannot queue work or reach a live checkpoint
-     * while the identity exchange is outstanding. When the scenario withholds that response, the control lane that
-     * must release it can never be reached.
-     */
-    private static void heldTransactionIdentity(PortableScenario definition, Map<String, Role> roles, Set<String> reasons) {
-        if (!roles.containsValue(Role.TRANSACTIONAL_PRODUCER)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject
-                    && inject.rule().selector().api().equals(KnownKafkaIds.INIT_PRODUCER_ID)
-                    && inject.rule().action() instanceof RuleAction.WithholdResponse)
-                reasons.add("Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it");
-        }
-    }
-
-    /**
-     * Fetch errors that are about topic identity (UNKNOWN_TOPIC_ID 100, INCONSISTENT_TOPIC_ID 103) only arise when the
-     * client addresses the topic by ID. The pinned Java consumer's Fetch never reaches them against this backend (the fault is
-     * never applied), so executing the plan would only time out rather than exercise the behaviour.
-     */
-    private static void topicIdFetchFaults(PortableScenario definition, Set<String> reasons) {
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
-                    && inject.rule().action() instanceof RuleAction.ReturnError e
-                    && (e.error().value() == 100 || e.error().value() == 103))
-                reasons.add("the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied");
-        }
-    }
-
-    /**
-     * Run against kfake, a pending FENCED_LEADER_EPOCH (74) Fetch fault aimed at a native Java consumer is not applied the
-     * declared number of times before the step deadline. The cause is not established, so the plan is not claimed.
-     */
-    private static void epochFetchFaultsOnNativeConsumer(PortableScenario definition, Map<String, Role> roles, Set<String> reasons) {
-        if (!roles.containsValue(Role.DIRECT_CONSUMER)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
-                    && inject.rule().action() instanceof RuleAction.ReturnError e && e.error().value() == 74)
-                reasons.add("the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established)");
-        }
-    }
-
-    /**
-     * The Java Admin client decodes a CreateTopics result with a non-null configuration list; kfake's response omits it, so
-     * the client fails inside its own decoder (NullPointerException). Changing kfake needs a further patch, which ADR-0018 does
-     * not authorise, so native topic creation is not executed against kfake. It is not refused on other backends.
-     */
-    private static void nativeCreateOnKfake(List<Action> actions, ExecutionTarget target, Set<String> reasons) {
-        if (!"kfake".equals(target.backend())) return;
-        for (var a : actions) {
-            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE)
-                reasons.add("native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
-        }
-    }
-
-    /**
-     * A group-expiry wait shorter than the Java consumer's default session timeout (45 s) can never be met by a member that
-     * declares no session timeout: the member is not expired until that timeout elapses. The plan declares no timing profile
-     * for it, so the executor will not invent one.
-     */
-    private static void groupExpiryBeforeDefaultSession(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
-        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.sessionTimeoutMillis() == 0)) return;
-        for (var step : definition.scenario().steps()) {
-            if (step instanceof Step.AwaitGroupEmpty wait && wait.timeout().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
-                reasons.add("group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override");
-        }
-    }
-
-    /**
-     * A plan that requires a refused Heartbeat response inside a bounded window needs the member to heartbeat inside it. A native
-     * Java consumer heartbeats on its own cadence from a background thread; run against kfake it did not produce the declared
-     * response in the window (cause not established), so the plan is not claimed.
-     */
-    private static void heartbeatRefusalWindow(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
-        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER)) return;
-        for (var assertion : definition.scenario().assertions()) {
-            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle g && g.apis().contains(12) && g.error() > 0)
-                reasons.add("the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established)");
-        }
-    }
-
-    private static String actorOf(Action a) {
-        if (a instanceof Produce p) return p.actor();
-        if (a instanceof QueueProduce p) return p.actor();
-        if (a instanceof ProduceAttempt p) return p.actor();
-        if (a instanceof BeginTransaction p) return p.actor();
-        if (a instanceof EndTransaction p) return p.actor();
-        if (a instanceof FailedCommit p) return p.actor();
-        if (a instanceof AbandonTransaction p) return p.actor();
-        if (a instanceof AwaitAcks p) return p.actor();
-        if (a instanceof NoAcks p) return p.actor();
-        return null;
+        return Optional.empty();
     }
 
     private static boolean supports(Action a) {
+        // A KafkaProducer metadata-cache read is not the declared explicit named Metadata exchange.
+        // In particular, do not substitute partitionsFor for that action.
         if (a instanceof Produce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
         if (a instanceof QueueProduce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
-        // A retry window is meaningful only when the attempt must end in success; the plan declares no other form.
-        if (a instanceof ProduceAttempt p) return fixed(p.record()) && (p.retryMillis() == 0 || p.outcome() == AttemptOutcome.SUCCESS)
-                && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
+        if (a instanceof ProduceAttempt p) return fixed(p.record()) && p.retryMillis() == 0
+                && p.outcome() != AttemptOutcome.ERROR_CODES && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();
-        // Exact wire at the stated version. Fetch at v13 or later is addressed by topic ID, which needs the typed identity receipts.
-        // Native administration through the retained Admin client; exact controller routes are not executed.
-        if (a instanceof TopicAdmin t) return t.route() == AdminRoute.NATIVE;
-        if (a instanceof CreateTopics) return true;
-        // Classic group members: a native consumer per member on its own poll thread.
-        // Exact classic group requests; the bounded client recovery algorithms are not executed.
-        // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
-        if (a instanceof TransactionExchange) return true;
-        if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
-        if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
-        if (a instanceof AwaitValues || a instanceof CommitConsumed || a instanceof CheckConsumerErrors) return true;
-        if (a instanceof WireMetadata m) return !m.retryFreshTransport();
-        if (a instanceof WirePartitionRead r) return r.version() < 13;
-        if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
         if (a instanceof PollRecords p) return p.expectedError() == 0 && p.errorPolicy() == PollErrors.STRICT;
         if (a instanceof PollNative p) return !p.tolerateErrors();
-        return a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof AwaitAcks || a instanceof NoAcks
-                || a instanceof Readback || a instanceof ReadValuesWindow || a instanceof NoCommittedRecords
-                || a instanceof NativeListOffset || a instanceof SetFetchPaused || a instanceof WaitInterval
-                // Native transactions and the producer readiness exchange (rules checked per plan above).
-                || a instanceof Metadata || a instanceof BeginTransaction || a instanceof EndTransaction
-                || a instanceof FailedCommit || a instanceof AbandonTransaction;
+        return a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof AwaitAcks
+                || a instanceof NoAcks || a instanceof Readback || a instanceof ReadValuesWindow
+                || a instanceof NoCommittedRecords || a instanceof NativeListOffset || a instanceof SetFetchPaused
+                || a instanceof WaitInterval;
     }
 
     private static boolean fixed(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record r) {

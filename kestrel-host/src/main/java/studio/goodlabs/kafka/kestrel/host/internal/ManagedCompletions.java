@@ -14,7 +14,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport
 import studio.goodlabs.kafka.kestrel.domain.assertion.NamedLogReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeConsumerReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProducerOutcomeReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 
@@ -64,17 +63,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
                 || action instanceof ActorWorkload.PollRecords || action instanceof ActorWorkload.NativeListOffset
-                || action instanceof ActorWorkload.LookupCoordinator
-                // group-member control-lane snapshots, a refused commit, exact Metadata and native administration
-                || action instanceof ActorWorkload.AwaitAssignment || action instanceof ActorWorkload.AwaitValues
-                || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
-                || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
-                || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
-                || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
-                || action instanceof ActorWorkload.CreateTopics
-                // name-addressed Fetch and ListOffsets carry no receipt; Fetch v13 and later is topic-ID addressed
-                || action instanceof ActorWorkload.WirePartitionRead r && r.version() < 13;
+                || action instanceof ActorWorkload.LookupCoordinator;
     }
 
     static ActorCompletionReport encode(ActorWorkload plan, ActorReportContract.Completion completion) {
@@ -86,13 +75,6 @@ final class ManagedCompletions {
                 for (var receipt : control.receipts()) report.addControlReceipts(control(receipt));
             } else if (claim instanceof ProducerOutcomeReport outcomes) {
                 for (var receipt : outcomes.receipts()) {
-                    if (receipt instanceof ProducerOutcomeReport.FailedCommit refused) {
-                        var wire = ActorFailedCommitObservation.newBuilder().setActionOrdinal(refused.ordinal()).setError(refused.error())
-                                .setReturnedBeforeDeadline(refused.returnedBeforeDeadline());
-                        refused.kafkaCode().ifPresent(wire::setKafkaErrorCode);
-                        actor(actors, refused.actor()).addFailedCommits(wire);
-                        continue;
-                    }
                     if (!(receipt instanceof ProducerOutcomeReport.Attempt attempt)) throw unsupported(receipt);
                     var wire = ActorProduceAttemptObservation.newBuilder().setActionOrdinal(attempt.ordinal()).setTopic(attempt.topic())
                             .setPartition(attempt.partition()).setSucceeded(attempt.succeeded()).setError(attempt.error())
@@ -111,42 +93,9 @@ final class ManagedCompletions {
                     } else if (receipt instanceof NativeConsumerReport.ListOffset list) {
                         actor(actors, list.actor()).addNativeListOffsets(ActorListOffsetObservation.newBuilder()
                                 .setActionOrdinal(list.ordinal()).setPartition(list.partition()).setOffset(list.offset()));
-                    } else if (receipt instanceof NativeConsumerReport.Commit commit) {
-                        actor(actors, commit.actor()).addCompletedNativeCommits(commit.ordinal());
-                    } else if (receipt instanceof NativeConsumerReport.Errors errors) {
-                        var wire = ActorConsumerErrorObservation.newBuilder().setActionOrdinal(errors.ordinal());
-                        for (var e : errors.errors()) {
-                            var error = ActorConsumerError.newBuilder().setMessage(e.message());
-                            e.kafkaCode().ifPresent(error::setKafkaCode);
-                            e.retriable().ifPresent(error::setRetriable);
-                            wire.addErrors(error);
-                        }
-                        actor(actors, errors.actor()).addConsumerErrors(wire);
                     } else throw unsupported(receipt);
                 }
-                // The terminal observation the typed error receipts must agree with, by actor.
-                consumer.terminalErrors().forEach((id, messages) -> actor(actors, id).addAllErrors(messages));
-            } else if (claim instanceof ProtocolExchangeReport exchanges) {
-                for (var receipt : exchanges.receipts()) {
-                    if (receipt instanceof ProtocolExchangeReport.Metadata metadata) {
-                        var wire = ActorWireMetadataObservation.newBuilder().setActionOrdinal(metadata.ordinal()).setTopic(metadata.topic())
-                                .setTopicError(metadata.error()).addAllBrokers(metadata.brokers()).setTopicId(metadata.topicId());
-                        metadata.transportAttempts().ifPresent(wire::setTransportAttempts);
-                        for (var p : metadata.partitions()) wire.addPartitions(MetadataPartitionObservation.newBuilder().setPartition(p.partition())
-                                .setErrorCode(p.error()).setLeader(p.leader()).addAllReplicas(p.replicas()).addAllOfflineReplicas(p.offlineReplicas()));
-                        actor(actors, metadata.actor()).addWireMetadata(wire);
-                    } else if (receipt instanceof ProtocolExchangeReport.Admin admin) {
-                        if (admin.route() != ProtocolExchangeReport.Route.NATIVE) throw unsupported(receipt);
-                        var wire = ActorTopicAdminObservation.newBuilder().setActionOrdinal(admin.ordinal());
-                        for (var v : admin.verdicts()) {
-                            var verdict = ActorTopicVerdict.newBuilder().setTopic(v.topic()).setErrorCode(v.error());
-                            v.configValue().ifPresent(verdict::setConfigValue);
-                            wire.addVerdicts(verdict);
-                        }
-                        admin.version().ifPresent(wire::setWireVersion);
-                        actor(actors, admin.actor()).addTopicAdminObservations(wire);
-                    } else throw unsupported(receipt);
-                }
+                if (!consumer.terminalErrors().isEmpty()) throw unsupported(consumer);
             } else if (claim instanceof NamedLogReadReport reads) {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
@@ -182,24 +131,6 @@ final class ManagedCompletions {
         if (receipt instanceof ControlLaneReport.Quiet quiet) {
             return ActorControlReceipt.newBuilder().setActionOrdinal(quiet.ordinal()).setQuiet(ActorQuietCallbacks.newBuilder()
                     .setActor(quiet.actor()).setElapsedNanos(quiet.elapsedNanos()).setCompletions(quiet.completions()));
-        }
-        if (receipt instanceof ControlLaneReport.Assignment assignment) {
-            var wire = ActorAssignmentSnapshot.newBuilder();
-            for (var m : assignment.members()) wire.addMembers(ActorAssignedMember.newBuilder().setActor(m.actor()).addAllPartitions(m.partitions()));
-            return ActorControlReceipt.newBuilder().setActionOrdinal(assignment.ordinal()).setAssignment(wire);
-        }
-        if (receipt instanceof ControlLaneReport.PartitionBinding binding) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(binding.ordinal()).setPartitionBinding(ActorPartitionBindingSnapshot.newBuilder()
-                    .setActor(binding.actor()).setName(binding.name()).addAllOwned(binding.owned()));
-        }
-        if (receipt instanceof ControlLaneReport.Values values) {
-            return ActorControlReceipt.newBuilder().setActionOrdinal(values.ordinal()).setValues(ActorValuesSnapshot.newBuilder()
-                    .setActor(values.actor()).addAllValues(values.values()).addAllErrors(values.errors()));
-        }
-        if (receipt instanceof ControlLaneReport.Revocations revocations) {
-            var wire = ActorRevocationSnapshot.newBuilder().setActor(revocations.actor());
-            for (var event : revocations.events()) wire.addEvents(ActorRevocationObservation.newBuilder().addAllPartitions(event));
-            return ActorControlReceipt.newBuilder().setActionOrdinal(revocations.ordinal()).setRevocations(wire);
         }
         throw unsupported(receipt);
     }

@@ -11,15 +11,6 @@ import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import org.apache.kafka.clients.admin.Admin;
-import org.apache.kafka.clients.admin.AlterConfigOp;
-import org.apache.kafka.clients.admin.ConfigEntry;
-import org.apache.kafka.clients.admin.CreateTopicsOptions;
-import org.apache.kafka.clients.admin.CreatePartitionsOptions;
-import org.apache.kafka.clients.admin.NewPartitions;
-import org.apache.kafka.clients.admin.NewTopic;
-import org.apache.kafka.common.KafkaFuture;
-import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -27,10 +18,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.errors.ApiException;
 import org.apache.kafka.common.errors.InterruptException;
-import org.apache.kafka.common.errors.RetriableException;
-import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
@@ -38,7 +26,6 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.NativeConsumerAdmission;
-import studio.goodlabs.kafka.kestrel.domain.scenario.ProtocolExchangeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProducerOutcomeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
@@ -63,19 +50,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
-    private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
-    // Native administration: one retained Admin client per actor, owned and closed like every other client.
-    private final Map<String, Admin> admins = new LinkedHashMap<>();
-    // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
-    private final Map<String, GroupMember> members = new LinkedHashMap<>();
-    private final Map<String, Integer> bindings = new HashMap<>();
-    // Every error a member surfaced, by actor, taken when the member closed: the terminal observation the receipts must agree with.
-    private final Map<String, List<String>> terminalErrors = new LinkedHashMap<>();
-    // Classic group members driven by exact requests; the member identity belongs to the actor, not its socket.
-    private final Set<String> errorActors = new HashSet<>();
-    private final Map<String, GroupWire> groupWires = new LinkedHashMap<>();
-    // Classic transactional producers driven by exact requests; identity and sequence belong to the actor.
-    private final Map<String, TransactionWire> txnWires = new LinkedHashMap<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this.plan = Objects.requireNonNull(plan);
@@ -116,13 +90,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         final List<ControlLaneReport.Ack> callbacks = new ArrayList<>();
         final List<ActorWorkload.Record> submitted = new ArrayList<>();
         int pending;
-        /** Transactional identity is established by the first BeginTransaction: InitProducerId is that client's own exchange. */
-        final boolean transactional;
-        boolean identified;
-        boolean inTransaction;
-        boolean failed;
-        boolean used;
-        Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
+        Writer(KafkaProducer<byte[],byte[]> producer) { this.producer = producer; }
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) { pending++; submitted.add(record); }
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
@@ -174,13 +142,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaProducer<byte[],byte[]> producer(Actor actor) {
         var config = common(actor.id());
         config.put("acks", "all");
-        boolean transactional = actor.role() == Role.TRANSACTIONAL_PRODUCER;
-        config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER || transactional);
-        if (!transactional || actor.maxInflight() != 0) config.put("max.in.flight.requests.per.connection", actor.maxInflight());
-        if (transactional) {
-            config.put("transactional.id", actor.transactionalId());
-            if (actor.transactionTimeoutMillis() != 0) config.put("transaction.timeout.ms", actor.transactionTimeoutMillis());
-        }
+        config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER);
+        config.put("max.in.flight.requests.per.connection", actor.maxInflight());
         config.put("linger.ms", 0);
         config.put("batch.size", 0);
         config.put("compression.type", switch (actor.compression()) {
@@ -194,21 +157,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer());
     }
     private int submissionBound(String id) {
-        var actor = declarations.get(id);
-        if (actor != null && actor.role() == Role.TRANSACTIONAL_PRODUCER) {
-            // KafkaProducer's commit, abort and identity calls take no per-call timeout; the producer-wide bound is the
-            // longest declared operation, and each action then checks its own deadline when the call returns.
-            int longest = 0;
-            for (var a : plan.actions()) {
-                if (a instanceof Produce p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
-                if (a instanceof ProduceAttempt p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
-                if (a instanceof AwaitAcks p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
-                if (a instanceof EndTransaction p && id.equals(p.actor())) longest = Math.max(longest, Math.max(p.timeoutMillis(), p.retryMillis()));
-                if (a instanceof FailedCommit p && id.equals(p.actor())) longest = Math.max(longest, p.timeoutMillis());
-                if (a instanceof AbandonTransaction p && id.equals(p.actor()) && p.attemptAbort()) longest = Math.max(longest, p.timeoutMillis());
-            }
-            return longest == 0 ? DEFAULT_SEND_MILLIS : longest;
-        }
         int millis = DEFAULT_SEND_MILLIS;
         for (var a : plan.actions()) {
             if (a instanceof Produce p && id.equals(p.actor()) && p.timeoutMillis() != 0) millis = Math.min(millis, p.timeoutMillis());
@@ -232,26 +180,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaConsumer<byte[],byte[]> reader(String id) { return Objects.requireNonNull(readers.get(id), "consumer not open: " + id); }
     private void open(String id) {
         var actor = Objects.requireNonNull(declarations.get(id));
-        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !members.containsKey(id) && !groupWires.containsKey(id) && !txnWires.containsKey(id) && !closed.contains(id), "actor already opened");
+        require(!writers.containsKey(id) && !readers.containsKey(id) && !wires.containsKey(id) && !closed.contains(id), "actor already opened");
         if (actor.role() == Role.WIRE) {
             try { wires.put(id, WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS)); }
             catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
             return;
         }
-        if (actor.role() == Role.CONSUMER) { openMember(actor); return; }
-        if (actor.role() == Role.CLASSIC_TRANSACTION_WIRE) {
-            try { txnWires.put(id, new TransactionWire(actor.transactionalId(), plan.topic(), WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS))); }
-            catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
-            return;
-        }
-        if (actor.role() == Role.CLASSIC_GROUP_WIRE) {
-            try { groupWires.put(id, new GroupWire(actor.group(), plan.topic(), WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS))); }
-            catch (java.io.IOException failed) { throw new IllegalStateException("exact-wire connection failed: " + failed.getMessage(), failed); }
-            return;
-        }
-        require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER
-                || actor.role() == Role.TRANSACTIONAL_PRODUCER, "unsupported Open role");
-        writers.put(id, new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER));
+        require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER, "unsupported Open role");
+        writers.put(id, new Writer(producer(actor)));
     }
     /** FindCoordinator v4 exactly as stated: one request naming every key, one response, answers in request order. */
     private void lookup(int ordinal, LookupCoordinator a) throws Exception {
@@ -280,223 +216,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         }
         lookups.add(new CoordinatorDiscoveryReport.Lookup(a.actor(), ordinal, a.kind(), a.version(), 1, List.of(), keys));
     }
-    private WireConnection wire(String actor) { return Objects.requireNonNull(wires.get(actor), "wire actor not open: " + actor); }
-    /** Replace the retained bootstrap socket with one to the leader the SUT advertises for the partition. */
-    private void wireConnect(WireConnect a) throws Exception {
-        var current = wire(a.actor());
-        var address = WireOperations.leaderAddress(current, a.routeTopic().isEmpty() ? plan.topic() : a.routeTopic(), a.partition(), a.timeoutMillis());
-        var leader = WireConnection.open(address, a.timeoutMillis());
-        current.close();
-        wires.put(a.actor(), leader);
-    }
-    private void wireMetadata(int ordinal, WireMetadata a) throws Exception {
-        var receipt = WireOperations.metadata(wire(a.actor()), ordinal, a);
-        ProtocolExchangeAdmission.validate(Map.of(ordinal, a), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
-        exchanges.add(receipt);
-    }
-    private void wireProduce(WireProduce a) throws Exception {
-        int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
-        require(error == a.expectedError(), "exact Produce answered error " + error + ", expected " + a.expectedError());
-    }
-    private void wireListOffset(WireListOffset a) throws Exception {
-        var result = WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), a.timestamp(), -1, a.timeoutMillis());
-        require(result[0] == 0 && result[1] == a.expectedOffset(), "exact ListOffsets answered error " + result[0] + " offset " + result[1]
-                + ", expected offset " + a.expectedOffset());
-    }
-    private void wirePartitionRead(WirePartitionRead a) throws Exception {
-        int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), plan.topic(), a)
-                : (int) WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
-        require(error == a.expectedError(), "exact partition read answered error " + error + ", expected " + a.expectedError());
-    }
-    private Admin admin(String actor, int timeoutMillis) {
-        return admins.computeIfAbsent(actor, id -> {
-            var config = common(id);
-            config.put("default.api.timeout.ms", timeoutMillis);
-            config.put("request.timeout.ms", Math.min(timeoutMillis, 30_000));
-            return Admin.create(config);
-        });
-    }
-    /** The Kafka error a per-resource future completed with: zero on success, the client's mapping otherwise. */
-    private static int outcome(KafkaFuture<?> future, long timeoutMillis) throws Exception {
-        try { future.get(timeoutMillis, TimeUnit.MILLISECONDS); return 0; }
-        catch (ExecutionException failure) {
-            var cause = failure.getCause();
-            if (cause instanceof org.apache.kafka.common.errors.TimeoutException || !(cause instanceof ApiException))
-                throw failure;
-            var errors = Errors.forException(cause);
-            require(errors != Errors.UNKNOWN_SERVER_ERROR, "unmapped administration failure: " + cause.getClass().getName());
-            return errors.code();
-        }
-    }
-    private void adminReceipt(int ordinal, Action action, String actor, List<ProtocolExchangeReport.Verdict> verdicts) {
-        var receipt = new ProtocolExchangeReport.Admin(actor, ordinal, verdicts, ProtocolExchangeReport.Route.NATIVE, OptionalInt.empty());
-        ProtocolExchangeAdmission.validate(Map.of(ordinal, action), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
-        exchanges.add(receipt);
-    }
-    /** One native multi-resource CreateTopics, never split per topic; each resource's own verdict is reported. */
-    private void createTopics(int ordinal, CreateTopics a) throws Exception {
-        var admin = admin(a.actor(), a.timeoutMillis());
-        var topics = a.topics().stream().map(t -> new NewTopic(t.topic(), Optional.of(t.partitions()), Optional.<Short>empty())).toList();
-        var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-        var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
-        for (var t : a.topics()) verdicts.add(new ProtocolExchangeReport.Verdict(t.topic(), outcome(result.values().get(t.topic()), a.timeoutMillis()), Optional.empty()));
-        adminReceipt(ordinal, a, a.actor(), verdicts);
-    }
-    private void topicAdmin(int ordinal, TopicAdmin a) throws Exception {
-        require(a.route() == AdminRoute.NATIVE, "only native administration is executed");
-        var admin = admin(a.actor(), a.timeoutMillis());
-        var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
-        switch (a.kind()) {
-            case CREATE -> {
-                var topics = a.resources().stream().map(r -> new NewTopic(r.topic(), Optional.of(r.partitions()), Optional.<Short>empty())).toList();
-                var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
-            }
-            case DELETE -> {
-                var result = admin.deleteTopics(a.resources().stream().map(TopicAdminResource::topic).toList(),
-                        new org.apache.kafka.clients.admin.DeleteTopicsOptions().timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.topicNameValues().get(r.topic()), a.timeoutMillis()), Optional.empty()));
-            }
-            case EXPAND -> {
-                var counts = new LinkedHashMap<String, NewPartitions>();
-                for (var r : a.resources()) counts.put(r.topic(), NewPartitions.increaseTo(r.partitions()));
-                var result = admin.createPartitions(counts, new CreatePartitionsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
-            }
-            case SET_CONFIG -> {
-                var changes = new LinkedHashMap<ConfigResource, Collection<AlterConfigOp>>();
-                for (var r : a.resources()) changes.put(new ConfigResource(ConfigResource.Type.TOPIC, r.topic()),
-                        List.of(new AlterConfigOp(new ConfigEntry(r.configKey(), r.configValue()), AlterConfigOp.OpType.SET)));
-                var result = admin.incrementalAlterConfigs(changes, new org.apache.kafka.clients.admin.AlterConfigsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(),
-                        outcome(result.values().get(new ConfigResource(ConfigResource.Type.TOPIC, r.topic())), a.timeoutMillis()), Optional.empty()));
-            }
-            case DESCRIBE_CONFIG -> {
-                var resources = a.resources().stream().map(r -> new ConfigResource(ConfigResource.Type.TOPIC, r.topic())).toList();
-                var result = admin.describeConfigs(resources, new org.apache.kafka.clients.admin.DescribeConfigsOptions().timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) {
-                    var key = new ConfigResource(ConfigResource.Type.TOPIC, r.topic());
-                    int error = outcome(result.values().get(key), a.timeoutMillis());
-                    var entry = error != 0 ? null : result.values().get(key).get().get(r.configKey());
-                    verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), error, error != 0 ? Optional.empty() : Optional.of(entry == null || entry.value() == null ? "" : entry.value())));
-                }
-            }
-        }
-        adminReceipt(ordinal, a, a.actor(), verdicts);
-    }
-    private void openMember(Actor actor) {
-        var config = common(actor.id());
-        config.put("group.id", actor.group());
-        // A plan that commits explicitly owns every OffsetCommit; background commits would add requests it never declared.
-        config.put("enable.auto.commit", plan.actions().stream().noneMatch(x -> x instanceof CommitConsumed));
-        config.put("auto.commit.interval.ms", 1000);
-        config.put("allow.auto.create.topics", false);
-        config.put("auto.offset.reset", "earliest");
-        config.put("fetch.max.wait.ms", 500);
-        if (actor.cooperative()) config.put("partition.assignment.strategy", org.apache.kafka.clients.consumer.CooperativeStickyAssignor.class.getName());
-        var member = new GroupMember(actor.id(), plan.topic(), new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer()));
-        members.put(actor.id(), member);
-        member.start();
-    }
-    private GroupMember member(String id) { return Objects.requireNonNull(members.get(id), "group member not open: " + id); }
-    private void awaitAssignment(int ordinal, AwaitAssignment a) throws Exception {
-        var expected = new LinkedHashMap<String, Integer>();
-        for (var m : a.assignments()) expected.put(m.actor(), m.count());
-        var wanted = new TreeSet<>(a.partitions());
-        var deadline = new Deadline(a.timeoutMillis());
-        for (var m : a.assignments()) {
-            // Each member must hold its declared share; together they must be exactly the declared, disjoint partitions.
-            member(m.actor()).await(() -> member(m.actor()).assignment().size() == m.count(), deadline.left() / 1_000_000, "its declared assignment");
-        }
-        var report = new ArrayList<ControlLaneReport.Member>();
-        var all = new TreeSet<Integer>();
-        for (var m : a.assignments()) {
-            var owned = member(m.actor()).assignment();
-            require(owned.size() == expected.get(m.actor()), "assignment count differs for " + m.actor());
-            for (var p : owned) require(all.add(p), "overlapping assignment of partition " + p);
-            report.add(new ControlLaneReport.Member(m.actor(), owned));
-        }
-        require(all.equals(wanted), "members do not cover exactly the declared partitions: " + all);
-        controls.add(new ControlLaneReport.Assignment(ordinal, report));
-    }
-    private void bindPartition(int ordinal, BindPartition a) {
-        var owned = member(a.actor()).assignment();
-        require(owned.size() == 1 && bindings.putIfAbsent(a.name(), owned.get(0)) == null, "a binding needs exactly one owned partition and a new name");
-        controls.add(new ControlLaneReport.PartitionBinding(ordinal, a.actor(), a.name(), owned));
-    }
-    private void awaitValues(int ordinal, AwaitValues a) throws Exception {
-        var m = member(a.actor());
-        m.await(() -> a.exact() ? m.received().size() >= a.values().size() : m.received().containsAll(a.values()), a.timeoutMillis(), "its declared values");
-        var got = m.received();
-        require(a.exact() ? got.equals(a.values()) : got.containsAll(a.values()), "consumer values differ from the declared values");
-        controls.add(new ControlLaneReport.Values(ordinal, a.actor(), got, m.errorsSoFar()));
-    }
-    private void checkRevocations(int ordinal, CheckRevocations a) {
-        var events = member(a.actor()).revocationsSoFar();
-        var expected = a.events().stream().map(event -> event.stream().map(p -> p instanceof Fixed f ? f.partition()
-                : Objects.requireNonNull(bindings.get(((Bound) p).name()), "unbound partition")).sorted().toList()).toList();
-        require(expected.equals(events), "revocation callbacks differ: " + events);
-        controls.add(new ControlLaneReport.Revocations(ordinal, a.actor(), events));
-    }
-    private GroupWire groupWire(String id) { return Objects.requireNonNull(groupWires.get(id), "classic group actor not open: " + id); }
-    private void groupExchange(GroupExchange a) throws Exception {
-        var member = groupWire(a.actor());
-        int t = a.timeoutMillis();
-        long[] fetched = null;
-        int error = switch (a.operation()) {
-            case DISCOVER -> member.discover(t);
-            case JOIN -> member.join(false, t);
-            case JOIN_PHASE_ONE -> member.join(true, t);
-            case SYNC -> member.sync(t);
-            case HEARTBEAT -> member.heartbeat(t);
-            case LEAVE -> member.leave(t);
-            case COMMIT -> member.commit(a.offset().orElseThrow(), a.memberless(), t);
-            case FETCH -> { fetched = member.fetch(t); yield (int) fetched[0]; }
-            default -> throw new IllegalArgumentException("unsupported group operation " + a.operation());
-        };
-        require(error == a.expectedError(), "exact " + a.operation() + " answered error " + error + ", expected " + a.expectedError());
-        if (fetched != null && a.expectedError() == 0) require(fetched[1] == a.offset().orElseThrow(), "committed offset " + fetched[1] + " differs from " + a.offset().getAsLong());
-    }
-    private TransactionWire txnWire(String id) { return Objects.requireNonNull(txnWires.get(id), "classic transaction actor not open: " + id); }
-    private void transactionExchange(TransactionExchange a) throws Exception {
-        var wire = txnWire(a.actor());
-        int t = a.timeoutMillis();
-        int error;
-        try {
-            error = switch (a.operation()) {
-                case DISCOVER -> wire.discover(t);
-                case INIT -> wire.init(a.version().orElse(3), a.transactionTimeoutMillis().orElse(60_000), a.requireNewIdentity(), t);
-                case ENROL -> wire.enrol(t);
-                case PRODUCE -> wire.produce(a.value(), t);
-                case END -> wire.end(a.commit().orElseThrow(), a.epochDelta(), a.version().orElse(3), t);
-            };
-        } catch (java.io.IOException failed) {
-            throw new IllegalStateException("exact " + a.operation() + " transport failure: " + failed, failed);
-        }
-        switch (a.outcome()) {
-            case EXACT -> require(error == a.errorCode(), "exact " + a.operation() + " answered error " + error + ", expected " + a.errorCode());
-            case NONZERO -> require(error != 0, "exact " + a.operation() + " answered success where a refusal was required");
-            case ANY -> { }
-        }
-    }
-    private void commitConsumed(int ordinal, CommitConsumed a) throws Exception {
-        member(a.actor()).commit(a.timeoutMillis());
-        admitPoll(ordinal, a, new NativeConsumerReport.Commit(a.actor(), ordinal));
-    }
-    private void checkConsumerErrors(int ordinal, CheckConsumerErrors a) throws Exception {
-        var m = member(a.actor());
-        if (a.expectedError().isPresent()) {
-            m.await(() -> m.faultsSoFar().stream().anyMatch(f -> f.code().isPresent() && f.code().getAsInt() == a.expectedError().getAsInt()
-                    && (!a.nonRetriable() || !f.retriable().orElse(true))), a.timeoutMillis(), "its declared consumer error");
-        }
-        var faults = m.faultsSoFar();
-        var observed = faults.stream().map(f -> new NativeConsumerReport.Error(f.message(), f.code(), f.retriable())).toList();
-        var receipt = new NativeConsumerReport.Errors(a.actor(), ordinal, observed);
-        NativeConsumerAdmission.validate(Map.of(ordinal, a), Optional.of(new NativeConsumerReport(List.of(receipt),
-                Map.of(a.actor(), faults.stream().map(GroupMember.Fault::message).toList()))));
-        polls.add(receipt);
-        errorActors.add(a.actor());
-    }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
         require(actor.role() == Role.DIRECT_CONSUMER && !readers.containsKey(d.actor()) && !closed.contains(d.actor()), "invalid direct Open");
@@ -520,126 +239,24 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(topic.equals(meta.topic()) && fixed(record) == meta.partition(), "native acknowledgment entity differs");
         return meta;
     }
-    /**
-     * An attempt that must end in success within its retry bound: the application resends the same record after a native
-     * refusal, paced by a short backoff, until it is acknowledged or the bound expires. Only the final success is reported;
-     * what the earlier attempts did on the wire is for the independent trace to show.
-     */
-    private void retriedAttempt(int ordinal, ProduceAttempt a, String topic) throws Exception {
-        var bound = new Deadline(a.retryMillis());
-        while (true) {
-            try {
-                send(writer(a.actor()), topic, a.record(), new Deadline(Math.min(a.timeoutMillis(), (int) Math.max(1, bound.left() / 1_000_000))));
-                break;
-            } catch (ExecutionException failure) {
-                if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException) throw failure;
-            } catch (KafkaException nativeError) {
-                if (nativeError instanceof InterruptException) throw nativeError;
-            }
-            bound.remaining(); // the retry bound, not a Kafka result, ends the attempt
-            TimeUnit.MILLISECONDS.sleep(200); // pacing between resends, not synchronization
-        }
-        var receipt = new ProducerOutcomeReport.Attempt(a.actor(), ordinal, topic, fixed(a.record()), true, "", OptionalInt.empty(), false);
-        ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
-        outcomes.add(receipt);
-    }
     private void attempt(int ordinal, ProduceAttempt a) throws Exception {
         var deadline = new Deadline(a.timeoutMillis());
         String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
         String error = "";
-        OptionalInt code = OptionalInt.empty();
-        if (a.retryMillis() != 0) { retriedAttempt(ordinal, a, topic); return; }
         try { send(writer(a.actor()), topic, a.record(), deadline); }
         catch (ExecutionException failure) {
-            if (!(failure.getCause() instanceof KafkaException nativeError) || localOutcome(nativeError)) throw failure;
+            if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw failure;
             deadline.remaining(); // a late or caller-side timeout is not a native outcome
             error = nativeError.getClass().getName();
-            code = kafkaCode(nativeError);
         } catch (KafkaException nativeError) {
-            if (localOutcome(nativeError)) throw nativeError;
+            if (nativeError instanceof InterruptException || nativeError instanceof org.apache.kafka.common.errors.TimeoutException) throw nativeError;
             deadline.remaining();
             error = nativeError.getClass().getName();
-            code = kafkaCode(nativeError);
         }
-        // The code is the client's own mapping of the exception it surfaced: a client claim. Whether that error arrived
-        // on the wire in this attempt, or from the client's retained state, is decided by the independent trace.
-        var receipt = new ProducerOutcomeReport.Attempt(a.actor(),ordinal,topic,fixed(a.record()),error.isEmpty(),error,code,false);
+        // The Java exception class alone does not establish the wire error code.
+        var receipt = new ProducerOutcomeReport.Attempt(a.actor(),ordinal,topic,fixed(a.record()),error.isEmpty(),error,OptionalInt.empty(),false);
         ProducerOutcomeAdmission.validate(plan.topic(),Map.of(ordinal,a),Optional.of(new ProducerOutcomeReport(List.of(receipt))),List.of());
         outcomes.add(receipt);
-    }
-
-    /** The Kafka error the client reports for an exception it surfaced; empty when it has no protocol error. */
-    private static OptionalInt kafkaCode(Throwable failure) {
-        if (!(failure instanceof ApiException)) return OptionalInt.empty();
-        var errors = Errors.forException(failure);
-        return errors == Errors.UNKNOWN_SERVER_ERROR || errors == Errors.NONE ? OptionalInt.empty() : OptionalInt.of(errors.code());
-    }
-    private static boolean localOutcome(Throwable failure) {
-        return failure instanceof InterruptException || failure instanceof org.apache.kafka.common.errors.TimeoutException;
-    }
-
-    /** The producer's first exchange for this topic: partitionsFor on a client that has never fetched it sends Metadata. */
-    private void metadata(Metadata a) {
-        var w = writer(a.actor());
-        require(!w.identified && !w.inTransaction && w.pending == 0 && !w.used, "Metadata is only the first exchange of a fresh producer");
-        var partitions = w.producer.partitionsFor(plan.topic());
-        require(partitions != null && !partitions.isEmpty(), "Metadata returned no partitions for " + plan.topic());
-        w.used = true;
-    }
-    private void begin(BeginTransaction a) {
-        var w = writer(a.actor());
-        require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
-        if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
-        w.producer.beginTransaction();
-        w.inTransaction = true;
-        w.used = true;
-    }
-    /** One native end. A reported retriable error is retried until the separate retry bound; nothing else is. */
-    private void end(EndTransaction a) throws Exception {
-        var w = writer(a.actor());
-        require(w.transactional && (w.inTransaction || w.failed && !a.commit()) && w.drained(),
-                "EndTransaction needs an active transaction with no outstanding callbacks");
-        var attempts = new Deadline(Math.max(a.timeoutMillis(), a.retryMillis()));
-        while (true) {
-            try {
-                if (a.commit()) w.producer.commitTransaction(); else w.producer.abortTransaction();
-                break;
-            } catch (RetriableException failure) {
-                if (a.retryMillis() == 0) throw failure;
-                attempts.remaining();
-            }
-        }
-        w.inTransaction = false;
-        w.failed = false;
-    }
-    /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
-    private void failedCommit(int ordinal, FailedCommit a) throws Exception {
-        var w = writer(a.actor());
-        require(w.transactional && w.inTransaction && w.drained(), "FailedCommit needs an active transaction with no outstanding callbacks");
-        var deadline = new Deadline(a.timeoutMillis());
-        try { w.producer.commitTransaction(); }
-        catch (KafkaException refusal) {
-            require(!localOutcome(refusal), "commit did not return a refusal before its deadline: " + refusal.getClass().getName());
-            deadline.remaining();
-            w.inTransaction = false; // unresolved until an explicit abort or abandonment
-            w.failed = true;
-            var receipt = new ProducerOutcomeReport.FailedCommit(a.actor(), ordinal, refusal.getClass().getName(), kafkaCode(refusal), true);
-            ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
-            outcomes.add(receipt);
-            return;
-        }
-        throw new IllegalStateException("commit succeeded where a refusal was required");
-    }
-    /** Dispose of the producer. An optional abort is an attempt only; it is never reported as an outcome. */
-    private void abandon(AbandonTransaction a) {
-        var w = writer(a.actor());
-        require(w.transactional && (w.inTransaction || w.failed), "AbandonTransaction needs an active or failed transaction");
-        if (a.attemptAbort()) {
-            try { w.producer.abortTransaction(); } catch (KafkaException ignored) { /* an attempt: the independent evidence decides */ }
-        }
-        closeProducer(w.producer, Duration.ZERO);
-        writers.remove(a.actor());
-        require(closed.add(a.actor()), "actor closed twice");
     }
 
     private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
@@ -737,26 +354,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof OpenDirectConsumer a) openDirect(a);
         else if (action instanceof Close a) closeActor(a.actor());
         else if (action instanceof LookupCoordinator a) lookup(ordinal, a);
-        else if (action instanceof WireConnect a) wireConnect(a);
-        else if (action instanceof WireMetadata a) wireMetadata(ordinal, a);
-        else if (action instanceof WireProduce a) wireProduce(a);
-        else if (action instanceof WireListOffset a) wireListOffset(a);
-        else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
-        else if (action instanceof CreateTopics a) createTopics(ordinal, a);
-        else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
-        else if (action instanceof GroupExchange a) groupExchange(a);
-        else if (action instanceof TransactionExchange a) transactionExchange(a);
-        else if (action instanceof CommitConsumed a) commitConsumed(ordinal, a);
-        else if (action instanceof CheckConsumerErrors a) checkConsumerErrors(ordinal, a);
-        else if (action instanceof AwaitAssignment a) awaitAssignment(ordinal, a);
-        else if (action instanceof BindPartition a) bindPartition(ordinal, a);
-        else if (action instanceof AwaitValues a) awaitValues(ordinal, a);
-        else if (action instanceof CheckRevocations a) checkRevocations(ordinal, a);
-        else if (action instanceof Metadata a) metadata(a);
-        else if (action instanceof BeginTransaction a) begin(a);
-        else if (action instanceof EndTransaction a) end(a);
-        else if (action instanceof FailedCommit a) failedCommit(ordinal, a);
-        else if (action instanceof AbandonTransaction a) abandon(a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);
@@ -779,45 +376,19 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         interrupted();
     }
     @Override public List<WorkloadObservations> reports() {
-        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && members.isEmpty() && groupWires.isEmpty() && txnWires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
+        require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
-        if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));
+        if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls,Map.of()));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
-        if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         return List.copyOf(result);
     }
     private void closeActor(String id) {
-        var txnWire = txnWires.remove(id);
-        if (txnWire != null) {
-            txnWire.close();
-            require(closed.add(id), "actor closed twice");
-            return;
-        }
-        var groupWire = groupWires.remove(id);
-        if (groupWire != null) {
-            groupWire.close();
-            require(closed.add(id), "actor closed twice");
-            return;
-        }
-        var member = members.remove(id);
-        if (member != null) {
-            member.close();
-            if (errorActors.contains(id)) terminalErrors.put(id, member.faultsSoFar().stream().map(GroupMember.Fault::message).toList());
-            require(closed.add(id), "actor closed twice");
-            return;
-        }
-        var admin = admins.remove(id);
-        if (admin != null) admin.close(CLOSE);
         var wire = wires.remove(id);
         if (wire != null) {
             wire.close();
-            require(closed.add(id), "actor closed twice");
-            return;
-        }
-        if (admin != null && !writers.containsKey(id) && !readers.containsKey(id)) {
             require(closed.add(id), "actor closed twice");
             return;
         }
@@ -850,19 +421,6 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             try { closeConsumer(r,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
             catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
         }
-        for (var admin : admins.values()) {
-            try { admin.close(Duration.ofNanos(Math.max(0, CLOSE.toNanos() - (System.nanoTime() - start)))); }
-            catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
-        }
-        admins.clear();
-        for (var member : members.values()) {
-            try { member.close(); } catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
-        }
-        members.clear();
-        groupWires.values().forEach(GroupWire::close);
-        groupWires.clear();
-        txnWires.values().forEach(TransactionWire::close);
-        txnWires.clear();
         writers.clear(); readers.clear();
         wires.values().forEach(WireConnection::close);
         wires.clear();
