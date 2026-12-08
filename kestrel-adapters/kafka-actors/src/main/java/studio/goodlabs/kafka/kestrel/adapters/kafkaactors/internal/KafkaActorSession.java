@@ -12,6 +12,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.CreateTopicsOptions;
@@ -68,6 +71,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
     private final List<WireAcksReport.Receipt> acknowledgments = new ArrayList<>();
     private final List<OutstandingRequestReport.Member> memberReceipts = new ArrayList<>();
+    private final Map<String, List<Integer>> pipelined = new LinkedHashMap<>();
     private final Map<Integer, OutstandingMember> outstandingMembers = new LinkedHashMap<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
@@ -303,6 +307,37 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private void wireMetadata(int ordinal, WireMetadata a) throws Exception {
         var receipt = WireOperations.metadata(wire(a.actor()), ordinal, a);
         ProtocolExchangeAdmission.validate(Map.of(ordinal, a), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
+        exchanges.add(receipt);
+    }
+    /**
+     * Exact v12 Metadata requests pipelined on one retained connection. SEND writes every request without reading, QUIET proves the
+     * socket stayed silent for the window, DRAIN reads one response per request in arrival order. Nothing is retried or repaired.
+     */
+    private void metadataPipeline(int ordinal, MetadataPipeline a) throws Exception {
+        var connection = wire(a.actor());
+        ProtocolExchangeReport.Pipeline receipt;
+        switch (a.mode()) {
+            case SEND -> {
+                var sent = new ArrayList<Integer>();
+                for (var topic : a.topics()) sent.add(connection.send(ApiKeys.METADATA, (short) 12,
+                        new MetadataRequest.Builder(List.of(topic), false, (short) 12, (short) 12), "kestrel-wire", a.timeoutMillis()));
+                pipelined.put(a.actor(), List.copyOf(sent));
+                receipt = new ProtocolExchangeReport.Pipeline(a.actor(), ordinal, sent, List.of(), Optional.empty());
+            }
+            case QUIET -> receipt = new ProtocolExchangeReport.Pipeline(a.actor(), ordinal, List.of(), List.of(), Optional.of(connection.quiet(a.timeoutMillis())));
+            case DRAIN -> {
+                var responses = new ArrayList<ProtocolExchangeReport.Response>();
+                for (int i = 0; i < a.topics().size(); i++) {
+                    var read = connection.receive(MetadataResponse.class, ApiKeys.METADATA, (short) 12, a.timeoutMillis());
+                    var metadata = (MetadataResponse) read[1];
+                    responses.add(new ProtocolExchangeReport.Response((Integer) read[0], metadata.data().topics().stream().findFirst()
+                            .orElseThrow(() -> new IllegalStateException("pipelined Metadata response names no topic")).name()));
+                }
+                pipelined.remove(a.actor());
+                receipt = new ProtocolExchangeReport.Pipeline(a.actor(), ordinal, List.of(), responses, Optional.empty());
+            }
+            default -> throw new IllegalArgumentException("unknown pipeline mode");
+        }
         exchanges.add(receipt);
     }
     private void wireProduce(WireProduce a) throws Exception {
@@ -879,6 +914,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WireBatchProduce a) wireBatchProduce(ordinal, a);
         else if (action instanceof WireAcksProduce a) wireAcksProduce(ordinal, a);
         else if (action instanceof MemberRequest a) memberRequest(ordinal, a);
+        else if (action instanceof MetadataPipeline a) metadataPipeline(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
@@ -931,7 +967,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
-        require(outstandingMembers.isEmpty(), "an outstanding member request was never awaited");
+        require(outstandingMembers.isEmpty() && pipelined.isEmpty(), "an outstanding request was never awaited");
         if (!memberReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, List.of()));
         return List.copyOf(result);
     }

@@ -41,7 +41,7 @@ final class NativeActorSupportCases {
         expectRefusal("consumer.isolated-coordinator-move", "heartbeat cadence", target);
         expectRefusal("transaction.coordinator-discovery", "unsupported native", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
-        expectRefusal("metadata.pipeline-fifo", "MetadataPipeline", target);
+        expectRefusal("metadata.leader-epoch-history", "CaptureLeaderEpoch", target);
     }
     private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
         var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
