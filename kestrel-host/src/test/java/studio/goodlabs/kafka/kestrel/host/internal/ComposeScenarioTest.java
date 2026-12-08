@@ -126,7 +126,12 @@ class ComposeScenarioTest {
                 Set.of(), List.of(), List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1)),
                 java.time.Duration.ofSeconds(30), new studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility(
                         studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), client),
-                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("a", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused),
+                List.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("a", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.of(
+                                studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.Feature.enabledAtLevel(
+                                        new studio.goodlabs.kafka.kestrel.domain.compatibility.FeatureId("transaction.version"), 2)), paused,
+                                List.of(new studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise.ApiVersionObserved(
+                                        studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),
+                                        new studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange((short) 3, (short) 9)))),
                         new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("b", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused)));
         var base = RemoteCatalogue.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, true, java.util.Optional.empty()));
         var ext = RemoteProto.ScenarioExtension.newBuilder().setName("extended").addCheckpoints(RemoteProto.CheckpointExtension.newBuilder()
@@ -135,5 +140,7 @@ class ComposeScenarioTest {
         assertThat(out.getDefinition().getVariantsCount()).isEqualTo(2);
         assertThat(out.getDefinition().getVariants(1).getStepsCount()).isEqualTo(5);
         assertThat(out.getDefinition().getClient().getLibrary()).isEqualTo("my-client");
+        assertThat(out.getDefinition().getVariants(0).getApplicabilityCount()).as("applicability survives").isEqualTo(1);
+        assertThat(out.getDefinition().getVariants(0).getPremisesCount()).as("premises survive").isEqualTo(1);
     }
 }

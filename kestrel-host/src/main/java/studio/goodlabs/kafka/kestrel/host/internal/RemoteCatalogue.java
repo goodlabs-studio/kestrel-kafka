@@ -129,6 +129,34 @@ final class RemoteCatalogue {
         portable.actorWorkload().ifPresent(plan->d.setActorWorkload(RemoteActorWorkloads.encode(plan)));
         return d.build();
     }
+    private static CompatibilityRequirementSpec requirement(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement requirement) {
+        var b = CompatibilityRequirementSpec.newBuilder();
+        if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ApiVersions api) {
+            b.setApiVersions(ApiVersionsRequirement.newBuilder().setApiKey(api.api().value()).setMin(api.accepted().min()).setMax(api.accepted().max()));
+        } else if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.Feature feature) {
+            var f = FeatureRequirement.newBuilder().setFeature(feature.feature().value());
+            switch (feature.required()) {
+                case ENABLED -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ENABLED);
+                case DISABLED -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_DISABLED);
+                case ABSENT -> f.setState(FeatureRequirementState.FEATURE_REQUIREMENT_STATE_ABSENT);
+                default -> throw new IllegalArgumentException("a feature requirement on an unknown state cannot be encoded");
+            }
+            feature.minLevel().ifPresent(f::setMinLevel);
+            b.setFeature(f);
+        } else if (requirement instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement.ClientMode mode) {
+            b.setClientMode(ClientModeRequirement.newBuilder().setMode(mode.mode().value()));
+        } else throw new IllegalArgumentException("unsupported compatibility requirement " + requirement);
+        return b.build();
+    }
+
+    private static PremiseSpec premise(studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise premise) {
+        if (premise instanceof studio.goodlabs.kafka.kestrel.domain.compatibility.RuntimePremise.ApiVersionObserved observed) {
+            return PremiseSpec.newBuilder().setApiVersionObserved(ApiVersionObservedPremise.newBuilder().setApiKey(observed.api().value())
+                    .setMin(observed.versions().min()).setMax(observed.versions().max())).build();
+        }
+        throw new IllegalArgumentException("unsupported runtime premise " + premise);
+    }
+
     /**
      * The concrete wire form of an authored (composed) definition: a new name, no catalogue revision, no recipe parameters or
      * arguments. It is encoded only for the vocabulary this projection actually carries, and a definition using anything it does
@@ -137,10 +165,8 @@ final class RemoteCatalogue {
      */
     static ScenarioDefinition authored(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable) {
         var s = portable.scenario();
-        var none = studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none();
-        if (!s.premises().isEmpty() || !s.requirements().isEmpty() || !s.compatibility().requirements().equals(none)
-                || s.variants().stream().anyMatch(v -> !v.premises().isEmpty() || !v.applicability().equals(none)))
-            throw new IllegalArgumentException("premises, stated capability requirements and compatibility requirements cannot yet be encoded losslessly");
+        if (!s.requirements().isEmpty())
+            throw new IllegalArgumentException("stated capability requirements have no wire field and cannot be encoded losslessly");
         if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
         var cluster = s.cluster(); var release = cluster.target().release();
         var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
@@ -150,6 +176,7 @@ final class RemoteCatalogue {
         for (var topic : cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
         if (cluster.autoCreation().enabled()) c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
         d.setCluster(c);
+        for (var requirement : s.compatibility().requirements().all()) d.addRequirements(requirement(requirement));
         if (s.compatibility().client().declared()) {
             var client = ClientProfileSpec.newBuilder().setLibrary(s.compatibility().client().library());
             s.compatibility().client().selectedModes().stream().map(m -> m.value()).sorted().forEach(client::addModes);
@@ -158,6 +185,8 @@ final class RemoteCatalogue {
         try {
             for (var variant : s.variants()) {
                 var v = VariantSpec.newBuilder().setName(variant.name());
+                for (var requirement : variant.applicability().all()) v.addApplicability(requirement(requirement));
+                for (var premise : variant.premises()) v.addPremises(premise(premise));
                 for (var step : variant.steps()) v.addSteps(step(step));
                 d.addVariants(v);
             }
