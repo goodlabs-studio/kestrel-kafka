@@ -75,6 +75,8 @@ public final class NativeActorSupport {
                 reasons.add("bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("exact controller administration route (" + t.route() + ") is not executed");
+            else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
+                reasons.add("transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
             else if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
