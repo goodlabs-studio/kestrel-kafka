@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **95 executable** by the Java native executor, 67 refused.
+162 default actor plans: **96 executable** by the Java native executor, 66 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -113,7 +113,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `consumer.transactional-offset-stability` | EXACT_WIRE | executable |  |  |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |  |
-| `coordinator.share-partition-isolation` | EXACT_WIRE | refused | [not implemented] unsupported native action: ShareCoordinatorLookup | #377 |
+| `coordinator.share-partition-isolation` | EXACT_WIRE | executable |  |  |
 | `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control; [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); [not implemented] unsupported native action: OpenAbandonablePoll; [not implemented] unsupported native action: ResetAbandonablePoll | #361, #359, #378 |
 | `fetch.compaction-offset-gaps` | NATIVE_CLIENT | executable |  |  |
 | `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |

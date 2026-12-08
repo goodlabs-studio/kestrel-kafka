@@ -70,7 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.ProcessOne
+                || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup
                 || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
@@ -248,6 +248,10 @@ final class ManagedCompletions {
                             .setErrorCode(key.error()).setNode(key.node()).setEndpoint(key.endpoint()));
                     actor(actors, lookup.actor()).addCoordinatorLookups(wire);
                 }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport shares) {
+                for (var r : shares.receipts()) actor(actors, r.actor()).addShareCoordinatorReceipts(ActorShareCoordinatorReceipt.newBuilder()
+                        .setActionOrdinal(r.ordinal()).setKey(RemoteWitnesses.shareKey(r.key())).setTopicId(r.topicId())
+                        .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else throw unsupported(claim);
         }
         actors.values().forEach(report::addActors);
@@ -295,6 +299,10 @@ final class ManagedCompletions {
             return ActorControlReceipt.newBuilder().setActionOrdinal(revocations.ordinal()).setRevocations(wire);
         }
         throw unsupported(receipt);
+    }
+
+    private static CoordinatorKeyObservation.Builder coordinatorKey(CoordinatorDiscoveryReport.Key key) {
+        return CoordinatorKeyObservation.newBuilder().setKey(key.key()).setErrorCode(key.error()).setNode(key.node()).setEndpoint(key.endpoint());
     }
 
     private static ActorProcessedPosition processedPosition(int partition, long offset, String value) {
