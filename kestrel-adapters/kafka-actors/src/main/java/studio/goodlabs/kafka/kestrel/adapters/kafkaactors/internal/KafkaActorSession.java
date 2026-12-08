@@ -68,6 +68,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
+    private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.GroupBinding> groupBindings = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
     private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
@@ -446,6 +447,13 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var key = lookedUp(a.lookupActor(), a.lookupOrdinal(), group);
         groupWire(a.actor()).rebind(key.endpoint(), a.timeoutMillis());
         groupBindings.add(new CoordinatorDiscoveryReport.GroupBinding(a.actor(), ordinal, a.lookupActor(), a.lookupOrdinal(), group, key.node(), key.endpoint()));
+    }
+    /** An exact batched OffsetFetch on the coordinator connection of a bound group member; the answers are the receipt, in the declared order. */
+    private void batchOffsetFetch(int ordinal, BatchOffsetFetch a) throws Exception {
+        var results = groupWire(a.actor()).batchFetch(a.groups().stream().map(studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult::group).toList(),
+                plan.topic(), a.partition(), a.timeoutMillis());
+        require(results.equals(a.groups()), "batched OffsetFetch answered " + results + ", expected " + a.groups());
+        batchOffsets.add(new BatchOffsetFetchReport.Receipt(a.actor(), ordinal, results));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
@@ -1024,6 +1032,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof MetadataPipeline a) metadataPipeline(ordinal, a);
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
+        else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof BindGroupCoordinator a) bindGroupCoordinator(ordinal, a);
         else if (action instanceof EpochEndOffset a) epochEndOffset(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
@@ -1076,6 +1085,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
+        if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
         require(outstandingMembers.isEmpty() && pipelined.isEmpty(), "an outstanding request was never awaited");

@@ -174,6 +174,28 @@ final class GroupWire {
                 .orElseThrow(() -> new IllegalStateException("OffsetCommit response names no partition")).errorCode();
     }
 
+    /**
+     * One exact batched OffsetFetch (v8) naming several groups for one partition on this member's coordinator connection. Each group's
+     * answer is its own: the group-level error when there is one, otherwise the partition's error and committed offset.
+     */
+    List<studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult> batchFetch(List<String> groups, String topicName, int partition, int timeoutMillis) throws IOException {
+        var request = new java.util.LinkedHashMap<String, List<TopicPartition>>();
+        for (var g : groups) request.put(g, List.of(new TopicPartition(topicName, partition)));
+        var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 8,
+                new OffsetFetchRequest.Builder(request, false, false), CLIENT, timeoutMillis);
+        var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult>();
+        for (var g : groups) {
+            int groupError = response.groupLevelError(g).code();
+            if (groupError != 0) { results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, groupError, java.util.OptionalLong.empty())); continue; }
+            var data = response.partitionDataMap(g).get(new TopicPartition(topicName, partition));
+            if (data == null) throw new IllegalStateException("batched OffsetFetch names no partition for group " + g);
+            results.add(data.error.code() != 0
+                    ? new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, data.error.code(), java.util.OptionalLong.empty())
+                    : new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, 0, java.util.OptionalLong.of(data.offset)));
+        }
+        return results;
+    }
+
     /** OffsetFetch of partition zero: {error, offset}. */
     long[] fetch(int timeoutMillis) throws IOException {
         var builder = new OffsetFetchRequest.Builder(group, false, List.of(new TopicPartition(topic, 0)), false);
