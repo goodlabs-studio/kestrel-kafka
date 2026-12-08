@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **79 executable** by the Java native executor, 83 refused.
+162 default actor plans: **78 executable** by the Java native executor, 84 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -186,8 +186,8 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |  |
 | `protocol.unknown-tag-equivalence` | EXACT_WIRE | refused | unsupported native action: ProtocolProbePair | #375 |
-| `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
-| `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
+| `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
+| `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
 | `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |  |
 | `transaction.broker-timeout-recovery` | NATIVE_CLIENT | executable |  |  |
 | `transaction.classic-coordinator-move` | NATIVE_CLIENT | executable |  |  |
@@ -202,8 +202,8 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.end-commit-response-loss` | NATIVE_CLIENT | executable |  |  |
 | `transaction.enrol-response-loss` | NATIVE_CLIENT | executable |  |  |
 | `transaction.group-coordinator-move-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne; unsupported native action: ResolveTransaction; unsupported native action: RecoverTransaction | #376 |
-| `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
-| `transaction.implicit-protocol-order` | NATIVE_CLIENT | executable |  |  |
+| `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376, #362 |
+| `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #362 |
 | `transaction.init-response-loss` | NATIVE_CLIENT | refused | Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it | #362 |
 | `transaction.invalid-epoch-end` | NATIVE_CLIENT | executable |  |  |
 | `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | executable |  |  |

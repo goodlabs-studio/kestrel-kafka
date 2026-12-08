@@ -37,7 +37,7 @@ final class NativeActorCoverageCases {
             rule("SUBSCRIBED_CONSUMER|OpenSubscription|PollTopicRecords|StartPollWindow|JoinPollWindow", 359),
             rule("EXTERNAL_NATIVE|ExternalOpen|ExternalSend|ExternalFinish|ProbeApiVersions", 360),
             rule("external interventions|static group membership", 361),
-            rule("initTransactions|topic ID|FENCED_LEADER_EPOCH|heartbeat cadence|group expiry", 362),
+            rule("initTransactions|implicit enrolment|topic ID|FENCED_LEADER_EPOCH|heartbeat cadence|group expiry", 362),
             rule("producer profile", 372),
             rule("ProduceAttempt", 373),
             rule("PollRecords|PollNative|tolerated consumer", 374),

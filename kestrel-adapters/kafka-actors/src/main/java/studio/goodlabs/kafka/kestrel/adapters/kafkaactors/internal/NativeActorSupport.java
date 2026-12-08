@@ -75,6 +75,8 @@ public final class NativeActorSupport {
                 reasons.add("bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("exact controller administration route (" + t.route() + ") is not executed");
+            else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
+                reasons.add("transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
             else if (!supports(a)) reasons.add("unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
@@ -224,7 +226,7 @@ public final class NativeActorSupport {
         // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
         if (a instanceof TransactionExchange) return true;
         if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
-        if (a instanceof ReadTopics || a instanceof FinalizedFeature) return true;
+        if (a instanceof ReadTopics) return true;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
         if (a instanceof AwaitValues || a instanceof CommitConsumed || a instanceof CheckConsumerErrors) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();
