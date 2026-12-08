@@ -90,6 +90,26 @@ final class WireOperations {
                 .orElseThrow(() -> new IllegalStateException("Produce response does not name partition " + a.partition())).errorCode();
     }
 
+    /** One Produce at the stated version and acks naming several topic-partitions; the error of each entity, by partition. */
+    static java.util.Map<studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition, Integer> batchProduce(WireConnection wire, WireBatchProduce a) throws IOException {
+        var data = new ProduceRequestData().setAcks((short) a.acks()).setTimeoutMs(a.timeoutMillis());
+        var byTopic = new java.util.LinkedHashMap<String, java.util.List<ProduceRequestData.PartitionProduceData>>();
+        for (var e : a.entities()) {
+            var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE,
+                    new SimpleRecord(e.value().getBytes(StandardCharsets.UTF_8)));
+            byTopic.computeIfAbsent(e.partition().topic(), t -> new ArrayList<>())
+                    .add(new ProduceRequestData.PartitionProduceData().setIndex(e.partition().partition()).setRecords(records));
+        }
+        byTopic.forEach((topic, partitions) -> data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(partitions)));
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) a.version(), ProduceRequest.forMagic(
+                ProduceRequest.requiredMagicForVersion((short) a.version()), data), CLIENT, a.timeoutMillis());
+        var errors = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition, Integer>();
+        for (var topic : response.data().responses())
+            for (var p : topic.partitionResponses())
+                errors.put(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic.name(), p.index()), (int) p.errorCode());
+        return errors;
+    }
+
     /** One exact ListOffsets request; returns the partition error and offset. */
     static long[] listOffset(WireConnection wire, String topic, int partition, int version, long timestamp, int epoch, int timeoutMillis) throws IOException {
         var builder = ListOffsetsRequest.Builder.forConsumer(true, IsolationLevel.READ_UNCOMMITTED)

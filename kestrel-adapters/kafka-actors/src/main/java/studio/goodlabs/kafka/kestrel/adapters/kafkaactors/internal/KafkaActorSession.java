@@ -37,6 +37,7 @@ import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.NativeConsumerAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProtocolExchangeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProducerOutcomeAdmission;
@@ -64,6 +65,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<ProtocolExchangeReport.Receipt> exchanges = new ArrayList<>();
+    private final List<BatchProduceReport.Receipt> batches = new ArrayList<>();
     // Native administration: one retained Admin client per actor, owned and closed like every other client.
     private final Map<String, Admin> admins = new LinkedHashMap<>();
     // Classic group members, each owning its consumer on one poll thread; and the partitions the plan has named.
@@ -503,6 +505,34 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         polls.add(receipt);
         errorActors.add(a.actor());
     }
+    /** Real group and transaction routing on the actor's own connection: one FindCoordinator per key, each answered without error. */
+    private void establishRouting(EstablishRouting a) throws Exception {
+        var wire = wire(a.actor());
+        for (var key : List.of(Map.entry(org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP, a.group()),
+                Map.entry(org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION, a.transactionalId()))) {
+            var data = new org.apache.kafka.common.message.FindCoordinatorRequestData().setKeyType(key.getKey().id()).setKey(key.getValue());
+            var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class, org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR,
+                    (short) 3, new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
+            require(response.data().errorCode() == 0, "routing lookup of " + key.getKey() + " " + key.getValue() + " answered error " + response.data().errorCode());
+        }
+    }
+    /** An exact non-transactional InitProducerId at the stated version; the identity it returns is the observation. */
+    private void wireInitProducerId(int ordinal, WireInitProducerId a) throws Exception {
+        var data = new org.apache.kafka.common.message.InitProducerIdRequestData().setTransactionalId(null)
+                .setTransactionTimeoutMs(Integer.MAX_VALUE).setProducerId(-1).setProducerEpoch((short) -1);
+        var response = wire(a.actor()).call(org.apache.kafka.common.requests.InitProducerIdResponse.class, org.apache.kafka.common.protocol.ApiKeys.INIT_PRODUCER_ID,
+                (short) a.version(), new org.apache.kafka.common.requests.InitProducerIdRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
+        require(response.data().errorCode() == 0, "exact InitProducerId answered error " + response.data().errorCode());
+        var receipt = new ProtocolExchangeReport.InitIdentity(a.actor(), ordinal, response.data().producerId(), response.data().producerEpoch(), a.version());
+        ProtocolExchangeAdmission.validate(Map.of(ordinal, a), Optional.of(new ProtocolExchangeReport(List.of(receipt))));
+        exchanges.add(receipt);
+    }
+    /** One exact Produce request carrying every declared topic-partition entity; each entity's own error is the observation. */
+    private void wireBatchProduce(int ordinal, WireBatchProduce a) throws Exception {
+        var errors = WireOperations.batchProduce(wire(a.actor()), a);
+        ActorReportContract.validateBatchProduce(a.actor(), a.entities(), new BatchProduceReport.Receipt(a.actor(), ordinal, errors));
+        batches.add(new BatchProduceReport.Receipt(a.actor(), ordinal, errors));
+    }
     private void openDirect(OpenDirectConsumer d) {
         var actor = Objects.requireNonNull(declarations.get(d.actor()));
         require(actor.role() == Role.DIRECT_CONSUMER && !readers.containsKey(d.actor()) && !closed.contains(d.actor()), "invalid direct Open");
@@ -775,6 +805,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof WireConnect a) wireConnect(a);
         else if (action instanceof WireMetadata a) wireMetadata(ordinal, a);
         else if (action instanceof WireProduce a) wireProduce(a);
+        else if (action instanceof EstablishRouting a) establishRouting(a);
+        else if (action instanceof WireBatchProduce a) wireBatchProduce(ordinal, a);
+        else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
         else if (action instanceof WireListOffset a) wireListOffset(a);
         else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
         else if (action instanceof CreateTopics a) createTopics(ordinal, a);
@@ -822,6 +855,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, List.of()));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
+        if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         return List.copyOf(result);
     }
     private void closeActor(String id) {

@@ -72,7 +72,8 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.CheckConsumerErrors
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
-                || action instanceof ActorWorkload.CreateTopics
+                || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
+                || action instanceof ActorWorkload.WireInitProducerId || action instanceof ActorWorkload.WireBatchProduce
                 // name-addressed Fetch and ListOffsets carry no receipt; Fetch v13 and later is topic-ID addressed
                 || action instanceof ActorWorkload.WirePartitionRead r && r.version() < 13;
     }
@@ -135,6 +136,9 @@ final class ManagedCompletions {
                         for (var p : metadata.partitions()) wire.addPartitions(MetadataPartitionObservation.newBuilder().setPartition(p.partition())
                                 .setErrorCode(p.error()).setLeader(p.leader()).addAllReplicas(p.replicas()).addAllOfflineReplicas(p.offlineReplicas()));
                         actor(actors, metadata.actor()).addWireMetadata(wire);
+                    } else if (receipt instanceof ProtocolExchangeReport.InitIdentity identity) {
+                        actor(actors, identity.actor()).addProducerIdentities(ActorProducerIdentity.newBuilder().setProducerId(identity.producerId())
+                                .setProducerEpoch(identity.producerEpoch()).setVersion(identity.version()));
                     } else if (receipt instanceof ProtocolExchangeReport.Admin admin) {
                         if (admin.route() != ProtocolExchangeReport.Route.NATIVE) throw unsupported(receipt);
                         var wire = ActorTopicAdminObservation.newBuilder().setActionOrdinal(admin.ordinal());
@@ -146,6 +150,13 @@ final class ManagedCompletions {
                         admin.version().ifPresent(wire::setWireVersion);
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
                     } else throw unsupported(receipt);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.BatchProduceReport batch) {
+                for (var receipt : batch.receipts()) {
+                    var wire = ActorBatchProduceObservation.newBuilder().setActionOrdinal(receipt.ordinal());
+                    receipt.errors().forEach((tp, error) -> wire.addEntities(ProduceEntityObservation.newBuilder()
+                            .setPartition(TopicPartitionRef.newBuilder().setTopic(tp.topic()).setPartition(tp.partition())).setErrorCode(error)));
+                    actor(actors, receipt.actor()).addBatchProduces(wire);
                 }
             } else if (claim instanceof NamedLogReadReport reads) {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));

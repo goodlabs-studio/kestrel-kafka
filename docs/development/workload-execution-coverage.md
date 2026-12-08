@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **74 executable** by the Java native executor, 88 refused.
+162 default actor plans: **76 executable** by the Java native executor, 86 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -172,10 +172,10 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |
 | `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata | #375 |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
-| `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireBatchProduce | #375 |
+| `produce.mixed-topic-outcomes` | EXACT_WIRE | executable |  |  |
 | `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
 | `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: EstablishRouting; unsupported native action: WireInitProducerId | #375 |
+| `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |  |
 | `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |  |
 | `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native | #372 |
