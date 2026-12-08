@@ -56,6 +56,13 @@ final class GroupWire {
     }
 
     WireConnection connection() { return connection; }
+
+    /** Replace this member's socket with one to {@code endpoint}, the coordinator a lookup named; the identity is untouched. */
+    void rebind(String endpoint, int timeoutMillis) throws IOException {
+        var next = WireConnection.open(endpoint, timeoutMillis);
+        connection.close();
+        connection = next;
+    }
     /** The member identity this object holds; empty before a join. */
     String memberId() { return memberId; }
     int generation() { return generation; }
