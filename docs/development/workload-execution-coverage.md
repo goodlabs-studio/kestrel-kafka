@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **87 executable** by the Java native executor, 75 refused.
+162 default actor plans: **88 executable** by the Java native executor, 74 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -110,7 +110,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | executable |  |  |
 | `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member | #361 |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
-| `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch | #376 |
+| `consumer.transactional-offset-stability` | EXACT_WIRE | executable |  |  |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |  |
 | `coordinator.share-partition-isolation` | EXACT_WIRE | refused | unsupported native action: ShareCoordinatorLookup | #377 |
 | `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll | #361, #359, #378 |
