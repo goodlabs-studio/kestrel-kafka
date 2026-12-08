@@ -44,6 +44,29 @@ public final class Catalogue {
     private static final Set<String> BASELINES = Set.of(DURABILITY, ROUNDTRIP, DISCOVERY, METADATA_ISOLATION, TRIGGERED_LEADER, PARTIAL_COMMIT, APPLIED_TIMEOUT);
 
     private Catalogue() {}
+    /** An immutable catalogue identity; revision is exact, never a floating alias. */
+    public record Reference(String id, String revision) {
+        public Reference {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(revision, "revision");
+            if (id.isBlank() || revision.isBlank()) throw new IllegalArgumentException("exact catalogue id and revision required");
+        }
+    }
+
+    /** Describes the declared workload, not its implementation or qualification status. */
+    public enum WorkloadForm { NONE, EXTERNAL, LEGACY_PHASES, ACTOR_PLAN }
+
+    /** Unbound catalogue metadata. Required parameters need not have defaults. */
+    public record Descriptor(Reference reference, String description, List<Fragment.Parameter> parameters,
+                             WorkloadForm workloadForm) {
+        public Descriptor {
+            Objects.requireNonNull(reference, "reference");
+            Objects.requireNonNull(description, "description");
+            parameters = List.copyOf(parameters);
+            Objects.requireNonNull(workloadForm, "workloadForm");
+        }
+    }
+
     public enum Operation { READY, PRODUCE, COMMIT_TRANSACTION, ABORT_TRANSACTION, COMMIT_OFFSET, COMMIT_OFFSET_EXPECT_TIMEOUT, COMMIT_OFFSET_RETRY, METADATA, METADATA_EXPECT_TOPIC, FIND_GROUP_COORDINATOR, PRODUCE_RECOVER, COMMIT_PARTITIONS, FETCH_COMMITTED_OFFSETS }
     /** UTF-8 value and nullable UTF-8 key, on the named recipe topic. */
     public record RecordInput(int partition, String key, String value) {
@@ -132,6 +155,15 @@ public final class Catalogue {
         }
     }
     /** Defaults are complete executable instances, not unbound templates. */
+    /** Shared unbound metadata source for both consumer surfaces. No default instantiation. */
+    public static List<Descriptor> descriptors() {
+        throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
+    }
+
+    public static Descriptor describe(Reference reference) {
+        throw new UnsupportedOperationException("proposed catalogue metadata lookup is not implemented");
+    }
+
     public static List<Entry> list() {
         var entries=new java.util.ArrayList<>(List.of(instantiate(PRODUCE,"1",Map.of()), instantiate(PRODUCE,"2",Map.of()),
                 instantiate(TRANSACTION,"1",Map.of()), instantiate(PRODUCE,"3",Map.of()),

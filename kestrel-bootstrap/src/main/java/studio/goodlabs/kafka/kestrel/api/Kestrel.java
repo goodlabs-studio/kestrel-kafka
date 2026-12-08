@@ -34,6 +34,8 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
 
 /** Consumer entry point; the registry and existing runner remain the resource and semantic authorities. */
 public final class Kestrel implements AutoCloseable {
@@ -55,6 +57,11 @@ public final class Kestrel implements AutoCloseable {
         public Builder defaultTarget(ExecutionTarget value) { target = Objects.requireNonNull(value); return this; }
         /** Explicit borrowed registry: closing this facade never closes the shared registry. */
         public Builder sharedRegistry(BackendRegistry value) { registry = Objects.requireNonNull(value); return this; }
+        /** Register a locally installed managed executor. Duplicate exact references are invalid.
+         * Proposed contract: this skeleton does not register or discover providers. */
+        public Builder actorExecutor(ActorExecutorProvider provider) {
+            throw new UnsupportedOperationException("proposed managed executor registration is not implemented");
+        }
         public Kestrel build() { return new Kestrel(registry == null ? BackendRegistry.discover() : registry, registry == null, target); }
     }
     public CatalogueAccess catalogue() { return new CatalogueAccess(); }
@@ -62,6 +69,18 @@ public final class Kestrel implements AutoCloseable {
     public ClusterAccess clusters() { return new ClusterAccess(); }
     public Set<String> backends() { return registry.names(); }
     public static final class CatalogueAccess {
+        /** Discover unbound metadata for every exact revision, without allocating or binding defaults. */
+        public List<Catalogue.Descriptor> listDescriptors() {
+            throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
+        }
+        /** Exact reference only; unknown references are rejected, never resolved to a latest revision. */
+        public Catalogue.Descriptor describe(Catalogue.Reference reference) {
+            throw new UnsupportedOperationException("proposed catalogue metadata is not implemented");
+        }
+        /** Bind all arguments using the same domain factory as the existing bind and remote InstantiateScenario. */
+        public Catalogue.Entry instantiate(Catalogue.Reference reference, Map<String, String> arguments) {
+            throw new UnsupportedOperationException("proposed catalogue reference overload is not implemented");
+        }
         public List<Catalogue.Entry> list() { return Catalogue.list(); }
         public Catalogue.Entry get(String id, String revision) { return bind(id, revision, Map.of()); }
         public Catalogue.Entry bind(String id, String revision, Map<String, String> args) { return Catalogue.instantiate(id, revision, args); }
@@ -107,6 +126,41 @@ public final class Kestrel implements AutoCloseable {
     }
 
     public final class ScenarioAccess {
+        /** Pure definition admission and requirement inspection. Invalid definitions throw IllegalArgumentException;
+         * this neither establishes backend support nor asserts that a workload can execute. */
+        public ScenarioRequirements inspect(PortableScenario definition) {
+            throw new UnsupportedOperationException("proposed definition inspection is not implemented");
+        }
+        /** Add generic steps/assertions at explicit checkpoints without editing or weakening the base.
+         * No target, workload implementation, provisioning or side effects; validates the complete result. */
+        public PortableScenario compose(PortableScenario base, ScenarioExtension extension) {
+            throw new UnsupportedOperationException("proposed additive composition is not implemented");
+        }
+        /** Snapshot of locally registered providers, not an assertion of per-plan support. */
+        public List<ActorExecutorProvider.Descriptor> managedExecutors() {
+            throw new UnsupportedOperationException("proposed managed executor discovery is not implemented");
+        }
+        /** Pure validation of the complete plan against an exact registered provider, using validateActors.
+         * Empty means no known structural/binding refusal; it is not a verdict or backend qualification. */
+        public Optional<ScenarioOutcome> validateManaged(PortableScenario definition, RunOptions options,
+                ActorExecutorProvider.Reference executor) {
+            throw new UnsupportedOperationException("proposed managed preflight is not implemented");
+        }
+        /** Execute through the registered provider on the same runner as startActors.
+         * No external actor signals, implicit provider selection, fallback or second runner. */
+        public RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
+                ActorExecutorProvider.Reference executor) {
+            throw new UnsupportedOperationException("proposed managed execution is not implemented");
+        }
+        /** Preserve exact catalogue identity and bound parameters in run provenance. */
+        public RunHandle<WorkloadObservations> startManaged(Catalogue.Entry entry, RunOptions options,
+                ActorExecutorProvider.Reference executor) {
+            throw new UnsupportedOperationException("proposed managed catalogue execution is not implemented");
+        }
+        /** Preserve exact catalogue identity and bound parameters for the consumer-owned lane. */
+        public ExternalRun startExternal(Catalogue.Entry entry, RunOptions options, ExternalWorkloadBinding binding) {
+            throw new UnsupportedOperationException("proposed catalogue external execution is not implemented");
+        }
         public Optional<ScenarioOutcome> validate(Scenario scenario) { return ScenarioValidation.validate(scenario, StepScenarioRunner.withoutWorkload()); }
         /** Pure validation of a portable experiment, not proof that a consumer can execute its actors. */
         public Optional<ScenarioOutcome> validate(PortableScenario definition) {

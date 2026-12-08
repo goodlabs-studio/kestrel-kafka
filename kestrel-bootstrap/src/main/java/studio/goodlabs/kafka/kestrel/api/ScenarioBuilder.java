@@ -15,6 +15,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ScenarioCompatibility;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
+import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
@@ -35,6 +37,10 @@ public final class ScenarioBuilder {
     public static ScenarioBuilder named(String name) { return new ScenarioBuilder(name); }
     public ScenarioBuilder cluster(ClusterSpecification value) { cluster = value; return this; }
     public ScenarioBuilder steps(Step... value) { steps.addAll(List.of(value)); return this; }
+    /** Expand an existing typed fragment through the canonical Fragment contract, before build. */
+    public ScenarioBuilder include(Fragment fragment, Map<String, String> arguments) {
+        throw new UnsupportedOperationException("proposed fragment authoring convenience is not implemented");
+    }
     public ScenarioBuilder assertions(Assertion... value) { assertions.addAll(List.of(value)); return this; }
     public ScenarioBuilder deadline(Duration value) { deadline = value; return this; }
     public ScenarioBuilder requiring(Set<CapabilityRequirement> value) { requirements = Set.copyOf(value); return this; }
@@ -45,6 +51,10 @@ public final class ScenarioBuilder {
         return new NativeDefinition<>(build(), reportType);
     }
     public PortableScenario buildPortable() { return new PortableScenario(build(), false, Optional.empty()); }
+    /** Author an external workload without the typed actor vocabulary. Uses the existing explicit control lane. */
+    public PortableScenario buildExternalPortable() {
+        throw new UnsupportedOperationException("proposed external authoring convenience is not implemented");
+    }
     public PortableScenario buildPortable(ActorWorkload actors) {
         return new PortableScenario(build(), true, Optional.of(actors));
     }

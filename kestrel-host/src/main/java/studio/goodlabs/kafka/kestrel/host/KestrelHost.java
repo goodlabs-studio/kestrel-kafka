@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.Objects;
+import java.util.List;
+import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import java.util.concurrent.TimeUnit;
 import studio.goodlabs.kafka.kestrel.host.internal.HostCore;
 import studio.goodlabs.kafka.kestrel.host.internal.RemoteServices;
@@ -54,6 +56,12 @@ public final class KestrelHost implements AutoCloseable {
                 .forEach(service -> builder.addService(ServerInterceptors.intercept(service, RemoteServices.authentication())));
         Server server = builder.build().start();
         return new KestrelHost(core, server);
+    }
+
+    /** Proposed explicit managed-executor allowlist. No remote loading of code, paths or commands.
+     * Existing start(options) retains its behavior and registers no managed executors. */
+    public static KestrelHost start(HostOptions options, List<ActorExecutorProvider> executors) throws IOException {
+        throw new UnsupportedOperationException("proposed host managed execution is not implemented");
     }
 
     /** The loopback port the host listens on. */

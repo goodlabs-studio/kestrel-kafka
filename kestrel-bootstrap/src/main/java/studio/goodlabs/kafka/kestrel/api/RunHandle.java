@@ -79,6 +79,10 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     }
     void start() { worker.start(); }
     private synchronized boolean cancelled() { return cancelled; }
+    /** Definition and execution identity; remains readable after terminal cleanup and close. */
+    public RunProvenance provenance() {
+        throw new UnsupportedOperationException("proposed run provenance is not implemented");
+    }
     public synchronized State state() { return state; }
     public List<StepResult> steps() { return progress.snapshot(); }
     public synchronized Optional<Result<R>> outcome() { return Optional.ofNullable(terminal); }

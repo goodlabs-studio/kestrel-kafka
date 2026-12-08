@@ -35,6 +35,8 @@ public final class ExternalRun implements AutoCloseable {
             PortableScenario definition, ExternalWorkloadBinding binding) {
         this.monitor=monitor; this.control=control; this.run=run; this.definition=definition; this.binding=binding;
     }
+    /** Same provenance contract as managed and unbound runs. */
+    public RunProvenance provenance() { return run.provenance(); }
     public PortableScenario definition() { return definition; }
     public ExternalWorkloadBinding binding() { return binding; }
     public State state() { return state(control.snapshot()); }

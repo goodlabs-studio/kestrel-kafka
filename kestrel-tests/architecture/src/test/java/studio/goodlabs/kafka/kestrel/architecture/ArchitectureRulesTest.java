@@ -181,7 +181,13 @@ class ArchitectureRulesTest {
                     // The two backend-free application classes the host shares with the Java API instead of re-implementing:
                     // the external-run lifecycle and the definition validation. Nothing else of application.service is open.
                     studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl.class,
-                    studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.class)))
+                    studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.class,
+                    // The managed-execution contract the host shares with the Java API (consumer-SDK proposal, ADR-0022):
+                    // one provider boundary, one registry and one driver, so the host never re-implements the runner.
+                    studio.goodlabs.kafka.kestrel.api.ActorExecutor.class,
+                    studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.class,
+                    studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.class,
+                    studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.class)))
             .allowEmptyShould(true);
 
     /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */

@@ -43,6 +43,10 @@ public final class ObservationCapabilities {
      * backend reads the field from the wire and reports it on every event where the field exists,
      * and that it reports nothing where it cannot, instead of a default. Each has its own contract.
      */
+    /** Proposed typed fields: constants only, not advertised support. */
+    public static final CapabilityId FAULT_MECHANISM = field("fault-applied.mechanism");
+    public static final CapabilityId FAULT_ERROR_ORIGIN = field("fault-applied.error-origin");
+
     public static final CapabilityId PRODUCER_IDENTITY = field("request-observed.producer-identity");
     public static final CapabilityId FETCH_SESSION = field("request-observed.fetch-session");
     public static final CapabilityId GROUP_MEMBER = field("request-observed.group-member");

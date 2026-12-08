@@ -17,7 +17,8 @@
 // and the witness reads of group state and topology. There is no separate topology resource. The whole schema is ACCEPTED by
 // ADR-0017 as the EXPERIMENTAL, pre-1.0 kestrel.remote.v1 (baseline 2026-11-23, extensions of 2026-11-27): accepted is not stable,
 // and it may still change by a reviewed, owner-approved change; the sections of ADR-0017 titled "Decisions for review (...)" keep
-// those titles so references stay valid.
+// those titles so references stay valid. Explicitly marked PROPOSED additions are a contract-only review candidate,
+// not part of that acceptance and not advertised by this host until implemented and contract-verified.
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -1271,7 +1272,8 @@ var Faults_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Cluster_ExecuteMutation_FullMethodName = "/kestrel.remote.v1.Cluster/ExecuteMutation"
+	Cluster_ExecuteMutation_FullMethodName           = "/kestrel.remote.v1.Cluster/ExecuteMutation"
+	Cluster_ExecuteMutationWithResult_FullMethodName = "/kestrel.remote.v1.Cluster/ExecuteMutationWithResult"
 )
 
 // ClusterClient is the client API for Cluster service.
@@ -1287,6 +1289,8 @@ type ClusterClient interface {
 	// effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
 	// mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
 	ExecuteMutation(ctx context.Context, in *ExecuteMutationRequest, opts ...grpc.CallOption) (*Operation, error)
+	// PROPOSED, feature cluster.mutation.results.v1. Same conflict/operation ledger; refuse before effect if no result capability.
+	ExecuteMutationWithResult(ctx context.Context, in *ExecuteMutationRequest, opts ...grpc.CallOption) (*Operation, error)
 }
 
 type clusterClient struct {
@@ -1307,6 +1311,16 @@ func (c *clusterClient) ExecuteMutation(ctx context.Context, in *ExecuteMutation
 	return out, nil
 }
 
+func (c *clusterClient) ExecuteMutationWithResult(ctx context.Context, in *ExecuteMutationRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Cluster_ExecuteMutationWithResult_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterServer is the server API for Cluster service.
 // All implementations must embed UnimplementedClusterServer
 // for forward compatibility.
@@ -1320,6 +1334,8 @@ type ClusterServer interface {
 	// effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
 	// mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
 	ExecuteMutation(context.Context, *ExecuteMutationRequest) (*Operation, error)
+	// PROPOSED, feature cluster.mutation.results.v1. Same conflict/operation ledger; refuse before effect if no result capability.
+	ExecuteMutationWithResult(context.Context, *ExecuteMutationRequest) (*Operation, error)
 	mustEmbedUnimplementedClusterServer()
 }
 
@@ -1332,6 +1348,9 @@ type UnimplementedClusterServer struct{}
 
 func (UnimplementedClusterServer) ExecuteMutation(context.Context, *ExecuteMutationRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExecuteMutation not implemented")
+}
+func (UnimplementedClusterServer) ExecuteMutationWithResult(context.Context, *ExecuteMutationRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ExecuteMutationWithResult not implemented")
 }
 func (UnimplementedClusterServer) mustEmbedUnimplementedClusterServer() {}
 func (UnimplementedClusterServer) testEmbeddedByValue()                 {}
@@ -1372,6 +1391,24 @@ func _Cluster_ExecuteMutation_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Cluster_ExecuteMutationWithResult_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExecuteMutationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterServer).ExecuteMutationWithResult(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Cluster_ExecuteMutationWithResult_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterServer).ExecuteMutationWithResult(ctx, req.(*ExecuteMutationRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Cluster_ServiceDesc is the grpc.ServiceDesc for Cluster service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1383,15 +1420,21 @@ var Cluster_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "ExecuteMutation",
 			Handler:    _Cluster_ExecuteMutation_Handler,
 		},
+		{
+			MethodName: "ExecuteMutationWithResult",
+			Handler:    _Cluster_ExecuteMutationWithResult_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "kestrel/remote/v1/remote.proto",
 }
 
 const (
-	Catalogue_ListScenarios_FullMethodName       = "/kestrel.remote.v1.Catalogue/ListScenarios"
-	Catalogue_DescribeScenario_FullMethodName    = "/kestrel.remote.v1.Catalogue/DescribeScenario"
-	Catalogue_InstantiateScenario_FullMethodName = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
+	Catalogue_ListScenarios_FullMethodName              = "/kestrel.remote.v1.Catalogue/ListScenarios"
+	Catalogue_ListScenarioDescriptors_FullMethodName    = "/kestrel.remote.v1.Catalogue/ListScenarioDescriptors"
+	Catalogue_DescribeScenarioDescriptor_FullMethodName = "/kestrel.remote.v1.Catalogue/DescribeScenarioDescriptor"
+	Catalogue_DescribeScenario_FullMethodName           = "/kestrel.remote.v1.Catalogue/DescribeScenario"
+	Catalogue_InstantiateScenario_FullMethodName        = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
 )
 
 // CatalogueClient is the client API for Catalogue service.
@@ -1402,6 +1445,9 @@ const (
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
 type CatalogueClient interface {
 	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
+	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error)
+	DescribeScenarioDescriptor(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueDescriptor, error)
 	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
 	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
@@ -1419,6 +1465,26 @@ func (c *catalogueClient) ListScenarios(ctx context.Context, in *ListScenariosRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListScenariosResponse)
 	err := c.cc.Invoke(ctx, Catalogue_ListScenarios_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogueClient) ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListScenarioDescriptorsResponse)
+	err := c.cc.Invoke(ctx, Catalogue_ListScenarioDescriptors_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *catalogueClient) DescribeScenarioDescriptor(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueDescriptor, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CatalogueDescriptor)
+	err := c.cc.Invoke(ctx, Catalogue_DescribeScenarioDescriptor_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1453,6 +1519,9 @@ func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *Instantia
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
 type CatalogueServer interface {
 	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
+	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error)
+	DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error)
 	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
 	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
 	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
@@ -1468,6 +1537,12 @@ type UnimplementedCatalogueServer struct{}
 
 func (UnimplementedCatalogueServer) ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListScenarios not implemented")
+}
+func (UnimplementedCatalogueServer) ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListScenarioDescriptors not implemented")
+}
+func (UnimplementedCatalogueServer) DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenarioDescriptor not implemented")
 }
 func (UnimplementedCatalogueServer) DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenario not implemented")
@@ -1510,6 +1585,42 @@ func _Catalogue_ListScenarios_Handler(srv interface{}, ctx context.Context, dec 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(CatalogueServer).ListScenarios(ctx, req.(*ListScenariosRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Catalogue_ListScenarioDescriptors_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListScenarioDescriptorsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).ListScenarioDescriptors(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_ListScenarioDescriptors_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).ListScenarioDescriptors(ctx, req.(*ListScenarioDescriptorsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Catalogue_DescribeScenarioDescriptor_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DescribeScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CatalogueServer).DescribeScenarioDescriptor(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Catalogue_DescribeScenarioDescriptor_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CatalogueServer).DescribeScenarioDescriptor(ctx, req.(*DescribeScenarioRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1562,6 +1673,14 @@ var Catalogue_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Catalogue_ListScenarios_Handler,
 		},
 		{
+			MethodName: "ListScenarioDescriptors",
+			Handler:    _Catalogue_ListScenarioDescriptors_Handler,
+		},
+		{
+			MethodName: "DescribeScenarioDescriptor",
+			Handler:    _Catalogue_DescribeScenarioDescriptor_Handler,
+		},
+		{
 			MethodName: "DescribeScenario",
 			Handler:    _Catalogue_DescribeScenario_Handler,
 		},
@@ -1575,14 +1694,18 @@ var Catalogue_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Scenarios_ValidateScenario_FullMethodName = "/kestrel.remote.v1.Scenarios/ValidateScenario"
-	Scenarios_CreateRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CreateRun"
-	Scenarios_GetRun_FullMethodName           = "/kestrel.remote.v1.Scenarios/GetRun"
-	Scenarios_SignalWorkload_FullMethodName   = "/kestrel.remote.v1.Scenarios/SignalWorkload"
-	Scenarios_CancelRun_FullMethodName        = "/kestrel.remote.v1.Scenarios/CancelRun"
-	Scenarios_StreamRunEvents_FullMethodName  = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
-	Scenarios_ExportRunReport_FullMethodName  = "/kestrel.remote.v1.Scenarios/ExportRunReport"
-	Scenarios_ReadRunEvidence_FullMethodName  = "/kestrel.remote.v1.Scenarios/ReadRunEvidence"
+	Scenarios_ValidateScenario_FullMethodName     = "/kestrel.remote.v1.Scenarios/ValidateScenario"
+	Scenarios_ComposeScenario_FullMethodName      = "/kestrel.remote.v1.Scenarios/ComposeScenario"
+	Scenarios_ListManagedExecutors_FullMethodName = "/kestrel.remote.v1.Scenarios/ListManagedExecutors"
+	Scenarios_ValidateManagedRun_FullMethodName   = "/kestrel.remote.v1.Scenarios/ValidateManagedRun"
+	Scenarios_CreateManagedRun_FullMethodName     = "/kestrel.remote.v1.Scenarios/CreateManagedRun"
+	Scenarios_CreateRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CreateRun"
+	Scenarios_GetRun_FullMethodName               = "/kestrel.remote.v1.Scenarios/GetRun"
+	Scenarios_SignalWorkload_FullMethodName       = "/kestrel.remote.v1.Scenarios/SignalWorkload"
+	Scenarios_CancelRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CancelRun"
+	Scenarios_StreamRunEvents_FullMethodName      = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
+	Scenarios_ExportRunReport_FullMethodName      = "/kestrel.remote.v1.Scenarios/ExportRunReport"
+	Scenarios_ReadRunEvidence_FullMethodName      = "/kestrel.remote.v1.Scenarios/ReadRunEvidence"
 )
 
 // ScenariosClient is the client API for Scenarios service.
@@ -1597,6 +1720,13 @@ type ScenariosClient interface {
 	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
 	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
 	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
+	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error)
+	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
+	ListManagedExecutors(ctx context.Context, in *ListManagedExecutorsRequest, opts ...grpc.CallOption) (*ListManagedExecutorsResponse, error)
+	ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error)
+	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
+	CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A read: the run as it stands.
@@ -1641,6 +1771,46 @@ func (c *scenariosClient) ValidateScenario(ctx context.Context, in *ValidateScen
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ValidateScenarioResponse)
 	err := c.cc.Invoke(ctx, Scenarios_ValidateScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ComposeScenarioResponse)
+	err := c.cc.Invoke(ctx, Scenarios_ComposeScenario_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) ListManagedExecutors(ctx context.Context, in *ListManagedExecutorsRequest, opts ...grpc.CallOption) (*ListManagedExecutorsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListManagedExecutorsResponse)
+	err := c.cc.Invoke(ctx, Scenarios_ListManagedExecutors_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ValidateManagedRunResponse)
+	err := c.cc.Invoke(ctx, Scenarios_ValidateManagedRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Scenarios_CreateManagedRun_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1738,6 +1908,13 @@ type ScenariosServer interface {
 	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
 	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
 	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
+	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error)
+	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
+	ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error)
+	ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error)
+	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
+	CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	CreateRun(context.Context, *CreateRunRequest) (*Operation, error)
 	// A read: the run as it stands.
@@ -1780,6 +1957,18 @@ type UnimplementedScenariosServer struct{}
 
 func (UnimplementedScenariosServer) ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ValidateScenario not implemented")
+}
+func (UnimplementedScenariosServer) ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ComposeScenario not implemented")
+}
+func (UnimplementedScenariosServer) ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListManagedExecutors not implemented")
+}
+func (UnimplementedScenariosServer) ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ValidateManagedRun not implemented")
+}
+func (UnimplementedScenariosServer) CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateManagedRun not implemented")
 }
 func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateRun not implemented")
@@ -1837,6 +2026,78 @@ func _Scenarios_ValidateScenario_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ScenariosServer).ValidateScenario(ctx, req.(*ValidateScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_ComposeScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ComposeScenarioRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ComposeScenario(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ComposeScenario_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ComposeScenario(ctx, req.(*ComposeScenarioRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_ListManagedExecutors_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListManagedExecutorsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ListManagedExecutors(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ListManagedExecutors_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ListManagedExecutors(ctx, req.(*ListManagedExecutorsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_ValidateManagedRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ValidateManagedRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).ValidateManagedRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_ValidateManagedRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).ValidateManagedRun(ctx, req.(*ValidateManagedRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_CreateManagedRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateManagedRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).CreateManagedRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_CreateManagedRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).CreateManagedRun(ctx, req.(*CreateManagedRunRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1970,6 +2231,22 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ValidateScenario",
 			Handler:    _Scenarios_ValidateScenario_Handler,
+		},
+		{
+			MethodName: "ComposeScenario",
+			Handler:    _Scenarios_ComposeScenario_Handler,
+		},
+		{
+			MethodName: "ListManagedExecutors",
+			Handler:    _Scenarios_ListManagedExecutors_Handler,
+		},
+		{
+			MethodName: "ValidateManagedRun",
+			Handler:    _Scenarios_ValidateManagedRun_Handler,
+		},
+		{
+			MethodName: "CreateManagedRun",
+			Handler:    _Scenarios_CreateManagedRun_Handler,
 		},
 		{
 			MethodName: "CreateRun",

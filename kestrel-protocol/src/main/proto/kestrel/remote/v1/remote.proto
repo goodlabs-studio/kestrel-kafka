@@ -17,7 +17,8 @@
 // and the witness reads of group state and topology. There is no separate topology resource. The whole schema is ACCEPTED by
 // ADR-0017 as the EXPERIMENTAL, pre-1.0 kestrel.remote.v1 (baseline 2026-11-23, extensions of 2026-11-27): accepted is not stable,
 // and it may still change by a reviewed, owner-approved change; the sections of ADR-0017 titled "Decisions for review (...)" keep
-// those titles so references stay valid.
+// those titles so references stay valid. Explicitly marked PROPOSED additions are a contract-only review candidate,
+// not part of that acceptance and not advertised by this host until implemented and contract-verified.
 //
 // Rules of the schema (docs/design/java-remote-mapping.md, section 3, the tiered rule for unknown received items):
 //  * Every enum has UNSPECIFIED = 0, which is never a valid value and never a pass.
@@ -45,6 +46,20 @@ option java_multiple_files = false;
 option java_package = "studio.goodlabs.kafka.kestrel.host.wire";
 option java_outer_classname = "RemoteProto";
 option go_package = "github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1;remotev1";
+
+// PROPOSED, observation field capabilities as specified by ADR-0006. UNSPECIFIED is not a reported value.
+enum FaultMechanism {
+  FAULT_MECHANISM_UNSPECIFIED = 0;
+  FAULT_MECHANISM_RESPONSE_INJECTION = 1;
+  FAULT_MECHANISM_TRANSPORT_INTERFERENCE = 2;
+  FAULT_MECHANISM_REQUEST_SCHEDULING = 3;
+  FAULT_MECHANISM_BROKER_STATE_MUTATION = 4;
+}
+enum FaultErrorOrigin {
+  FAULT_ERROR_ORIGIN_UNSPECIFIED = 0;
+  FAULT_ERROR_ORIGIN_SYNTHETIC = 1;
+  FAULT_ERROR_ORIGIN_BROKER = 2;
+}
 
 // ---- Host-level -----------------------------------------------------------------------------------------------
 
@@ -661,6 +676,9 @@ message ObservedEvent {
     // (RuleArmed, RuleMatched, FaultApplied, RequestHoldResolved, ResponseWithheld), from a session that advertises
     // observation.field.rule.arming. Not set means NOT REPORTED, never a default: a reader then cannot tell armings apart by it.
     optional uint64 arming = 5;
+    // PROPOSED typed ADR-0006 fields. Absent = not reported; never derived from action_kind.
+    optional FaultMechanism mechanism = 6;
+    optional FaultErrorOrigin error_origin = 7;
   }
   message ResponseWritten {
     string request_id = 1;
@@ -1276,6 +1294,8 @@ service Cluster {
   // effect is unknown, and then the boundary is held until the session ends (as the Java handle refuses a conflicting
   // mutation). A mutation the session cannot honour is refused UNSUPPORTED naming the missing capability ids, before any record.
   rpc ExecuteMutation(ExecuteMutationRequest) returns (Operation);
+  // PROPOSED, feature cluster.mutation.results.v1. Same conflict/operation ledger; refuse before effect if no result capability.
+  rpc ExecuteMutationWithResult(ExecuteMutationRequest) returns (Operation);
 }
 
 message ExecuteMutationRequest {
@@ -1289,6 +1309,14 @@ message ExecuteMutationRequest {
 message ExecuteMutationResult {
   // The kind of mutation that took effect, as the Java side names it (for example `set-broker-availability`).
   string kind = 1;
+  // PROPOSED: mandatory for ExecuteMutationWithResult, absent is not success for that RPC. Old ExecuteMutation unchanged.
+  oneof effect {
+    google.protobuf.Empty applied = 2;
+    AddedBrokerEffect broker_added = 3;
+  }
+}
+message AddedBrokerEffect {
+  optional int32 broker_id = 1; // required, zero is a real broker identity
 }
 
 enum OccurrenceScope {
@@ -1967,9 +1995,32 @@ message ConnectionWaitTimedOut {}
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
 service Catalogue {
   rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
+  // PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+  rpc ListScenarioDescriptors(ListScenarioDescriptorsRequest) returns (ListScenarioDescriptorsResponse);
+  rpc DescribeScenarioDescriptor(DescribeScenarioRequest) returns (CatalogueDescriptor);
   rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
   // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
   rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
+}
+// PROPOSED. A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
+message ListScenarioDescriptorsRequest {
+  repeated string required_features = 1;
+  string host_instance_id = 2;
+}
+message ListScenarioDescriptorsResponse { repeated CatalogueDescriptor descriptors = 1; }
+message CatalogueDescriptor {
+  string id = 1;
+  string revision = 2;
+  string description = 3;
+  repeated ParameterDecl parameters = 4;
+  CatalogueWorkloadForm workload_form = 5;
+}
+enum CatalogueWorkloadForm {
+  CATALOGUE_WORKLOAD_FORM_UNSPECIFIED = 0;
+  CATALOGUE_WORKLOAD_FORM_NONE = 1;
+  CATALOGUE_WORKLOAD_FORM_EXTERNAL = 2;
+  CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES = 3;
+  CATALOGUE_WORKLOAD_FORM_ACTOR_PLAN = 4;
 }
 message ListScenariosRequest {
   repeated string required_features = 1;
@@ -2074,6 +2125,13 @@ service Scenarios {
   // provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
   // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
+  // PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+  rpc ComposeScenario(ComposeScenarioRequest) returns (ComposeScenarioResponse);
+  // PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
+  rpc ListManagedExecutors(ListManagedExecutorsRequest) returns (ListManagedExecutorsResponse);
+  rpc ValidateManagedRun(ValidateManagedRunRequest) returns (ValidateManagedRunResponse);
+  // Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
+  rpc CreateManagedRun(CreateManagedRunRequest) returns (Operation);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
   rpc CreateRun(CreateRunRequest) returns (Operation);
   // A read: the run as it stands.
@@ -3854,6 +3912,72 @@ message VariantCapabilities {
   repeated string required_capability_ids = 2;
 }
 
+// PROPOSED. Base is decoded and bound using the existing definition decoder. The result is concrete, not a recipe alias.
+message ComposeScenarioRequest {
+  ScenarioDefinition base = 1;
+  ScenarioExtension extension = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+}
+message ScenarioExtension {
+  string name = 1;
+  repeated CheckpointExtension checkpoints = 2;
+  repeated ScenarioAssertion assertions = 3;
+}
+message CheckpointExtension {
+  string checkpoint = 1;
+  repeated ScenarioStep before_resume = 2;
+  bool declare_intervention = 3;
+}
+message ComposeScenarioResponse {
+  ScenarioDefinition definition = 1;
+  ValidateScenarioResponse inspection = 2;
+  string base_definition_digest = 3;
+}
+
+// PROPOSED. Exact allowlisted provider, not a path, executable, class name or command supplied by a remote caller.
+message ManagedExecutorReference {
+  string id = 1;
+  string revision = 2;
+}
+message ManagedExecutorDescriptor {
+  ManagedExecutorReference reference = 1;
+  string description = 2;
+  ClientProfileSpec client_profile = 3;
+}
+message ListManagedExecutorsRequest {
+  repeated string required_features = 1;
+  string host_instance_id = 2;
+}
+message ListManagedExecutorsResponse { repeated ManagedExecutorDescriptor executors = 1; }
+message ValidateManagedRunRequest {
+  ScenarioDefinition definition = 1;
+  ExecutionTarget target = 2;
+  ManagedExecutorReference executor = 3;
+  repeated string required_features = 4;
+  string host_instance_id = 5;
+}
+message ValidateManagedRunResponse {
+  // An unknown or unset result is never ready. Ready does not establish backend support or behavioral qualification.
+  oneof result {
+    ManagedRunReady ready = 1;
+    Unsupported unsupported = 2;
+  }
+}
+message ManagedRunReady {
+  ValidateScenarioResponse inspection = 1;
+  ManagedExecutorDescriptor executor = 2;
+}
+message CreateManagedRunRequest {
+  string idempotency_key = 1;
+  ScenarioDefinition definition = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+  ExecutionTarget target = 5;
+  RunEvidencePolicy evidence_policy = 6;
+  ManagedExecutorReference executor = 7;
+}
+
 message CreateRunRequest {
   string idempotency_key = 1;
   ScenarioDefinition definition = 2;
@@ -3885,6 +4009,8 @@ message ExecutionProvenance {
   string backend = 1;
   // The backend implementation's own version. NOT SET when it is not known (the host never invents one).
   optional string implementation_version = 2;
+  // PROPOSED: present only for managed execution, fixed at admission; a client profile is not wire evidence.
+  ManagedExecutorDescriptor managed_executor = 3;
 }
 
 message CreateRunResult {
