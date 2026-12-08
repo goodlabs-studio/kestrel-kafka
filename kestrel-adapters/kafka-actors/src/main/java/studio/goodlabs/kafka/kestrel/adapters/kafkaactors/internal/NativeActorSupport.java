@@ -226,7 +226,8 @@ public final class NativeActorSupport {
         if (a instanceof AwaitValues || a instanceof CommitConsumed || a instanceof CheckConsumerErrors) return true;
         if (a instanceof WireMetadata m) return !m.retryFreshTransport();
         if (a instanceof WirePartitionRead r) return r.version() < 13;
-        if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset) return true;
+        if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset || a instanceof EstablishRouting
+                || a instanceof WireInitProducerId || a instanceof WireBatchProduce) return true;
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
         // An expected consumer error is observed as the client surfaces it, with the Kafka error it maps to. Tolerated-error
         // policies are not executed: the plans that declare them did not pass on kfake and no passing plan verifies them.
