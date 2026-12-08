@@ -80,7 +80,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.classic-wire-lifecycle` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.commit-coordinator-loading` | NATIVE_CLIENT | executable |  |  |
 | `consumer.commit-unavailable-isolation` | NATIVE_CLIENT | executable |  |  |
-| `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow | #359 |
+| `consumer.concurrent-produce-poll` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: StartPollWindow; unsupported native action: JoinPollWindow | #359 |
 | `consumer.cooperative-member-churn` | NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
@@ -104,44 +104,44 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator | #377 |
 | `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator | #377 |
-| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
 | `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member | #361 |
-| `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch | #376 |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |  |
 | `coordinator.share-partition-isolation` | EXACT_WIRE | refused | unsupported native action: ShareCoordinatorLookup | #377 |
-| `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll | #361, #359, #378 |
+| `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll | #361, #359, #378 |
 | `fetch.compaction-offset-gaps` | NATIVE_CLIENT | executable |  |  |
-| `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `fetch.concurrent-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `fetch.fenced-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `fetch.latest-offset-election` | NATIVE_CLIENT | refused | unsupported native action: AwaitDirectFetch | #378 |
 | `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) | #362 |
 | `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
 | `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
 | `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
-| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
-| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
-| `fetch.session-pause-resume` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
+| `fetch.session-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.session-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.session-partition-move` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `fetch.session-pause-resume` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
+| `fetch.session-reuse` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
+| `fetch.session-topic-id-recovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `fetch.successor-fresh-session` | NATIVE_CLIENT | refused | tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #374 |
-| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: WirePartitionRead | #359, #375 |
+| `fetch.triggered-leader-move` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: WirePartitionRead | #359, #375 |
 | `fetch.truncation-reset-policy` | NATIVE_CLIENT | refused | tolerated consumer-error poll policy DATA_LOSS_ONLY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #374 |
 | `metadata.absent-leader-recovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.auto-create-transient` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: OpenDiscovery | #378 |
 | `metadata.broker-directory-omission` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
 | `metadata.concurrent-auto-create` | NATIVE_CLIENT | executable |  |  |
 | `metadata.controller-advertisement-follow` | EXACT_WIRE | refused | unsupported native action: ControllerExchange | #377 |
-| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenDiscovery; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed); unsupported native action: AwaitDiscovery | #359, #378, #374 |
-| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |
+| `metadata.create-after-discovery` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenDiscovery; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed); unsupported native action: AwaitDiscovery | #359, #378, #374 |
+| `metadata.deleted-subscription-topic` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); unsupported native action: OpenSubscription; unsupported native action: PollTopicRecords | #359 |
 | `metadata.election-window` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `metadata.leader-epoch-history` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: CaptureLeaderEpoch; unsupported native action: EpochEndOffset | #378 |
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |  |
@@ -161,20 +161,20 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.compressed-leader-roll-lz4` | NATIVE_CLIENT | executable |  |  |
 | `produce.compressed-leader-roll-snappy` | NATIVE_CLIENT | executable |  |  |
 | `produce.compressed-leader-roll-zstd` | NATIVE_CLIENT | executable |  |  |
-| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #359, #374 |
+| `produce.crash-after-apply-election` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer-error poll policy ANY is not executed: the plans declaring it did not pass on kfake (truncation fault never matched) | #359, #374 |
 | `produce.delivery-timeout-outage` | NATIVE_CLIENT | refused | unsupported native producer profile: writer; unsupported native action: ProduceAttempt | #372, #373 |
 | `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
-| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
+| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed) | #359, #374 |
 | `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
 | `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | unsupported native action: OpenRawProducer; unsupported native action: StartRawProduce; unsupported native action: AwaitRawProduce; unsupported native action: CheckRawConnection | #375 |
 | `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |
 | `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata | #375 |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
 | `produce.mixed-topic-outcomes` | EXACT_WIRE | executable |  |  |
-| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
-| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
+| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
 | `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |  |
 | `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |  |
