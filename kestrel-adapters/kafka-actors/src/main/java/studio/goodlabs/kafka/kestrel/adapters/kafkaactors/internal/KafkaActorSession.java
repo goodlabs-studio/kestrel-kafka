@@ -126,15 +126,26 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
 
     static final class Deadline {
-        private final long started = System.nanoTime();
+        private final java.util.function.LongSupplier clock;
+        private final long started;
         private final long budget;
-        Deadline(int millis) { budget = TimeUnit.MILLISECONDS.toNanos(millis); }
-        long left() { return Math.max(0, budget - (System.nanoTime() - started)); }
+        Deadline(int millis) { this(millis, System::nanoTime); }
+        /** The clock is injectable so the budget can be spent by an observed event rather than by waiting. */
+        Deadline(int millis, java.util.function.LongSupplier clock) {
+            this.clock = clock;
+            this.started = clock.getAsLong();
+            this.budget = TimeUnit.MILLISECONDS.toNanos(millis);
+        }
+        long left() { return Math.max(0, budget - (clock.getAsLong() - started)); }
         Duration remaining() throws TimeoutException, InterruptedException {
             interrupted();
             long left = left();
             if (left == 0) throw new TimeoutException("native operation deadline expired");
             return Duration.ofNanos(left);
+        }
+        /** What is left of the action's one budget, in whole milliseconds, for a nested request; a spent budget is a failure. */
+        int millis() throws TimeoutException, InterruptedException {
+            return (int) Math.max(1, Math.min(Integer.MAX_VALUE, remaining().toMillis()));
         }
     }
     private static void interrupted() throws InterruptedException {
@@ -347,8 +358,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     /** Replace the retained bootstrap socket with one to the leader the SUT advertises for the partition. */
     private void wireConnect(WireConnect a) throws Exception {
         var current = wire(a.actor());
-        var address = WireOperations.leaderAddress(current, a.routeTopic().isEmpty() ? plan.topic() : a.routeTopic(), a.partition(), a.timeoutMillis());
-        var leader = WireConnection.open(address, a.timeoutMillis());
+        var deadline = new Deadline(a.timeoutMillis());
+        var address = WireOperations.leaderAddress(current, a.routeTopic().isEmpty() ? plan.topic() : a.routeTopic(), a.partition(), deadline.millis());
+        var leader = WireConnection.open(address, deadline.millis());
         current.close();
         wires.put(a.actor(), leader);
     }
@@ -378,8 +390,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             case QUIET -> receipt = new ProtocolExchangeReport.Pipeline(a.actor(), ordinal, List.of(), List.of(), Optional.of(connection.quiet(a.timeoutMillis())));
             case DRAIN -> {
                 var responses = new ArrayList<ProtocolExchangeReport.Response>();
+                var deadline = new Deadline(a.timeoutMillis());
                 for (int i = 0; i < a.topics().size(); i++) {
-                    var read = connection.receive(MetadataResponse.class, ApiKeys.METADATA, (short) 12, a.timeoutMillis());
+                    var read = connection.receive(MetadataResponse.class, ApiKeys.METADATA, (short) 12, deadline.millis());
                     var metadata = (MetadataResponse) read[1];
                     responses.add(new ProtocolExchangeReport.Response((Integer) read[0], metadata.data().topics().stream().findFirst()
                             .orElseThrow(() -> new IllegalStateException("pipelined Metadata response names no topic")).name()));
@@ -404,7 +417,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         }
         var deadline = new Deadline(a.timeoutMillis());
         while (true) {
-            var read = WireOperations.leaderEpoch(wire, plan.topic(), a.partition(), a.timeoutMillis());
+            var read = WireOperations.leaderEpoch(wire, plan.topic(), a.partition(), deadline.millis());
+            deadline.remaining(); // an answer that arrives after the action's budget is late, not a capture
             if ((Integer) read[1] >= required && (Integer) read[0] >= 0) {
                 var capture = new LeaderEpochReport.Capture(a.actor(), ordinal, a.partition(), (Integer) read[0], (Integer) read[1], (String) read[2]);
                 epochCaptures.put(ordinal, capture);
@@ -420,11 +434,12 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var current = Objects.requireNonNull(epochCaptures.get(a.currentOrdinal()), "no epoch capture at " + a.currentOrdinal());
         var requested = Objects.requireNonNull(epochCaptures.get(a.requestedOrdinal()), "no epoch capture at " + a.requestedOrdinal());
         var retained = wire(a.actor());
-        var selected = WireOperations.epochEndOffset(retained, plan.topic(), a.partition(), current.epoch(), requested.epoch(), a.timeoutMillis());
-        var address = WireOperations.leaderAddress(retained, plan.topic(), a.partition(), a.timeoutMillis());
+        var deadline = new Deadline(a.timeoutMillis());
+        var selected = WireOperations.epochEndOffset(retained, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
+        var address = WireOperations.leaderAddress(retained, plan.topic(), a.partition(), deadline.millis());
         LeaderEpochReport.Result direct;
-        try (var fresh = WireConnection.open(address, a.timeoutMillis())) {
-            direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), a.timeoutMillis());
+        try (var fresh = WireConnection.open(address, deadline.millis())) {
+            direct = WireOperations.epochEndOffset(fresh, plan.topic(), a.partition(), current.epoch(), requested.epoch(), deadline.millis());
         }
         queried.add(new LeaderEpochReport.Query(a.actor(), ordinal, current.epoch(), requested.epoch(), selected, direct));
     }
@@ -444,7 +459,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                     .setKey(want.key());
             var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class,
                     org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR, (short) 3,
-                    new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
+                    new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", deadline.millis());
             int error = response.data().errorCode();
             if (a.retryRetriable() && (error == 14 || error == 15)) {
                 preceding.add(error);
@@ -472,8 +487,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var key = lookedUp(a.actor(), a.lookupOrdinal(), a.key());
         int node = key.node();
         String endpoint = key.endpoint();
+        var deadline = new Deadline(a.timeoutMillis());
         if (a.route() == studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute.OTHER) {
-            var directory = WireOperations.brokers(wire(a.actor()), a.timeoutMillis());
+            var directory = WireOperations.brokers(wire(a.actor()), deadline.millis());
             var other = directory.entrySet().stream().filter(e -> e.getKey() != key.node()).findFirst()
                     .orElseThrow(() -> new IllegalStateException("the directory names no broker other than the coordinator"));
             require(directory.size() == 2, "the other route is unambiguous only in a two-broker directory");
@@ -481,7 +497,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             endpoint = other.getValue();
         }
         int error;
-        try (var fresh = WireConnection.open(endpoint, a.timeoutMillis())) { error = WireOperations.initAt(fresh, a.key(), a.timeoutMillis()); }
+        try (var fresh = WireConnection.open(endpoint, deadline.millis())) { error = WireOperations.initAt(fresh, a.key(), deadline.millis()); }
         require(error == a.expectedError(), "InitProducerId at " + endpoint + " answered error " + error + ", expected " + a.expectedError());
         inits.add(new CoordinatorDiscoveryReport.Init(a.actor(), ordinal, a.lookupOrdinal(), a.key(), node, error, endpoint));
     }
@@ -506,8 +522,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private void stageTransactionalOffset(int ordinal, StageTransactionalOffset a) throws Exception {
         var txn = txnWire(a.transactionActor());
         var group = groupWire(a.groupActor());
-        int add = txn.addOffsets(groupId(a.groupActor()), a.timeoutMillis());
-        int commit = add == 0 ? txn.commitOffset(group.connection(), groupId(a.groupActor()), a.offset(), a.timeoutMillis()) : -1;
+        var deadline = new Deadline(a.timeoutMillis());
+        int add = txn.addOffsets(groupId(a.groupActor()), deadline.millis());
+        int commit = add == 0 ? txn.commitOffset(group.connection(), groupId(a.groupActor()), a.offset(), deadline.millis()) : -1;
         outcomes.add(new ProducerOutcomeReport.StagedOffset(a.transactionActor(), ordinal, a.groupActor(), txn.producerId(), txn.epoch(), add, Math.max(commit, 0)));
         require(add == 0 && commit == 0, "staging the transactional offset answered AddOffsetsToTxn " + add + " and TxnOffsetCommit " + commit);
     }
@@ -519,7 +536,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         int attempts = 0;
         while (true) {
             attempts++;
-            var read = group.fetchStable(a.timeoutMillis());
+            var read = group.fetchStable(deadline.millis());
             if (a.retryUnstable() && read[1] == 88) { deadline.remaining(); Thread.sleep(100); continue; }
             outcomes.add(new ProducerOutcomeReport.StableOffset(a.actor(), ordinal, (int) read[0], (int) read[1],
                     read[1] == 0 && read[0] == 0 ? OptionalLong.of(read[2]) : OptionalLong.empty(), attempts));
@@ -638,9 +655,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var codes = new ArrayList<Integer>();
         if (init.error() == 0) {
             var wire = txnWire(a.actor());
-            codes.add(wire.enrol(a.timeoutMillis()));
-            codes.add(wire.produce(a.value(), a.timeoutMillis()));
-            codes.add(wire.end(true, 0, 3, a.timeoutMillis()));
+            var deadline = new Deadline(a.timeoutMillis());
+            codes.add(wire.enrol(deadline.millis()));
+            codes.add(wire.produce(a.value(), deadline.millis()));
+            codes.add(wire.end(true, 0, 3, deadline.millis()));
         }
         probeReceipts.add(new OverlappingInitReport.Probe(a.actor(), ordinal, codes));
     }
@@ -684,8 +702,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         });
     }
     /** The Kafka error a per-resource future completed with: zero on success, the client's mapping otherwise. */
-    private static int outcome(KafkaFuture<?> future, long timeoutMillis) throws Exception {
-        try { future.get(timeoutMillis, TimeUnit.MILLISECONDS); return 0; }
+    private static int outcome(KafkaFuture<?> future, Deadline budget) throws Exception {
+        try { future.get(budget.millis(), TimeUnit.MILLISECONDS); return 0; }
         catch (ExecutionException failure) {
             var cause = failure.getCause();
             if (cause instanceof org.apache.kafka.common.errors.TimeoutException || !(cause instanceof ApiException))
@@ -703,47 +721,49 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     /** One native multi-resource CreateTopics, never split per topic; each resource's own verdict is reported. */
     private void createTopics(int ordinal, CreateTopics a) throws Exception {
         var admin = admin(a.actor(), a.timeoutMillis());
+        var budget = new Deadline(a.timeoutMillis());
         var topics = a.topics().stream().map(t -> new NewTopic(t.topic(), Optional.of(t.partitions()), Optional.<Short>empty())).toList();
-        var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+        var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(budget.millis()));
         var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
-        for (var t : a.topics()) verdicts.add(new ProtocolExchangeReport.Verdict(t.topic(), outcome(result.values().get(t.topic()), a.timeoutMillis()), Optional.empty()));
+        for (var t : a.topics()) verdicts.add(new ProtocolExchangeReport.Verdict(t.topic(), outcome(result.values().get(t.topic()), budget), Optional.empty()));
         adminReceipt(ordinal, a, a.actor(), verdicts);
     }
     private void topicAdmin(int ordinal, TopicAdmin a) throws Exception {
         require(a.route() == AdminRoute.NATIVE, "only native administration is executed");
         var admin = admin(a.actor(), a.timeoutMillis());
+        var budget = new Deadline(a.timeoutMillis());
         var verdicts = new ArrayList<ProtocolExchangeReport.Verdict>();
         switch (a.kind()) {
             case CREATE -> {
                 var topics = a.resources().stream().map(r -> new NewTopic(r.topic(), Optional.of(r.partitions()), Optional.<Short>empty())).toList();
-                var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+                var result = admin.createTopics(topics, new CreateTopicsOptions().validateOnly(a.validateOnly()).timeoutMs(budget.millis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), budget), Optional.empty()));
             }
             case DELETE -> {
                 var result = admin.deleteTopics(a.resources().stream().map(TopicAdminResource::topic).toList(),
-                        new org.apache.kafka.clients.admin.DeleteTopicsOptions().timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.topicNameValues().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+                        new org.apache.kafka.clients.admin.DeleteTopicsOptions().timeoutMs(budget.millis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.topicNameValues().get(r.topic()), budget), Optional.empty()));
             }
             case EXPAND -> {
                 var counts = new LinkedHashMap<String, NewPartitions>();
                 for (var r : a.resources()) counts.put(r.topic(), NewPartitions.increaseTo(r.partitions()));
-                var result = admin.createPartitions(counts, new CreatePartitionsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
-                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), a.timeoutMillis()), Optional.empty()));
+                var result = admin.createPartitions(counts, new CreatePartitionsOptions().validateOnly(a.validateOnly()).timeoutMs(budget.millis()));
+                for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), outcome(result.values().get(r.topic()), budget), Optional.empty()));
             }
             case SET_CONFIG -> {
                 var changes = new LinkedHashMap<ConfigResource, Collection<AlterConfigOp>>();
                 for (var r : a.resources()) changes.put(new ConfigResource(ConfigResource.Type.TOPIC, r.topic()),
                         List.of(new AlterConfigOp(new ConfigEntry(r.configKey(), r.configValue()), AlterConfigOp.OpType.SET)));
-                var result = admin.incrementalAlterConfigs(changes, new org.apache.kafka.clients.admin.AlterConfigsOptions().validateOnly(a.validateOnly()).timeoutMs(a.timeoutMillis()));
+                var result = admin.incrementalAlterConfigs(changes, new org.apache.kafka.clients.admin.AlterConfigsOptions().validateOnly(a.validateOnly()).timeoutMs(budget.millis()));
                 for (var r : a.resources()) verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(),
-                        outcome(result.values().get(new ConfigResource(ConfigResource.Type.TOPIC, r.topic())), a.timeoutMillis()), Optional.empty()));
+                        outcome(result.values().get(new ConfigResource(ConfigResource.Type.TOPIC, r.topic())), budget), Optional.empty()));
             }
             case DESCRIBE_CONFIG -> {
                 var resources = a.resources().stream().map(r -> new ConfigResource(ConfigResource.Type.TOPIC, r.topic())).toList();
-                var result = admin.describeConfigs(resources, new org.apache.kafka.clients.admin.DescribeConfigsOptions().timeoutMs(a.timeoutMillis()));
+                var result = admin.describeConfigs(resources, new org.apache.kafka.clients.admin.DescribeConfigsOptions().timeoutMs(budget.millis()));
                 for (var r : a.resources()) {
                     var key = new ConfigResource(ConfigResource.Type.TOPIC, r.topic());
-                    int error = outcome(result.values().get(key), a.timeoutMillis());
+                    int error = outcome(result.values().get(key), budget);
                     var entry = error != 0 ? null : result.values().get(key).get().get(r.configKey());
                     verdicts.add(new ProtocolExchangeReport.Verdict(r.topic(), error, error != 0 ? Optional.empty() : Optional.of(entry == null || entry.value() == null ? "" : entry.value())));
                 }
