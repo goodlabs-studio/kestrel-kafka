@@ -43,7 +43,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **53 executable** by the Java native executor, 109 refused.
+162 default actor plans: **59 executable** by the Java native executor, 103 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused |
 |---|---|---|---|
@@ -96,7 +96,7 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest |
 | `consumer.static-member-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: member |
 | `consumer.subscription-all-partitions` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER |
-| `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange; unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch |
+| `consumer.transactional-offset-stability` | EXACT_WIRE | refused | unsupported native action: StageTransactionalOffset; unsupported native action: StableOffsetFetch |
 | `coordinator.ordered-directory-batches` | EXACT_WIRE | executable |  |
 | `coordinator.share-partition-isolation` | EXACT_WIRE | refused | unsupported native action: ShareCoordinatorLookup |
 | `fetch.abandoned-native-poll` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: OpenAbandonablePoll; unsupported native action: ResetAbandonablePoll |
@@ -198,16 +198,16 @@ An executable plan has passed on **kfake** with the Apache Kafka Java client at 
 | `transaction.leader-crash-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction |
 | `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |
 | `transaction.native-produce-identity` | NATIVE_CLIENT | refused | unsupported native action: ObserveProducerIdentity |
-| `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange; unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction |
+| `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction |
 | `transaction.producer-fenced-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
 | `transaction.producer-fenced-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt |
 | `transaction.rejected-end-reuse` | NATIVE_CLIENT | executable |  |
 | `transaction.unknown-producer-recovery` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction |
-| `transaction.wire-commit-abort-continuity` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
-| `transaction.wire-competing-sockets` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
-| `transaction.wire-fenced-end-relay` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
-| `transaction.wire-repeated-abort` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
-| `transaction.wire-unknown-producer-reinit` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
-| `transaction.wire-wrong-epoch-recovery` | EXACT_WIRE | refused | unsupported native actor role: CLASSIC_TRANSACTION_WIRE; unsupported native action: TransactionExchange |
+| `transaction.wire-commit-abort-continuity` | EXACT_WIRE | executable |  |
+| `transaction.wire-competing-sockets` | EXACT_WIRE | executable |  |
+| `transaction.wire-fenced-end-relay` | EXACT_WIRE | executable |  |
+| `transaction.wire-repeated-abort` | EXACT_WIRE | executable |  |
+| `transaction.wire-unknown-producer-reinit` | EXACT_WIRE | executable |  |
+| `transaction.wire-wrong-epoch-recovery` | EXACT_WIRE | executable |  |
 
 <!-- END GENERATED COVERAGE -->

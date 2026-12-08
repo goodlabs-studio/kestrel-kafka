@@ -28,7 +28,7 @@ public final class NativeActorSupport {
     private NativeActorSupport() {}
 
     private static final Set<Role> ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER,
-            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE);
+            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE);
     private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
 
     /** First reason, or empty when this executor can run the plan on the target. */
@@ -196,6 +196,8 @@ public final class NativeActorSupport {
         if (a instanceof CreateTopics) return true;
         // Classic group members: a native consumer per member on its own poll thread.
         // Exact classic group requests; the bounded client recovery algorithms are not executed.
+        // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
+        if (a instanceof TransactionExchange) return true;
         if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;
         if (a instanceof AwaitValues) return true;
