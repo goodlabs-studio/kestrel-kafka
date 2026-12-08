@@ -70,6 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
+                || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
                 || action instanceof ActorWorkload.CreateTopics || action instanceof ActorWorkload.EstablishRouting
@@ -150,6 +151,15 @@ final class ManagedCompletions {
                         admin.version().ifPresent(wire::setWireVersion);
                         actor(actors, admin.actor()).addTopicAdminObservations(wire);
                     } else throw unsupported(receipt);
+                }
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport outstanding) {
+                if (!outstanding.raw().isEmpty()) throw unsupported(claim);
+                for (var member : outstanding.members()) {
+                    var wire = ActorMemberReceipt.newBuilder().setStartOrdinal(member.ordinal()).setMember(member.member()).setErrorCode(member.error())
+                            .setJoinedMember(member.joinedMember());
+                    member.generation().ifPresent(wire::setGeneration);
+                    member.joinedGeneration().ifPresent(wire::setJoinedGeneration);
+                    actor(actors, member.actor()).addMemberReceipts(wire);
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksReport acks) {
                 for (var receipt : acks.receipts()) {

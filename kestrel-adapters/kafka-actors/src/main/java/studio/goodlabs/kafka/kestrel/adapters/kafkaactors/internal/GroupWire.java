@@ -56,6 +56,40 @@ final class GroupWire {
     }
 
     WireConnection connection() { return connection; }
+    /** The member identity this object holds; empty before a join. */
+    String memberId() { return memberId; }
+    int generation() { return generation; }
+
+    /**
+     * A JoinGroup that names {@code id} on this object's connection. Whether the identity belongs to this object is the caller's
+     * concern: a success from the member's own connection is adopted, any other answer is only reported.
+     */
+    int joinNamed(String id, boolean adopt, int timeoutMillis, String[] joined) throws IOException {
+        var response = join(id, timeoutMillis);
+        if (response.data().errorCode() == 0) {
+            joined[0] = response.data().memberId();
+            joined[1] = Integer.toString(response.data().generationId());
+            if (adopt) {
+                memberId = response.data().memberId();
+                generation = response.data().generationId();
+                leader = memberId.equals(response.data().leader());
+            }
+        }
+        return response.data().errorCode();
+    }
+
+    /** Heartbeat for {@code id} at {@code at} on this object's connection. */
+    int heartbeatNamed(String id, int at, int timeoutMillis) throws IOException {
+        var data = new HeartbeatRequestData().setGroupId(group).setGenerationId(at).setMemberId(id);
+        return connection.call(HeartbeatResponse.class, ApiKeys.HEARTBEAT, (short) 3, new HeartbeatRequest.Builder(data), CLIENT, timeoutMillis)
+                .data().errorCode();
+    }
+
+    /** LeaveGroup for {@code id} on this object's connection. */
+    int leaveNamed(String id, int timeoutMillis) throws IOException {
+        var builder = new LeaveGroupRequest.Builder(group, List.of(new MemberIdentity().setMemberId(id)));
+        return connection.call(LeaveGroupResponse.class, ApiKeys.LEAVE_GROUP, (short) 2, builder, CLIENT, timeoutMillis).data().errorCode();
+    }
     void close() { connection.close(); }
 
     /** FindCoordinator, then a fresh socket to the coordinator it names. */
