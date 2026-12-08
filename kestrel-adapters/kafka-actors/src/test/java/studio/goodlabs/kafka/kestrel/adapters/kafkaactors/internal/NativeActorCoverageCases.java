@@ -34,6 +34,7 @@ final class NativeActorCoverageCases {
     /** Every refusal reason must map to the issue that tracks it; first match wins, so the specific rules come first. */
     private static final List<Map.Entry<Pattern, Integer>> TRACKING = List.of(
             rule("native CreateTopics against kfake", 379),
+            rule("GROUP_ID_NOT_FOUND by kfake", 410),
             rule("SUBSCRIBED_CONSUMER|OpenSubscription|PollTopicRecords|StartPollWindow|JoinPollWindow", 359),
             rule("EXTERNAL_NATIVE|ExternalOpen|ExternalSend|ExternalFinish|ProbeApiVersions", 360),
             rule("external interventions|static group membership", 361),

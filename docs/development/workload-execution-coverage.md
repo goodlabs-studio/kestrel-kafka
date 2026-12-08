@@ -96,7 +96,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.group-capacity-retained` | EXACT_WIRE | executable |  |  |
-| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | [not implemented] unsupported native actor role: MANUAL_GROUP_CONSUMER; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: CommitRecord | #378 |
+| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: CommitRecord | #410, #378 |
 | `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | [kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
 | `consumer.late-join-after-removal` | EXACT_WIRE | executable |  |  |
 | `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |  |
@@ -148,7 +148,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |  |
 | `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control; [not implemented] unsupported native action: OpenDiscovery | #361, #378 |
 | `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] unsupported native actor role: MANUAL_GROUP_CONSUMER; [not implemented] unsupported native action: OpenKeyedProducer; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: ProduceKeyed; [not implemented] unsupported native action: PollProduced; [not implemented] exact controller administration route (DIRECT_CONTROLLER) is not executed | #378, #375 |
+| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset; [not implemented] unsupported native action: OpenKeyedProducer; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: ProduceKeyed; [not implemented] unsupported native action: PollProduced; [not implemented] exact controller administration route (DIRECT_CONTROLLER) is not executed | #410, #378, #375 |
 | `metadata.pipeline-fifo` | EXACT_WIRE | executable |  |  |
 | `metadata.pipeline-isolation` | EXACT_WIRE | executable |  |  |
 | `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] external interventions and barriers need explicit consumer control; [not implemented] unsupported native action: WirePartitionRead | #361, #375 |

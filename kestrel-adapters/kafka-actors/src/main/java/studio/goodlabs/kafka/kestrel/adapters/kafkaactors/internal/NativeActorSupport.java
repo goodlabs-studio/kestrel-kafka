@@ -50,9 +50,11 @@ public final class NativeActorSupport {
         for (var a : plan.actors()) {
             roles.put(a.id(), a.role());
             if (!ROLES.contains(a.role())) {
-                reasons.add(a.role() == Role.SUBSCRIBED_CONSUMER
-                        ? "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)"
-                        : "[not implemented] unsupported native actor role: " + a.role());
+                reasons.add(switch (a.role()) {
+                    case SUBSCRIBED_CONSUMER -> "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)";
+                    case MANUAL_GROUP_CONSUMER -> "[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset";
+                    default -> "[not implemented] unsupported native actor role: " + a.role();
+                });
                 continue;
             }
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
