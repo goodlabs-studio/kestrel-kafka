@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **77 executable** by the Java native executor, 85 refused.
+162 default actor plans: **78 executable** by the Java native executor, 84 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -190,7 +190,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control; unsupported native action: FinalizedFeature | #361, #376 |
 | `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |  |
 | `transaction.broker-timeout-recovery` | NATIVE_CLIENT | executable |  |  |
-| `transaction.classic-coordinator-move` | NATIVE_CLIENT | refused | unsupported native action: ReadTopics | #378 |
+| `transaction.classic-coordinator-move` | NATIVE_CLIENT | executable |  |  |
 | `transaction.classic-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
 | `transaction.classic-protocol-order` | NATIVE_CLIENT | executable |  |  |
 | `transaction.competing-producer-fencing` | NATIVE_CLIENT | executable |  |  |
