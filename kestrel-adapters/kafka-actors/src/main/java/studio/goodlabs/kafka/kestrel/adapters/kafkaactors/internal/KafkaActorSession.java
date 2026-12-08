@@ -520,11 +520,35 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(topic.equals(meta.topic()) && fixed(record) == meta.partition(), "native acknowledgment entity differs");
         return meta;
     }
+    /**
+     * An attempt that must end in success within its retry bound: the application resends the same record after a native
+     * refusal, paced by a short backoff, until it is acknowledged or the bound expires. Only the final success is reported;
+     * what the earlier attempts did on the wire is for the independent trace to show.
+     */
+    private void retriedAttempt(int ordinal, ProduceAttempt a, String topic) throws Exception {
+        var bound = new Deadline(a.retryMillis());
+        while (true) {
+            try {
+                send(writer(a.actor()), topic, a.record(), new Deadline(Math.min(a.timeoutMillis(), (int) Math.max(1, bound.left() / 1_000_000))));
+                break;
+            } catch (ExecutionException failure) {
+                if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException) throw failure;
+            } catch (KafkaException nativeError) {
+                if (nativeError instanceof InterruptException) throw nativeError;
+            }
+            bound.remaining(); // the retry bound, not a Kafka result, ends the attempt
+            TimeUnit.MILLISECONDS.sleep(200); // pacing between resends, not synchronization
+        }
+        var receipt = new ProducerOutcomeReport.Attempt(a.actor(), ordinal, topic, fixed(a.record()), true, "", OptionalInt.empty(), false);
+        ProducerOutcomeAdmission.validate(plan.topic(), Map.of(ordinal, a), Optional.of(new ProducerOutcomeReport(List.of(receipt))), List.of());
+        outcomes.add(receipt);
+    }
     private void attempt(int ordinal, ProduceAttempt a) throws Exception {
         var deadline = new Deadline(a.timeoutMillis());
         String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
         String error = "";
         OptionalInt code = OptionalInt.empty();
+        if (a.retryMillis() != 0) { retriedAttempt(ordinal, a, topic); return; }
         try { send(writer(a.actor()), topic, a.record(), deadline); }
         catch (ExecutionException failure) {
             if (!(failure.getCause() instanceof KafkaException nativeError) || localOutcome(nativeError)) throw failure;

@@ -200,7 +200,8 @@ public final class NativeActorSupport {
     private static boolean supports(Action a) {
         if (a instanceof Produce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
         if (a instanceof QueueProduce p) return p.records().stream().allMatch(NativeActorSupport::fixed);
-        if (a instanceof ProduceAttempt p) return fixed(p.record()) && p.retryMillis() == 0
+        // A retry window is meaningful only when the attempt must end in success; the plan declares no other form.
+        if (a instanceof ProduceAttempt p) return fixed(p.record()) && (p.retryMillis() == 0 || p.outcome() == AttemptOutcome.SUCCESS)
                 && p.outcome() != AttemptOutcome.CLIENT_FAILURE;
         // Exact wire: only the stated, unretried FindCoordinator v4 batch is executed over a plain socket.
         if (a instanceof LookupCoordinator l) return l.version() == 4 && !l.retryRetriable();

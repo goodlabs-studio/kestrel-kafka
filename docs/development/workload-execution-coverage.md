@@ -57,7 +57,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **63 executable** by the Java native executor, 99 refused.
+162 default actor plans: **71 executable** by the Java native executor, 91 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -104,7 +104,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.membership-errors-then-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.mixed-coordinator-discovery` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator | #377 |
 | `consumer.mixed-offset-fetch` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: BindGroupCoordinator; unsupported native action: BatchOffsetFetch; unsupported native action: LookupCoordinator | #377 |
-| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative; unsupported native action: ProduceAttempt | #359, #374, #373 |
+| `consumer.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
 | `consumer.native-classic-lifecycle` | NATIVE_CLIENT | executable |  |  |
 | `consumer.native-coordinator-move` | NATIVE_CLIENT | executable |  |  |
 | `consumer.retired-generation-late-heartbeat` | EXACT_WIRE | refused | unsupported native action: MemberRequest; unsupported native action: AwaitMemberRequest | #375 |
@@ -166,21 +166,21 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.duplicate-sequence-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `produce.existing-client-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.first-init-loss-unknown-id` | NATIVE_CLIENT | refused | unsupported native producer profile: writer | #372 |
-| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt; unsupported native action: PollNative | #359, #373, #374 |
+| `produce.graceful-leader-restart` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: PollNative | #359, #374 |
 | `produce.held-head-pipeline` | NATIVE_CLIENT | executable |  |  |
 | `produce.inflight-backend-disconnect` | NATIVE_CLIENT | refused | unsupported native action: OpenRawProducer; unsupported native action: StartRawProduce; unsupported native action: AwaitRawProduce; unsupported native action: CheckRawConnection | #375 |
-| `produce.invalid-epoch-recovery` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
-| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata; unsupported native action: ProduceAttempt | #375, #373 |
+| `produce.invalid-epoch-recovery` | NATIVE_CLIENT | executable |  |  |
+| `produce.leader-outage-bootstrap-up` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: WireMetadata | #375 |
 | `produce.leader-recovery-intervention` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
 | `produce.mixed-topic-outcomes` | EXACT_WIRE | refused | unsupported native action: WireBatchProduce | #375 |
-| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt | #359, #373 |
-| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER; unsupported native action: ProduceAttempt | #359, #373 |
+| `produce.native-all-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
+| `produce.native-broker-outage` | NATIVE_CLIENT | refused | unsupported native actor role: SUBSCRIBED_CONSUMER | #359 |
 | `produce.non-transactional-init` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native action: EstablishRouting; unsupported native action: WireInitProducerId | #375 |
 | `produce.oversized-terminal` | NATIVE_CLIENT | executable |  |  |
 | `produce.repeated-leader-flips` | NATIVE_CLIENT | executable |  |  |
 | `produce.replica-shortfall-before-apply` | EXACT_WIRE, NATIVE_CLIENT | refused | unsupported native producer profile: native | #372 |
 | `produce.sequence-error-route-stability` | NATIVE_CLIENT | refused | external interventions and barriers need explicit consumer control | #361 |
-| `produce.spurious-unknown-topic` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `produce.spurious-unknown-topic` | NATIVE_CLIENT | executable |  |  |
 | `produce.stale-leader-answer` | NATIVE_CLIENT | executable |  |  |
 | `produce.topic-authorization-isolation` | NATIVE_CLIENT | executable |  |  |
 | `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |  |
@@ -205,16 +205,16 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.implicit-offset-atomicity` | NATIVE_CLIENT | refused | unsupported native actor role: GROUP_TRANSACTION; unsupported native action: FinalizedFeature; unsupported native action: SeedRecord; unsupported native action: ProcessOne | #376 |
 | `transaction.implicit-protocol-order` | NATIVE_CLIENT | refused | unsupported native action: FinalizedFeature | #376 |
 | `transaction.init-response-loss` | NATIVE_CLIENT | refused | Java initTransactions() is synchronous: a withheld InitProducerId response blocks the actor before the control lane can release it | #362 |
-| `transaction.invalid-epoch-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
-| `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
-| `transaction.invalid-state-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
-| `transaction.invalid-state-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.invalid-epoch-end` | NATIVE_CLIENT | executable |  |  |
+| `transaction.invalid-epoch-enrol` | NATIVE_CLIENT | executable |  |  |
+| `transaction.invalid-state-end` | NATIVE_CLIENT | executable |  |  |
+| `transaction.invalid-state-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.leader-crash-atomicity` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction | #376 |
 | `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `transaction.native-produce-identity` | NATIVE_CLIENT | refused | unsupported native action: ObserveProducerIdentity | #376 |
 | `transaction.overlapping-init-fencing` | EXACT_WIRE | refused | unsupported native action: StartTransactionInit; unsupported native action: AwaitTransactionInit; unsupported native action: ProbeSupersededTransaction | #376 |
-| `transaction.producer-fenced-end` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
-| `transaction.producer-fenced-enrol` | NATIVE_CLIENT | refused | unsupported native action: ProduceAttempt | #373 |
+| `transaction.producer-fenced-end` | NATIVE_CLIENT | executable |  |  |
+| `transaction.producer-fenced-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.rejected-end-reuse` | NATIVE_CLIENT | executable |  |  |
 | `transaction.unknown-producer-recovery` | NATIVE_CLIENT | refused | unsupported native action: ResolveTransaction; unsupported native action: SettleTransaction; unsupported native action: RecoverTransaction | #376 |
 | `transaction.wire-commit-abort-continuity` | EXACT_WIRE | executable |  |  |
