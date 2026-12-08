@@ -51,7 +51,7 @@ final class ManagedCompletions {
         return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Checkpoint
                 || action instanceof ActorWorkload.WireConnect
                 // opening a client yields no receipt
-                || action instanceof ActorWorkload.OpenDirectConsumer
+                || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
                 // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
                 || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange
                 || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
