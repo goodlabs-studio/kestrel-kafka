@@ -94,6 +94,7 @@ class ProtocolProbeTest {
                 try { ProtocolProbe.handshaken(address, budget); } catch (Throwable t) { failure.set(t); }
             });
             client.start();
+            server.setSoTimeout(10_000); // a regression that never connects fails here instead of hanging
             try (var accepted = server.accept()) {
                 accepted.setSoTimeout(10_000);
                 assertThat(accepted.getInputStream().read()).as("the peer sees the connection closed, not left open").isEqualTo(-1);
