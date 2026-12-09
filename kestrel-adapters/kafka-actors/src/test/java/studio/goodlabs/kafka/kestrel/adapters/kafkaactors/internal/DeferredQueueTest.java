@@ -19,7 +19,7 @@ class DeferredQueueTest {
         assertThat(new DeferredQueue<String>().offer("a")).isFalse();
     }
 
-    @Test void heldWorkIsSentInSubmissionOrderByTheFlushAloneWithNoLaterAction() {
+    @Test void heldWorkIsSentInSubmissionOrderByTheFlushAloneWithNoLaterAction() throws Exception {
         var q = new DeferredQueue<String>();
         q.begin();
         assertThat(q.offer("a")).isTrue();
@@ -31,7 +31,7 @@ class DeferredQueueTest {
         assertThat(q.offer("d")).as("the deferral has ended: the caller sends directly").isFalse();
     }
 
-    @Test void workOfferedWhileABatchIsBeingSentJoinsTheNextBatchInOrder() {
+    @Test void workOfferedWhileABatchIsBeingSentJoinsTheNextBatchInOrder() throws Exception {
         var q = new DeferredQueue<String>();
         q.begin();
         q.offer("a");

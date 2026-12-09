@@ -1231,11 +1231,33 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         w.initPending = true;
         w.initOrdinal = ordinal;
         operations.launch(ordinal, actor, "kestrel-native-init-" + actor, () -> {
-            w.producer.initTransactions();
-            w.producer.beginTransaction();
-            w.deferral.flush(record -> w.dispatch(plan.topic(), record)); // sent because the identity exists, not because a later action asks
+            // sent because the identity exists, not because a later action asks; every step is held to the one budget
+            establishAndFlush(new IdentitySteps() {
+                @Override public void initTransactions() { w.producer.initTransactions(); }
+                @Override public void beginTransaction() { w.producer.beginTransaction(); }
+            }, w.deferral, w.initBudget, record -> w.dispatch(plan.topic(), record));
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
+    }
+    /** The two client calls that establish a native transactional identity. */
+    interface IdentitySteps {
+        void initTransactions() throws Exception;
+        void beginTransaction() throws Exception;
+    }
+    /**
+     * Establish the identity and send the work queued beside it, holding every step to {@code budget}: it is checked before the identity
+     * exchange, between each step, before each send and after each send (the last one included), so a spent budget stops the work rather
+     * than letting it run on. A client call that is already blocked is bounded by its own {@code max.block.ms} and by the owner's
+     * watchdog, which interrupts it at the budget plus its grace; a call or a send that returns after the budget is spent is a failure,
+     * never accepted late.
+     */
+    static <T> void establishAndFlush(IdentitySteps steps, DeferredQueue<T> deferral, Deadline budget, DeferredQueue.Sender<T> send) throws Exception {
+        budget.remaining();
+        steps.initTransactions();
+        budget.remaining();
+        steps.beginTransaction();
+        budget.remaining();
+        deferral.flush(item -> { budget.remaining(); send.send(item); budget.remaining(); });
     }
     /** The writer, once any outstanding identity has been established and the work queued beside it has been sent. */
     private Writer identifiedWriter(String id) throws Exception {
