@@ -1,0 +1,4 @@
+Licence: Apache-2.0.
+Established: io.grpc:grpc-stub 1.68.1. The POM declares Apache 2.0. NOTICE is the NOTICE.txt of grpc-java at tag v1.68.1.
+LICENSE is the Apache License 2.0 text, identical to https://www.apache.org/licenses/LICENSE-2.0.txt (the same text as this project's LICENSE); the dependency's jar carries no licence text of its own.
+Reviewed for #463 when the host jar started to keep the licence of every bundled dependency.

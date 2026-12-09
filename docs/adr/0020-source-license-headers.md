@@ -47,3 +47,15 @@ Whether GoodLabs Studio is the copyright holder of contributions from outside th
 ## Verified by
 
 `./gradlew spotlessCheck`, run again after `spotlessApply` to show it changes nothing; the byte-for-byte comparison of the migration (removing the block from each new file and the old two lines from each original leaves identical bytes); a changed template line reaching every covered file in each language; a block with other dash counts and content replaced in place with the text around it kept; duplicate, unpaired and reversed markers each refused with the file left unchanged; deleting the block from one file of each language, and adding a staged file without one, each of which fails the check; and `:kestrel-tests:remote-go:checkRemoteBindings`.
+
+## Amendment (proposed, #463): outside contributions and additional copyright holders
+
+**Status of this amendment:** Proposed (the header enforcement of item 3 is implemented in the same change; the policy of items 1 and 2 awaits a maintainer). The accepted text above is unchanged; where the two differ, the amendment states the intended policy once a maintainer accepts it. It does not change the project licence (Apache-2.0), the header mechanism or the header template.
+
+1. **Inbound equals outbound.** A contribution from outside the organisation is accepted under the same licence as the project, Apache-2.0 (the inbound licence is the outbound licence, as Section 5 of the Apache License already provides for a contribution submitted for inclusion). There is no contributor licence agreement and no copyright assignment.
+2. **Contributors keep their copyright.** GoodLabs Studio is the default copyright holder of the files it creates, and it does not become the holder of what others write. This resolves the first question left under "Not decided" above.
+3. **The header allows additional holders.** The managed block keeps its two required parts: the `SPDX-License-Identifier: Apache-2.0` line is mandatory (a file with another or no identifier is corrected to it), and the `SPDX-FileCopyrightText: 2026 GoodLabs Studio` line stays as the default holder. A block may also carry further `SPDX-FileCopyrightText: <year or years> <holder>` lines of contributors; `spotlessApply` keeps them, in order, directly after the GoodLabs Studio line, and `spotlessCheck` accepts them. A copyright line that does not have that shape (no year, no holder) is not treated as a holder and is replaced like any other unmanaged line in the block.
+4. **Still excluded.** Vendored third-party files (`third_party/`), generated bindings and the other files of decision 4 above keep their own notices, which are never edited.
+5. **Verified by** `verifyLicenseHeaderPolicy` (part of `spotlessCheck`): a file with additional contributor lines is accepted and not rewritten, the mandatory lines are restored with the contributor's lines kept, a wrong licence identifier is corrected, and a malformed line is not mistaken for a holder.
+
+Where contributors are asked to add their line (a contribution guide) is outside this ADR; the year policy and REUSE metadata remain undecided.

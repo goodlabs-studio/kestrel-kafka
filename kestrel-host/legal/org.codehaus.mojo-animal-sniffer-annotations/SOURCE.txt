@@ -1,0 +1,4 @@
+Licence: MIT.
+Established: org.codehaus.mojo:animal-sniffer-annotations 1.24. The POM of its parent, animal-sniffer-parent 1.24, declares MIT license, and the source files carry the MIT licence header (Copyright (c) 2008 Kohsuke Kawaguchi and codehaus.org).
+LICENSE is the LICENSE file of the mojohaus/animal-sniffer repository (master, Copyright (c) 2009 codehaus.org). Its copyright year differs from the source headers; both are kept as found.
+Reviewed for #463.

@@ -1,0 +1,12 @@
+KESTREL
+Copyright 2026 GoodLabs Studio
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes a modified copy of kfake from franz-go
+(https://github.com/twmb/franz-go), Copyright 2020, Travis Bischel,
+licensed under the BSD 3-Clause License. The upstream licence and the record
+of the modifications are kept with the source in
+kestrel-backends/kfake/third_party/kfake (LICENSE and PATCHES.md).
+
+Third-party components keep their own licences. See THIRD_PARTY.md.

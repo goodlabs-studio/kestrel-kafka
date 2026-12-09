@@ -114,6 +114,27 @@ object LicenseHeader {
     // prefix and both markers padded with dashes to one width (at least 63, more if a content line is longer).
     private fun licenseBlock(prefix: String, header: List<String>): List<String> {
         val body = header.map { "$prefix $it" }
+        return framed(prefix, body)
+    }
+
+    private const val COPYRIGHT = "SPDX-FileCopyrightText:"
+
+    // An additional copyright holder (ADR-0020 amendment): `SPDX-FileCopyrightText: <year or years> <holder>`, as the SPDX tag defines it
+    // for a person or organisation that contributed to the file. Anything else in the block that the template does not have is not one
+    // and is replaced, as before.
+    private val holder = Regex("^" + Regex.escape(COPYRIGHT) + " (?:\\(c\\) )?\\d{4}(?:-\\d{4})?(?:, ?\\d{4}(?:-\\d{4})?)* +\\S.*$")
+
+    // The block's lines for a file: the template's, with the additional holders found in the file's existing block kept, in their order,
+    // right after the template's own copyright lines. The template's copyright line (GoodLabs Studio) and the Apache-2.0 identifier are
+    // always there, whatever the file held.
+    private fun withHolders(prefix: String, header: List<String>, existing: List<String>): List<String> {
+        val extras = existing.map { it.removePrefix(prefix).trimStart() }.filter { it !in header && holder.matches(it) }.distinct()
+        if (extras.isEmpty()) return licenseBlock(prefix, header)
+        val at = header.indexOfLast { it.startsWith(COPYRIGHT) }.let { if (it >= 0) it + 1 else header.indexOfFirst { l -> l.startsWith("SPDX-License-Identifier:") }.coerceAtLeast(0) }
+        return licenseBlock(prefix, header.take(at) + extras + header.drop(at))
+    }
+
+    private fun framed(prefix: String, body: List<String>): List<String> {
         val width = maxOf(63, body.maxOf { it.length + 1 })
         fun marker(title: String) = "$prefix -- $title ".padEnd(width, '-')
         return listOf(marker("LICENSE HEADER")) + body + listOf(marker("END LICENSE HEADER"))
@@ -135,7 +156,7 @@ object LicenseHeader {
             "more than one license header block (opening markers at lines ${opens.map { it + 1 }}, closing at ${closes.map { it + 1 }})"
         }
         require(opens.size == closes.size) { "an unpaired license header marker (${opens.size} opening, ${closes.size} closing)" }
-        val block = licenseBlock(prefix, header)
+        val block = if (opens.size == 1 && opens[0] < closes[0]) withHolders(prefix, header, lines.subList(opens[0] + 1, closes[0])) else licenseBlock(prefix, header)
         val skipped = lines.takeWhile { skipLines?.containsMatchIn(it) == true }.size
         if (opens.isEmpty()) {
             val rest = lines.drop(skipped)
@@ -196,6 +217,54 @@ headerFormat("protoHeader", "//", tracked(".proto"))
 headerFormat("shellHeader", "#", tracked(".sh"), skipLines = "^#!.*")
 headerFormat("yamlHeader", "#", tracked(".yml", ".yaml"))
 headerFormat("pythonHeader", "#", tracked(".py"), skipLines = "^#!.*|" + pythonEncoding.pattern)
+
+// The header policy on fixtures (ADR-0020, amendment): the Apache-2.0 identifier and the GoodLabs Studio copyright line are mandatory, and the
+// copyright lines of other contributors are permitted and kept. A file that already has them is not rewritten; one missing the mandatory
+// lines gets them without losing the contributor's; a malformed extra line is not mistaken for a holder.
+val verifyLicenseHeaderPolicy by tasks.registering {
+    description = "Proves a file with an additional contributor copyright line passes the header check unchanged, and the mandatory lines are still enforced."
+    group = "verification"
+    val template = licenseHeaderLines
+    doLast {
+        val problems = mutableListOf<String>()
+        fun block(prefix: String, vararg lines: String) =
+            listOf("$prefix -- LICENSE HEADER ".padEnd(63, '-')) + lines.map { "$prefix $it" } +
+                listOf("$prefix -- END LICENSE HEADER ".padEnd(63, '-'))
+        fun apply(raw: String, prefix: String = "//") = LicenseHeader.withLicenseBlock(raw, prefix, null, template)
+        val holderLine = "SPDX-FileCopyrightText: 2027 Ada Lovelace"
+        val second = "SPDX-FileCopyrightText: 2026-2027 Example Contributor Ltd"
+        val code = "\npackage p;\n"
+
+        for (prefix in listOf("//", "#")) {
+            val withHolder = (block(prefix, template.first(), holderLine, second, *template.drop(1).toTypedArray())).joinToString("\n") + code
+            if (apply(withHolder, prefix) != withHolder) problems += "a file with extra contributor copyright lines ($prefix) was rewritten"
+            val canonical = (block(prefix, *template.toTypedArray())).joinToString("\n") + code
+            if (apply(canonical, prefix) != canonical) problems += "a canonical file ($prefix) was rewritten"
+            val plain = apply(code.trimStart(), prefix)
+            if (plain != (block(prefix, *template.toTypedArray()).joinToString("\n") + "\n\n" + code.trimStart())) problems += "a file with no header did not get exactly the template ($prefix)"
+        }
+
+        // The mandatory lines come back when the file dropped or changed them, with the contributor's line preserved.
+        val noDefault = block("//", holderLine, template.last()).joinToString("\n") + code
+        val repaired = apply(noDefault).lines()
+        if (repaired.none { it == "// ${template.first()}" }) problems += "the GoodLabs Studio default holder was not restored"
+        if (repaired.none { it == "// $holderLine" }) problems += "the contributor's copyright line was lost when the default holder was restored"
+        val wrongLicense = block("//", template.first(), holderLine, "SPDX-License-Identifier: GPL-3.0-only").joinToString("\n") + code
+        val fixed = apply(wrongLicense).lines()
+        if (fixed.any { it.contains("GPL-3.0") }) problems += "a file claiming another licence kept it"
+        if (fixed.none { it == "// ${template.last()}" }) problems += "the Apache-2.0 identifier is not mandatory"
+        if (fixed.none { it == "// $holderLine" }) problems += "the contributor's line was lost when the licence identifier was corrected"
+        val malformed = block("//", template.first(), "SPDX-FileCopyrightText: someone", template.last()).joinToString("\n") + code
+        if (apply(malformed).contains("someone")) problems += "a copyright line without a year was kept as if it named a holder"
+        val twice = apply(withHolderBlock(template, holderLine, second))
+        if (apply(twice) != twice) problems += "the header is not stable under a second pass"
+        if (problems.isNotEmpty()) throw GradleException("the license header policy is wrong:\n  - " + problems.joinToString("\n  - "))
+    }
+}
+fun withHolderBlock(template: List<String>, vararg holders: String): String =
+    (listOf("// -- LICENSE HEADER ------------------------------------------") + (listOf(template.first()) + holders + template.drop(1)).map { "// $it" } +
+        listOf("// -- END LICENSE HEADER --------------------------------------")).joinToString("\n") + "\npackage p;\n"
+tasks.named("spotlessCheck") { dependsOn(verifyLicenseHeaderPolicy) }
 
 // --- Verification lifecycle ---------------------------------------------------------------------------------------------------
 //
