@@ -3,7 +3,7 @@
 !!! warning "Experimental"
     This recipe uses the remote consumer API `kestrel.remote.v1`, which is Accepted as an **experimental** pre-1.0
     contract, with parts not yet built, and a host distributed in the verified release archive or development pin. See the status table
-    in [Quickstart: remote control](../getting-started/remote.md#implementation-status-versus-contract-acceptance).
+    in [Quickstart: remote control](../getting-started/remote.md#compatibility-and-support).
 
 ## Problem
 
