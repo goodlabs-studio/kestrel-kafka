@@ -21,6 +21,33 @@ KESTREL is a framework for controlled Kafka resilience experiments. It separates
 
 Your application uses an ordinary Kafka client and the returned bootstrap endpoints. KESTREL controls the environment, not the application's implementation or its operating-system scheduler. A proxy can itself be the system under test; your harness is responsible for starting it, wiring its upstream and exercising its client-facing endpoint.
 
+## Five independent choices
+
+An experiment is described by five choices. They are independent, but not every combination is available: runtime admission and capability negotiation decide what can run, and [capabilities](capabilities.md) says how to check.
+
+| Choice | Options |
+|---|---|
+| **Consumer objective** | Reuse a catalogue experiment, test your own implementation, compose an experiment with your own checks, or author a new one. |
+| **Orchestration ownership** | KESTREL-managed (scenario execution) or consumer-managed ([imperative cluster control](../using/imperative.md), for a harness that already owns orchestration). |
+| **Workload execution** | A managed executor that performs a declared plan (the Java actor API), or a workload you provide and bind: an external workload, or a supplied native workload for a Java-authored scenario. |
+| **Control interface** | The Java `Kestrel` facade, or the versioned remote API (`kestrel.remote.v1`). |
+| **Execution target** | kfake (the packaged simulator) or real Apache Kafka. |
+
+Orchestration ownership is not workload execution: KESTREL can orchestrate a run whose workload you drive, and your harness can own orchestration while KESTREL only provides the cluster. The control interface carries control, never Kafka traffic: the system under test always talks native Kafka to the cluster.
+
+## The life of an experiment
+
+1. **Select or author** a behavioral specification: a catalogue revision, or one you compose or write.
+2. **Bind** its parameters, the execution target and the workload.
+3. **Establish eligibility.** Admission checks the definition, the target's advertised capabilities and the workload requirements. A refusal is reported as `Unsupported`, `Inapplicable` or `Invalid`, never as a pass and never by silently weakening the experiment.
+4. **Execute.** KESTREL coordinates the workload and interventions: faults, mutations, checkpoints.
+5. **Evaluate** the outcome against the recorded evidence.
+6. **Release** everything the run owns, whatever the outcome.
+
+![Protocol observations, workload reports and independent witnesses are judged together by the assertions to give an outcome; only Passed is success.](../../assets/evidence-to-verdict.svg)
+
+Three kinds of evidence meet at the verdict and are never confused: what the backend recorded, what your client reports, and what the backend's own state says. See [evidence](evidence.md) and [outcomes](outcomes.md).
+
 ## Design an experiment before choosing methods
 
 | Question | KESTREL concept | Example |

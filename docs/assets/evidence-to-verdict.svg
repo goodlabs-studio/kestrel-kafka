@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-labelledby="t d" font-family="'Helvetica Neue', Arial, sans-serif">
+  <title id="t">From evidence to a verdict</title>
+  <desc id="d">Three kinds of evidence feed the assertions of an experiment. Protocol observations are recorded by the backend. Workload reports are the client's own claims. Independent witnesses are the backend's own read of cluster state. The assertions judge them together and only Passed is success.</desc>
+  <style>
+    :root { --ink: #062046; --muted: #4a5d78; --bg: #ffffff; --card: #f3f6fa; --line: #b9c6d8; --accent: #FD6805; --good: #1a7f4b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #e8eef7; --muted: #a9b8cc; --bg: #0b1a30; --card: #10213a; --line: #35496a; --accent: #ffad73; --good: #5fd09a; }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); stroke-width: 1; }
+    .card { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+    .claim { fill: var(--card); stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 6 4; }
+    .verdict { fill: var(--card); stroke: var(--good); stroke-width: 2.5; }
+    .h { fill: var(--ink); font-size: 17px; font-weight: 700; }
+    .t { fill: var(--ink); font-size: 14px; }
+    .m { fill: var(--muted); font-size: 13px; }
+    .tag { font-size: 12px; font-weight: 700; letter-spacing: .06em; }
+    .arrow { stroke: var(--muted); stroke-width: 2; fill: none; }
+    .head { fill: var(--muted); }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" class="head"/>
+    </marker>
+  </defs>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="329" rx="12"/>
+
+  <rect class="card" x="20" y="24" width="330" height="82" rx="10"/>
+  <text class="h" x="36" y="52">Protocol observations</text>
+  <text class="t" x="36" y="75">Requests, responses, faults applied,</text>
+  <text class="t" x="36" y="94">recorded by the backend as it runs</text>
+
+  <rect class="claim" x="20" y="124" width="330" height="82" rx="10"/>
+  <text class="h" x="36" y="152">Workload reports</text>
+  <text class="t" x="36" y="175">What your client says it saw:</text>
+  <text class="t" x="36" y="194">a claim, never independent state</text>
+
+  <rect class="card" x="20" y="224" width="330" height="82" rx="10"/>
+  <text class="h" x="36" y="252">Independent witnesses</text>
+  <text class="t" x="36" y="275">The backend's own read of offsets and</text>
+  <text class="t" x="36" y="294">logs, which no fault rule can see</text>
+
+  <rect class="card" x="430" y="94" width="200" height="142" rx="10"/>
+  <text class="h" x="446" y="126">Assertions</text>
+  <text class="t" x="446" y="152">Judged together on</text>
+  <text class="t" x="446" y="172">a complete trace</text>
+  <text class="m" x="446" y="202">protocol · application ·</text>
+  <text class="m" x="446" y="220">evidence</text>
+
+  <rect class="verdict" x="710" y="94" width="230" height="142" rx="10"/>
+  <text class="h" x="726" y="126">Outcome</text>
+  <text class="t" x="726" y="152" style="fill: var(--good); font-weight: 700">Passed: success</text>
+  <text class="m" x="726" y="178">Failed · Unsupported ·</text>
+  <text class="m" x="726" y="196">Inapplicable · Invalid ·</text>
+  <text class="m" x="726" y="214">Cancelled · InfrastructureError</text>
+
+  <path class="arrow" d="M350 65 C390 65 390 140 426 150" marker-end="url(#a)"/>
+  <path class="arrow" d="M350 165 H426" marker-end="url(#a)"/>
+  <path class="arrow" d="M350 265 C390 265 390 190 426 180" marker-end="url(#a)"/>
+  <path class="arrow" d="M630 165 H706" marker-end="url(#a)"/>
+</svg>
