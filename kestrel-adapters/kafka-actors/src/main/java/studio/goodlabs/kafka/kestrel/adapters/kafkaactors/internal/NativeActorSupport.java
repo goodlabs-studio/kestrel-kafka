@@ -217,7 +217,7 @@ public final class NativeActorSupport {
         if (a instanceof OpenDiscovery d) return d.allowAutoCreation() && d.unknownTopicRetries().isEmpty() && d.deliveryMillis() == 0
                 && d.metadataMinAgeMillis() == 0 && d.metadataMaxAgeMillis() == 0;
         if (a instanceof StartTransactionInit || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction) return true;
-        if (a instanceof ObserveProducerIdentity || a instanceof SeedRecord || a instanceof ProcessOne) return true;
+        if (a instanceof ObserveProducerIdentity || a instanceof SeedRecord || a instanceof ProcessOne || a instanceof ShareCoordinatorLookup) return true;
         if (a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction) return true;
         if (a instanceof BatchOffsetFetch || a instanceof StageTransactionalOffset || a instanceof StableOffsetFetch) return true;
         if (a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator) return true;

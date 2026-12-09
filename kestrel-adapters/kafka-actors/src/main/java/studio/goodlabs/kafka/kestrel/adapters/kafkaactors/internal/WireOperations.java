@@ -50,6 +50,37 @@ final class WireOperations {
                 new MetadataRequest.Builder(List.of(topic), autoCreate, (short) version, (short) version), CLIENT, timeoutMillis);
     }
 
+    /**
+     * The share coordinator for one partition, then the group coordinator, on the one retained connection. The topic UUID is the one
+     * the broker itself advertised in Metadata (v12), never supplied by the plan; the share key is the v6 wire key built from it,
+     * with key type 2, and the group lookup is the ordinary v4 request. Nothing is retried or reinterpreted.
+     */
+    static studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt shareCoordinator(WireConnection wire, int ordinal,
+            studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ShareCoordinatorLookup a) throws IOException {
+        var key = a.key();
+        var topic = metadataOf(wire, key.topic(), 12, false, a.timeoutMillis()).data().topics().stream()
+                .filter(t -> key.topic().equals(t.name())).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Metadata response does not name " + key.topic()));
+        if (topic.errorCode() != 0) throw new IllegalStateException("Metadata for " + key.topic() + " answered error " + topic.errorCode());
+        var topicId = hex(topic.topicId());
+        var share = coordinator(wire, 6, SHARE_KEY_TYPE, key.wireKey(topicId), a.timeoutMillis());
+        var group = coordinator(wire, 4, GROUP_KEY_TYPE, key.group(), a.timeoutMillis());
+        return new studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt(a.actor(), ordinal, key, topicId, share, group);
+    }
+    private static final byte GROUP_KEY_TYPE = 0, SHARE_KEY_TYPE = 2;
+    private static studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport.Key coordinator(WireConnection wire, int version,
+            byte keyType, String key, int timeoutMillis) throws IOException {
+        var data = new org.apache.kafka.common.message.FindCoordinatorRequestData().setKeyType(keyType).setCoordinatorKeys(List.of(key));
+        var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class, ApiKeys.FIND_COORDINATOR, (short) version,
+                new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), CLIENT, timeoutMillis);
+        var answers = response.coordinators();
+        if (answers.size() != 1 || !answers.get(0).key().equals(key)) throw new IllegalStateException("the coordinator answer does not name the one key asked for");
+        var got = answers.get(0);
+        return got.errorCode() == 0
+                ? new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport.Key(got.key(), 0, got.nodeId(), got.host() + ":" + got.port())
+                : new studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport.Key(got.key(), got.errorCode(), -1, "");
+    }
+
     /** One exact named Metadata request and its response as typed observations. */
     static ProtocolExchangeReport.Metadata metadata(WireConnection wire, int ordinal, WireMetadata a) throws IOException {
         var response = metadataOf(wire, a.topic(), a.version(), a.allowAutoCreation(), a.timeoutMillis());

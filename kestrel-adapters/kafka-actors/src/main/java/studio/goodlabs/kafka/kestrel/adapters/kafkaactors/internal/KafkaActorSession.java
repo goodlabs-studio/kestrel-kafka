@@ -71,6 +71,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
     private final List<NativeProducerIdentityReport.Observation> identities = new ArrayList<>();
+    private final List<ShareCoordinatorReport.Receipt> shares = new ArrayList<>();
     private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
     private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
     private final Map<String, OverlappingInitReport.Init> lastInit = new LinkedHashMap<>();
@@ -337,6 +338,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var leader = WireConnection.open(address, a.timeoutMillis());
         current.close();
         wires.put(a.actor(), leader);
+    }
+    private void shareCoordinatorLookup(int ordinal, ShareCoordinatorLookup a) throws Exception {
+        shares.add(WireOperations.shareCoordinator(wire(a.actor()), ordinal, a));
     }
     private void wireMetadata(int ordinal, WireMetadata a) throws Exception {
         var receipt = WireOperations.metadata(wire(a.actor()), ordinal, a);
@@ -1257,6 +1261,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(a);
+        else if (action instanceof ShareCoordinatorLookup a) shareCoordinatorLookup(ordinal, a);
         else if (action instanceof ProcessOne a) processOne(ordinal, a);
         else if (action instanceof ObserveProducerIdentity a) observeProducerIdentity(ordinal, a);
         else if (action instanceof StartTransactionInit a) startTransactionInit(ordinal, a);
@@ -1322,6 +1327,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
         if (!identities.isEmpty()) result.add(new NativeProducerIdentityReport(identities));
+        if (!shares.isEmpty()) result.add(new ShareCoordinatorReport(shares));
         if (!resolutions.isEmpty()) result.add(new TransactionResolutionReport(resolutions.values().stream().map(s -> new TransactionResolutionReport.Resolution(
                 s.actor, s.ordinal, s.produced, s.produceError, s.commitAttempted, s.committed, s.commitError, s.abortAttempted, s.abortError, s.settlement)).toList(), recoveries));
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));

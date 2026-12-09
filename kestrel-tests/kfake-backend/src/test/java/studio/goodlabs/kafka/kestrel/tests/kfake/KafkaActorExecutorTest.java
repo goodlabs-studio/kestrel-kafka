@@ -63,6 +63,8 @@ class KafkaActorExecutorTest {
     /** A consume-transform-produce session commits its output and the consumed offset together; the group move recovers by reprocessing. */
     @Test void classicConsumeTransformProduceCommitsOutputAndOffsetTogether() throws Exception { run("transaction.classic-offset-atomicity"); }
     @Test void groupTransactionSurvivesACoordinatorMoveOnItsOffsetCommit() throws Exception { run("transaction.group-coordinator-move-atomicity"); }
+    /** The share key carries the topic UUID the broker advertised; placement is judged by an independent witness and the request trace. */
+    @Test void shareCoordinatorLookupUsesTheAdvertisedTopicIdAndIsJudgedByPlacement() throws Exception { run("coordinator.share-partition-isolation"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
