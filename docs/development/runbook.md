@@ -93,3 +93,11 @@ To retain a new result: run the differential, copy `build/conformance/<scenario>
 ## System verification
 
 For a clean local candidate revision, run the [acceptance campaign](system-verification.md). It records each stage and the exact revision, runs ordinary verification, documentation, pinned distribution, separate real-Kafka suites, regression controls and repeated verification without retries. Do not use `kestrel.pin.allowDirty`, omit Docker-dependent stages, or treat a reduced campaign as full acceptance.
+
+## Third-party notices
+
+What a distribution redistributes carries the notices of it, derived from what it is built from (policy: `THIRD_PARTY.md`; headers: ADR-0020).
+
+- **Sidecar jars** (Go): `:kestrel-dist:kestrel-backend-kfake-sidecar:sidecarNotices-<platform>` runs `go-licenses` (pinned `goLicensesVersion`, installed from the Go module cache or proxy into `build/tools`, so the first run needs the network or a warm cache) on the package graph of the executable for that GOOS/GOARCH. It fails on a licence it cannot identify or that is not in `allowedGoLicenses`; review the licence before adding it. `verifySidecarNoticeGateBites` proves the gate refuses.
+- **Host jar** (Java, pin only): `hostAllJar` keeps each bundled dependency's licence and notice files under `META-INF/licenses/<group>-<artifact>-<version>/`. A dependency whose jar has no licence text fails the build: establish its licence, then add `kestrel-host/legal/<group>-<artifact>/LICENSE` (and a `NOTICE` if the project has one) with a `SOURCE.txt` saying where the text and the licence were established. `:kestrel-host:verifyHostLegalMerge` is the fixture test of the merge.
+- `:kestrel-dist:verifyDistribution` checks the results in the staged jars, the host jar and the pinned archive.

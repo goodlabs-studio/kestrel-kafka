@@ -27,6 +27,7 @@ tasks.withType<Jar>().configureEach {
         )
     }
     from(rootProject.file("LICENSE")) { into("META-INF") }
+    from(rootProject.file("NOTICE")) { into("META-INF") }
 }
 
 // Plain Maven publications (ADR-0008, C): no Gradle Module Metadata until platform selection exists.
