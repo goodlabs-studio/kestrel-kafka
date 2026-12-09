@@ -18,6 +18,14 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
     [pinned consumption](../../development/pinned-consumption.md) and [release distribution](../../RELEASING.md).
     It is not published separately to Maven Central.
 
+## Which remote workflow?
+
+| You want to... | Use | Start here |
+|---|---|---|
+| Test your own client against a fault and get a verdict | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalWorkload` | this page |
+| Control a cluster step by step from your own harness | An **imperative session**: `Sessions`, `Faults`, `State`, `Events` | [external harness](../using/external-harness.md) |
+| Reuse a standard experiment | The **catalogue**: `Catalogue`, then `CreateRun` | [catalogue](../using/catalogue.md) |
+
 ## How the remote model works
 
 ```text
@@ -45,8 +53,8 @@ This quickstart uses an external workload: the host orchestrates and judges; you
 | --- | --- | --- |
 | Java 17 or newer | runs the host | `KESTREL_JAVA` points at the launcher |
 | A KESTREL pinned distribution | supplies the host jar, the core, the kfake backend and the packaged sidecar | a released archive or a development pin; see [Install KESTREL](install.md). Needs `bash`, `tar`, `sha256sum` or `shasum` |
-| Go (the version in [`go.mod`](../../../kestrel-tests/remote-go/go.mod)) | this example's test language | only for the Go example |
-| A C compiler (for example gcc) | the repository's Go suite runs `go test -race`, which needs cgo | not needed if you run your own tests without `-race` |
+| Go 1.26 or later | this example's test language | only for the Go example. The repository's own module declares `go 1.26.0` and builds with franz-go 1.22, gRPC 1.68 and protobuf 1.36; later releases of those libraries also worked in an independent run |
+| A C compiler (for example gcc) | only if you run `go test -race`, which needs cgo | not needed otherwise; the quickstart below runs without `-race` |
 
 You do not need Docker, a real Kafka cluster, or the KESTREL source tree, if you consume a pinned distribution. The
 quickstart uses the packaged kfake backend. KESTREL artifacts resolve from the extracted local Maven repository of the
@@ -63,7 +71,7 @@ The host is a child process with a small, fixed protocol. The test owns it:
 
 1. **Start**: `java -cp <host jar and its modules> studio.goodlabs.kafka.kestrel.host.HostMain`. From a pin the classpath
    is the self-contained `kestrel-host-<v>-all.jar` plus the core, the kfake backend and the sidecar jar of your
-   platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host)).
+   platform (the exact command is in [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host)). On Windows, `java` is a native program: give it Windows-form paths (`D:/...`, or `cygpath -m` from Git Bash) separated by `;`. Git Bash paths such as `/d/...` fail with `Could not find or load main class`.
 2. **Credential**: write one line, `sha-256:<hex of sha-256 of a secret you generate>`, to the host's standard input.
    The host never sees the secret itself; you present it on each call as gRPC metadata `authorization: Bearer <secret>`.
 3. **Ready**: read the host's standard output until the line
@@ -94,9 +102,39 @@ and no code generation. After a schema change, regenerate them and commit the re
 `./gradlew :kestrel-tests:remote-go:checkRemoteBindings` fails the build if the committed stubs differ from what the
 schema generates (it is part of `check`).
 
-**In another language**, generate bindings from the same `remote.proto` with that language's protobuf and gRPC
-plugins. The schema is also served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`).
-The Go consumer contracts and Java gRPC clients are exercised by this repository; other language bindings are not individually qualified.
+**As a consumer of a pinned distribution**, generate bindings from the schema of **your** release. The schema is served beside the reference in the built site (`generated/proto/remote-v1/remote.proto`), and the host jar carries the same file as `kestrel/remote/v1/remote.proto`. Its `go_package` option names the maintainers' module, so override it with your own. For Go with [buf](https://buf.build):
+
+```text
+# buf.yaml
+version: v2
+modules:
+  - path: proto            # holds proto/kestrel/remote/v1/remote.proto
+
+# buf.gen.yaml
+version: v2
+managed:
+  enabled: true
+  override:
+    - file_option: go_package
+      path: kestrel/remote/v1/remote.proto
+      value: example.com/remoteconsumer/remotev1;remotev1
+plugins:
+  - local: protoc-gen-go
+    out: .
+    opt: module=example.com/remoteconsumer
+  - local: protoc-gen-go-grpc
+    out: .
+    opt: module=example.com/remoteconsumer
+```
+
+```sh
+go install github.com/bufbuild/buf/cmd/buf@latest
+go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+buf generate
+```
+
+In another language, generate bindings from the same `remote.proto` with that language's protobuf and gRPC plugins. The Go consumer contracts and Java gRPC clients are exercised by this repository; other language bindings are not individually qualified.
 
 ## Run the complete scenario
 
@@ -175,7 +213,17 @@ and `quickstart_test.go` as they are (the one edit is the import path of the bin
 import your own), a `go.mod` and `go.sum`, and the host from the pin. It then runs `go test -run TestQuickstart` there,
 so nothing resolves through the KESTREL Go module, and it fails unless the sidecar was extracted from the pinned artifact.
 
-From a pin, without Gradle, set the two variables the test reads and run it with `go test`:
+From a pin, without Gradle, lay out your module like this (the test reads the definition from `../contracts/`), with the bindings you generated above in `remotev1/` and the import path of the bindings changed to yours:
+
+```text
+remoteconsumer/
+  go.mod                      # module example.com/remoteconsumer
+  remotev1/                   # generated bindings
+  contracts/cross-client.textproto
+  quickstart/quickstart_test.go
+```
+
+Then set the two variables the test reads and run it with `go test`:
 
 ```sh
 export KESTREL_JAVA=/path/to/java
@@ -183,8 +231,8 @@ export KESTREL_HOST_CLASSPATH=/path/to/kestrel-host-<version>-all.jar:/path/to/k
 go test -count=1 -run TestQuickstart ./quickstart/
 ```
 
-(`KESTREL_SIDECAR_EXECUTABLE` is optional: without it the host extracts the packaged sidecar. Use `;` instead of `:`
-in the classpath on Windows. A missing `KESTREL_JAVA` or `KESTREL_HOST_CLASSPATH` makes the test fail, never skip. The
+(`KESTREL_SIDECAR_EXECUTABLE` is optional: without it the host extracts the packaged sidecar, into a cache that outlives the run; see [where KESTREL keeps files](install.md#where-kestrel-keeps-files). Use `;` instead of `:`
+in the classpath on Windows, with Windows-form paths. A missing `KESTREL_JAVA` or `KESTREL_HOST_CLASSPATH` makes the test fail, never skip. The
 exact jar names are in your pin's `repo/` directory; see
 [pinned consumption](../../development/pinned-consumption.md#starting-the-remote-host).)
 
@@ -222,8 +270,10 @@ Only `PASSED` is success. Any other outcome is not a pass, and none of them is e
 | `CANCELLED` | The run was cancelled (`CancelRun`) or stopped. | `outcome.diagnostic_assertions` is never a verdict |
 | `INFRASTRUCTURE_ERROR` | The host or backend failed, not your application. | `outcome.detail` |
 
+To see `FAILED` from the quickstart, make the client give up (for example `RecordRetries(0)`) and **still signal the workload as done**. The quickstart test stops with a Go error when the producer fails, before it signals, so the run would never end; a test of a failing client must record the client's error, signal the workload, wait for the terminal run, and then assert `FAILED`.
+
 A definition that is malformed is refused `INVALID_ARGUMENT` by `ValidateScenario` or `CreateRun`, and an unknown
-`schema_version` is refused `UNSUPPORTED`, in both cases before any run exists. An unset or unrecognised outcome kind
+`schema_version` is refused `UNSUPPORTED`, in both cases before any run exists. Branch on the `kind` of the `ErrorDetail` that accompanies a refusal (read it from the gRPC status details), not on the gRPC code: a typed `UNSUPPORTED` refusal arrives as `FailedPrecondition`. An unset or unrecognised outcome kind
 is read as a non-pass. See the [recipe](../recipes/remote-scenario.md) for how to read each.
 
 ## Compatibility and support
