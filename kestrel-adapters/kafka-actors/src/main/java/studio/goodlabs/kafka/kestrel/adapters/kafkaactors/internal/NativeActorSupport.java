@@ -81,6 +81,8 @@ public final class NativeActorSupport {
                 reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed on kfake: the plans declaring it did not pass there (truncation fault never matched)");
             else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
                 reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed on kfake: the declaring plan did not pass there (no incremental Fetch observed)");
+            else if (a instanceof TopicAdmin t && t.route() == AdminRoute.DIRECT_CONTROLLER)
+                reasons.add("[consumer binding] exact controller administration route (DIRECT_CONTROLLER) bypasses the consumer target and needs a control endpoint the executor is not given: it receives bootstrap addresses only");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
@@ -197,8 +199,11 @@ public final class NativeActorSupport {
     private static void nativeCreateOnKfake(List<Action> actions, ExecutionTarget target, Set<String> reasons) {
         if (!"kfake".equals(target.backend())) return;
         for (var a : actions) {
-            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE || a instanceof ControllerExchange c && c.create())
-                reasons.add("[kfake qualification] native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
+            // The native Admin client decodes the response, so a native CreateTopics and a controller exchange that creates (a native
+            // controller-routed CreateTopics) are restricted; an exact controller route of TopicAdmin does not use it and is refused separately.
+            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE && t.route() == AdminRoute.NATIVE
+                    || a instanceof ControllerExchange c && c.create())
+                reasons.add("[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (#379; a kfake change needs its own ADR-0018 authorisation)");
         }
     }
 
