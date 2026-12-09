@@ -1,3 +1,7 @@
+---
+description: Verify Kafka consumer group rebalance after membership changes using ordered group witnesses.
+---
+
 # Verify a consumer group rebalance
 
 **Problem.** A consumer group should settle after membership changes, not merely continue polling.

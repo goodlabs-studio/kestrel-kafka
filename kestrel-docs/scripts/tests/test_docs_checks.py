@@ -219,6 +219,76 @@ class LinkChecks(unittest.TestCase):
         self.assertIn("broken link: missing.png", result.stderr)
 
 
+class HostedChecks(unittest.TestCase):
+    BASE = "https://example.org/kestrel/"
+
+    def site(self, canonical=None, location=None, robots="index,follow", description="Kafka testing"):
+        tree = Tree(self)
+        canonical = self.BASE if canonical is None else canonical
+        location = self.BASE if location is None else location
+        tree.write("index.html", f'<link rel="canonical" href="{canonical}">'
+                   f'<meta name="robots" content="{robots}">'
+                   f'<meta name="description" content="{description}">')
+        tree.write("sitemap.xml", '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                   f'<url><loc>{location}</loc></url></urlset>')
+        return tree
+
+    def check(self, tree):
+        return run("verify_site.py", tree.root, "--links-only", "--site-url", self.BASE)
+
+    def test_valid_hosted_site(self):
+        result = self.check(self.site())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_wrong_canonical(self):
+        result = self.check(self.site(canonical="https://example.org/"))
+        self.assertIn("canonical URL does not match sitemap", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_wrong_sitemap_base(self):
+        result = self.check(self.site(location="https://example.org/"))
+        self.assertIn("sitemap URL outside the public site", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_missing_sitemap(self):
+        tree = self.site()
+        (tree.root / "sitemap.xml").unlink()
+        result = self.check(tree)
+        self.assertIn("missing or invalid sitemap.xml", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_noindex(self):
+        result = self.check(self.site(robots="noindex,follow"))
+        self.assertIn("sitemap page is noindex", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_missing_description(self):
+        result = self.check(self.site(description=""))
+        self.assertIn("required page missing meta description", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_nonexistent_sitemap_page(self):
+        result = self.check(self.site(location=self.BASE + "gone.html"))
+        self.assertIn("sitemap URL has no HTML page", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_a_javadoc_redirect_page_with_a_canonical_need_not_be_in_the_sitemap(self):
+        # Javadoc is copied static HTML, not a MkDocs page; newer JDKs give its redirect pages a canonical link.
+        tree = self.site()
+        tree.write("generated/java/java-api/index.html", "<title>API</title>")
+        tree.write("generated/java/java-api/overview-summary.html", '<link rel="canonical" href="index.html">')
+        result = self.check(tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_authored_page_missing_from_the_sitemap_fails_the_check(self):
+        tree = self.site()
+        tree.write("guide/omitted.html", f'<link rel="canonical" href="{self.BASE}guide/omitted.html">')
+        result = self.check(tree)
+        self.assertIn("canonical page missing from sitemap", result.stderr)
+        self.assertIn("omitted.html", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+
 CATALOGUE = """# Scenario catalogue reference
 
 !!! warning "An inventory of definitions, not a certification of their execution"

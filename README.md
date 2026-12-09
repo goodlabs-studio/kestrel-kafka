@@ -2,6 +2,10 @@
   <img src="docs/assets/kestrel-logo.svg" alt="KESTREL logo" width="180" />
 </p>
 
+<p align="center">
+  A project by <a href="https://www.goodlabs.studio/"><img src="docs/assets/goodlabs-logo-black.png" alt="GoodLabs Studio" height="48" align="middle" /></a>
+</p>
+
 # KESTREL
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**
@@ -80,7 +84,7 @@ The quickstarts and recipes contain examples extracted from tests compiled and e
 
 The scenario library is a product capability in its own right, not only a set of examples. It supports five workflows:
 
-1. **Discover and execute an existing versioned catalogue scenario.** List the revisions through Java (`kestrel.catalogue().list()`) or gRPC and choose an exact revision.
+1. **Discover and execute an existing versioned catalogue scenario.** List the revisions through Java (`kestrel.catalogue().listDescriptors()`) or gRPC and choose an exact revision.
 2. **Bind scenario parameters and select an execution target.** Bind arguments by instantiation, then choose a backend that advertises the required capabilities.
 3. **Execute declared workloads** through a supported managed adapter or a consumer-provided binding. The optional Kafka Java actor adapter has limited operation coverage and is a source module, not a published artifact, so not every catalogue definition is runnable through it.
 4. **Compose generic Kafka experiments with application-specific interventions and assertions.** Generic Kafka correctness stays in KESTREL; application-specific verdicts stay in your harness.

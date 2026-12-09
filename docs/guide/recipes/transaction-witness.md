@@ -1,3 +1,7 @@
+---
+description: Test open, committed and aborted Kafka transaction visibility boundaries with independent offset witnesses.
+---
+
 # Inspect transaction visibility boundaries
 
 **Problem.** An open transaction should hold back the last stable offset; ending it should advance that boundary. That alone does not prove which records a consumer can see.

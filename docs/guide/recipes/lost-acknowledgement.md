@@ -1,3 +1,7 @@
+---
+description: Test recovery after a Kafka Produce response is lost after apply, with fault and partition offset evidence.
+---
+
 # Recover from an applied Produce with a lost acknowledgement
 
 **Problem.** A producer may see a connection failure after the broker has already applied its write. A retry can duplicate a record if idempotence does not work. This is not equivalent to a before-apply error.

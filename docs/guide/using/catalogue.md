@@ -1,18 +1,22 @@
+---
+description: Discover, instantiate and execute reusable Kafka behavioral scenarios with Java or the remote control API.
+---
+
 # Use the scenario catalogue
 
 The catalogue provides reusable, immutable revisions of Kafka behavioral and resilience experiments, covering normal behavior as well as failures. Each versioned, executable behavioral specification is a *catalogue scenario* (or *catalogue definition*). The catalogue is a source of definitions and workload contracts, not a server-side registry for your own code or a separate runner. Use it to avoid reinventing standard fault selection and evidence assertions.
 
-In Java, use the public `Kestrel` facade: `kestrel.catalogue()` lists, retrieves and binds definitions.
+In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descriptors and instantiates exact revisions.
 
 ## Select, bind, run, verify
 
 | Stage | Java | Remote |
 |---|---|---|
-| Discover revisions | `kestrel.catalogue().list()` | `Catalogue.ListScenarios` |
-| Retrieve an identified definition | `kestrel.catalogue().get(id, revision)` | `Catalogue.DescribeScenario` |
-| Bind inputs | `kestrel.catalogue().bind(id, revision, arguments)` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
+| Discover revisions | `kestrel.catalogue().listDescriptors()` | `Catalogue.ListScenarioDescriptors` |
+| Inspect a revision descriptor | `kestrel.catalogue().describe(reference)` | `Catalogue.DescribeScenarioDescriptor` |
+| Bind inputs | `kestrel.catalogue().instantiate(reference, arguments)` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
 | Inspect | `PortableScenario`, typed actor plan or legacy phases | Definition, digest, required feature IDs, backend capabilities and workload contract |
-| Execute | Managed `ActorExecutor` where supported, or an explicit external binding | `Scenarios.CreateRun` with definition and separate target |
+| Execute | `scenarios().startManaged(entry, options, executorRef)` or `startExternal(entry, options, binding)` | `Scenarios.CreateManagedRun` or `CreateRun` |
 | Verify | Engine verdict and workload obligations | Terminal outcome, typed evidence, provenance and external checks |
 
 Instantiation is read-only and provisions nothing. Choose an exact revision rather than implicitly choosing the latest. Bind arguments through instantiation: editing only the arguments field of a materialized definition does not change the concrete topology, rules or assertions. Keep the revision, definition digest and inputs in test results. The definition digest identifies the materialized remote definition; retain the returned workload contract as well, because legacy workload instructions outside that definition are not covered by its digest.
@@ -42,7 +46,7 @@ Five different properties are easily confused:
 | **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
 | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
 
-A definition being discoverable establishes none of the latter four properties automatically. Check the required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md), the required operations against the [managed actors guide](managed-actors.md) or your own binding, and the verified coverage in [What can I test?](../what-can-i-test.md).
+A definition being discoverable establishes none of the latter four properties automatically. Check required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md) and validate the bound definition against your selected executor and target before provisioning. For caller-owned workloads, inspect the required operations in the definition.
 
 ## Bind a definition with generated RPCs
 
@@ -60,6 +64,6 @@ The returned definition goes into `CreateRun` with your execution target. The re
 
 ## Satisfy the workload contract
 
-A catalogue entry tells your harness what to do, not just which steps KESTREL performs. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements, or the legacy phases when no actor plan is declared. For typed plans, use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
+A catalogue entry defines both the experiment and its workload contract. Inspect the typed actors, ordered actions, inputs, checkpoints and receipt requirements, or the legacy phases when no actor plan is declared. For typed plans, use the [managed Java actor API](managed-actors.md) with a supporting executor or the explicit external workload binding. A consumer must report actual observations at the declared action boundaries, not reconstruct them from expected values or final snapshots. For example, the applied-Produce catalogue scenario uses a single idempotent producer with acknowledged sequential sends, then pauses at the declared checkpoints; do not replace it with a new producer on every phase. Wait for each resume grant before sending the next traffic. Carry out any required readback through the SUT and fail the outer test if it differs, even if the engine verdict is `Passed`.
 
 A backend may refuse the entry's capabilities; native qualification does not establish portability or fidelity across all Kafka versions. If your behavior is not in the catalogue, compose a [portable definition](../recipes/portable-scenarios.md), or write a Java-native scenario with your own assertions. A new server-side primitive is an API change, not a consumer plugin.
