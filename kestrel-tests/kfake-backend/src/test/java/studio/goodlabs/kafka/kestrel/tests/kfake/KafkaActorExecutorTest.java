@@ -30,7 +30,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class KafkaActorExecutorTest {
     private static void run(String id) throws Exception {
-        var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
+        run(id, Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition());
+    }
+    private static void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
@@ -74,6 +76,43 @@ class KafkaActorExecutorTest {
     @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() throws Exception { run("transaction.init-response-loss"); }
     /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
     @Test void anUnknownBodyTagDoesNotChangeTheOrderedErrorsOfTheProbedExchanges() throws Exception { run("protocol.unknown-tag-equivalence"); }
+
+    /**
+     * An authored plan, not a catalogue one: the held-InitProducerId shape (begin, queue, checkpoint while the identity response is
+     * withheld) with three queued records instead of one and its own expected log. The executor must establish the identity on its
+     * owned operation, send the three records in submission order when it exists, and the independent log witness judges the result.
+     */
+    @Test void anAuthoredPlanQueueingSeveralRecordsBesideAHeldIdentityIsSentInOrderOnceItIsReleased() throws Exception {
+        var base = Catalogue.list().stream().filter(e -> e.id().equals("transaction.init-response-loss")).findFirst().orElseThrow().definition();
+        var workload = base.actorWorkload().orElseThrow();
+        var values = List.of("first", "second", "third");
+        var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(workload.topic(), 0);
+        var queued = values.stream().map(v -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record(
+                new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed(0), v)).toList();
+        var actions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action>();
+        for (var action : workload.actions()) {
+            if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce q) {
+                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
+            } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback r) {
+                actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback(r.isolation(), java.util.stream.IntStream.range(0, values.size())
+                        .mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord(0, i, null, values.get(i))).toList()));
+            } else actions.add(action);
+        }
+        var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
+                i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
+        var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+        for (var assertion : base.scenario().assertions()) {
+            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
+                // the three records, then the commit marker
+                assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(log.witness(), partition, 0, values.size() + 1, expectedLog));
+            } else assertions.add(assertion);
+        }
+        var scenario = base.scenario();
+        var authored = new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(
+                "authored.deferred-identity-ordering", scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline()),
+                true, java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload(workload.topic(), workload.actors(), actions)));
+        run("authored.deferred-identity-ordering", authored);
+    }
 
     @Test void duplicateStaticInstanceFencesTheFirstMember() throws Exception { run("consumer.duplicate-static-fencing"); }
 
