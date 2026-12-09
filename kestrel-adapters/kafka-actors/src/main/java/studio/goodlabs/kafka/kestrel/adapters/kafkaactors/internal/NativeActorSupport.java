@@ -21,7 +21,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
  * Pure, conservative admission for the actual native implementation, not receipt vocabulary. Every reason a plan
- * cannot be executed faithfully is reported, so the same table is the executable coverage inventory; nothing here
+ * cannot be executed faithfully is reported; nothing here
  * is advertised unless {@link KafkaActorSession} implements it and a real-backend test runs it.
  */
 public final class NativeActorSupport {
@@ -103,7 +103,7 @@ public final class NativeActorSupport {
 
     /**
      * A manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned
-     * Java client treats as fatal (reproduced; Apache Kafka answers with no committed offset, not yet verified differentially: #410). The
+     * Java client treats as fatal (reproduced; Apache Kafka answers with no committed offset, not yet verified differentially). The
      * restriction is scoped to that situation: it applies only when no earlier action of the plan commits offsets for the member's group
      * before the member first uses it. A commit by any actor of the same group counts; an action that is not recognised as a commit does not.
      */
@@ -119,7 +119,7 @@ public final class NativeActorSupport {
                 if (owner != null && member.group().equals(owner.group()) && isOffsetCommit(action)) committed = true;
             }
             if (!committed) {
-                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal (#410); no earlier action of the plan commits offsets for group " + member.group());
+                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; no earlier action of the plan commits offsets for group " + member.group());
                 return;
             }
         }
@@ -235,7 +235,7 @@ public final class NativeActorSupport {
             // controller-routed CreateTopics) are restricted; an exact controller route of TopicAdmin does not use it and is refused separately.
             if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE && t.route() == AdminRoute.NATIVE
                     || a instanceof ControllerExchange c && c.create())
-                reasons.add("[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (#379; a kfake change needs its own ADR-0018 authorisation)");
+                reasons.add("[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (a change to kfake needs its own ADR-0018 authorisation)");
         }
     }
 

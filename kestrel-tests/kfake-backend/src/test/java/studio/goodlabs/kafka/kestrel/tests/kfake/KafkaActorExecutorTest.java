@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * End-to-end BDD acceptance, not a simulated client or report injection. The gate for executor admission: every plan
  * the Java native executor admits is run here against the real kfake sidecar and must pass on independent evidence, so
  * a plan cannot be advertised as executable without a real run. Refused plans are not run; their reasons are pinned by
- * the pure coverage inventory.
+ * the pure admission tests.
  */
 class KafkaActorExecutorTest {
     private static void run(String id) throws Exception {
@@ -74,7 +74,7 @@ class KafkaActorExecutorTest {
     @Test void rawProduceKilledBeforeApplyEndsBoundedAndASuccessorSucceeds() throws Exception { run("produce.inflight-backend-disconnect"); }
     /** A native transactional producer whose InitProducerId response is withheld: the actor reaches its checkpoint, the hold is released, and the queued record commits once. */
     @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() throws Exception { run("transaction.init-response-loss"); }
-    /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
+    /** The same exchange with and without an unknown body tag produces the same ordered errors: the probe judges what the broker did, not what the client sent. */
     @Test void anUnknownBodyTagDoesNotChangeTheOrderedErrorsOfTheProbedExchanges() throws Exception { run("protocol.unknown-tag-equivalence"); }
 
     /**
@@ -114,6 +114,7 @@ class KafkaActorExecutorTest {
         run("authored.deferred-identity-ordering", authored);
     }
 
+    /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
     @Test void duplicateStaticInstanceFencesTheFirstMember() throws Exception { run("consumer.duplicate-static-fencing"); }
 
     private static void assertAdmitted(String id) {

@@ -23,6 +23,7 @@ KESTREL (Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab) is a g
 7. **Minimal justified abstraction.** Support extensibility through explicit contracts and realistic workflows, not speculative frameworks or features without a use case.
 8. **Architectural continuity.** Preserve established ownership and dependency boundaries. A locally convenient change is not grounds to bypass an accepted decision.
 9. **Product claims are executable contracts.** Every advertised behavioural capability needs reproducible acceptance evidence and a documented consumer workflow. Use ORKA as a demanding integration consumer, not an architectural dependency. Prioritize deterministic execution, reusable and externally composable scenarios, coherent language-neutral APIs, explicit capability boundaries and trustworthy verdicts. Before the first release, prefer justified, reviewed architectural corrections over compatibility with unpublished intermediate contracts.
+10. **Executable contracts over inventories.** Derive scenario availability and execution applicability from executable definitions, executor admission and backend capabilities. Derive conformance claims from actual qualification evidence, recorded against the scenario revision, the Kafka version and the observed API versions. Track unfinished work in issues, by the missing capability, not by scenario. Do not maintain duplicate support matrices, implementation inventories or progress counts as permanent product artifacts.
 
 ## What we optimize for
 
