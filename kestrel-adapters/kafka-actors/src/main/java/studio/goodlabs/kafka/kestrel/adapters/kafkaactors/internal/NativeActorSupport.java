@@ -71,8 +71,6 @@ public final class NativeActorSupport {
                 reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed: the plans declaring it did not pass on kfake (truncation fault never matched)");
             else if (a instanceof PollNative n && n.tolerateErrors())
                 reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed)");
-            else if (a instanceof GroupExchange g && !supports(g))
-                reasons.add("[not implemented] bounded group recovery operation " + g.operation() + " (a client algorithm, not one exact request) is not executed");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
@@ -229,7 +227,7 @@ public final class NativeActorSupport {
         // Exact classic group requests; the bounded client recovery algorithms are not executed.
         // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
         if (a instanceof TransactionExchange) return true;
-        if (a instanceof GroupExchange g) return g.operation() != GroupOperation.JOIN_STABLE && g.operation() != GroupOperation.SYNC_OR_REJOIN;
+        if (a instanceof GroupExchange) return true;
         if (a instanceof MetadataPipeline || a instanceof CaptureLeaderEpoch || a instanceof EpochEndOffset) return true;
         if (a instanceof ReadTopics || a instanceof MemberRequest || a instanceof AwaitMemberRequest) return true;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;

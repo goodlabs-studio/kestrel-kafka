@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **96 executable** by the Java native executor, 66 refused.
+162 default actor plans: **98 executable** by the Java native executor, 64 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -86,9 +86,9 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.coordinator-loading-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-commit` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-fetch` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `consumer.coordinator-move-join` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] bounded group recovery operation JOIN_STABLE (a client algorithm, not one exact request) is not executed | #375 |
+| `consumer.coordinator-move-join` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-move-leave` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `consumer.coordinator-move-sync` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] bounded group recovery operation SYNC_OR_REJOIN (a client algorithm, not one exact request) is not executed | #375 |
+| `consumer.coordinator-move-sync` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.coordinator-outage-expiry` | NATIVE_CLIENT | refused | [client limit] group expiry within PT45S cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override | #362 |
 | `consumer.coordinator-unavailable-rediscovery` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.departed-offset-commit` | EXACT_WIRE | refused | [not implemented] external interventions and barriers need explicit consumer control; [not implemented] unsupported native action: OffsetRequest | #361, #377 |
