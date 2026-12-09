@@ -1,3 +1,7 @@
+---
+description: Choose imperative Kafka cluster control or runner-owned scenarios, and learn the KESTREL workload, fault, evidence and lifecycle model.
+---
+
 # The KESTREL programming model
 
 KESTREL is a framework for controlled Kafka resilience experiments. It separates **what the application does**, **what happens to its Kafka environment**, and **what the test can establish from evidence**. Learn this model once; it applies to Java, the remote API and the reusable scenario catalogue.
@@ -34,7 +38,7 @@ For example, a Given/When/Then test of a lost acknowledgement needs more than a 
 
 | | Imperative control | Scenario execution |
 |---|---|---|
-| Entry point | Java `Kestrel.clusters()` or `OpenCluster` / remote `Sessions` | Java `Kestrel.scenarios()`, `ExecuteScenario` or JUnit `Scenarios` / remote `Scenarios` |
+| Entry point | Java `kestrel.clusters().open(...)` / remote `Sessions` | Java `kestrel.scenarios()` or JUnit `Scenarios` / remote `Scenarios` |
 | Cluster lifetime | Caller owns an open handle/session | Runner owns the cluster |
 | Stimulus and sequencing | Caller invokes operations | Definition declares steps |
 | Workload | Caller drives and synchronizes it | Runner coordinates a supplied or external workload |
@@ -48,6 +52,18 @@ executes a declared plan with an `ActorExecutor`; the Java external API and remo
 perform native operations and interventions at explicit boundaries. A supplied native workload is also supported
 for Java-authored scenarios. These are access modes over one runner, not separate engines.
 See [managed actor execution](../using/managed-actors.md) and [scenario execution](../using/scenarios.md).
+
+## Find your Java entry point
+
+Create an environment with `Kestrel.builder()`, set a default `ExecutionTarget` if useful, and close the environment when finished. Three accessors cover the everyday workflows:
+
+| Accessor | Purpose |
+|---|---|
+| `clusters()` | Open and control an isolated cluster directly. |
+| `catalogue()` | Discover descriptors, describe a revision and instantiate a definition with parameters. |
+| `scenarios()` | Inspect requirements, compose definitions, validate bindings and start runs. |
+
+Use `RunOptions` to select a target and evidence retention for a run. Close owned handles and await their outcomes; use `ScenarioBuilder` for new definitions. See the [Java API map](../../reference/java-api.md) for exact signatures and the [four workflows](../using/consumer-workflows.md) for executable examples.
 
 ## Learn the abstractions
 

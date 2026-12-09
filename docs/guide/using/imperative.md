@@ -1,3 +1,7 @@
+---
+description: Open an isolated Kafka test cluster, inject a protocol fault, and inspect the evidence from your own test harness.
+---
+
 # Imperative cluster control
 
 Choose this mode if your existing test framework owns the system under test, its workload, the sequence of interventions and the verdict. KESTREL supplies an isolated cluster, fault control, cluster changes and evidence. You do not create a `Scenario`.
@@ -10,7 +14,7 @@ Start with the [Java setup](../getting-started/java.md). The first method of the
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java:first-cluster"
 ```
 
-Copy the complete file from the quickstart into your consumer test project and run the first test. The caller owns both the registry and handle; try-with-resources releases them even when an assertion fails. `ClusterOpening` is a typed result: a missing handle is not a pass. Use `ClusterRequest.requiring(...)` to declare required capabilities before opening.
+Copy the complete file from the quickstart into your consumer test project and run the first test. The caller owns the `Kestrel` environment and cluster handle; try-with-resources closes both even when an assertion fails. `clusters().open(...)` throws if the cluster cannot open; use `tryOpen(...)` when you need to handle the typed `ClusterOpening` result explicitly. Use `ClusterRequest.requiring(...)` to declare required capabilities before opening.
 
 ## Add a fault and prove it fired
 
@@ -32,7 +36,7 @@ This checks the acknowledged send, the recorded applied phase, one fault applica
 
 | Task | Java handle | Remote service |
 |---|---|---|
-| Open | `KestrelBootstrap.openCluster`, `OpenCluster.open` | `Sessions.CreateSession` |
+| Open | `kestrel.clusters().open(...)` / `tryOpen(...)` | `Sessions.CreateSession` |
 | Connect workload | `bootstrapEndpoints()` | `Opened.bootstrap_servers` |
 | Install and manage tracked faults | `faultLifecycle()` | `Faults.ArmFault`, `WaitFault`, `DisarmAllFaults` |
 | Apply a cluster change | `mutations()` | `Cluster.ExecuteMutation` |

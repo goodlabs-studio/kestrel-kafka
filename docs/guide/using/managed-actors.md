@@ -1,3 +1,7 @@
+---
+description: Run declared Kafka actor workloads using a registered Java executor, validate support and inspect scenario results.
+---
+
 # Execute managed Java actors
 
 A portable definition can declare native actors and their ordered operations as data. With a supporting
@@ -9,7 +13,7 @@ The engine still owns the independent backend witnesses and correctness verdict.
 
 | Need | Use |
 |---|---|
-| Execute a declared actor plan with a supporting Java client adapter | `kestrel.scenarios().startActors` or `runActors` |
+| Execute a declared actor plan with a supporting Java client adapter | `kestrel.scenarios().startManaged` with a registered provider; `startActors` / `runActors` for a directly supplied executor |
 | Drive your own clients or bind application-specific interventions | `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
 | Execute a Java-authored scenario with application code | A native workload binding or the lower-level `WorkloadDriver` |
 | Own the cluster and all sequencing yourself | [Imperative control](imperative.md) |
@@ -19,14 +23,13 @@ all catalogue plans, and it does not replace external application lifecycle or p
 
 ## Select and run a definition
 
-1. Bind the exact catalogue ID, revision and arguments with `kestrel.catalogue().bind`, or author a
+1. Bind the exact catalogue ID, revision and arguments with `kestrel.catalogue().instantiate`, or author a
    `PortableScenario`. Inspect its actor workload and independent evidence obligations.
 2. Choose an `ExecutionTarget` and `RunOptions`, including the evidence-retention policy. Choose an executor
    that supports the declared client profile, actions and target security configuration.
-3. Call `validateActors` before execution. An empty result means preflight found no refusal; it is not proof of
+3. Register a provider with `Kestrel.builder().actorExecutor(provider)` and call `validateManaged` with its exact reference (or use `validateActors` for a directly supplied executor). An empty result means preflight found no refusal; it is not proof of
    backend support or native execution success. A managed run repeats admission before provisioning.
-4. Use `startActors` to obtain an owned run handle and await its outcome, or use `runActors` for bounded synchronous
-   execution. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
+4. Use `startManaged(entry, options, executorRef)` for a catalogue entry to retain its revision and parameters in provenance. For a directly supplied executor, use `startActors` or `runActors`. Await the result within a bound. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
    reports actual observations and performs bounded cleanup.
 5. Inspect `result.scenario().outcome()`, `result.report()` and, when requested, `result.judgedEvidence()`.
    Only `Passed` is success. Keep separate assertions for any application-specific obligations.

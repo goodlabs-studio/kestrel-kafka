@@ -30,6 +30,7 @@ import studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioFailedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioNotVerifiedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.Scenarios;
+import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
@@ -127,13 +128,16 @@ class PackagedScenarioTest {
                 produce(1),
                 RequestPhase.BEFORE_APPLY,
                 new RuleAction.ReturnError(KnownKafkaIds.NOT_LEADER_OR_FOLLOWER));
-        return new Scenario(
-                "produce-recovers-from-a-retriable-error",
-                SPEC,
-                Set.of(),
-                List.of(new Step.Inject(notLeaderOnTheFirstProduce), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
-                List.of(theFaultHitOnceAndTheClientSentAgain(), everyRecordWasAcknowledged()),
-                Duration.ofSeconds(90));
+        return ScenarioBuilder.named("produce-recovers-from-a-retriable-error")
+                .cluster(SPEC)
+                .steps(new Step.Inject(notLeaderOnTheFirstProduce),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)),
+                        new Step.StartWorkload(),
+                        new Step.AwaitObservation(new RuleId("kestrel-wait-1")),
+                        new Step.AwaitWorkload())
+                .assertions(theFaultHitOnceAndTheClientSentAgain(), everyRecordWasAcknowledged())
+                .deadline(Duration.ofSeconds(90))
+                .build();
     }
     // --8<-- [end:scenario-recovers]
 
@@ -145,13 +149,16 @@ class PackagedScenarioTest {
                 produce(1),
                 RequestPhase.BEFORE_SEND,
                 new RuleAction.ReturnError(KnownKafkaIds.NOT_LEADER_OR_FOLLOWER));
-        return new Scenario(
-                "needs-a-before-send-fault",
-                SPEC,
-                Set.of(),
-                List.of(new Step.Inject(beforeSend), new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)), new Step.StartWorkload(),  new Step.AwaitObservation(new RuleId("kestrel-wait-1")), new Step.AwaitWorkload()),
-                List.of(everyRecordWasAcknowledged()),
-                Duration.ofSeconds(30));
+        return ScenarioBuilder.named("needs-a-before-send-fault")
+                .cluster(SPEC)
+                .steps(new Step.Inject(beforeSend),
+                        new Step.PrepareObservation(new RuleId("kestrel-wait-1"), produce(2)),
+                        new Step.StartWorkload(),
+                        new Step.AwaitObservation(new RuleId("kestrel-wait-1")),
+                        new Step.AwaitWorkload())
+                .assertions(everyRecordWasAcknowledged())
+                .deadline(Duration.ofSeconds(30))
+                .build();
     }
     // --8<-- [end:scenario-unsupported]
 

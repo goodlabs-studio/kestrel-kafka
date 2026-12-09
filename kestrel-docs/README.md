@@ -21,7 +21,7 @@ Needed: a JDK (the build toolchain), **Go** (the same Go as the sidecar) and **P
 | `buf lint` of the schemas | `protoLint` (rules in `kestrel-protocol/buf.yaml`) |
 | a wire-incompatible schema change against `main` | `protoBreaking` (`buf breaking`, `WIRE_JSON`; needs `origin/main`, or `-Pkestrel.docs.breakingAgainst=<buf input>`) |
 | a broken link, anchor or navigation entry | `docsSite` (`mkdocs build --strict`) |
-| a missing entry point, or a local link, fragment (authored pages) or resource of the built site that does not resolve | `docsVerify` |
+| a missing entry point, broken local link/resource, leaked staged snippet input, or invalid hosted sitemap/canonical metadata | `docsVerify` |
 | a missing, duplicated or malformed snippet region, an include that resolves to nothing, a snippet source CI does not run, or code written in a guide page | `docsSnippets` (`scripts/check_snippets.py`) |
 | the generated scenario catalogue's index, anchors and statement of what a listing does not establish | `docsCatalogueIndex` (`scripts/check_catalogue_index.py`) |
 | a regression in any of those checks | `docsTest` (`scripts/tests/`, run on every `docs`) |
@@ -72,7 +72,7 @@ Generated output is never checked in.
 
 ## Deterministic output
 
-Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with hashes, the JDK toolchain). Javadoc is run with no timestamp and no link to an external JDK documentation, MkDocs shows no build date, and no font or icon is fetched. Two clean builds are compared through `site-manifest.txt`: `.github/scripts/docs-reproducibility.sh` does that; it runs on demand after a change to the documentation toolchain, not in CI.
+Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with hashes, the JDK toolchain). Javadoc is run with no timestamp and no link to an external JDK documentation, MkDocs shows no build date in the page UI (the hosted sitemap may contain generation dates), and no font or icon is fetched. Two clean builds are compared through `site-manifest.txt`: `.github/scripts/docs-reproducibility.sh` does that; it runs on demand after a change to the documentation toolchain, not in CI.
 
 ## Layout
 
@@ -87,7 +87,25 @@ Tool versions are pinned (`tools/go.mod` and `go.sum`, `requirements.txt` with h
 | `scripts/` | the site verification, the snippet check, the manifest, and the tests of the checks (`scripts/tests/`) |
 | `snippet-sources.txt` | the canonical sources the guide shows code from |
 
-Publication is not configured here: the site is built and uploaded as a CI artifact only.
+## Publishing and search indexing
+
+The default `./gradlew docs` remains an offline-capable artifact. For a hosted build, use the exact public base URL (including any repository path and trailing slash):
+
+```sh
+./gradlew docs -Pkestrel.docs.siteUrl=https://goodlabs-studio.github.io/kestrel-kafka/
+```
+
+This sets canonical URLs, generates a populated sitemap and uses ordinary web search assets rather than offline search. `docsVerify` checks that sitemap URLs resolve to HTML, that canonical tags agree, that key entry points have descriptions, and that listed pages are not marked `noindex`. The read-only CI job checks both modes. Staged snippet inputs are not shipped; snippets still render in the guide.
+
+After the repository is public and the examples gate on `main` is green:
+
+1. In repository **Settings → Pages**, select **GitHub Actions** as the source. Run **Publish documentation** on `main`. It builds and verifies with a read-only token; only the separate deployment job can publish. It is manual and restricted to the public upstream repository.
+2. Prefer one stable documentation URL. The default is `https://goodlabs-studio.github.io/kestrel-kafka/`; if using a custom domain, configure DNS and Pages HTTPS first, and set the repository Actions variable `KESTREL_DOCS_SITE_URL` to the matching absolute HTTPS URL ending in `/`. Do not publish with canonical URLs for a different host or path.
+3. Check that the deployed home page, Java/remote quickstarts and `sitemap.xml` return HTTP 200 without authentication. Inspect canonical tags and try navigation/search from a deep link, including on mobile. Add a public link from the repository README and from [GoodLabs Studio](https://goodlabs.studio) after deployment is live.
+4. Verify the site in Google Search Console and Bing Webmaster Tools; submit the deployed `sitemap.xml`. Check indexing reports and URL inspection. A sitemap is a discovery hint, not a guarantee of indexing. For a custom root domain, a root `/robots.txt` may advertise the sitemap; a project-path robots file does not govern the GitHub Pages origin.
+
+The hosted site is a snapshot of `main`, not a release-specific manual. Do not claim that a documented feature is available in an older pinned distribution. Keep one canonical public URL rather than publishing identical sites under several names. Maintain release-specific docs separately if the compatibility burden warrants it.
+
 
 ## Developer learning path and review criteria
 

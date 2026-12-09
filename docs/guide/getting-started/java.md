@@ -1,9 +1,10 @@
+---
+description: Run a Kafka producer resilience test in Java and JUnit using an isolated KESTREL cluster, a retriable error and protocol assertions.
+---
+
 # Quickstart: test a Kafka producer's resilience from Java and JUnit
 
-This page takes you from nothing to a passing JUnit test in which an **unmodified Apache Kafka producer** is answered
-with a retriable error and has to recover, and to the two ways such a test fails. Everything you run here is an
-excerpt or a complete file of a test that KESTREL's own CI compiles and runs; see
-[how the examples are kept true](#how-these-examples-are-kept-true).
+Run an ordinary Apache Kafka producer against an isolated test cluster, inject a retriable error and verify recovery in JUnit. The examples come from KESTREL's [consumer acceptance tests](#how-these-examples-are-kept-true).
 
 KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified pinned
 distribution (see [Obtain KESTREL](#obtain-kestrel)). Match this page to the version you consume: the source tree may
@@ -92,17 +93,23 @@ The complete file the acceptance project uses also sets up its isolation checks,
 
 ## 3. First, send a record to an isolated cluster
 
-Before introducing scenarios, verify that you can open a cluster and use a normal Kafka producer. The file also contains the next imperative fault experiment. Save this complete file as `src/test/java/example/consumer/FirstClusterTest.java`.
+Start with an ordinary producer and an isolated cluster. Create a `Kestrel` environment, open a cluster and use its bootstrap servers. The complete file also contains a second test that injects a fault.
 
-```java title="FirstClusterTest.java"
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java"
+```java title="Open a cluster and send a record"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java:first-cluster"
 ```
+
+??? example "Complete FirstClusterTest.java (save to src/test/java/example/consumer/)"
+
+    ```java title="FirstClusterTest.java"
+    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/FirstClusterTest.java"
+    ```
 
 ```sh
 gradle test --tests example.consumer.FirstClusterTest.sendsToAnIsolatedCluster -Pkestrel.staging=build/kestrel/repo -Pkestrel.version=<version>
 ```
 
-You have now used KESTREL's imperative model: the registry opens a cluster, you connect to it and you judge the result. No fault or scenario has run. See [imperative control](../using/imperative.md) for the next steps in this mode.
+You have now used KESTREL's imperative model: `Kestrel` owns the environment, `clusters().open(...)` gives you a handle, and your test connects and judges the result. No fault or scenario has run. See [imperative control](../using/imperative.md) for the next steps in this mode.
 
 ## 4. Now run a resilience scenario
 
@@ -134,7 +141,7 @@ would at any Kafka cluster.
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:scenario-recovers"
 ```
 
-The rule matches the **first** Produce request for `orders` partition 0 and answers it with
+`ScenarioBuilder` combines the cluster, steps, assertions and deadline. The rule matches the **first** Produce request for `orders` partition 0 and answers it with
 `NOT_LEADER_OR_FOLLOWER` *before the broker applies it*, so no record is written by that attempt. A separate observation is prepared before workload activation and awaited afterwards. The observation matches a subsequent Produce, not a proof of identical retry identity.
 
 ### What to assert

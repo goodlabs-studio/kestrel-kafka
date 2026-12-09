@@ -9,15 +9,21 @@ Fails (exit 1) when an expected entry point is missing, when any page links to a
 not exist, or when a generated machine-readable reference is missing or unreadable. It reads files only: no network,
 no browser. Links to other hosts are not checked (the build must not depend on them).
 """
+import argparse
 import json
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
-site = Path(sys.argv[1]).resolve()
-# --links-only checks the links and fragments of any site, without the entry points of the KESTREL site (the tests use it).
-links_only = "--links-only" in sys.argv[2:]
+args_parser = argparse.ArgumentParser()
+args_parser.add_argument("site", type=Path)
+args_parser.add_argument("--links-only", action="store_true")
+args_parser.add_argument("--site-url", default="", help="Expected public URL, enabling sitemap and canonical checks")
+args = args_parser.parse_args()
+site = args.site.resolve()
+links_only = args.links_only
 
 ENTRY_POINTS = [
     "index.html",
@@ -52,9 +58,23 @@ class Links(HTMLParser):
         super().__init__()
         self.found = []
         self.anchors = set()
+        self.canonicals = []
+        self.noindex = False
+        self.description = ""
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
+        if tag == "link" and "canonical" in attributes.get("rel", "").lower().split():
+            self.canonicals.append(attributes.get("href"))
+        if tag == "meta":
+            name = attributes.get("name", "").lower()
+            content = attributes.get("content", "")
+            if name in ("robots", "googlebot", "bingbot") and any(
+                token in ("noindex", "none") for token in content.lower().replace(",", " ").split()
+            ):
+                self.noindex = True
+            if name == "description":
+                self.description = content.strip()
         for name in ("id", "name"):
             if attributes.get(name):
                 self.anchors.add(attributes[name])
@@ -108,6 +128,56 @@ for page, parser in pages.items():
             problems.append(f"{page.relative_to(site).as_posix()}: broken link: {link}")
         elif check_fragments and parts.fragment and target in pages and unquote(parts.fragment) not in pages[target].anchors:
             problems.append(f"{page.relative_to(site).as_posix()}: broken fragment: {link}")
+
+# Public HTML must have discoverable, self-consistent URLs. Static Javadoc trees are linked
+# from the reference pages; MkDocs does not include copied HTML in its sitemap.
+if not links_only and (site / "snippets-src").exists():
+    problems.append("staged snippet sources leaked into the published site")
+
+if args.site_url:
+    namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    listed = set()
+    try:
+        root = ElementTree.parse(site / "sitemap.xml").getroot()
+        locations = [node.text or "" for node in root.findall(f"{namespace}url/{namespace}loc")]
+    except (OSError, ElementTree.ParseError) as error:
+        problems.append(f"missing or invalid sitemap.xml: {error}")
+        locations = []
+    if not locations:
+        problems.append("hosted sitemap contains no URLs")
+    for url in locations:
+        parts = urlsplit(url)
+        if not url.startswith(args.site_url) or parts.query or parts.fragment:
+            problems.append(f"sitemap URL outside the public site: {url}")
+            continue
+        page = (site / unquote(url[len(args.site_url):])).resolve()
+        if page.is_dir():
+            page /= "index.html"
+        if page not in pages:
+            problems.append(f"sitemap URL has no HTML page: {url}")
+            continue
+        if page in listed:
+            problems.append(f"duplicate sitemap page: {url}")
+        listed.add(page)
+        parser = pages[page]
+        if parser.canonicals != [url]:
+            problems.append(f"canonical URL does not match sitemap: {url} ({parser.canonicals})")
+        if parser.noindex:
+            problems.append(f"sitemap page is noindex: {url}")
+    # Each Markdown page rendered by MkDocs has a canonical. Ensure none are silently omitted.
+    for page, parser in pages.items():
+        if parser.canonicals and page not in listed:
+            problems.append(f"canonical page missing from sitemap: {page.relative_to(site)}")
+    required = ["index.html"] if links_only else [
+        "index.html", "guide/getting-started/java.html", "guide/getting-started/remote.html",
+        "guide/concepts/index.html", "guide/using/catalogue.html", "reference/java-api.html",
+    ]
+    for relative in required:
+        page = site / relative
+        if page not in listed:
+            problems.append(f"required page missing from sitemap: {relative}")
+        elif not pages[page].description:
+            problems.append(f"required page missing meta description: {relative}")
 
 if problems:
     print(f"kestrel-docs: site verification FAILED ({len(problems)} problems)", file=sys.stderr)

@@ -1,30 +1,31 @@
+---
+description: Find KESTREL Java and gRPC API references, Kafka backend capabilities and reusable scenario definitions.
+---
+
 # Reference overview
 
-The [Java API map](java-api.md) and [remote service map](remote-api.md) guide you to the appropriate types and methods. Detailed references are generated from source on each build; no generated output is committed.
+Use the task-oriented API maps to find the right entry points, then consult the generated reference for signatures and fields. Both consumer APIs share the same execution semantics.
 
-| Reference | Generator | Source of truth | Output |
-| --- | --- | --- | --- |
-| Java consumer API, backend SPI and adapters, remote host | Javadoc (the pinned JDK, `-Xdoclint:all,-missing`, warnings are errors) | the public packages that [`kestrel-dist/package-classification.txt`](../../kestrel-dist/package-classification.txt) designates, each assigned to one surface in [`kestrel-docs/build.gradle.kts`](../../kestrel-docs/build.gradle.kts) | one Javadoc tree per surface, never merged |
-| Remote consumer API | `buf generate` with `protoc-gen-doc` | [`remote.proto`](../../kestrel-protocol/src/main/proto/kestrel/remote/v1/remote.proto) | Markdown, JSON, and the `.proto` itself |
-| Internal sidecar protocol | `buf generate` with `protoc-gen-doc` | [`control.proto`](../../kestrel-protocol/src/main/proto/kestrel/control/v1/control.proto) | Markdown, JSON, and the `.proto` itself |
+| Interface | Task-oriented guide | Exact reference |
+|---|---|---|
+| Java | [Java consumer API](java-api.md) | [Javadoc](../generated/java/java-api/index.html) |
+| Remote control (gRPC) | [Remote consumer API](remote-api.md) | [Schema](../generated/proto/remote-v1/remote-v1.md) |
 
-Descriptions come from the comments in the source and are shown as written. Where the source has no comment, the reference has none: [the list of public Java elements without a Javadoc comment](../generated/javadoc-gaps.txt) is generated with each build, and the protobuf reference leaves an element without a comment empty.
-
-## Machine-readable forms
-
-The site does not need JavaScript to read a reference. For tools and agents:
-
-- the protobuf references are also JSON ([remote](../generated/proto/remote-v1/remote-v1.json), [sidecar](../generated/proto/control-v1/control-v1.json)), and each `.proto` is served beside its reference;
-- Javadoc is plain HTML, with an `element-list` listing the packages of each tree;
-- the source of truth, the `.java` and `.proto` files and their comments, is in the repository.
-
-## Versions and status
-
-The Java and protobuf references describe this revision of the repository. Whether a contract is Accepted or Proposed, and how far it is implemented, is stated by the [ADR index](../adr/README.md) alone.
-
-Building and previewing the site locally: [`kestrel-docs/README.md`](../../kestrel-docs/README.md).
+The [programming model](../guide/concepts/index.md) explains how to select an execution mode and use these interfaces.
 
 ## Runtime vocabulary inventories
 
-- [Backend capability matrix](../generated/inventory/capabilities.md): static advertisements from both backends.
-- [Scenario catalogue reference](../generated/inventory/catalogue.md): concrete default revisions, parameters, ordered actor-action inventories or legacy phases, assertions and derived requirements.
+- [Backend capability matrix](../generated/inventory/capabilities.md): advertised support, not proof of fidelity.
+- [Scenario catalogue](../generated/inventory/catalogue.md): concrete revisions, parameters, workload plans, assertions and requirements.
+
+## Machine-readable forms
+
+- Remote consumer schema: [protobuf](../generated/proto/remote-v1/remote.proto), [JSON reference](../generated/proto/remote-v1/remote-v1.json).
+- Java: the Javadoc tree is static HTML generated from public packages.
+- Backend development: [backend SPI](backend-spi.md), [remote host](remote-host.md) and [internal sidecar protocol](sidecar-protocol.md) are separate from the consumer APIs.
+
+## Versions and status
+
+The generated references describe the source revision of this site. Match them to your distribution. The [ADR index](../adr/README.md) records contract and implementation status; a generated signature is not a guarantee of behavioral qualification.
+
+For contributors, the [documentation build](../../kestrel-docs/README.md) describes generation and validation, and the [Javadoc gaps report](../generated/javadoc-gaps.txt) lists undocumented public elements.

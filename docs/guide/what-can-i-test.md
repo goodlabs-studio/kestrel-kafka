@@ -1,3 +1,7 @@
+---
+description: Find verified Kafka resilience test examples, supported failure modes and the scope of KESTREL backend and catalogue coverage.
+---
+
 # What can I test with KESTREL?
 
 KESTREL lets you check how a Kafka client or application behaves when the Kafka cluster misbehaves in a controlled, repeatable way: a request fails with a given error, a connection is dropped at a chosen moment, a coordinator moves, a response is held back. Your application runs unmodified against a controlled Kafka backend, KESTREL injects the failure, and recorded evidence plus your own assertions decide whether the application recovered.
@@ -80,7 +84,7 @@ What you can verify: that the fault you injected was really applied, that the cl
 | --- | --- |
 | Assert the fault was applied once, caused by its match, and a Produce followed | **Verified, with example**: [verify the fault was applied](recipes/verify-fault-applied.md). |
 | Application assertion on the final outcome (every record acknowledged) | **Verified, with example**: [producer recovers](recipes/producer-recovers.md). |
-| The same checks driven over the remote API (request observed, fault applied, recovery assertions) | **Experimental**: [a complete remote-control scenario](recipes/remote-scenario.md). `kestrel.remote.v1` was accepted as experimental on 2026-11-23 (its extensions on 2026-11-27), and its host is distributed in the release or development pin ([ADR-0017](../adr/0017-remote-control-api.md)). |
+| The same checks driven over the remote API (request observed, fault applied, recovery assertions) | **Experimental**: [a complete remote-control scenario](recipes/remote-scenario.md). The experimental `kestrel.remote.v1` host is distributed in the release or development pin ([ADR-0017](../adr/0017-remote-control-api.md)). |
 
 ## Unsupported capabilities and scenarios that cannot execute
 

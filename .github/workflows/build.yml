@@ -148,6 +148,8 @@ jobs:
             kestrel-docs/build/docs/reports/javadoc-gaps.txt
           if-no-files-found: warn
           retention-days: 14
+      # Reuse the generated references; exercise canonical URLs and sitemap without publishing anything.
+      - run: bash .github/scripts/gradle-retry.sh :kestrel-docs:docsVerify -Pkestrel.docs.siteUrl=https://goodlabs-studio.github.io/kestrel-kafka/
 
   # The examples the documentation shows (#267) are lines of tests that the jvm job (the Go conformance suite is part of
   # `build`) and the dist job (the packaged-consumer acceptance, pinned consumption and the pinned remote suite) run. A

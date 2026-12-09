@@ -1,3 +1,7 @@
+---
+description: Run Kafka resilience scenarios from Go or another language using KESTREL’s versioned gRPC control API and native Kafka clients.
+---
+
 # Quickstart: remote control from any language
 
 Run a KESTREL scenario from a test that is not written in Java. Your test talks gRPC to a KESTREL host process, uses its
@@ -33,8 +37,7 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
 - The host judges the scenario's assertions on what it recorded, and the run ends with an immutable outcome. **Only
   `PASSED` is a pass.**
 
-The host does the orchestration and the judging. Your test does what the application under test does, and reads the
-verdict.
+This quickstart uses an external workload: the host orchestrates and judges; your test drives the client and reads the verdict. For reusable plans, discover exact revisions via `Catalogue.ListScenarioDescriptors`, bind with `InstantiateScenario`, and create a run. For supported host-side managed workloads, use `Scenarios.ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [catalogue usage](../using/catalogue.md) and the [service map](../../reference/remote-api.md).
 
 ## Prerequisites
 

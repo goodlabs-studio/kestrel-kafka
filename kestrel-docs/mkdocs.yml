@@ -6,8 +6,21 @@
 # KESTREL documentation site (#242). Built by `./gradlew docs`; see kestrel-docs/README.md.
 # docs_dir is the staged tree (the repository's docs/, the pages of kestrel-docs/site and the generated references),
 # so nothing generated is checked in and no authoritative document is copied.
-site_name: KESTREL
-site_description: Reusable Kafka behavioral and resilience experiments against replaceable cluster backends
+site_name: KESTREL | Kafka testing
+site_description: Test Kafka clients, proxies and applications with controlled protocol faults, reusable scenarios and evidence-based assertions.
+site_url: !ENV [KESTREL_DOCS_SITE_URL, ""]
+site_author: GoodLabs Studio
+copyright: Copyright &copy; 2026 GoodLabs Studio
+extra_css:
+  - assets/stylesheets/kestrel.css
+extra:
+  social:
+    - icon: fontawesome/solid/globe
+      link: https://goodlabs.studio
+      name: GoodLabs Studio
+    - icon: fontawesome/brands/github
+      link: https://github.com/goodlabs-studio/kestrel-kafka
+      name: KESTREL on GitHub
 docs_dir: build/docs/stage
 site_dir: build/docs/site
 repo_url: https://github.com/goodlabs-studio/kestrel-kafka
@@ -18,10 +31,24 @@ use_directory_urls: false
 
 theme:
   name: material
-  # The mark is a square with the wordmark inside and a white background: it reads as a favicon and on the home page
-  # (docs/index.md), but not at header height, so it is not the theme logo.
+  # Keep the full wordmark on the home page; use a crop of the same artwork in the header.
   favicon: assets/kestrel-logo.svg
+  logo: assets/kestrel-mark.svg
+  palette:
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
   features:
+    - navigation.tabs
     - navigation.sections
     - navigation.top
     - search.highlight
@@ -33,13 +60,19 @@ theme:
 plugins:
   # `offline` makes the search work when the site is opened from a file system, not only over HTTP.
   - search
-  - offline
+  - offline:
+      enabled: !ENV [KESTREL_DOCS_OFFLINE, true]
+
+# Snippets are build inputs, not public pages. They remain available to the snippet extension.
+exclude_docs: |
+  /snippets-src/
 
 hooks:
   - hooks/repo_links.py
 
 markdown_extensions:
   - tables
+  - md_in_html
   - admonition
   - attr_list
   - toc:
@@ -66,9 +99,10 @@ nav:
   - Home: index.md
 
   - Getting started:
+      - Choose a testing workflow: guide/concepts/index.md
       - What can I test?: guide/what-can-i-test.md
-      - "Quickstart: Java and JUnit": guide/getting-started/java.md
-      - "Quickstart: remote control": guide/getting-started/remote.md
+      - "Test Kafka with Java and JUnit": guide/getting-started/java.md
+      - "Test Kafka with remote control": guide/getting-started/remote.md
       - Obtain and verify a distribution: development/pinned-consumption.md
 
   - Scenario library:
@@ -77,7 +111,6 @@ nav:
       - Author and share a portable scenario: guide/recipes/portable-scenarios.md
 
   - Programming model:
-      - Overview: guide/concepts/index.md
       - Clusters and resources: guide/concepts/cluster.md
       - Scenarios and workloads: guide/concepts/scenarios.md
       - Fault rules: guide/concepts/faults.md
@@ -89,8 +122,8 @@ nav:
       - Lifecycle and ownership: guide/concepts/lifecycle.md
 
   - Using KESTREL:
-      - Write and execute scenarios: guide/using/scenarios.md
       - The four consumer workflows: guide/using/consumer-workflows.md
+      - Write and execute scenarios: guide/using/scenarios.md
       - Execute managed Java actors: guide/using/managed-actors.md
       - Integrate an external harness: guide/using/external-harness.md
       - Imperative cluster control: guide/using/imperative.md

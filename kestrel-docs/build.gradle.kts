@@ -15,6 +15,7 @@
 // MkDocs and its dependencies are installed into build/docs/venv from the hash-pinned requirements.txt. Only
 // Go, Python 3 and a JDK are needed; nothing is installed globally. Everything lands under build/docs.
 import java.io.ByteArrayOutputStream
+import java.net.URI
 
 plugins {
     base
@@ -30,6 +31,8 @@ val toolsOut = docsBuild.map { it.dir("tools") }
 val generated = docsBuild.map { it.dir("generated") }
 val stageDir = docsBuild.map { it.dir("stage") }
 val siteDir = docsBuild.map { it.dir("site") }
+// Empty for the downloadable/local site; set the absolute public URL only for a hosted build.
+val docsSiteUrl = providers.gradleProperty("kestrel.docs.siteUrl").orElse("")
 val repoRoot = rootProject.layout.projectDirectory
 val protocolDir = repoRoot.dir("kestrel-protocol")
 val protoRoot = protocolDir.dir("src/main/proto")
@@ -540,13 +543,24 @@ val docsSite by tasks.registering(Exec::class) {
     inputs.dir(stageDir)
     inputs.file(layout.projectDirectory.file("mkdocs.yml"))
     inputs.dir(layout.projectDirectory.dir("hooks"))
+    inputs.property("siteUrl", docsSiteUrl)
     outputs.dir(siteDir)
     workingDir = layout.projectDirectory.asFile
-    // The hook reads the repository to resolve links to source files; the build date is shown nowhere.
+    // The hook reads the repository to resolve links to source files. No build date is displayed in the UI.
     environment("KESTREL_REPO_ROOT", repoRoot.asFile.absolutePath)
     environment("PYTHONHASHSEED", "0")
     environment("PYTHONDONTWRITEBYTECODE", "1")
     doFirst {
+        val url = docsSiteUrl.get()
+        if (url.isNotEmpty()) {
+            val uri = URI(url)
+            require(uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null &&
+                    uri.rawQuery == null && uri.rawFragment == null && url.endsWith("/")) {
+                "kestrel.docs.siteUrl must be an absolute HTTPS site URL ending in /"
+            }
+        }
+        environment("KESTREL_DOCS_SITE_URL", url)
+        environment("KESTREL_DOCS_OFFLINE", url.isEmpty().toString())
         siteDir.get().asFile.deleteRecursively()
         commandLine(venvExecutable("mkdocs"), "build", "--strict", "--quiet", "--config-file", "mkdocs.yml")
     }
@@ -558,11 +572,12 @@ val docsVerify by tasks.registering(Exec::class) {
     dependsOn(docsSite)
     inputs.dir(siteDir)
     inputs.file(layout.projectDirectory.file("scripts/verify_site.py"))
+    inputs.property("siteUrl", docsSiteUrl)
     outputs.upToDateWhen { false }
     doFirst {
         commandLine(
             venvExecutable("python"), layout.projectDirectory.file("scripts/verify_site.py").asFile.absolutePath,
-            siteDir.get().asFile.absolutePath,
+            siteDir.get().asFile.absolutePath, "--site-url", docsSiteUrl.get(),
         )
     }
 }
