@@ -14,8 +14,25 @@
   --md-typeset-a-color: #91c8ff;
 }
 .md-header__button.md-logo img { background: white; border-radius: .15rem; padding: .08rem; }
-.md-typeset h1 { font-weight: 650; letter-spacing: -.025em; }
-.md-typeset h2 { font-weight: 600; }
+/* Typography follows goodlabs.studio: Helvetica Neue for text, Pragmatica Extended (bold, uppercase) for headings.
+ * Pragmatica Extended is a licensed Adobe Fonts typeface, so no font file is shipped or fetched: it applies where the
+ * reader has it available and the heading falls back to the widest bold system sans (Verdana, DejaVu Sans), the closest extended proportions. */
+:root {
+  --md-text-font: "Helvetica Neue", Arial, sans-serif;
+  --kestrel-heading-font: "pragmatica-extended", Verdana, "DejaVu Sans", "Helvetica Neue", Arial, sans-serif;
+}
+.md-typeset h1, .md-typeset h2, .md-typeset h3, .md-typeset h4, .md-header__title {
+  font-family: var(--kestrel-heading-font);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .01em;
+}
+/* Wide uppercase runs larger than Material's default heading scale, so step each level down. */
+.md-typeset h1 { font-size: 1.6em; line-height: 1.25; }
+.md-typeset h2 { font-size: 1.3em; }
+.md-typeset h3 { font-size: 1.1em; }
+.md-typeset h4 { font-size: .95em; }
+.md-typeset h1 code, .md-typeset h2 code, .md-typeset h3 code, .md-typeset h4 code { text-transform: none; }
 .md-typeset .kestrel-hero { display: flex; align-items: center; gap: 1.4rem; flex-wrap: wrap; }
 .md-typeset .kestrel-hero img { width: 7rem; height: auto; border-radius: .4rem; }
 .md-typeset .kestrel-hero p { flex: 1 1 14rem; font-size: .95rem; }
@@ -23,3 +40,7 @@
 .md-typeset .grid.cards > ul > li:hover { border-color: var(--md-accent-fg-color); }
 .md-typeset .md-button--primary { background: #062046; border-color: #062046; color: white; }
 [data-md-color-scheme="slate"] .md-typeset .md-button--primary { background: #173b65; border-color: #91c8ff; }
+/* The GoodLabs Studio logo in the header, beside the repository link. */
+.md-header .kestrel-header-brand { display: flex; align-items: center; margin: 0 .4rem 0 .6rem; }
+.md-header .kestrel-header-brand img { height: 1.9rem; width: auto; }
+@media screen and (max-width: 76.1875em) { .md-header .kestrel-header-brand { display: none; } }

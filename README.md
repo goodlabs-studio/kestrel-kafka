@@ -2,6 +2,10 @@
   <img src="docs/assets/kestrel-logo.svg" alt="KESTREL logo" width="180" />
 </p>
 
+<p align="center">
+  A project by <a href="https://www.goodlabs.studio/"><img src="docs/assets/goodlabs-logo-black.png" alt="GoodLabs Studio" height="48" align="middle" /></a>
+</p>
+
 # KESTREL
 
 **Kafka Edge-case Simulation, Testing & Resilience Evaluation Lab**

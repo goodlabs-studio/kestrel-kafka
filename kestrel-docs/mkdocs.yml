@@ -31,6 +31,8 @@ use_directory_urls: false
 
 theme:
   name: material
+  # Material's header partial, with the GoodLabs Studio logo added (overrides/partials/header.html).
+  custom_dir: overrides
   # Keep the full wordmark on the home page; use a crop of the same artwork in the header.
   favicon: assets/kestrel-logo.svg
   logo: assets/kestrel-mark.svg

@@ -543,6 +543,7 @@ val docsSite by tasks.registering(Exec::class) {
     inputs.dir(stageDir)
     inputs.file(layout.projectDirectory.file("mkdocs.yml"))
     inputs.dir(layout.projectDirectory.dir("hooks"))
+    inputs.dir(layout.projectDirectory.dir("overrides"))
     inputs.property("siteUrl", docsSiteUrl)
     outputs.dir(siteDir)
     workingDir = layout.projectDirectory.asFile
