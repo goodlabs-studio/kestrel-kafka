@@ -70,8 +70,6 @@ public final class NativeActorSupport {
                 reasons.add("[not implemented] explicit idempotent delivery timeout of " + a.id() + " (delivery.timeout.ms) is not qualified");
             if (kfake && a.role() == Role.MANUAL_GROUP_CONSUMER)
                 reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset");
-            if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
-                reasons.add("[not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
                 reasons.add("[client limit] Java idempotent producer requires at most five in-flight requests");
         }
@@ -192,7 +190,9 @@ public final class NativeActorSupport {
      * response in the window (cause not established), so the plan is not claimed.
      */
     private static void heartbeatRefusalWindow(PortableScenario definition, List<Actor> actors, Set<String> reasons) {
-        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER)) return;
+        // Only a member on the client's default heartbeat cadence was observed not to produce the response in its window. A static member
+        // declares its own session and heartbeat timing, and the plan that fences one passes on kfake, so it is not covered.
+        if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.instanceId().isEmpty())) return;
         for (var assertion : definition.scenario().assertions()) {
             if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.GroupResponseOracle g && g.apis().contains(12) && g.error() > 0)
                 reasons.add("[kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established)");

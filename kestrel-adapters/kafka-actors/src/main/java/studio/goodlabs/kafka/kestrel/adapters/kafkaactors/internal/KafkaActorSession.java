@@ -801,6 +801,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         // A plan that commits explicitly owns every OffsetCommit; background commits would add requests it never declared.
         config.put("enable.auto.commit", plan.actions().stream().noneMatch(x -> x instanceof CommitConsumed));
         config.put("auto.commit.interval.ms", 1000);
+        // Static membership and its timing are the client's own settings, stated by the plan.
+        if (!actor.instanceId().isEmpty()) config.put("group.instance.id", actor.instanceId());
+        if (actor.sessionTimeoutMillis() != 0) config.put("session.timeout.ms", actor.sessionTimeoutMillis());
+        if (actor.heartbeatMillis() != 0) config.put("heartbeat.interval.ms", actor.heartbeatMillis());
         config.put("allow.auto.create.topics", false);
         config.put("auto.offset.reset", "earliest");
         config.put("fetch.max.wait.ms", 500);
