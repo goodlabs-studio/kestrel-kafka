@@ -273,7 +273,7 @@ Only `PASSED` is success. Any other outcome is not a pass, and none of them is e
 To see `FAILED` from the quickstart, make the client give up (for example `RecordRetries(0)`) and **still signal the workload as done**. The quickstart test stops with a Go error when the producer fails, before it signals, so the run would never end; a test of a failing client must record the client's error, signal the workload, wait for the terminal run, and then assert `FAILED`.
 
 A definition that is malformed is refused `INVALID_ARGUMENT` by `ValidateScenario` or `CreateRun`, and an unknown
-`schema_version` is refused `UNSUPPORTED`, in both cases before any run exists. Branch on the `kind` of the `ErrorDetail` that accompanies a refusal (read it from the gRPC status details), not on the gRPC code: a typed `UNSUPPORTED` refusal arrives as `FailedPrecondition`. An unset or unrecognised outcome kind
+`schema_version` is refused `UNSUPPORTED`, in both cases before any run exists. Branch on the `kind` of the `ErrorDetail` that accompanies a refusal (read it from the gRPC status details), not on the gRPC code: a typed `UNSUPPORTED` refusal currently arrives as `FailedPrecondition`, which is an implementation detail, not a guarantee ([#458](https://github.com/goodlabs-studio/kestrel-kafka/issues/458)). An unset or unrecognised outcome kind
 is read as a non-pass. See the [recipe](../recipes/remote-scenario.md) for how to read each.
 
 ## Compatibility and support
