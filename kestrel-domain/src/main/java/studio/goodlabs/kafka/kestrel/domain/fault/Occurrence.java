@@ -12,6 +12,11 @@ import java.util.Objects;
  * default), for the next {@code times} matching requests (counted), or for every matching request from the {@code nth} on
  * ({@code times} is {@link #PERSISTENT}). The lifetime changes how many requests a rule acts on, never what counts as one: the
  * counting unit is still the request.
+ *
+ * <p>Counting starts when the rule is armed, on arrival of the request and not on its completion, and a retried request is
+ * a new request. A rule that fires more than once needs the lifetime capability it asks for
+ * ({@code fault.lifetime.counted} or {@code fault.lifetime.persistent}); a backend without it refuses the rule rather than
+ * firing it once.
  */
 public record Occurrence(int nth, OccurrenceScope scope, int times) {
 

@@ -13,6 +13,18 @@ import java.util.Optional;
  * Selects which request a rule applies to: an API, optionally narrowed to a topic and partition, to the
  * consumer group the request carries and to the broker that received it, and which occurrence of it.
  *
+ * <p><b>What matches.</b> A request matches when its API matches and every predicate the selector names holds. A selector
+ * that names no topic or partition matches by API alone. One that names a topic, or a topic and partition, matches a request
+ * that addresses at least one matching topic-partition; the request, not the entity, is what is matched and counted. The
+ * {@link Occurrence} says which of the matching requests the rule acts on and over which population they are counted
+ * ({@link OccurrenceScope}): across the cluster, per receiving broker or per topic-partition. Counting starts when the rule
+ * is armed and a request is counted when it arrives (ADR-0005).
+ *
+ * <p><b>Refusal, never narrowing.</b> A selector a backend cannot evaluate is refused when armed: an API it does not observe, a
+ * topic or partition for an API whose topic-partitions it cannot read, or a predicate it does not advertise. It is never
+ * ignored or approximated, because a rule that cannot match must not look armed. A partition needs a topic, and Metadata and the
+ * administrative topic requests accept a topic but no partition.
+ *
  * <p>A group selects only requests that carry one and compares the id exactly; a request that names several groups (a batched
  * OffsetFetch, a FindCoordinator for several keys) is selected when the group is among them (ADR-0015 amendment, "group scope of a
  * batched request"). It is a
@@ -62,7 +74,8 @@ public record RequestSelector(
         this(api, topic, partition, group, occurrence, Optional.empty());
     }
 
-    /** The same requests, only those the broker {@code id} received (capability {@code fault.match.api-N.broker}). */
+    /** The same requests, only those the broker {@code id} received (capability {@code fault.match.api-N.broker}). A
+     * rule on a broker that never receives the request never matches it. */
     public RequestSelector onBroker(int id) {
         return new RequestSelector(api, topic, partition, group, occurrence, Optional.of(id), includePending);
     }
@@ -82,6 +95,7 @@ public record RequestSelector(
         this(api, topic, partition, Optional.empty(), occurrence);
     }
 
+    /** The requests of {@code api} that address the topic-partition, counted as {@code occurrence} says. */
     public static RequestSelector of(KafkaApiKey api, String topic, int partition, Occurrence occurrence) {
         return new RequestSelector(api, Optional.of(topic), Optional.of(partition), occurrence);
     }

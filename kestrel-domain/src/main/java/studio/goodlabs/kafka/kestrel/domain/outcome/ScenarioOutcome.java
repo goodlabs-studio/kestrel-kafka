@@ -16,12 +16,29 @@ import java.util.Set;
  * The result of executing a scenario. Only {@link Passed} is a pass: a scenario whose
  * required fault could not be injected is {@link Unsupported}, and a backend that could not
  * run or observe it reliably is an {@link InfrastructureError}. Neither converts to a pass.
+ *
+ * <p><b>Taxonomy.</b> The variants are mutually exclusive and each says whose fact it is: {@link Passed} and
+ * {@link Failed} are verdicts on the behaviour under test, reached only on a complete trace; {@link Unsupported}
+ * and {@link Inapplicable} say the behaviour was never tested, because of the backend or the Kafka target
+ * respectively; {@link Invalid} says the scenario or its configuration is wrong; {@link Cancelled} says the caller
+ * stopped it; {@link InfrastructureError} says the backend could not run or reliably observe it. A lost, gapped or
+ * incomplete trace is an {@code InfrastructureError}: an event that was lost is never read as one that did not happen.
+ *
+ * <p><b>When each arises.</b> {@code Unsupported} and {@code Inapplicable} are settled before the runner is called, from
+ * capability negotiation and Kafka compatibility; once a scenario is executing, a missing capability is an
+ * {@code InfrastructureError}, never a skippable {@code Unsupported}. When several conditions apply, a cancellation takes
+ * precedence over an exceeded deadline, which takes precedence over the assertions' verdict. A fault the scenario arms
+ * that never matched a request leaves the scenario {@code Invalid}, not passed: an unexercised scenario says nothing
+ * about recovery.
+ *
+ * <p>Each outcome keeps its own {@link #status()}; whether a non-pass fails a build is decided separately by
+ * {@link SuitePolicy} and {@link InapplicablePolicy} and never changes that status.
  */
 public sealed interface ScenarioOutcome {
 
     ReportStatus status();
 
-    /** Required faults ran and every assertion held. */
+    /** Required faults ran and every assertion held, on a trace the backend completed. It cannot contain a failed assertion. */
     record Passed(List<AssertionResult> assertions) implements ScenarioOutcome {
         public Passed {
             assertions = List.copyOf(assertions);
@@ -38,7 +55,11 @@ public sealed interface ScenarioOutcome {
         }
     }
 
-    /** The scenario ran but did not meet its contract. */
+    /**
+     * The scenario ran but did not meet its contract: {@link FailureReason#ASSERTION_FAILED} with every assertion
+     * result, or {@link FailureReason#DEADLINE_EXCEEDED} when the scenario's own deadline passed. A backend timeout is
+     * not this but an {@link InfrastructureError}.
+     */
     record Failed(FailureReason reason, List<AssertionResult> assertions, String detail) implements ScenarioOutcome {
         public Failed {
             Objects.requireNonNull(reason, "reason");
@@ -52,7 +73,11 @@ public sealed interface ScenarioOutcome {
         }
     }
 
-    /** The backend lacks capabilities the scenario requires. */
+    /**
+     * The backend lacks capabilities the scenario requires, named in {@code missing}, found at the {@code stage}
+     * (before any cluster was provisioned, or after the session started). The behaviour was never tested, so this is
+     * never {@link Failed} and never a pass, and the scenario is not weakened to fit.
+     */
     record Unsupported(Set<CapabilityId> missing, UnsupportedStage stage, String detail) implements ScenarioOutcome {
         public Unsupported {
             missing = Set.copyOf(missing);

@@ -11,7 +11,14 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 
-/** What a matched rule does. Add variants when a scenario needs them. */
+/**
+ * What a matched rule does. Add variants when a scenario needs them.
+ *
+ * <p>An action executes at the rule's {@link RequestPhase}, atomically with the one request that matched. Each variant
+ * states which phases it is valid in; a phase it does not admit is refused when the {@link FaultRule} is built. A backend
+ * advertises each action per API, phase and, for errors, code, so an action it cannot honour is refused when armed, never
+ * approximated: a backend that cannot reset a connection refuses the rule and never substitutes an orderly close.
+ */
 public sealed interface RuleAction {
 
     /** Respond with a Kafka error code. */
@@ -51,7 +58,8 @@ public sealed interface RuleAction {
         }
     }
 
-    /** Close the connection the request arrived on. */
+    /** Close the connection the request arrived on, with an orderly close. At {@code AFTER_APPLY_BEFORE_RESPONSE} the
+     * request has been applied and its acknowledgment is lost. Capability {@code fault.<phase>.disconnect.<api>}. */
     record DisconnectConnection() implements RuleAction {}
 
     /**
@@ -207,7 +215,9 @@ public sealed interface RuleAction {
         }
     }
 
-    /** Apply a cluster mutation. */
+    /** Apply a cluster mutation because the request matched. It needs only its own
+     * {@code fault.<phase>.mutation.<api>.<kind>} capability, not the standalone cluster mutation port's, which is a
+     * different operation. */
     record ApplyMutation(ClusterMutation mutation) implements RuleAction {
         public ApplyMutation {
             Objects.requireNonNull(mutation, "mutation");

@@ -37,7 +37,32 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
 
-/** Consumer entry point; the registry and existing runner remain the resource and semantic authorities. */
+/**
+ * Consumer entry point: one facade owning the runs and cluster handles it starts, over a backend registry.
+ * It adds no scenario semantics of its own; every run goes through the same runner, admission and outcome taxonomy
+ * as remote execution.
+ *
+ * <p><b>Three ways to use it.</b> {@link #clusters()} opens a cluster for a test that orchestrates its own system
+ * under test; {@link #scenarios()} runs a scenario on the runner, with a native {@link Workload}, a managed
+ * {@link ActorExecutor} or a consumer-driven {@link ExternalRun}; {@link #catalogue()} discovers and binds the built-in
+ * recipes. Which backend a run uses is an execution choice carried by an {@link ExecutionTarget}, never part of the
+ * definition. A method without a target or {@link RunOptions} uses the builder's default target and throws
+ * {@link NullPointerException} if none was configured.
+ *
+ * <p><b>Outcomes, not exceptions.</b> A scenario that cannot run, or does not hold, is reported as a
+ * {@link ScenarioOutcome} on the run's result. Only {@link ScenarioOutcome.Passed} is a pass; {@code Unsupported},
+ * {@code Inapplicable}, {@code Invalid}, {@code Cancelled} and {@code InfrastructureError} are never passes, however
+ * a caller's suite policy treats them. Exceptions signal misuse of this API (a closed facade, a null or malformed
+ * argument, an external definition started without a binding).
+ *
+ * <p><b>Ownership and cleanup.</b> The facade owns every {@link RunHandle}, {@link ExternalRun} and
+ * {@link ClusterHandle} it hands out and closes whatever is still open in {@link #close()}. It owns its backend
+ * registry, and therefore the backend processes that registry launched, unless the registry was supplied through
+ * {@link Builder#sharedRegistry}. Closing a run or handle yourself is always allowed and does not stop the registry.
+ *
+ * <p><b>Thread safety.</b> The facade can be used from several threads; admission, accessors and {@link #close()}
+ * synchronise on it. Each started run executes on its own daemon thread, so runs are not serialised by the facade.
+ */
 public final class Kestrel implements AutoCloseable {
     private final BackendRegistry registry;
     private final ExecutionTarget defaultTarget;
@@ -51,13 +76,18 @@ public final class Kestrel implements AutoCloseable {
     private Kestrel(BackendRegistry registry, boolean ownsRegistry, ExecutionTarget target, ManagedExecutorRegistry managed) {
         this.registry = registry; this.ownsRegistry = ownsRegistry; this.defaultTarget = target; this.managed = managed;
     }
+    /** A new builder. Nothing is discovered or started until {@link Builder#build()}. */
     public static Builder builder() { return new Builder(); }
+    /** Not thread-safe; configure it on one thread. */
     public static final class Builder {
         private BackendRegistry registry;
         private ExecutionTarget target;
         private final List<ActorExecutorProvider> providers = new ArrayList<>();
+        /** The target used by the methods that take none. Optional: without it those methods throw
+         * {@link NullPointerException}; the overloads that take a target or {@link RunOptions} do not need it. */
         public Builder defaultTarget(ExecutionTarget value) { target = Objects.requireNonNull(value); return this; }
-        /** Explicit borrowed registry: closing this facade never closes the shared registry. */
+        /** Explicit borrowed registry: closing this facade never closes the shared registry, which stays with its
+         * owner. Without this call {@link #build()} discovers a registry that the facade owns and closes. */
         public Builder sharedRegistry(BackendRegistry value) { registry = Objects.requireNonNull(value); return this; }
         /** Register a locally installed managed executor. A duplicate exact reference is invalid. Nothing is selected,
          * discovered or loaded implicitly: an unregistered executor does not exist for this facade. */
@@ -69,17 +99,25 @@ public final class Kestrel implements AutoCloseable {
             providers.add(provider);
             return this;
         }
+        /** Builds the facade. Without {@link #sharedRegistry} it discovers the backends on the classpath, which the
+         * facade then owns. */
         public Kestrel build() {
             return new Kestrel(registry == null ? BackendRegistry.discover() : registry, registry == null, target,
                     ManagedExecutorRegistry.of(providers));
         }
     }
+    /** Discovery and binding of the built-in recipes. Static, pure and independent of whether the facade is open. */
     public CatalogueAccess catalogue() { return new CatalogueAccess(); }
+    /** Admission, validation and execution of scenarios. Starting a run requires the facade to be open. */
     public ScenarioAccess scenarios() { return new ScenarioAccess(); }
+    /** Opening clusters for tests that orchestrate their own system under test. Requires the facade to be open. */
     public ClusterAccess clusters() { return new ClusterAccess(); }
+    /** Names of the backends the registry can start, sorted. A name here says a provider is registered, not that a
+     * given scenario is supported on it: support is negotiated per run. */
     public Set<String> backends() { return registry.names(); }
     public static final class CatalogueAccess {
-        /** Unbound metadata for every registered exact revision, sorted by id then revision; nothing is bound or allocated. */
+        /** Unbound metadata for every registered exact revision, sorted by id then revision; nothing is bound or allocated.
+         * The descriptor declares the recipe and its parameters, not whether any backend or client can run it. */
         public List<Catalogue.Descriptor> listDescriptors() { return Catalogue.descriptors(); }
         /** Exact reference only. An unknown reference is {@link java.util.NoSuchElementException}, never a latest revision. */
         public Catalogue.Descriptor describe(Catalogue.Reference reference) { return Catalogue.describe(reference); }
@@ -91,17 +129,42 @@ public final class Kestrel implements AutoCloseable {
             Catalogue.describe(reference);
             return Catalogue.instantiate(reference.id(), reference.revision(), arguments);
         }
+        /** Every registered revision bound with its default arguments, as complete executable instances. */
         public List<Catalogue.Entry> list() { return Catalogue.list(); }
+        /** The exact revision bound with no arguments, so every parameter takes its default. An unknown id or revision, or a
+         * parameter with no default, is {@link IllegalArgumentException}. */
         public Catalogue.Entry get(String id, String revision) { return bind(id, revision, Map.of()); }
+        /** Binds the arguments to the exact revision and validates them before any topology, step or assertion is built.
+         * An unknown id or revision, or a missing, unknown or invalid argument, is {@link IllegalArgumentException}; note
+         * that, unlike {@link #instantiate}, an unknown reference is not {@link java.util.NoSuchElementException}. Nothing
+         * is provisioned. */
         public Catalogue.Entry bind(String id, String revision, Map<String, String> args) { return Catalogue.instantiate(id, revision, args); }
     }
     private ExecutionTarget target() { return Objects.requireNonNull(defaultTarget, "no default execution target configured"); }
-    /** True once admission is sealed, even if cleanup still needs to finish. */
+    /** True once {@link #close()} has begun: no further run or cluster is admitted, even if cleanup has not finished. */
     public synchronized boolean isClosed() { return closed; }
     private void ensureOpen() { if (closed) throw new IllegalStateException("KESTREL environment is closed"); }
 
+    /**
+     * Opens a cluster handle for a test that runs its own system under test and assertions. Opening negotiates
+     * compatibility and capabilities exactly as scenario execution does (preflight, then the started session), and the
+     * handle runs no steps and judges nothing.
+     */
     public final class ClusterAccess {
+        /** {@link #tryOpen(ClusterRequest, ExecutionTarget)} on the default target. */
         public ClusterOpening tryOpen(ClusterRequest request) { return tryOpen(request, target()); }
+        /**
+         * Opens a cluster and reports why it could not, as a value: {@link ClusterOpening.Opened} carries the handle;
+         * {@link ClusterOpening.Unsupported}, {@link ClusterOpening.Inapplicable}, {@link ClusterOpening.Cancelled} and
+         * {@link ClusterOpening.InfrastructureError} carry the refusal. None of them is an opened cluster.
+         *
+         * <p>The target's endpoints and security, when present, replace those of the request's cluster specification.
+         * The opened handle is owned by the caller and also tracked by this facade, which closes it in {@link #close()} if
+         * it is still open. If the facade is closed while the opening is in progress, the handle that results is closed and
+         * the result is {@code Cancelled}. Opening blocks until the backend has answered.
+         *
+         * @throws IllegalStateException if the facade is closed
+         */
         public ClusterOpening tryOpen(ClusterRequest request, ExecutionTarget target) {
             synchronized (Kestrel.this) { ensureOpen(); openingClusters++; }
             try {
@@ -122,21 +185,40 @@ public final class Kestrel implements AutoCloseable {
                 synchronized (Kestrel.this) { openingClusters--; Kestrel.this.notifyAll(); }
             }
         }
+        /** {@link #open(ClusterRequest, ExecutionTarget)} on the default target. */
         public ClusterHandle open(ClusterRequest request) { return open(request, target()); }
+        /** Like {@link #tryOpen(ClusterRequest, ExecutionTarget)} but returns the handle, or throws {@link OpeningException}
+         * carrying the refusal. Close the handle when the test is done; the facade also closes it on {@link #close()}. */
         public ClusterHandle open(ClusterRequest request, ExecutionTarget target) {
             var result = tryOpen(request, target);
             return result.opened().orElseThrow(() -> new OpeningException(result));
         }
     }
+    /** Thrown by {@link ClusterAccess#open} when the cluster did not open. {@link #opening()} says why; it is never an
+     * opened cluster. */
     public static final class OpeningException extends RuntimeException {
         private static final long serialVersionUID = 1L;
         private final transient ClusterOpening opening;
         OpeningException(ClusterOpening opening) { super("cluster did not open: " + opening.getClass().getSimpleName()); this.opening = opening; }
+        /** The refusal: unsupported, inapplicable, cancelled or an infrastructure error. */
         public ClusterOpening opening() { return opening; }
     }
 
+    /**
+     * Validates and executes scenarios. Every {@code start} method returns at once with a {@link RunHandle} (or
+     * {@link ExternalRun}) that owns the execution on a thread of its own; its {@link RunHandle#await await} is bounded and
+     * is not cancellation. The {@code run} methods are the blocking conveniences: they start, await and close.
+     *
+     * <p>Admission is shared by all modes. A definition that is invalid, a target that cannot honour it, a capability the
+     * backend lacks or a Kafka target the scenario does not apply to ends the run with a terminal
+     * {@code Invalid}, {@code Unsupported}, {@code Inapplicable} or {@code InfrastructureError} outcome rather than an
+     * exception, before any cluster is provisioned where that is decidable. The {@code validate} methods are the pure
+     * subset: they provision nothing and an empty result means no known refusal, not a verdict or a qualification.
+     *
+     * <p>All {@code start} methods throw {@link IllegalStateException} once the facade is closed.
+     */
     public final class ScenarioAccess {
-        /** Pure definition admission and requirement inspection. Invalid definitions throw IllegalArgumentException;
+        /** Pure definition admission and requirement inspection. Invalid definitions throw {@link IllegalArgumentException};
          * this neither establishes backend support nor asserts that a workload can execute. */
         public ScenarioRequirements inspect(PortableScenario definition) { return ScenarioValidation.inspect(definition); }
         /** Add generic steps/assertions at explicit checkpoints without editing or weakening the base.
@@ -182,12 +264,16 @@ public final class Kestrel implements AutoCloseable {
             return startExternal(entry.definition(), options, binding, provenanceOf(entry.definition(), options,
                     Optional.of(entry.revision()), entry.arguments(), Optional.empty()));
         }
+        /** Pure validation of every variant of a scenario against the runner's definition rules, with no workload.
+         * An empty result means no refusal was found; a present outcome is the terminal outcome the run would have. */
         public Optional<ScenarioOutcome> validate(Scenario scenario) { return ScenarioValidation.validate(scenario, StepScenarioRunner.withoutWorkload()); }
         /** Pure validation of a portable experiment, not proof that a consumer can execute its actors. */
         public Optional<ScenarioOutcome> validate(PortableScenario definition) {
             return ScenarioValidation.validate(definition);
         }
-        /** Validate the actual Java external binding; unsupported typed vocabularies fail before provisioning. */
+        /** Pure validation of the actual Java external binding against the definition: the binding must match whether the
+         * definition declares an actor plan, its intervention choices must be well formed, and the Java receipt vocabulary
+         * must cover the plan (otherwise {@code Unsupported} at {@code PREFLIGHT}). It opens no client and no backend. */
         public Optional<ScenarioOutcome> validateBinding(PortableScenario definition, ExternalWorkloadBinding binding) {
             var invalid = ScenarioValidation.validate(definition);
             if (invalid.isPresent()) return invalid;
@@ -203,11 +289,21 @@ public final class Kestrel implements AutoCloseable {
             var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), change -> {});
             return ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withWorkload(control).withSignals(control));
         }
+        /** Runs a portable definition that declares no external workload. A definition that does, with or without an actor
+         * plan, needs a workload binding and throws {@link IllegalArgumentException} here: use
+         * {@link #startExternal(PortableScenario, RunOptions, ExternalWorkloadBinding)} or a managed executor. */
         public RunHandle<WorkloadObservations> start(PortableScenario definition, RunOptions options) {
             if (definition.externalWorkload()) throw new IllegalArgumentException("external portable definition requires an explicit external binding");
             return start(definition.scenario(), options);
         }
-        /** The Java caller drives the declared operations through native clients, using the same control lane as remote execution. */
+        /**
+         * The Java caller drives the declared operations through native clients, using the same control lane as remote
+         * execution. Returns once the run is submitted; the run then waits for the caller's checkpoint arrivals, barrier
+         * signals and completion through the returned {@link ExternalRun}, which owns the run. The caller's client I/O is its
+         * own responsibility and is not evidence; the engine owns mutation, resume permission and the verdict. A binding that
+         * does not match the definition, or a malformed target binding, is a terminal {@code Invalid} on the run, not an
+         * exception.
+         */
         public ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding) {
             Objects.requireNonNull(definition); Objects.requireNonNull(options);
             return startExternal(definition, options, binding, provenanceOf(definition, options, Optional.empty(), Map.of(), Optional.empty()));
@@ -229,8 +325,11 @@ public final class Kestrel implements AutoCloseable {
             submit(run);
             return new ExternalRun(monitor, control, run, definition, binding);
         }
-        /** Check whether a managed native executor can run this portable definition. External
-         * product interventions and barriers still require the explicit external control API. */
+        /** Pure admission of a portable definition for a managed executor on the options' target, with no client or backend
+         * opened. A definition without a typed actor plan, or a malformed target binding, is {@code Invalid}; a plan the
+         * executor or the Java receipt vocabulary cannot execute, or one that needs an external intervention or barrier, is
+         * {@code Unsupported} at {@code PREFLIGHT}. Empty means no known refusal. External interventions and barriers
+         * require the explicit external control API. */
         public Optional<ScenarioOutcome> validateActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
             return ManagedActorExecution.validate(definition, options, executor);
         }
@@ -252,17 +351,24 @@ public final class Kestrel implements AutoCloseable {
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, progress);
             }, report::get, options.evidenceRetention()));
         }
+        /** Starts the plan, awaits it for at most {@code awaitBound} and closes the run. If the await times out, the run is
+         * cancelled and closed before the {@link TimeoutException} propagates. */
         public RunHandle.Result<WorkloadObservations> runActors(PortableScenario definition, RunOptions options,
                 ActorExecutor executor, Duration awaitBound) throws InterruptedException, TimeoutException {
             try (var run = startActors(definition, options, executor)) { return run.await(awaitBound); }
         }
+        /** Pure validation of a native definition together with its workload's declared client profile. It does not invoke
+         * the workload. */
         public <R extends WorkloadObservations> Optional<ScenarioOutcome> validateBinding(NativeDefinition<R> def, Workload<R> workload) {
             return ScenarioValidation.validate(def.scenario(), StepScenarioRunner.withWorkload(driver(def, workload, new AtomicReference<>())));
         }
+        /** Runs a workload-free scenario on the default target. */
         public RunHandle<WorkloadObservations> start(Scenario scenario) { return start(scenario, target()); }
         public RunHandle<WorkloadObservations> start(Scenario scenario, ExecutionTarget target) {
             return start(scenario, new RunOptions(target));
         }
+        /** Runs a scenario with no workload. The returned handle's report is always empty. Target-dependent preconditions
+         * are checked on the run's thread, so a refusal is the terminal outcome, not an exception. */
         public RunHandle<WorkloadObservations> start(Scenario scenario, RunOptions options) {
             var target = options.target();
             var bound = bind(scenario, target);
@@ -274,10 +380,17 @@ public final class Kestrel implements AutoCloseable {
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options()).run(bound, p);
             }, () -> null, options.evidenceRetention()));
         }
+        /** {@link #start(NativeDefinition, RunOptions, Workload)} on the default target. */
         public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, Workload<R> workload) { return start(definition, target(), workload); }
         public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, ExecutionTarget target, Workload<R> workload) {
             return start(definition, new RunOptions(target), workload);
         }
+        /**
+         * Runs a scenario whose workload is the caller's {@link Workload}. The runner invokes the workload once, on a thread
+         * it owns, when the scenario's {@code StartWorkload} step is reached; it is Java-only and not a portable
+         * definition. The report it returns is a claim, surfaced as {@link RunHandle.Result#report()}; the verdict is
+         * decided on the backend's recorded evidence.
+         */
         public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, RunOptions options, Workload<R> workload) {
             var target = options.target();
             var report = new AtomicReference<R>();
@@ -291,6 +404,8 @@ public final class Kestrel implements AutoCloseable {
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, p);
             }, report::get, options.evidenceRetention()));
         }
+        /** Starts, awaits for at most {@code awaitBound}, and closes the run. A timeout cancels and closes the run before the
+         * {@link TimeoutException} propagates, so no run is left behind. Blocks the calling thread. */
         public ScenarioResult run(Scenario scenario, ExecutionTarget target, Duration awaitBound) throws InterruptedException, TimeoutException {
             try (var run = start(scenario, target)) { return run.await(awaitBound).scenario(); }
         }
@@ -333,9 +448,20 @@ public final class Kestrel implements AutoCloseable {
         try { run.start(); return run; }
         catch (RuntimeException | Error failed) { runs.remove(run); throw failed; }
     }
+    /** Throws {@link AssertionError} carrying the outcome unless it is {@link ScenarioOutcome.Passed}. Every other
+     * outcome, including {@code Unsupported}, {@code Inapplicable} and {@code Cancelled}, fails the assertion. */
     public static void assertPassed(ScenarioResult result) {
         if (!(result.outcome() instanceof ScenarioOutcome.Passed)) throw new AssertionError(result.outcome());
     }
+    /**
+     * Seals admission, then cancels every run still active and waits for it, closes the cluster handles that are still
+     * open, and closes the registry if the facade owns it. Waits are bounded (15 seconds per run, and for cluster openings
+     * still in progress). A cluster that finishes opening after this call begins is closed rather than returned.
+     *
+     * <p>Cleanup continues past individual failures; if any step failed, an {@link IllegalStateException} with those
+     * failures suppressed is thrown at the end. The caller's interrupt status is preserved. A run that was cancelled ends
+     * as {@code Cancelled} (or an infrastructure error if cleanup failed), never as a pass. The facade stays closed.
+     */
     @Override public void close() {
         List<RunHandle<?>> active;
         synchronized (this) { closed = true; active = new ArrayList<>(runs); }

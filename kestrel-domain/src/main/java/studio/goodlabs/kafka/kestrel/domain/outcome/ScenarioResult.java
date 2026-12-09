@@ -14,6 +14,17 @@ import java.util.Optional;
  * selected, whatever the outcome that followed. {@code steps} is what became of each step (D8-16), empty when none ran.
  * {@code evidence} summarises the evidence the run judged (D7-18), present only when the backend completed the trace.
  * The outcome alone decides pass or fail.
+ *
+ * <p>A result is a value: it is the whole answer of a run, whatever way the run ended. A scenario that was refused
+ * before it ran (invalid, unsupported, inapplicable) is a result with that outcome and normally no steps or evidence, not an
+ * exception. Never treat the presence of steps or evidence as a pass: only {@link ScenarioOutcome.Passed} is one, and
+ * whether any other outcome fails a build is the separate choice of {@link SuitePolicy} and {@link InapplicablePolicy},
+ * which never changes the outcome's own status.
+ *
+ * @param outcome how the run ended
+ * @param selection the variant that was selected, if the scenario has variants and one was selected
+ * @param steps what became of each step, in declaration order; empty when none ran
+ * @param evidence a summary of the evidence judged, only if the backend completed the trace
  */
 public record ScenarioResult(
         ScenarioOutcome outcome, Optional<VariantSelection> selection, List<StepResult> steps, Optional<EvidenceSummary> evidence) {

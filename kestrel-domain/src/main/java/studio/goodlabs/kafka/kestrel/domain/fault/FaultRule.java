@@ -19,6 +19,17 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
  * example "return an error, then move the leader") is expressed as separate rules, or by a
  * composite action defined later with its own explicit atomicity scope. Composites are not
  * assumed atomic.
+ *
+ * <p><b>Validity.</b> Combinations that no backend could honour faithfully are refused at construction with
+ * {@link IllegalArgumentException} rather than accepted and ignored: a request is held only before apply; a response is
+ * patched or withheld only before send; a rule that also acts on a pending request may only observe it or return an error
+ * for it before apply.
+ *
+ * <p><b>Support and refusal.</b> {@link #requiredCapabilities()} is derived from the rule, not declared. A backend that does
+ * not advertise every id refuses the rule; it never arms it narrowed, weakened or ignored, so a rule that could not act
+ * is never mistaken for one that did. A backend applies one acting rule per request: a scenario in which another acting
+ * rule executed on the request a rule matched is {@code Invalid}, and one whose rule never matched is also {@code Invalid},
+ * never a pass.
  */
 public record FaultRule(RuleId id, RequestSelector selector, RequestPhase phase, RuleAction action) {
 
