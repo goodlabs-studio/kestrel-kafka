@@ -14,6 +14,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Actor;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CommitConsumed;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.CommitRecord;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupExchange;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.GroupOperation;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Open;
 
 /**
@@ -50,6 +52,22 @@ class ManualGroupAdmissionTest {
         var seeder = Actor.consumer("seeder", "g", false);
         var member = Actor.manualGroupConsumer("reader", "g");
         assertThat(reasons(List.of(seeder, member), List.of(new Open("seeder"), new Open("reader"), new CommitConsumed("seeder", 1000)))).hasSize(1);
+    }
+
+    private static GroupExchange commit(int expectedError) {
+        return new GroupExchange("wire", GroupOperation.COMMIT, expectedError, java.util.OptionalLong.of(1), false, 1000, "");
+    }
+
+    @Test void aCommitExchangeExpectedToSucceedLiftsTheRestriction() {
+        var wire = Actor.classicGroupWire("wire", "g");
+        var member = Actor.manualGroupConsumer("reader", "g");
+        assertThat(reasons(List.of(wire, member), List.of(commit(0), new Open("reader")))).isEmpty();
+    }
+
+    @Test void aCommitExchangeExpectedToFailEstablishesNoCommittedState() {
+        var wire = Actor.classicGroupWire("wire", "g");
+        var member = Actor.manualGroupConsumer("reader", "g");
+        assertThat(reasons(List.of(wire, member), List.of(commit(25), new Open("reader")))).hasSize(1);
     }
 
     @Test void aPlanWithNoManualGroupConsumerIsNeverRestricted() {

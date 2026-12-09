@@ -124,8 +124,9 @@ public final class NativeActorSupport {
             }
         }
     }
+    /** Only a commit the plan expects to succeed establishes committed group state; one expected to fail commits nothing. */
     private static boolean isOffsetCommit(Action a) {
-        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT;
+        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT && g.expectedError() == 0;
     }
     private static Actor actorOf(Action a, Map<String, Actor> byId) {
         String id = a instanceof Open o ? o.actor() : a instanceof OpenGroupConsumer o ? o.actor() : a instanceof PollRecords p ? p.actor()
