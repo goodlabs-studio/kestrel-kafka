@@ -192,6 +192,13 @@ final class HostRuns {
         ReadyGate gate = new ReadyGate();
         call.setOnCancelHandler(gate::cancel);
         call.setOnReadyHandler(gate::ready);
+        java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean();
+        // The slot is released before the client can see the stream end, so a client that opens another the moment one ends is admitted.
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) {
+                run.closeStream();
+            }
+        };
         Thread streamer = new Thread(() -> {
             long next = first;
             try {
@@ -204,6 +211,7 @@ final class HostRuns {
                         continue;
                     }
                     if (event.getSequence() == 0) {
+                        release.run();
                         call.onCompleted();
                         return;
                     }
@@ -213,19 +221,22 @@ final class HostRuns {
                     call.onNext(event);
                     next++;
                     if (event.hasTerminal()) {
+                        release.run();
                         call.onCompleted();
                         return;
                     }
                 }
             } catch (io.grpc.StatusRuntimeException lost) {
+                release.run();
                 call.onError(lost);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException failure) {
+                release.run();
                 call.onError(RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE,
                         "the run stream failed unexpectedly: " + failure.getClass().getSimpleName()));
             } finally {
-                run.closeStream();
+                release.run();
             }
         }, "kestrel-run-stream");
         streamer.setDaemon(true);
