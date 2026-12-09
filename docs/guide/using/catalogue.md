@@ -46,7 +46,7 @@ Five different properties are easily confused:
 | **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
 | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
 
-A definition being discoverable establishes none of the latter four properties automatically. Check the required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md), the required operations against the [managed actors guide](managed-actors.md) or your own binding, and the verified coverage in [What can I test?](../what-can-i-test.md).
+A definition being discoverable establishes none of the latter four properties automatically. Check required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md) and validate the bound definition against your selected executor and target before provisioning. For caller-owned workloads, inspect the required operations in the definition.
 
 ## Bind a definition with generated RPCs
 

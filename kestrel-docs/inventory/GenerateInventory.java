@@ -124,7 +124,7 @@ public final class GenerateInventory {
 
                 Neither structural admission, the presence of tests nor qualification of another revision or variant
                 establishes qualification of a listed definition. See
-                [what can I test?](../../guide/what-can-i-test.md) for documented verified behavior and the
+                [what can I test?](../../guide/what-can-i-test.md) for example experiments and runtime support checks and the
                 [fidelity catalogue](../../conformance/fidelity-catalogue.tsv) for recorded Apache Kafka comparisons.
 
                 """);

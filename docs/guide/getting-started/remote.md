@@ -235,15 +235,9 @@ A definition that is malformed is refused `INVALID_ARGUMENT` by `ValidateScenari
 `schema_version` is refused `UNSUPPORTED`, in both cases before any run exists. An unset or unrecognised outcome kind
 is read as a non-pass. See the [recipe](../recipes/remote-scenario.md) for how to read each.
 
-## Implementation status versus contract acceptance
+## Compatibility and support
 
-| Question | Answer |
-| --- | --- |
-| Is the contract accepted? | Yes, as an **experimental** pre-1.0 API ([ADR-0017](../../adr/0017-remote-control-api.md)). The wire may still change by a reviewed change. |
-| Is it fully implemented? | **Partial.** See the [ADR index](../../adr/README.md) for the built and not-built lists. |
-| What verifies the implementation? | The Go `conformance` suite and `HostContractTest` over the shared catalogue [`contracts.tsv`](../../../kestrel-tests/remote-go/contracts/contracts.tsv), `RemoteErrorsTest`, and `:kestrel-dist:acceptPinnedRemote` against the pinned artifacts. |
-| Is the host available to install? | Yes, as part of the verified release archive or development pin; not separately through Maven Central. |
-| Which languages are verified? | Go (this suite). Others are not. |
+The remote API is experimental and pre-1.0 ([ADR-0017](../../adr/0017-remote-control-api.md)). Use bindings that match the host version, and negotiate host features and execution capabilities before creating a run. The host is distributed in the release archive or development pin; the Go quickstart demonstrates a supported consumer workflow.
 
 ## Next
 

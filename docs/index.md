@@ -47,7 +47,7 @@ A [GoodLabs Studio](https://goodlabs.studio) project.
 
 </div>
 
-[Verified coverage and limitations](guide/what-can-i-test.md) distinguish available experiments from qualified executions.
+[Explore testing recipes](guide/what-can-i-test.md) and learn how to check support for your execution target.
 
 ## Choose a testing workflow
 
