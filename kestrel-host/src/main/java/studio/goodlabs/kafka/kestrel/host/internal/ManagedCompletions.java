@@ -70,7 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
-                || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup
+                || action instanceof ActorWorkload.ProcessOne || action instanceof ActorWorkload.ShareCoordinatorLookup || action instanceof ActorWorkload.ProtocolProbePair
                 || action instanceof ActorWorkload.OpenRawProducer || action instanceof ActorWorkload.StartRawProduce
                 || action instanceof ActorWorkload.AwaitRawProduce || action instanceof ActorWorkload.CheckRawConnection
                 || action instanceof ActorWorkload.OpenGroupConsumer || action instanceof ActorWorkload.CommitRecord
@@ -264,6 +264,8 @@ final class ManagedCompletions {
                 for (var r : shares.receipts()) actor(actors, r.actor()).addShareCoordinatorReceipts(ActorShareCoordinatorReceipt.newBuilder()
                         .setActionOrdinal(r.ordinal()).setKey(RemoteWitnesses.shareKey(r.key())).setTopicId(r.topicId())
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
+                for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r));
             } else throw unsupported(claim);
         }
         actors.values().forEach(report::addActors);
