@@ -80,6 +80,7 @@ public final class NativeActorSupport {
         metadataReadiness(plan.actions(), roles, reasons);
         heldTransactionIdentity(definition, roles, reasons);
         topicIdFetchFaults(definition, reasons);
+        undeliverableDuringOutage(definition, plan.actions(), reasons);
         nativeCreateOnKfake(plan.actions(), target, reasons);
         groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
         heartbeatRefusalWindow(definition, plan.actors(), reasons);
@@ -136,6 +137,20 @@ public final class NativeActorSupport {
                     && (e.error().value() == 100 || e.error().value() == 103))
                 reasons.add("[kfake qualification] the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied");
         }
+    }
+
+    /**
+     * A Java producer fails an undeliverable record only when its {@code delivery.timeout.ms} (120 s by default) expires, and reports it
+     * as a timeout it raised itself. A plan that makes a broker unavailable and requires a native Produce to fail inside a few seconds
+     * states no client settings, so reaching that failure would mean choosing configuration the plan does not state. That
+     * is a limit of the client's defaults, not of Kafka, and is refused rather than approximated.
+     */
+    private static void undeliverableDuringOutage(PortableScenario definition, List<Action> actions, Set<String> reasons) {
+        boolean outage = definition.scenario().steps().stream().anyMatch(step -> step instanceof Step.Mutate m
+                && m.mutation() instanceof studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation.SetBrokerAvailability b
+                && b.availability() == studio.goodlabs.kafka.kestrel.domain.cluster.BrokerAvailability.UNAVAILABLE);
+        if (outage && actions.stream().anyMatch(a -> a instanceof ProduceAttempt p && p.outcome() == AttemptOutcome.FAILURE))
+            reasons.add("[client limit] a Java producer fails an undeliverable record only when its delivery.timeout.ms (120 s by default) expires; the plan requires a native Produce to fail within seconds and states no client settings, so the failure cannot be reached without choosing configuration the plan does not state");
     }
 
     /**
