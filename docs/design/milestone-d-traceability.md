@@ -1,5 +1,7 @@
 # Milestone D traceability matrix
 
+**Status:** historical snapshot of the Milestone D delivery, kept because tests and design records cite its capability ids. It is not maintained and its status column is not a statement of current support. Scenario availability and execution support are derived from the runtime catalogue, backend capability advertisements and executable contracts; unfinished work is tracked in GitHub issues.
+
 Maintained by every Milestone D slice. Columns: capability id (from [the baseline](milestone-d-design-baseline.md)), kfake feasibility (see [reconciliation](milestone-d-reconciliation.md) section 4), slice, status. `Exists` means already verified on `main` by the named authority; nothing else is a claim. `Unsupported` is a decided, tested refusal and does **not** count as complete for a T row (the assignment's rule): it is listed so the gap is explicit.
 
 Feasibility: **N** native upstream call, **W** via the existing wrapper or engine, **X** infeasible on the pinned kfake. Status: `Exists`, `NotStarted`, `Red`, `Implementing`, `Verified`, `Blocked`, `Deferred`, `Unsupported`.
