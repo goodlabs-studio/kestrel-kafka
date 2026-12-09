@@ -9,12 +9,16 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.protocol.types.RawTaggedField;
 import org.apache.kafka.common.record.MemoryRecords;
 import org.apache.kafka.common.record.RecordBatch;
@@ -47,10 +51,38 @@ final class ProtocolProbe {
 
     /** Why this executor cannot run the declared probe cell faithfully; empty when it can. */
     static Optional<String> problem(ProtocolProbePair a) {
-        if (a.api() == PRODUCE && a.version() >= 9 && a.version() <= 12 && a.route() == ProbeRoute.LEADER) return Optional.empty();
-        if (a.api() == API_VERSIONS && a.version() >= 3 && a.version() <= 4 && a.route() == ProbeRoute.CONNECTION_LOCAL) return Optional.empty();
+        boolean built = a.api() == PRODUCE && a.version() >= 9 && a.version() <= 12 && a.route() == ProbeRoute.LEADER
+                || a.api() == API_VERSIONS && a.version() >= 3 && a.version() <= 4 && a.route() == ProbeRoute.CONNECTION_LOCAL;
+        if (built && !isUnknownAt(ApiKeys.forId(a.api()), (short) a.version(), a.tag()))
+            return Optional.of("protocol probe tag " + a.tag().id() + " is not carried as an unknown extension of API " + a.api() + " v" + a.version()
+                    + " by the pinned client: the schema defines it, or the codec cannot carry its ID (it stops below 2^31-1) or payload exactly");
+        if (built) return Optional.empty();
         return Optional.of("protocol probe of API " + a.api() + " v" + a.version() + " via " + a.route()
                 + " (only Produce v9 to v12 on the leader and ApiVersions v3 to v4 on a fresh connection are built)");
+    }
+
+    /**
+     * Whether {@code tag} is unknown to the request schema of {@code api} at {@code version} in the pinned client: a request carrying it is
+     * serialized and parsed back, and the tag must come back as the one unknown tagged field with the exact unsigned ID and the exact
+     * payload. A tag the schema defines is consumed by its field and never surfaces as unknown, so it is refused here, before anything is
+     * provisioned; an ID or payload the codec cannot carry exactly is refused too. No schema is introspected beyond the pinned codec.
+     */
+    static boolean isUnknownAt(ApiKeys api, short version, UnknownBodyTag tag) {
+        try {
+            var sent = api.messageType.newRequest();
+            sent.unknownTaggedFields().add(new RawTaggedField((int) tag.id(), tag.payload()));
+            var cache = new ObjectSerializationCache();
+            var buffer = ByteBuffer.allocate(sent.size(cache, version));
+            sent.write(new ByteBufferAccessor(buffer), cache, version);
+            buffer.flip();
+            var received = api.messageType.newRequest();
+            received.read(new ByteBufferAccessor(buffer), version);
+            var unknown = received.unknownTaggedFields();
+            return buffer.remaining() == 0 && unknown.size() == 1 && unknown.get(0).tag() == (int) tag.id()
+                    && Arrays.equals(unknown.get(0).data(), tag.payload());
+        } catch (RuntimeException notCarried) {
+            return false;
+        }
     }
 
     /** Run both legs of {@code a} from the retained bootstrap address; the plain leg first, then the tagged leg. */
@@ -67,10 +99,10 @@ final class ProtocolProbe {
         try {
             var setup = WireConnection.open(bootstrap, deadline.millis());
             identity = new TransactionWire(transactionalId, topic, setup);
-            var routing = WireOperations.leaderEpoch(setup, topic, 0, deadline.millis());
-            int leader = (Integer) routing[0];
-            var topicId = (String) routing[2];
-            var leaderAddress = WireOperations.leaderAddress(setup, topic, 0, deadline.millis());
+            var route = WireOperations.leaderRoute(setup, topic, 0, deadline.millis());
+            int leader = route.broker();
+            var topicId = route.topicId();
+            var leaderAddress = route.address();
             if (identity.discover(deadline.millis()) != 0) throw new IllegalStateException("the transaction coordinator was not found for " + transactionalId);
             if (identity.init(3, 60_000, false, deadline.millis()) != 0) throw new IllegalStateException("no producer identity was issued for " + transactionalId);
             var enrolCodes = List.of(identity.enrol(deadline.millis()), identity.addOffsets(group, deadline.millis()));
@@ -113,13 +145,13 @@ final class ProtocolProbe {
     }
 
     /** A fresh connection that has made the ordinary ApiVersions v3 exchange, as a client does before its first request. */
-    private static WireConnection handshaken(String address, KafkaActorSession.Deadline deadline) throws Exception {
+    static WireConnection handshaken(String address, KafkaActorSession.Deadline deadline) throws Exception {
         var wire = WireConnection.open(address, deadline.millis());
         try {
             var response = wire.call(ApiVersionsResponse.class, ApiKeys.API_VERSIONS, (short) 3, new ApiVersionsRequest.Builder(), CLIENT, deadline.millis());
             if (response.data().errorCode() != 0) throw new IllegalStateException("the handshake was refused with error " + response.data().errorCode());
             return wire;
-        } catch (IOException | RuntimeException failed) {
+        } catch (Exception failed) { // a spent budget or an interruption also leaves the socket with no owner but this method
             wire.close();
             throw failed;
         }

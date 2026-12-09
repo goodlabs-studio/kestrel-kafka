@@ -31,6 +31,7 @@ class ProtocolProbeReportsTest {
         assertThrows(RuntimeException.class,()->ProtocolProbeReports.validate(plan,owner.clone().addProtocolProbeReceipts(r.toBuilder().setTagged(t.toBuilder().setTag(t.getTag().toBuilder().setId(65001)))).build()));
         assertThrows(RuntimeException.class,()->ProtocolProbeReports.validate(plan,owner.clone().setActor("other").addProtocolProbeReceipts(r).build()));
     }
+    /** The full unsigned range is the remote REPRESENTATION's; the Java executor admits only the IDs its pinned client codec can carry. */
     @Test void anExecutorsObservedReceiptIsExportedCompletelyAndDecodesToItself(){
         var tag=new studio.goodlabs.kafka.kestrel.domain.kafka.UnknownBodyTag(4_000_000_000L,new byte[]{0,-1,3});
         var plain=new studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport.Leg(0,9,"plain","1".repeat(32),11,0,2,"localhost:9002",java.util.Optional.empty(),"a".repeat(64),java.util.List.of(0),java.util.List.of(0,0),java.util.List.of(0));
