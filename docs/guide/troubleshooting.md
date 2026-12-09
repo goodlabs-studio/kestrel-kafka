@@ -50,7 +50,7 @@ assertions:
   held:   the producer reported that its send succeeded
 ```
 
-The fault was applied, so the experiment was valid. The client's claim held, but the independent evidence shows two records, so the verdict is `Failed`. A failure with the fault assertion also failing would be a different problem: see [the fault never matches](#the-fault-never-matches).
+The fault was applied, so the experiment was valid. The client's claim held, but the independent evidence shows two records, so the verdict is `Failed`. If the fault-applied assertion had also failed, or the run had been `Invalid`, the experiment itself would be in question: see [the fault never matches](#the-fault-never-matches).
 
 ## By symptom
 
@@ -82,11 +82,13 @@ A remote definition is refused `INVALID_ARGUMENT` by `ValidateScenario` or `Crea
 
 ### The fault never matches
 
-A scenario that injects a fault and does not assert that it was applied can pass without testing anything. Always include the fault-applied assertion. When that assertion fails with a detail such as `rule <id> was applied 0 time(s), not 1`:
+KESTREL does not let an unexercised fault pass. When a rule was armed and never matched a request by the end of the complete trace, the outcome is `Invalid`, not a pass and not a failed assertion, with a message of the form `rule <id> was armed and never matched a request by the end of the complete trace (N events): the run did not exercise the fault, so its assertions say nothing about how the application recovers from it`. Likely causes:
 
 * The selector's API, topic, partition or occurrence does not match what the client sent. Inspect the recorded request events for that API and compare.
 * The occurrence counted something unexpected, for example another producer, or a metadata or discovery request. Check the occurrence scope.
 * The client used a different cluster or topic than the one selected.
+
+A rule that matched but was not applied as declared is a different problem. Also include a fault-applied assertion, which fails with a detail such as `rule <id> was applied 0 time(s), not 1`, so that the experiment states how often the fault must happen.
 
 ### The evidence is incomplete
 

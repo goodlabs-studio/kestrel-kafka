@@ -1,32 +1,11 @@
 # KESTREL architecture
 
 **Project:** [kestrel-kafka](../README.md)
-**Status:** Experimental, pre-1.0. The Java core, the capability-gated scenario runner, the cluster handle, the JUnit 5 adapter, the production kfake backend and its control protocol, and the remote consumer API served by `kestrel-host` are implemented. Nothing is published; a consumer pins a checksummed archive. Each ADR has a decision status and, separately, an implementation status: the [ADR index](adr/README.md) is the one place that states them, and this overview does not repeat them.
+**Status:** Experimental, pre-1.0. The Java core, the capability-gated scenario runner, the cluster handle, the JUnit 5 adapter, the production kfake backend and its control protocol, and the remote consumer API served by `kestrel-host` are implemented. It is distributed as checksummed, pinned archives through GitHub Releases, not through Maven Central. Each ADR has a decision status and, separately, an implementation status: the [ADR index](adr/README.md) is the one place that states them, and this overview does not repeat them.
 
 The normative map of boundaries, dependency rules and invariants is [`policy/ARCHITECTURE.md`](policy/ARCHITECTURE.md); the other project policies are in [`policy/`](policy/) (principles, API design, development method).
 
-The decisions are recorded as ADRs and are authoritative where this overview is shorter:
-
-- [ADR-0001](adr/0001-clean-architecture-dependency-rule.md): Clean Architecture and the dependency rule
-- [ADR-0002](adr/0002-java-core-go-sidecar.md): Java core, Go kfake sidecar
-- [ADR-0003](adr/0003-backend-portability-contract.md): Backend portability contract (sessions, rules, event identity and ordering, transport)
-- [ADR-0004](adr/0004-capability-negotiation-and-no-silent-pass.md): Capability negotiation and the outcome taxonomy
-- [ADR-0005](adr/0005-request-identity-and-occurrence-counting.md): Request identity and occurrence counting
-- [ADR-0006](adr/0006-observation-contract.md): Observation contract: events, recorder, replay and failure
-- [ADR-0007](adr/0007-kafka-compatibility.md): Kafka release, protocol and feature compatibility
-- [ADR-0008](adr/0008-consumer-api-distribution-release.md): Consumer API, distribution and release strategy
-- [ADR-0009](adr/0009-conformance-contract.md): Conformance matrix, comparison contract and result record
-- [ADR-0010](adr/0010-control-protocol.md): The control protocol and the gRPC adapter
-- [ADR-0011](adr/0011-kfake-backend.md): The production kfake backend
-- [ADR-0012](adr/0012-scenario-runner.md): The scenario runner
-- [ADR-0013](adr/0013-kfake-transport-view.md): The transport view of the kfake backend
-- [ADR-0014](adr/0014-cluster-handle.md): The cluster handle for tests that orchestrate their own system under test
-- [ADR-0015](adr/0015-fault-model.md): The fault model: dimensions, phase guarantees, withholding, mechanism versus error origin, the evidence each record may prove
-- [ADR-0016](adr/0016-resource-model.md): The resource model of the consumer API
-- [ADR-0017](adr/0017-remote-control-api.md): The remote control API (`kestrel.remote.v1`, Experimental)
-- [ADR-0018](adr/0018-kfake-extension-strategy.md): The kfake extension strategy and its individually authorised patches
-- [ADR-0019](adr/0019-documentation-toolchain.md): The documentation toolchain
-- [ADR-0020](adr/0020-source-license-headers.md): Source license headers
+The decisions are recorded as ADRs and are authoritative where this overview is shorter. The [ADR index](adr/README.md) lists every decision with its decision and implementation status; this page does not enumerate them.
 
 ## Context
 
@@ -73,11 +52,11 @@ The diagram shows module dependencies. Who drives the system under test, and whi
 | `kestrel-domain` | Scenario intent, rules, events, capabilities, outcomes | Anything outside the JDK |
 | `kestrel-application` | Capability gate, session lifecycle, the ports, the step engine | gRPC, JUnit, simulators, backend discovery |
 | `kestrel-adapters/*` | JUnit 5 and compatibility registry; the gRPC transport (driven) | Scenario logic |
-| `kestrel-host` | The remote consumer API (driving, gRPC), unpublished | Scenario semantics |
+| `kestrel-host` | The remote consumer API (driving, gRPC); packaged in the distribution archive, not a Maven artifact | Scenario semantics |
 | `kestrel-backends/*` | Executing rules and reporting state for one simulator | Scenario-specific logic |
 | `kestrel-bootstrap` | Discovery and wiring | Business logic |
 | `kestrel-protocol` | The control-plane schema (`.proto`, versions 1 and 2, additive), an infrastructure contract, compiled by `kestrel-adapters/grpc` | The domain model |
-| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and the release inputs check. Nothing is published; a consumer can pin a checksummed archive of the staged repository instead ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
+| `kestrel-dist/*` | The published artifacts (ADR-0008): `kestrel-core`, `kestrel-backend-kfake`, the platform sidecars, and the distribution checks and the release inputs check. Distributed as a checksummed, pinned archive of the staged repository, not through Maven Central ([ADR-0008](adr/0008-consumer-api-distribution-release.md) F, [pinned consumption](development/pinned-consumption.md)) | Source code of its own |
 | `kestrel-spikes/*` | Opt-in or standalone spikes (a Java client against kfake; the admission model); excluded from the default build | Anything the production modules depend on |
 | `kestrel-tests/*` | Architecture rules, backend contract suite, kfake backend contracts, the Go remote consumer suite, simulator conformance, end-to-end | |
 

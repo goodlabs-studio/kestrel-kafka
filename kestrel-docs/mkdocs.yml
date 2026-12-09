@@ -161,6 +161,7 @@ nav:
       - Internal sidecar protocol (kestrel.control.v1):
           - Scope and status: reference/sidecar-protocol.md
           - Schema reference (generated): generated/proto/control-v1/control-v1.md
+      - Contributing: development/contributing.md
       - Architecture: ARCHITECTURE.md
       - Architecture decisions: adr/README.md
       - Product vision: policy/PROJECT_VISION.md
@@ -173,5 +174,4 @@ nav:
       - System verification: development/system-verification.md
       - Runbook: development/runbook.md
       - Build performance: development/build-performance.md
-      - Usability findings from the guide: development/docs-usability-findings.md
       - Releasing: RELEASING.md

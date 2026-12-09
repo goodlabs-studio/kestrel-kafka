@@ -66,7 +66,7 @@ KESTREL uses Java 17, the Gradle wrapper and Go (version in [go.mod](kestrel-bac
 ./gradlew :kestrel-dist:verifyDistribution
 ```
 
-Contributions of reproducible Kafka failure cases, recovery invariants, client compatibility tests and backend conformance tests are especially welcome. KESTREL follows behavior-driven development: define observable behavior and acceptance criteria before implementation. See [AGENTS.md](AGENTS.md) for conventions, the [architecture decisions](docs/adr/README.md), the [release process](docs/RELEASING.md) and the [changelog](CHANGELOG.md).
+Contributions of reproducible Kafka failure cases, recovery invariants, client compatibility tests and backend conformance tests are especially welcome. KESTREL follows behavior-driven development: define observable behavior and acceptance criteria before implementation. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for conventions, the [architecture decisions](docs/adr/README.md), the [release process](docs/RELEASING.md) and the [changelog](CHANGELOG.md).
 
 ## License
 

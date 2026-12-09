@@ -1,5 +1,7 @@
 # Portable actor workload v1 (candidate)
 
+**Status:** historical design record of a candidate increment. The accepted contracts are [ADR-0012](../adr/0012-scenario-runner.md), [ADR-0017](../adr/0017-remote-control-api.md) and [ADR-0022](../adr/0022-consumer-api-authoring.md), and the [ADR index](../adr/README.md) states their implementation status. For current behavior see the [managed actors guide](../guide/using/managed-actors.md) and the [remote API reference](../reference/remote-api.md), not this page.
+
 Implementation increment of the consumer API and portable workload proposals.
 Not the final Java API, general composition model, or complete portable workload API.
 
