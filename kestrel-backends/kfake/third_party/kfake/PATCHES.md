@@ -28,7 +28,7 @@ been asked.
 ## Patch 2: choose the controller (`cluster.go`)
 
 **Why.** kfake picks its controller when the cluster starts (the last node) and has no way to name another, and a controller that
-leaves or is replaced is the substance of ORKA's controller scenarios (ask 10). Reporting another controller in Metadata by
+leaves or is replaced is the substance of a proxy's controller scenarios. Reporting another controller in Metadata by
 rewriting the answer would be a claim about a cluster that did not change, so the selection must be the cluster's own.
 
 **What.** `Cluster.SetController(nodeID)` runs in the cluster's loop, like `MoveTopicPartition`, and sets the controller to the
@@ -61,7 +61,7 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 ## Patch 4: move one key's coordinator (`cluster.go`, `groups.go`)
 
-**Why.** kfake derives the coordinator of every group and transactional id from one generation counter, so `RehashCoordinators` re-keys all of them and nothing can move one. ORKA's coordinator scenarios (a move after the Nth Heartbeat, TxnOffsetCommit or AddPartitionsToTxn, isolated to one group) need the move of one key with a destination and no other key moving; rehashing until the key moved is neither isolated (other groups see every intermediate generation) nor atomic. Rewriting FindCoordinator answers would claim a coordinator that the cluster did not change (ADR-0015 section 5).
+**Why.** kfake derives the coordinator of every group and transactional id from one generation counter, so `RehashCoordinators` re-keys all of them and nothing can move one. A proxy's coordinator scenarios (a move after the Nth Heartbeat, TxnOffsetCommit or AddPartitionsToTxn, isolated to one group) need the move of one key with a destination and no other key moving; rehashing until the key moved is neither isolated (other groups see every intermediate generation) nor atomic. Rewriting FindCoordinator answers would claim a coordinator that the cluster did not change (ADR-0015 section 5).
 
 **What.** `Cluster.SetCoordinator(key, node)` runs in the cluster's loop and records the node for the key; `coordinator(key)` consults that record first and falls back to the hash when the node has left the cluster (the stale record is dropped). Everything keyed on the coordinator then follows natively: FindCoordinator, the NOT_COORDINATOR of the other brokers, the group and transaction state machines. `RehashCoordinators` forgets every chosen coordinator, as it re-keys every key. An unknown node is an error and nothing changes. The group state itself is not moved (kfake keeps it in one place).
 
@@ -73,7 +73,7 @@ RequestsOfSeparateConnectionsAreAllAttributedExactly`, ApiVersions and Fetch; it
 
 ## Patch 5: give a parked Fetch to the controls that ask for it again (`cluster.go`, `client_conn.go`)
 
-**Why.** kfake parks a long-poll Fetch until data arrives or its wait ends, and a control function is given a request once: the controls already given it are skipped when it wakes. A rule armed while a Fetch is parked therefore never saw it, and the answer formed when the data arrives is the genuine one. ORKA's session scenarios (a rule armed while a consumer long-polls, then a record produced) need the broker's answer to *that* Fetch to be the rule's error, which kfake's own native fault check gives by accident (it is created lazily, and is still empty when the request first passes). A transport workaround would have to rewrite the answer after kfake had formed it (a second source of truth for what a Fetch answered); the instrumentation is two small calls.
+**Why.** kfake parks a long-poll Fetch until data arrives or its wait ends, and a control function is given a request once: the controls already given it are skipped when it wakes. A rule armed while a Fetch is parked therefore never saw it, and the answer formed when the data arrives is the genuine one. A proxy's session scenarios (a rule armed while a consumer long-polls, then a record produced) need the broker's answer to *that* Fetch to be the rule's error, which kfake's own native fault check gives by accident (it is created lazily, and is still empty when the request first passes). A transport workaround would have to rewrite the answer after kfake had formed it (a second source of truth for what a Fetch answered); the instrumentation is two small calls.
 
 **What.** `Cluster.ControlKeyOnWake(key, fn)` registers a control like `ControlKey` that is also given a parked Fetch again when it wakes, before the Fetch is completed (the controls registered with `ControlKey` are not: they have had the request). `Cluster.Woken()`, valid inside a control, says whether the call is that second one, and `Cluster.WokenPeerGone()` whether the Fetch's client connection has ended by then. The wake path of the request loop marks the request woken and forgets only the on-wake controls it had been given. A control that answers a woken Fetch answers the request instead of the data, which stays in the log.
 
@@ -172,8 +172,7 @@ the regression test of the patch in the same change. Never edit an unmarked line
 4. Run, in this order: `./gradlew :kestrel-backends:kfake:generateGoWire`, then in `kestrel-backends/kfake` `go build ./... && go vet ./... && go test -race ./...`
    (the spike tests are the canary for kfake behaviour), then `./gradlew :kestrel-tests:kfake-backend:test` and `:kestrel-tests:remote-go:goTest`,
    and the opt-in `:kestrel-tests:kfake-backend:realKafkaConformance`: a divergence it pins that has ended, or a new one, is recorded, not hidden.
-5. Update `docs/spikes/kfake-feasibility.md` where a verdict changed, and `docs/development/protocol-test-traceability.md` where a capability's
-   basis did.
+5. Update `docs/spikes/kfake-feasibility.md` where a verdict changed.
 
 **What proves each patch** (a patch without its test is not merged): patch 1, `adapter/cluster/scram_test.go` and the backend's own-request
 tests (a socket connection is never trusted); patch 2, `adapter/cluster/controller_test.go` and `ControllerContract`; patch 3,

@@ -22,7 +22,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// The targeted coordinator moves (G09, ADR-0015 amendment "coordinator moves"): the coordinator of ONE group or transactional id
+// The targeted coordinator moves (ADR-0015 amendment "coordinator moves"): the coordinator of ONE group or transactional id
 // changes, natively (kfake patch 4), standalone or when the Nth matching request is handled, and no other key moves.
 
 func moveGroupAction(group string, broker *uint32) *wire.RuleAction {

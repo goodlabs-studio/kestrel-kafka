@@ -14,7 +14,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// G10 (ORKA, 2026-11-25): after a ceiling is set, a client that negotiates with ApiVersions v3 or v4 (franz-go does) is answered, and
+// 2026-11-25: after a ceiling is set, a client that negotiates with ApiVersions v3 or v4 (franz-go does) is answered, and
 // the recorder that decodes the answer does not fail: the trace is still delivered and a later request is recorded.
 func TestAClientThatNegotiatesAfterACeilingIsAnsweredAndTheTraceIsNotLost(t *testing.T) {
 	h := newHarness(t, control.Options{})

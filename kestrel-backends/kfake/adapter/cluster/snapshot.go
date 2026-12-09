@@ -77,7 +77,7 @@ func (t *Transport) replay(name string, api, version int16, p []byte) ([]byte, e
 	if s.version != version {
 		// The client asked at another version than the one captured: the snapshot is decoded where it was captured and encoded at
 		// the version of the request, which drops what that version does not carry and fills what it does, as a broker answering
-		// that request would (ORKA's fakekafka does the same). Only the APIs whose versions differ in representation, not in
+		// that request would (a proxy's own fake broker does the same). Only the APIs whose versions differ in representation, not in
 		// meaning, are normalised; the others need the same version.
 		var err error
 		if body, err = normalizeSnapshot(api, s.version, version, s.body); err != nil {

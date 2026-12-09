@@ -29,13 +29,13 @@ This document consolidates the capability catalogue, 20 design recommendations, 
 
 **Authority order:** current **Accepted** ADRs and repository policies control detailed semantics. Check the current ADR index and texts—not historical summaries—for statuses and implementation applicability. In particular examine ADR-0006 (observations), ADR-0007 (variant selection/compatibility), ADR-0008 (consumer API/distribution), ADR-0010/0011 (endpoints/topics), ADR-0012 (steps), ADR-0013 (response attribution), ADR-0014 (ClusterHandle) and ADR-0015 (fault model), plus any newer ADRs. Proposed ADRs are not binding. Reconcile any out-of-date wording in the policy files before treating these decisions as executable contracts.
 
-Reported snapshot at the baseline date: G1/G3/G4/G5 accepted, G2 foundation accepted but not the full future API surface, G6 outstanding; core Java execution, child-mode gRPC host, fault and hold lifecycle, connection identity, selected state witnesses, and optional ORKA integration reportedly exist. B6 shared host deferred. Recent hold safety and session-close races need separate stabilization. **These are reported historical facts, not a current repository audit.**
+Reported snapshot at the baseline date: G1/G3/G4/G5 accepted, G2 foundation accepted but not the full future API surface, G6 outstanding; core Java execution, child-mode gRPC host, fault and hold lifecycle, connection identity, selected state witnesses, and an optional downstream shadow integration reportedly exist. B6 shared host deferred. Recent hold safety and session-close races need separate stabilization. **These are reported historical facts, not a current repository audit.**
 
 ### 1.2 Architecture boundaries
 
 | Boundary | Ownership / constraint |
 |---|---|
-| Java domain/application core | Owns scenario/step semantics, faults, capability negotiation, observations, outcomes and orchestration. No dependence on Go/kfake, gRPC, ORKA or infrastructure types. |
+| Java domain/application core | Owns scenario/step semantics, faults, capability negotiation, observations, outcomes and orchestration. No dependence on Go/kfake, gRPC, a consumer product or infrastructure types. |
 | Public Java consumer API | Idiomatic in-JVM access to Java-owned semantics; not a wrapper around kfake internals. |
 | Versioned remote consumer control API | First-class external access to **the same Java engine**, with explicit session/run identity, lifecycle, errors and evidence. |
 | Backend SPI | Typed, session-scoped backend operations and capabilities. Backend mechanics remain behind ports. |
@@ -472,7 +472,7 @@ These IDs and classifications consolidate the earlier design catalogue. **They a
 | D10a-06 | T | Independently run comparable scenarios against real Kafka. |
 | D10a-07 | T | Report matches/mismatches/inapplicable/unsupported/evidence limits. |
 | D10a-08 | T | Reproducible CI fixture and artifact versions. |
-| D10a-09 | T | Regression coverage for generic clients and existing ORKA shadow integration. |
+| D10a-09 | T | Regression coverage for generic clients and the existing downstream shadow integration. |
 | D10a-10 | E | librdkafka/Confluent C or C++ client validation. |
 | D10a-11 | E | Python, Node and Rust clients as justified. |
 | D10a-12 | E | Reproducible differential fuzzing. |

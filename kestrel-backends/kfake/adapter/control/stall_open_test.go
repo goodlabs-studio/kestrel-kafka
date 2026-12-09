@@ -17,8 +17,8 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// A connection rule scoped to one broker, and a stop-reading that also acts on the connections that broker already has open (ORKA Q-10,
-// StallNodeReads): the broker stops draining its sockets, so what its peers send is accepted by the kernel and never processed, while
+// A connection rule scoped to one broker, and a stop-reading that also acts on the connections that broker already has open:
+// the broker stops draining its sockets, so what its peers send is accepted by the kernel and never processed, while
 // the other brokers serve; releasing it completes every pending request once.
 
 func (h *harness) armStopReading(rule string, broker *int32, includeOpen bool, boundMillis uint32) error {

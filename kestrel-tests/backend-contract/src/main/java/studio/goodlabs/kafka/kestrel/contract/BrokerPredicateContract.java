@@ -38,8 +38,8 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
 /**
  * Required of a backend that advertises {@code fault.match.api-N.broker} (ADR-0005 and ADR-0015 amendment of #56): a rule may select
- * the requests that one broker received, so it can act on the leader's answers and leave a follower's untouched (ORKA
- * {@code set-preferred-read-replica} and {@code strip-records} on the leader only). The serving broker is a property of the connection
+ * the requests that one broker received, so it can act on the leader's answers and leave a follower's untouched
+ * ({@code set-preferred-read-replica} and {@code strip-records} on the leader only). The serving broker is a property of the connection
  * a request arrived on, so the predicate is the same for every API; a cell is advertised for the APIs this contract drives (Produce,
  * Fetch, Heartbeat and FindCoordinator, which any broker answers: a rule on one broker leaves the others' answers untouched; a Heartbeat
  * of an unknown member is answered by every broker with GROUP_ID_NOT_FOUND, so the injected UNKNOWN_MEMBER_ID tells the rule's own answer apart).

@@ -17,7 +17,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C202, C203 and C204 (#56, G08, G09, G23): a mutation as a rule's action, the targeted coordinator moves, and a typed error answered
+// C202, C203 and C204 (#56): a mutation as a rule's action, the targeted coordinator moves, and a typed error answered
 // beside a response patch on one request, over the remote protocol against the real sidecar.
 
 func (f *fixture) createBrokers(t *testing.T, key string, brokers uint32) *remotev1.Opened {

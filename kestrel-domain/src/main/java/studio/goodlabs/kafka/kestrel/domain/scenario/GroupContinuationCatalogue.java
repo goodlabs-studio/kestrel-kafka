@@ -77,7 +77,7 @@ final class GroupContinuationCatalogue {
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(8),partition,"before-offsets","after-offsets",OptionalInt.empty(),code,2,2,Optional.of(group)));
             assertions.add(new PartitionResponseWindowOracle(KafkaApiKey.of(8),partition,"before-offsets","after-offsets",OptionalInt.empty(),0,1,Integer.MAX_VALUE,Optional.of(group)));
             assertions.add(new StateInvariantOracle("retried native commit is durable",List.of(new StateInvariant.CommittedOffset("committed",partition,Comparison.EXACTLY,10))));
-            // Both keep the primary coordinator and membership. The original G-04 body forbade rejoin and any request on another coordinator but did not forbid
+            // Both keep the primary coordinator and membership. The original body forbade rejoin and any request on another coordinator but did not forbid
             // the client's own FindCoordinator after a refusal (the native client sends one, answered with the same coordinator), so rediscovery is counted, not forbidden.
             var primary=groupTraffic("before",true,false,false);
             if(!isolation) primary.replaceAll(e->e.api()==11?new GroupTrafficOracle.Expected(11,0,0,e.coordinatorWitness(),e.errors()):e);

@@ -33,11 +33,11 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  */
 public interface TlsContract extends ObservationFixture {
 
-    /** Replacing the certificate the TLS endpoints present, at runtime (ask 11). */
+    /** Replacing the certificate the TLS endpoints present, at runtime. */
     studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId REPLACE_TLS_CERTIFICATE =
             new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("cluster.mutation.replace-tls-certificate");
 
-    /** The TLS handshake counters of the connection stats witness (ask 11). */
+    /** The TLS handshake counters of the connection stats witness. */
     studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId TLS_HANDSHAKES =
             new studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId("state.field.connection-stats.tls-handshakes");
 
@@ -233,7 +233,7 @@ public interface TlsContract extends ObservationFixture {
     }
 
     /**
-     * The TLS handshakes a broker's connections made (ask 11), witnessed as fields of its connection stats: a client that trusts the
+     * The TLS handshakes a broker's connections made, witnessed as fields of its connection stats: a client that trusts the
      * certificate completes one, and a client that distrusts it, and one that speaks plaintext to the endpoint, each fail one and
      * never complete it. A failure is never counted as a completion, and a handshake is counted once per admitted connection.
      */
@@ -264,7 +264,7 @@ public interface TlsContract extends ObservationFixture {
     }
 
     /**
-     * A runtime certificate replacement (ask 11): the endpoints present the new certificate to every connection accepted from then
+     * A runtime certificate replacement: the endpoints present the new certificate to every connection accepted from then
      * on, so a client that trusted the old one is refused at the handshake and one that trusts the new one is served, with the cluster
      * otherwise untouched (the same topic is produced to). The private key is write-only: the mutation's text holds neither key nor
      * certificate. On a cluster that does not terminate TLS there is no certificate to replace, and that is an error, never a no-op.

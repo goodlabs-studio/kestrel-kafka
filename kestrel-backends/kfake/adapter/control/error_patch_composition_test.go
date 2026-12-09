@@ -34,7 +34,7 @@ func createTopicsAnswer(t *testing.T, addr, topic string) *kmsg.CreateTopicsResp
 	return resp
 }
 
-// Given a typed error answered before apply and a response patch at before-send that both match one CreateTopics (ORKA ADM-W04: the quota refuses the
+// Given a typed error answered before apply and a response patch at before-send that both match one CreateTopics (a quota refuses the
 // creation and the answer carries a throttle), whichever was armed first, when the request arrives, then the answer is the error with the
 // throttle, the creation was not applied, both rules are recorded as applied (each once, the error at before-apply and the patch when the
 // answer was written), and the next request is the cluster's own, unthrottled and applied. The rules' other pairings are unchanged: the

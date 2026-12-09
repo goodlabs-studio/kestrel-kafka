@@ -19,7 +19,7 @@ import (
 )
 
 // A long-poll Fetch is parked at the broker until data arrives or its wait ends. A rule armed while it is parked acts on it only if it
-// asks to (Selector.include_pending): then the broker's answer to that very request is the error (F-FETCH-1, ORKA G18).
+// asks to (Selector.include_pending): then the broker's answer to that very request is the error.
 
 type fetchResult struct {
 	topLevel int16

@@ -112,7 +112,7 @@ public interface TransactionStateContract extends BackendContractFixture {
     }
 
     /**
-     * The broker's own timeout (ask 9): a transaction left open past the timeout its producer asked for is aborted by the cluster,
+     * The broker's own timeout: a transaction left open past the timeout its producer asked for is aborted by the cluster,
      * not by any client. The witness, not a client's answer, shows it: the partitions it had added are gone, the start is gone, and
      * the producer is still the cluster's. A real broker checks on a cleanup interval, so the wait is generous.
      */

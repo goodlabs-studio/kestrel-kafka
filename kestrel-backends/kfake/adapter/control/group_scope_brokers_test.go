@@ -19,7 +19,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// The original of ORKA's COORD-06 on two brokers: A and B are coordinated by the broker that is asked, C by the other. A per-group error
+// A group-scoped fault on two brokers: A and B are coordinated by the broker that is asked, C by the other. A per-group error
 // selected by B fails B's entry alone, A is fetched, and C is answered by the broker that does not coordinate it (NOT_COORDINATOR, its own
 // per-group error): the three groups of one batch report three different outcomes.
 func TestAMixedBatchOnTwoBrokersReportsAPerGroupErrorAGenuineAnswerAndTheBrokersOwnNotCoordinator(t *testing.T) {

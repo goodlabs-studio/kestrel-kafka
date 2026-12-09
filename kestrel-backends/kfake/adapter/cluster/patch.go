@@ -32,8 +32,8 @@ const (
 	// Metadata (from version 1) and DescribeCluster: the controller the answer names; the cluster's own controller is untouched.
 	PatchSetControllerID PatchKind = "set-controller-id"
 
-	// Metadata (response patches of #56, G12): a topic-level error with the partitions left out, the leader epoch, the replicas
-	// appended to (not replaced) and the offline replicas reported for one partition. Fetch (G13): the error and the log start
+	// Metadata (response patches of #56): a topic-level error with the partitions left out, the leader epoch, the replicas
+	// appended to (not replaced) and the offline replicas reported for one partition. Fetch: the error and the log start
 	// offset of one partition, and the records left out of its answer; Produce: the error of one partition's answer (a
 	// multi-entity answer is rewritten one entity at a time). set-partition-error and set-throttle are shared with the other
 	// APIs; the API of the rule says which response is edited.

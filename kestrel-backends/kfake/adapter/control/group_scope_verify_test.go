@@ -15,7 +15,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// Verification of the group scope (G21, slice 2, #56): a rule of group gb never alters ga or gc, witnessed by independent reads of the
+// Verification of the group scope (slice 2, #56): a rule of group gb never alters ga or gc, witnessed by independent reads of the
 // unaffected groups' state, and a request naming none of the rule's groups is unmatched (and does not consume the rule).
 
 // A batch that names ga and gc only does not match the rule of gb: both answer genuinely, nothing is recorded as applied, and the rule is

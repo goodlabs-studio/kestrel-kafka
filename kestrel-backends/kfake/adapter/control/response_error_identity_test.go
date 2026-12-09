@@ -20,7 +20,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// G05: the answers of SaslHandshake (17), PushTelemetry (72), DescribeConfigs (32) and OffsetForLeaderEpoch (23) carry the error
+// the answers of SaslHandshake (17), PushTelemetry (72), DescribeConfigs (32) and OffsetForLeaderEpoch (23) carry the error
 // identity of the frame that was written, on the ResponseWritten event of the request they answer.
 
 // plainExchange writes one request with the plain (not flexible) header and reads its answer past the correlation id. The

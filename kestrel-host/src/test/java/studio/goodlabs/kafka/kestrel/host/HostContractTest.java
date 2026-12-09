@@ -7543,7 +7543,7 @@ class HostContractTest {
         assertThatThrownBy(() -> RemoteProto.getDescriptor().findMessageTypeByName("NoSuchRequest").getFields())
                 .isInstanceOf(NullPointerException.class);
     }
-    // ---- C200 and C201 (#56, G12 and G13): the Metadata, Fetch, Produce and administrative response patches. These two rows are the
+    // ---- C200 and C201 (#56): the Metadata, Fetch, Produce and administrative response patches. These two rows are the
     // slice's own range, apart from the rows another change adds in the C16x range.
 
 
@@ -7742,7 +7742,7 @@ class HostContractTest {
         assertNoRecord(id, "c1");
     }
 
-    // ---- C202 to C204 (#56, G08, G09, G23): a mutation as a rule's action, the targeted coordinator moves, and an error answer beside a patch.
+    // ---- C202 to C204 (#56): a mutation as a rule's action, the targeted coordinator moves, and an error answer beside a patch.
 
     private static RemoteProto.FaultRuleSpec mutationRule(int api, String ruleId, String group, RemoteProto.RequestPhase phase,
             RemoteProto.MutateStep mutation) {
@@ -8013,7 +8013,7 @@ class HostContractTest {
         assertNoRecord(lacking, "a1");
     }
 
-    // ---- C213 to C217 (#56): the residual capabilities of the ORKA integration ----
+    // ---- C213 to C217 (#56): the residual capabilities ----
 
     private static RemoteProto.ResponsePatchSpec truncation(RemoteProto.FrameCorruption mode, Integer keepBytes) {
         RemoteProto.FrameCorruptionPatch.Builder patch = RemoteProto.FrameCorruptionPatch.newBuilder().setMode(mode);
@@ -8176,7 +8176,7 @@ class HostContractTest {
         assertThat(kind).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
     }
 
-    // ---- C206 to C208 (#56): retention of a withheld response across the peer's close (ORKA G07) ----
+    // ---- C206 to C208 (#56): retention of a withheld response across the peer's close ----
 
     private static RemoteProto.FaultRuleSpec retaining(String ruleId, Integer retainMillis, Integer releaseAfterMillis, String snapshot) {
         RemoteProto.WithholdResponseAction.Builder b = RemoteProto.WithholdResponseAction.newBuilder();

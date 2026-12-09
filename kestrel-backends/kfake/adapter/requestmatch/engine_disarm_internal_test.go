@@ -12,7 +12,7 @@ import (
 
 // A rule that is disarmed must leave nothing behind: a long-lived session that arms and disarms
 // rules (one per scenario step, repeated) must not accumulate dead rules that every request is
-// still matched against (#68, the ORKA TestControlCallbackAccumulationStaysBounded analogue).
+// still matched against (#68, control callbacks must not accumulate).
 func TestDisarmedRulesDoNotAccumulate(t *testing.T) {
 	e := &Engine{}
 	rule := func(id string) Rule {

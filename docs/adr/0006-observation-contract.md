@@ -348,7 +348,7 @@ The three events of amendment section 2 are implemented with the names and cause
 - **Not built.** `SaslAuthenticate` (36) is not extracted: its authentication-failure answer, written by the transport before the close, still carries no errors. Other APIs without an extractor stay unreported.
 - **Proof.** `ResponseErrorsContract`, five rows driven by a hand-written request per API and checked against an independent reader of the wire frame (the Apache Kafka client's own message classes), with exactly one request of the API, exactly one response attributed to that request, and the event's errors equal to what the frame carried, entry for entry; the double has six deliberate flaws for them (`ObservationContractBitesTest`). Go: extractor tests for each version (`responseerrors_test.go`), and `response_error_identity_test.go` runs the control server and reads the events, including the transport-substituted answer and its close. The capability is not qualified per API (it never was); what the contract proves per API is stated here and in the traceability document.
 
-## Amendment (#56, accepted with this change): typed request details (G01 to G04)
+## Amendment (#56, accepted with this change): typed request details
 
 > **Accepted with the change that implements it.** Additive: no capability id, wire number or behaviour changes; the control protocol stays at version 1 and `kestrel.remote.v1` gains one optional member.
 

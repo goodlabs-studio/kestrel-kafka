@@ -86,7 +86,7 @@ func (t *Transport) clampApiVersions(port string, version int16, p []byte) (out 
 	if err != nil {
 		// A broker that does not speak the ApiVersions version asked for answers in version 0, with UNSUPPORTED_VERSION (kfake does
 		// for a version above its own, which a newer client sends first): that answer carries an error, so the ceiling stays out of it,
-		// exactly as for any other answer that carries one (ORKA G10, 2026-11-25).
+		// exactly as for any other answer that carries one (2026-11-25).
 		if _, v0 := decodeAt(int16(kmsg.ApiVersions), 0, p[4:], nil); v0 == nil {
 			return p, false, nil
 		}

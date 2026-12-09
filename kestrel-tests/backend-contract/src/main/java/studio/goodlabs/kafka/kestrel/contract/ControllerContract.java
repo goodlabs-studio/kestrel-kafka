@@ -25,7 +25,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 
 /**
- * Required of a backend that advertises {@code cluster.mutation.set-controller} (ask 10): which broker is the controller is
+ * Required of a backend that advertises {@code cluster.mutation.set-controller}: which broker is the controller is
  * <em>chosen</em>, natively, and the cluster behaves as one with that controller. The witnesses are requests written by hand to
  * each broker, read as encoded:
  *

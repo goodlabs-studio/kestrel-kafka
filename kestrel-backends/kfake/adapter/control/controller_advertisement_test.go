@@ -17,7 +17,7 @@ import (
 )
 
 // The controller a Metadata or DescribeCluster answer names is what the answer REPORTS: a patch names another broker while the
-// native controller, who serves controller requests, stays where it is (ORKA CTRL-03, META-05; ADR-0015 amendment).
+// native controller, who serves controller requests, stays where it is (ADR-0015 amendment).
 
 func setControllerID(id int32) *patch {
 	return &patch{Patch: &wire.RuleAction_PatchResponse_Patch_SetControllerId{

@@ -326,7 +326,7 @@ func TestOffsetFetchBeforeVersion8StaysOnTheTopLevelTopics(t *testing.T) {
 	}
 }
 
-// G05: the four APIs whose answers carried no error identity.
+// the four APIs whose answers carried no error identity.
 
 func TestASaslHandshakeReportsItsTopLevelCodeAtEveryVersion(t *testing.T) {
 	for _, v := range []int16{0, 1} {

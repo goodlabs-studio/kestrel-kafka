@@ -633,7 +633,7 @@ message RuleAction {
     message SetControllerId {
       int32 broker_id = 1;
     }
-    // Metadata: an error for one topic, with the partitions left out of its entry (#56, G12). The cluster is untouched.
+    // Metadata: an error for one topic, with the partitions left out of its entry (#56). The cluster is untouched.
     message SetTopicError {
       string topic = 1;
       int32 error_code = 2;
@@ -662,7 +662,7 @@ message RuleAction {
       int32 partition = 2;
       repeated int32 replicas = 3;
     }
-    // Fetch (from version 5): the log start offset reported for one partition (G13).
+    // Fetch (from version 5): the log start offset reported for one partition.
     message SetLogStartOffset {
       string topic = 1;
       int32 partition = 2;

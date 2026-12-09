@@ -217,7 +217,7 @@ public interface ResponseSnapshotContract extends ObservationFixture {
     }
 
     /**
-     * The same, for a FindCoordinator answer, which ORKA's scenarios need stale: a coordinator answer captured before the coordinators
+     * The same, for a FindCoordinator answer, which a proxy's scenarios need stale: a coordinator answer captured before the coordinators
      * are rehashed and replayed after names the old coordinator while the cluster, and the next answer, name the new one, and a client
      * that follows the stale answer is repaired by the next. The rehash is global, so the contract rehashes until the group it captured
      * has moved, which it must eventually do.

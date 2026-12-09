@@ -17,7 +17,7 @@ import (
 )
 
 // A Fetch answer reports the errors about the fetch session (70 FETCH_SESSION_ID_NOT_FOUND, 71 INVALID_FETCH_SESSION_EPOCH and 106
-// FETCH_SESSION_TOPIC_ID_ERROR) as its own top-level error from version 7, and no partition carries one (G25; ADR-0015 amendment,
+// FETCH_SESSION_TOPIC_ID_ERROR) as its own top-level error from version 7, and no partition carries one (ADR-0015 amendment,
 // point 4). Proven on the encoded bytes of a request written by hand, so no client library decides where the code is read.
 
 func rawFetchV11Frame() []byte {
