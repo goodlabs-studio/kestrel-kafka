@@ -1246,9 +1246,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     /**
      * Establish the identity and send the work queued beside it, holding every step to {@code budget}: it is checked before the identity
-     * exchange, between each step and before each send, so a spent budget stops the work rather than letting it run on. A client call that
-     * is already blocked is bounded by its own {@code max.block.ms} and by the owner's watchdog, which interrupts it at the budget plus
-     * its grace; a call that returns after the budget is spent is a failure, never accepted late.
+     * exchange, between each step, before each send and after each send (the last one included), so a spent budget stops the work rather
+     * than letting it run on. A client call that is already blocked is bounded by its own {@code max.block.ms} and by the owner's
+     * watchdog, which interrupts it at the budget plus its grace; a call or a send that returns after the budget is spent is a failure,
+     * never accepted late.
      */
     static <T> void establishAndFlush(IdentitySteps steps, DeferredQueue<T> deferral, Deadline budget, DeferredQueue.Sender<T> send) throws Exception {
         budget.remaining();
@@ -1256,7 +1257,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         budget.remaining();
         steps.beginTransaction();
         budget.remaining();
-        deferral.flush(item -> { budget.remaining(); send.send(item); });
+        deferral.flush(item -> { budget.remaining(); send.send(item); budget.remaining(); });
     }
     /** The writer, once any outstanding identity has been established and the work queued beside it has been sent. */
     private Writer identifiedWriter(String id) throws Exception {

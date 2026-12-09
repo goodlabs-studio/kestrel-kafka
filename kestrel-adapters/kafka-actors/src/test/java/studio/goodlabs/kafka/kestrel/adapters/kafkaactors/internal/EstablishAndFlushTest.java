@@ -64,4 +64,11 @@ class EstablishAndFlushTest {
                 .isInstanceOf(TimeoutException.class);
         assertThat(events).as("the first send overran the budget, so the second is never started").containsExactly("init", "begin", "send a");
     }
+
+    @Test void aSingleQueuedSendThatReturnsAfterTheBudgetIsAFailureNotASuccess() {
+        // 200 ms of identity work, then the only queued send runs from 200 ms to 1,100 ms against a 1,000 ms budget: nothing is left to start, yet it must not succeed.
+        assertThatThrownBy(() -> KafkaActorSession.establishAndFlush(steps(100, 100), held("only"), budget(), item -> { events.add("send " + item); spend(900); }))
+                .isInstanceOf(TimeoutException.class);
+        assertThat(events).containsExactly("init", "begin", "send only");
+    }
 }
