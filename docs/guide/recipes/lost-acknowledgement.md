@@ -16,7 +16,15 @@ A producer may see a closed connection after the broker has already stored its r
 
 ## Example
 
-All of the following is excerpted from one executable test, [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the published artifacts, so it is also the file to copy into your own project. Set it up as described in the [Java quickstart](../getting-started/java.md).
+All of the following is excerpted from one executable test, [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the published artifacts, so it is also the file to copy into your own project: the complete file, with its imports, is below. Set up the project as described in [Install KESTREL](../getting-started/install.md) and the [Java quickstart](../getting-started/java.md).
+
+??? example "Complete file: PackagedLostAcknowledgementTest.java"
+
+    ```java title="PackagedLostAcknowledgementTest.java (complete file)"
+    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java"
+    ```
+
+Note that `TopicPartition` here is KESTREL's `studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition`, not the Kafka client's class of the same name.
 
 The workload is an ordinary producer. It knows nothing about KESTREL:
 
@@ -58,9 +66,9 @@ A framework that only passes correct clients is not much of a test. The second t
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java:lost-ack-fails"
 ```
 
-The application was told its resend succeeded, and that claim is the one assertion that passes. The experiment still fails because the independent evidence, the end offset and the log contents, shows two records. This is why a client's own report is never taken as the verdict.
+The application was told its resend succeeded, and that claim is the one assertion that passes. The experiment still fails because the independent evidence shows two records: the end offset and the log contents differ, and the retry-identity check reports that the resend did not preserve the original batch identity. This is why a client's own report is never taken as the verdict.
 
-Disabling idempotence is not a valid negative control for this experiment. A non-idempotent producer is outside the premises of an applied-then-lost Produce, and the retry-identity oracle refuses that combination rather than failing it.
+Disabling idempotence is not a valid negative control for this experiment. A non-idempotent producer is outside the premises of an applied-then-lost Produce: KESTREL's retry-identity oracle does not accept that combination when you construct it, so such a scenario cannot be authored, let alone failed.
 
 ## Limitations
 

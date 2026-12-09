@@ -68,6 +68,9 @@ The complete file the acceptance project uses also sets up its isolation checks,
     --8<-- "kestrel-consumer-acceptance/build.gradle.kts"
     ```
 
+!!! note "Two types are named `Kestrel`"
+    `studio.goodlabs.kafka.kestrel.api.Kestrel` is the environment you create in code (the facade). `studio.goodlabs.kafka.kestrel.adapters.junit5.Kestrel` is the JUnit annotation (`@Kestrel(backend = "kfake")`) that creates one for a test class. The imperative example below uses the facade; the scenario example after it uses the annotation.
+
 ## 3. First, send a record to an isolated cluster
 
 Start with an ordinary producer and an isolated cluster. Create a `Kestrel` environment, open a cluster and use its bootstrap servers. The complete file also contains a second test that injects a fault.

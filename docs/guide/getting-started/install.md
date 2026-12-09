@@ -21,13 +21,13 @@ Distributions package a sidecar for several platforms (`linux-amd64`, `linux-arm
 
 ## 1. Choose and pin a distribution
 
-Open the [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) page, select a release, and download `kestrel-pinned-<version>.tar.gz` and `SHA256SUMS`. Record the version and the archive's SHA-256 in your repository, in one reviewed change. The archives are not signed; the SHA-256 you record is the pin.
+Open the [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) page, select a release, and download `kestrel-pinned-<version>.tar.gz` and `SHA256SUMS`. (A development pin built by a maintainer comes with a `<archive>.sha256` file instead.) Record the version and the archive's SHA-256 in your repository, in one reviewed change. The archives are not signed; the SHA-256 you record is the pin.
 
 Use the documentation of the **same version**. The source tree, and the latest documentation, may be ahead of the release you pinned. A development pin built by a maintainer from a commit is consumed the same way but is not a release.
 
 ## 2. Verify the archive
 
-Vendor [`kestrel-pin.sh`](../../../kestrel-consumer-acceptance/pin/kestrel-pin.sh) into your project and run:
+The pin script is not inside the archive: download it from the repository at the tag of your release and vendor it into your project (for example `curl -fsSLO https://raw.githubusercontent.com/goodlabs-studio/kestrel-kafka/v<version>/kestrel-consumer-acceptance/pin/kestrel-pin.sh`). Then run:
 
 ```sh
 bash kestrel-pin.sh consume --archive kestrel-pinned-<version>.tar.gz --version <version> --sha256 <64 hex digits> --into build/kestrel
@@ -49,6 +49,10 @@ Java and JUnit consumers resolve the group `studio.goodlabs.kafka.kestrel` from 
 The complete Gradle build is shown and explained in [step 2 of the Java quickstart](java.md#2-the-build). It passes the repository location and the version as `-Pkestrel.staging` and `-Pkestrel.version`.
 
 A non-JVM consumer instead starts the packaged remote host. The command, the one-line handshake and the shutdown contract are in [starting the remote host](../../development/pinned-consumption.md#starting-the-remote-host).
+
+### Where KESTREL keeps files
+
+The JUnit extension and the remote host extract the packaged backend executable (about 21 MB for each build) into a cache directory, `kestrel-sidecar-cache-<user>` in the system temporary directory, verify its checksum before every launch, and keep it between runs. Nothing prunes it, so delete old entries when you no longer need them. To put the cache somewhere else in Java, set the `cache-dir` option of the `kfake` `ExecutionTarget`; to use an executable you manage yourself, point `KESTREL_SIDECAR_EXECUTABLE` at it. Everything else a run creates is removed when it ends.
 
 ## 4. Keep versions matched
 

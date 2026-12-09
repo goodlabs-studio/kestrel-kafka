@@ -90,6 +90,10 @@ KESTREL does not let an unexercised fault pass. When a rule was armed and never 
 
 A rule that matched but was not applied as declared is a different problem. Also include a fault-applied assertion, which fails with a detail such as `rule <id> was applied 0 time(s), not 1`, so that the experiment states how often the fault must happen.
 
+### The harness is out of phase order
+
+When you drive a catalogue definition's workload yourself, the definition declares checkpoints in order, and you must arrive at each one, and wait for its resume, before sending the traffic of the next phase. A harness that sends a record before it has arrived at the first checkpoint surfaces as a surprising state invariant, for example `the end of orders-0 is 1, not exactly 0`, not as a phase-order error. If an end-offset or exact-log assertion fails at the very first witness, compare the order of your sends and arrivals with the definition's phase table, as in [use the scenario catalogue](using/catalogue.md#discover-bind-and-run-from-java).
+
 ### The evidence is incomplete
 
 * **`Invalid`: "cannot decide on the evidence".** An assertion could not attribute a request to the selected partition, for example a Produce that spans several partitions, or the producer identity or acks could not be read. Isolate the experiment: one partition, one writer.

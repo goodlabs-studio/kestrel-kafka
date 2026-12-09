@@ -8,6 +8,9 @@ The catalogue provides reusable, immutable revisions of Kafka behavioral and res
 
 In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descriptors and instantiates exact revisions.
 
+!!! note "What a packaged Java consumer can run"
+    With the published artifacts you can **discover and bind** every catalogue revision, and **run** one by driving the workload yourself (an *external workload*, below). There is no packaged managed workload executor, so `startManaged` is not available to a packaged consumer: `managedExecutors()` is empty and the Kafka Java actor adapter is a source module, not a distributed artifact. Remote consumers have the same two routes. Which route a definition supports is declared by its workload form (actor plan or legacy phases) in the [generated catalogue](../../generated/inventory/catalogue.md).
+
 ## Select, bind, run, verify
 
 | Stage | Java | Remote |
@@ -53,6 +56,35 @@ Five different properties are easily confused:
 | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
 
 A definition being discoverable establishes none of the latter four properties automatically. Check required capabilities against the [backend capability matrix](../../generated/inventory/capabilities.md) and validate the bound definition against your selected executor and target before provisioning. For caller-owned workloads, inspect the required operations in the definition.
+
+## Discover, bind and run from Java
+
+The first test discovers a revision and binds its parameters. Instantiation is read-only and provisions nothing.
+
+```java title="PackagedCatalogueTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
+```
+
+The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 4 declares ordered checkpoints, and the harness protocol is:
+
+| Phase of the definition | What your harness does |
+|---|---|
+| `ready` | Start the client and arrive at `ready` **before** the first Produce; wait for the resume. |
+| `baseline` | Send the first record, wait for its acknowledgement, arrive at `baseline`; wait for the resume. |
+| `retried` | Send the second record (the fault applies to this Produce and the idempotent producer retries it), wait for its acknowledgement, arrive at `retried`; wait for the resume. |
+| final | Send the third record, read the records back through your client, then complete the run (`ExternalRun.Bare` for a definition with no reported observations). |
+
+```java title="PackagedCatalogueTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-external-run"
+```
+
+The engine can pass while your own readback is skipped: the definition's required readback through the system under test is the harness's duty, so the test checks it itself and fails the outer test on any difference. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
+
+??? example "Complete file: PackagedCatalogueTest.java"
+
+    ```java title="PackagedCatalogueTest.java (complete file)"
+    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java"
+    ```
 
 ## Bind a definition with generated RPCs
 

@@ -60,6 +60,16 @@ In no configuration does an unsupported scenario count as a pass.
   [`capability.go`](../../../kestrel-backends/kfake/adapter/capability/capability.go)) and may grow; this recipe uses
   the absence of a before-send error answer only as an example that is true of the packaged backend today.
 
+## The same refusals over the remote API
+
+The outcomes are the same, but they arrive differently:
+
+* `ValidateScenario` is independent of any backend, so it **succeeds** for a definition a backend cannot run, and lists the capabilities the definition requires (`required_capability_ids`). It is not a backend preflight.
+* `CreateRun` succeeds, and the run later becomes terminal with outcome `UNSUPPORTED`, the stage `PREFLIGHT` and the missing capability identifiers. Nothing ran and no workload started. For a short time the run is `RUNNING` without bootstrap servers, so poll until it is terminal or has published its bootstrap servers before you cancel it: a cancellation in that window can end as `INFRASTRUCTURE_ERROR`.
+* A session that declares a capability the backend lacks has a successful operation whose typed result is `unsupported`, not a gRPC error.
+* A refusal that is a gRPC error (an unknown `schema_version`, an unknown required feature, an unknown backend) carries an `ErrorDetail`; branch on its `kind`.
+* `GetCapabilities` lists the host's features, not the capability identifiers of each backend. Read a definition's required capability identifiers from its validation result or from the [generated capability reference](../../generated/inventory/capabilities.md).
+
 ## Related APIs
 
 * [Java consumer API reference](../../reference/java-api.md): `ScenarioOutcome.Unsupported`, `SuitePolicy`,
