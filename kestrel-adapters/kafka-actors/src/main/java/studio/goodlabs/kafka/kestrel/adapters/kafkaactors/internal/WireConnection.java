@@ -96,9 +96,14 @@ final class WireConnection implements AutoCloseable {
     /** Send one request at {@code version} and return the correlated response, or fail; never retry or reinterpret. */
     synchronized <R extends AbstractResponse> R call(Class<R> type, ApiKeys api, short version, AbstractRequest.Builder<?> builder,
             String clientId, int timeoutMillis) throws IOException {
+        return call(type, api, version, builder.build(version), clientId, timeoutMillis);
+    }
+
+    /** As {@link #call(Class, ApiKeys, short, AbstractRequest.Builder, String, int)} for a request the caller has already built and may have extended. */
+    synchronized <R extends AbstractResponse> R call(Class<R> type, ApiKeys api, short version, AbstractRequest request,
+            String clientId, int timeoutMillis) throws IOException {
         Objects.requireNonNull(type);
         var header = new RequestHeader(api, version, clientId, ++correlation);
-        var request = builder.build(version);
         ByteBuffer payload = request.serializeWithHeader(header);
         socket.setSoTimeout(timeoutMillis);
         var frame = new byte[payload.remaining()];

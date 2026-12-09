@@ -104,6 +104,21 @@ final class WireOperations {
         return new Object[] {p.leaderId(), p.leaderEpoch(), hex(entry.topicId())};
     }
 
+    /** The leader of one partition as ONE v12 Metadata response advertises it: the broker id, the endpoint of that broker and the topic ID, never combined from separate exchanges. */
+    record LeaderRoute(int broker, String address, String topicId) {}
+    static LeaderRoute leaderRoute(WireConnection wire, String topic, int partition, int timeoutMillis) throws IOException {
+        var response = metadataOf(wire, topic, 12, false, timeoutMillis);
+        var entry = response.data().topics().stream().filter(t -> topic.equals(t.name())).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Metadata response does not name " + topic));
+        if (entry.errorCode() != 0) throw new IllegalStateException("Metadata for " + topic + " answered error " + entry.errorCode());
+        var p = entry.partitions().stream().filter(x -> x.partitionIndex() == partition).findFirst()
+                .orElseThrow(() -> new IllegalStateException("no partition " + partition));
+        if (p.errorCode() != 0 || p.leaderId() < 0) throw new IllegalStateException("partition " + partition + " has no advertised leader");
+        var broker = response.data().brokers().stream().filter(x -> x.nodeId() == p.leaderId()).findFirst()
+                .orElseThrow(() -> new IllegalStateException("leader is not in the broker directory"));
+        return new LeaderRoute(p.leaderId(), broker.host() + ":" + broker.port(), hex(entry.topicId()));
+    }
+
     /** One exact v4 OffsetForLeaderEpoch (consumer form) on {@code wire}: the partition's error, the epoch it names and its end offset. */
     static studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result epochEndOffset(WireConnection wire, String topic, int partition,
             int currentEpoch, int requestedEpoch, int timeoutMillis) throws IOException {

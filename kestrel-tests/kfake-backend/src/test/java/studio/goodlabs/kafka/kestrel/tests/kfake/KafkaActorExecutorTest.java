@@ -73,6 +73,8 @@ class KafkaActorExecutorTest {
     /** A native transactional producer whose InitProducerId response is withheld: the actor reaches its checkpoint, the hold is released, and the queued record commits once. */
     @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() throws Exception { run("transaction.init-response-loss"); }
     /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
+    @Test void anUnknownBodyTagDoesNotChangeTheOrderedErrorsOfTheProbedExchanges() throws Exception { run("protocol.unknown-tag-equivalence"); }
+
     @Test void duplicateStaticInstanceFencesTheFirstMember() throws Exception { run("consumer.duplicate-static-fencing"); }
 
     private static void assertAdmitted(String id) {

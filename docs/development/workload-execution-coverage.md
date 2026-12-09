@@ -30,7 +30,7 @@ A refusal is a statement that this executor cannot do the plan faithfully, not t
 
 The executor admits more plans on a target other than kfake (the `[kfake qualification]` restrictions are scoped to kfake), but admission is not applicability: the backend must advertise what the plan's scenario requires. `RealKafkaActorExecutorTest.applicability` (opt-in, tagged `real-kafka`; it starts no broker) compares, for every plan the executor admits on the `kafka` target, the scenario's required capabilities with what the real Kafka backend advertises, and writes the result to `build/real-kafka-actor-applicability.tsv`.
 
-Measured on this branch: of 162 actor plans the executor refuses 52 on the `kafka` target and admits 110, and **none of the 110 can run on the real Kafka backend**, because it does not advertise capabilities they need. The most frequent gaps are `state.guarantee.at-least-frontier` (101 plans), `state.read.topology` (58), `observation.field.response-written.errors` (58), `cluster.mutation` (55), `cluster.mutation.move-leader` (36) and several request-observation fields; one plan needs more than the one broker the backend fronts. A run on it ends `Unsupported` at preflight, before anything is provisioned, so the actor catalogue is qualified on kfake only, and a plan restricted on kfake cannot be re-examined on real Kafka until that backend advertises the missing capabilities. That is a backend change, not an executor limit, and it is not part of #338.
+Measured on this branch: of 162 actor plans the executor refuses 51 on the `kafka` target and admits 111, and **none of the 111 can run on the real Kafka backend**, because it does not advertise capabilities they need. The most frequent gaps are `state.guarantee.at-least-frontier` (101 plans), `state.read.topology` (58), `observation.field.response-written.errors` (58), `cluster.mutation` (55), `cluster.mutation.move-leader` (36) and several request-observation fields; one plan needs more than the one broker the backend fronts. A run on it ends `Unsupported` at preflight, before anything is provisioned, so the actor catalogue is qualified on kfake only, and a plan restricted on kfake cannot be re-examined on real Kafka until that backend advertises the missing capabilities. That is a backend change, not an executor limit, and it is not part of #338.
 
 Qualifying a plan on real Kafka is a separate, explicit act: `./gradlew :kestrel-tests:kfake-backend:realKafkaActorQualification -PrealKafkaPlans=<plan-id>[,...]` (needs Docker) requires a Passed verdict with judged evidence for each named plan and fails when none is named or a plan cannot run. It is not part of `realKafkaConformance`, which keeps only experiments the documented capabilities can satisfy.
 
@@ -66,7 +66,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **101 executable** by the Java native executor, 61 refused.
+162 default actor plans: **102 executable** by the Java native executor, 60 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -194,7 +194,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.topic-authorization-isolation` | NATIVE_CLIENT | executable |  |  |
 | `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |  |
-| `protocol.unknown-tag-equivalence` | EXACT_WIRE | refused | [not implemented] unsupported native action: ProtocolProbePair | #375 |
+| `protocol.unknown-tag-equivalence` | EXACT_WIRE | executable |  |  |
 | `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
 | `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
 | `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |  |
