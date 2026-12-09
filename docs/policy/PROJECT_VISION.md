@@ -48,7 +48,7 @@ Backend independence means explicit support contracts and faithful execution, no
 
 A substantial downstream consumer (a Kafka proxy with its own protocol test suite) is a reference consumer and proving ground for KESTREL, not its architectural boundary. The framework must be useful to developers with no knowledge of any particular consumer.
 
-Generic Kafka behavior belongs in KESTREL. A consumer retains its product-specific requirements, deployment fixtures, native execution through the proxy, product interventions, routing, caching, Smart Switch, resource invariants and product acceptance gates. For composed experiments, KESTREL establishes the generic Kafka verdict and the consumer independently establishes the product-specific verdict; both must pass.
+Generic Kafka behavior belongs in KESTREL. A consumer retains its product-specific requirements, deployment fixtures, native execution through the proxy, product-specific interventions, implementation invariants and acceptance gates. For composed experiments, KESTREL establishes the generic Kafka verdict and the consumer independently establishes the product-specific verdict; both must pass.
 
 Migrate reusable behavioral ownership, not tests indiscriminately. Retained product-owned or real-Kafka-specific tests must have justified ownership and preserve their obligations. KESTREL must not import product dependencies or vocabulary, and consumer adapters must not reconstruct generic orchestration by branching on catalogue recipe identities.
 
