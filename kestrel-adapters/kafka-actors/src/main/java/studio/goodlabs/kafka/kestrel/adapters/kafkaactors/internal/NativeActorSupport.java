@@ -83,6 +83,7 @@ public final class NativeActorSupport {
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
                 reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
+            else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
             else if (!supports(a)) reasons.add("[not implemented] unsupported native action: " + a.getClass().getSimpleName());
         }
         metadataReadiness(plan.actions(), roles, reasons);
@@ -93,6 +94,18 @@ public final class NativeActorSupport {
         if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
         if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
+    }
+
+    /** Why a discovery profile cannot be reproduced: each setting is stated by what the Java producer lacks, not as unfinished work. */
+    private static void discoveryReasons(OpenDiscovery d, Set<String> reasons) {
+        if (!d.allowAutoCreation())
+            reasons.add("[client limit] " + d.actor() + " must not auto-create the topic, but a Java producer's Metadata request always permits it (auto-creation is the broker's setting, allow.auto.create.topics is a consumer setting)");
+        if (d.unknownTopicRetries().isPresent())
+            reasons.add("[client limit] " + d.actor() + " counts unknown-topic retries; a Java producer has no such count (max.block.ms bounds how long it waits for the topic's metadata)");
+        if (d.metadataMinAgeMillis() != 0)
+            reasons.add("[client limit] " + d.actor() + " requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully");
+        if (d.deliveryMillis() != 0 || d.metadataMaxAgeMillis() != 0)
+            reasons.add("[not implemented] explicit discovery delivery and metadata-age settings of " + d.actor() + " (delivery.timeout.ms, metadata.max.age.ms) are not qualified");
     }
 
     /**
