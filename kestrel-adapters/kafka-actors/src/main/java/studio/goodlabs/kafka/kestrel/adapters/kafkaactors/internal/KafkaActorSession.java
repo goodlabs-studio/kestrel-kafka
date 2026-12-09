@@ -72,6 +72,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
     private final List<NativeProducerIdentityReport.Observation> identities = new ArrayList<>();
     private final List<ShareCoordinatorReport.Receipt> shares = new ArrayList<>();
+    private final Map<String, RawProducer> raws = new LinkedHashMap<>();
+    private final Map<Integer, RawStart> rawStarts = new LinkedHashMap<>();
+    private final List<OutstandingRequestReport.Raw> rawReceipts = new ArrayList<>();
+    /** A started raw Produce: its action, and once awaited the outcome it ended with, until the connection check completes the receipt. */
+    private static final class RawStart {
+        final StartRawProduce action; RawProducer.Outcome outcome;
+        RawStart(StartRawProduce action) { this.action = action; }
+    }
     private final List<OverlappingInitReport.Init> initReceipts = new ArrayList<>();
     private final List<OverlappingInitReport.Probe> probeReceipts = new ArrayList<>();
     private final Map<String, OverlappingInitReport.Init> lastInit = new LinkedHashMap<>();
@@ -818,6 +826,36 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!a.outstanding()) { memberReceipts.add(work.call()); return; }
         operations.launch(ordinal, a.actor(), "kestrel-member-request-" + a.actor(), work, on::close, a.timeoutMillis());
     }
+    /** The native producer is opened as usual; the raw half is a bootstrap connection that only learns the leader. */
+    private void openRawProducer(OpenRawProducer a) throws Exception {
+        open(a.actor());
+        try { raws.put(a.actor(), new RawProducer(WireConnection.open(seeds, DEFAULT_WIRE_CONNECT_MILLIS))); }
+        catch (java.io.IOException failed) { throw new IllegalStateException("raw producer connection failed: " + failed.getMessage(), failed); }
+    }
+    private RawProducer raw(String actor) { return Objects.requireNonNull(raws.get(actor), "raw producer not open: " + actor); }
+    /** Send one raw Produce on its own connection to the leader, on its own thread so the actor returns while it is outstanding. */
+    private void startRawProduce(int ordinal, StartRawProduce a) throws Exception {
+        var raw = raw(a.actor());
+        var connection = raw.connectTo(WireOperations.leaderAddress(raw.bootstrap(), plan.topic(), a.partition(), a.timeoutMillis()), a.timeoutMillis());
+        rawStarts.put(ordinal, new RawStart(a));
+        operations.launch(ordinal, a.actor(), "kestrel-raw-produce-" + a.actor(),
+                () -> raw.produce(connection, plan.topic(), a.partition(), a.value(), a.requestMillis(), a.timeoutMillis()), raw::cancel, a.timeoutMillis());
+    }
+    private void awaitRawProduce(AwaitRawProduce a) throws Exception {
+        var tracked = Objects.requireNonNull(operations.get(a.startOrdinal()), "no outstanding raw Produce at " + a.startOrdinal());
+        var start = Objects.requireNonNull(rawStarts.get(a.startOrdinal()), "no raw Produce started at " + a.startOrdinal());
+        require(tracked.managed().owner().equals(a.actor()) && start.action.actor().equals(a.actor()) && start.outcome == null, "await names another actor or repeats");
+        start.outcome = (RawProducer.Outcome) tracked.op().await(tracked.timeoutMillis() + 5_000L);
+        operations.release(a.startOrdinal());
+    }
+    /** Completes the receipt: the disconnect count now must agree with the branch the request took. */
+    private void checkRawConnection(CheckRawConnection a) {
+        var start = Objects.requireNonNull(rawStarts.remove(a.startOrdinal()), "no raw Produce started at " + a.startOrdinal());
+        require(start.action.actor().equals(a.actor()) && start.outcome != null, "the raw Produce was not awaited, or names another actor");
+        var outcome = start.outcome;
+        rawReceipts.add(new OutstandingRequestReport.Raw(a.actor(), a.startOrdinal(), outcome.responseError(), outcome.peerClosed(),
+                outcome.disconnectsBefore(), outcome.disconnectsObserved(), raw(a.actor()).disconnects(), outcome.elapsedMillis()));
+    }
     private void awaitMemberRequest(AwaitMemberRequest a) throws Exception {
         var tracked = Objects.requireNonNull(operations.get(a.startOrdinal()), "no outstanding member request at " + a.startOrdinal());
         require(tracked.managed().owner().equals(a.actor()), "await names another actor");
@@ -1263,6 +1301,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(a);
+        else if (action instanceof OpenRawProducer a) openRawProducer(a);
+        else if (action instanceof StartRawProduce a) startRawProduce(ordinal, a);
+        else if (action instanceof AwaitRawProduce a) awaitRawProduce(a);
+        else if (action instanceof CheckRawConnection a) checkRawConnection(a);
         else if (action instanceof ShareCoordinatorLookup a) shareCoordinatorLookup(ordinal, a);
         else if (action instanceof ProcessOne a) processOne(ordinal, a);
         else if (action instanceof ObserveProducerIdentity a) observeProducerIdentity(ordinal, a);
@@ -1326,6 +1368,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         require(operations.isEmpty(), "an outstanding operation was never awaited");
+        require(rawStarts.isEmpty(), "a raw Produce was never awaited and checked");
         if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
         if (!identities.isEmpty()) result.add(new NativeProducerIdentityReport(identities));
@@ -1335,7 +1378,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!batches.isEmpty()) result.add(new BatchProduceReport(batches));
         if (!acknowledgments.isEmpty()) result.add(new WireAcksReport(acknowledgments));
         require(pipelined.isEmpty(), "an outstanding pipelined request was never awaited");
-        if (!memberReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, List.of()));
+        if (!memberReceipts.isEmpty() || !rawReceipts.isEmpty()) result.add(new OutstandingRequestReport(memberReceipts, rawReceipts));
         if (!captured.isEmpty()) result.add(new LeaderEpochReport(captured, queried));
         return List.copyOf(result);
     }
@@ -1385,6 +1428,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             require(closed.add(id), "actor closed twice");
             return;
         }
+        var rawProducer = raws.remove(id);
+        if (rawProducer != null) rawProducer.close();
         var w = writers.get(id);
         if (w != null) {
             require(w.drained(), "actor closed with outstanding callbacks");
@@ -1435,6 +1480,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         admins.clear();
         // Every member is signalled before any is waited for, and one that does not stop stays owned (and the failure is reported).
         for (var e : GroupMember.closeAll(members, deadline)) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+        raws.values().forEach(RawProducer::close);
+        raws.clear();
         groupWires.values().forEach(GroupWire::close);
         groupWires.clear();
         txnWires.values().forEach(TransactionWire::close);

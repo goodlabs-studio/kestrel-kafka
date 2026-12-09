@@ -68,6 +68,8 @@ class KafkaActorExecutorTest {
     /** Bounded client recovery after a coordinator move: the wire traffic must stay inside the plan's declared request counts and error sets. */
     @Test void joinRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-join"); }
     @Test void syncRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-sync"); }
+    /** An outstanding raw Produce whose connection the broker kills before applying it ends within its bound, and a successor succeeds. */
+    @Test void rawProduceKilledBeforeApplyEndsBoundedAndASuccessorSucceeds() throws Exception { run("produce.inflight-backend-disconnect"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
