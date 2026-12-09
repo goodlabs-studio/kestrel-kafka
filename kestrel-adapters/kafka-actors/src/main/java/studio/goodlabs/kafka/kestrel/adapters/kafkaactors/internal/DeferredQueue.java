@@ -7,7 +7,6 @@ package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Consumer;
 
 /**
  * Work submitted while the identity it needs is still being established. While deferring, {@link #offer} holds an item in submission
@@ -28,7 +27,10 @@ final class DeferredQueue<T> {
         return true;
     }
 
-    void flush(Consumer<T> send) {
+    /** What sends one held item; it may fail, and a failure stops the flush with the rest still held. */
+    interface Sender<T> { void send(T item) throws Exception; }
+
+    void flush(Sender<T> send) throws Exception {
         while (true) {
             List<T> batch;
             synchronized (this) {
@@ -36,7 +38,7 @@ final class DeferredQueue<T> {
                 batch = List.copyOf(held);
                 held.clear();
             }
-            for (var item : batch) send.accept(item);
+            for (var item : batch) send.send(item);
         }
     }
 }
