@@ -34,6 +34,51 @@
 //    creation and the host's own calls; a session's secret authorises everything inside that session.
 //  * Failures of a call are gRPC statuses carrying a typed ErrorDetail in the standard status details. A negative
 //    answer that IS the answer (an opening that is unsupported) is a successful operation with a typed result.
+//
+// What a consumer needs to read the rest of this file correctly (ADR-0017 sections 3, 6 and 7 and the rows of
+// kestrel-tests/remote-go/contracts/contracts.tsv; the per-RPC comments give the detail):
+//  * Presence. Where 0, false or "" is a real answer (broker 0, acks 0, a null Kafka key against an empty one, an offset of 0)
+//    the field is `optional` or a message, and NOT SET means "not stated" or "not reported", never the zero value: read it that
+//    way and do not send 0 to mean "unset". On a request a field that must say something and does not is INVALID_ARGUMENT,
+//    before any change. An empty `host_instance_id` states nothing; a non-empty one that is not this host's is HOST_RESTARTED.
+//  * Enums on a request. UNSPECIFIED is never a default: a required value that is unspecified or that the host does not know
+//    is refused before any change (UNSUPPORTED for an unknown event type or request phase), unless the field says otherwise
+//    (EventMatch.type: UNSPECIFIED means any). A request is refused UNSUPPORTED, before any change, for any name in
+//    `required_features` the host does not implement; an unknown request FIELD is dropped silently by protobuf, which is why
+//    `required_features` exists.
+//  * Enums in a response. A reader that meets UNSPECIFIED or a number it does not know for an OperationState, RunState,
+//    StepState, RunOutcomeKind, WitnessAnswerKind, ErrorKind or a stream-ending message treats it as unrecognised: neither a
+//    success nor a pass, and for a mutation the effect is unknown (tier 2 above; rows C17, C82, C89, C94).
+//  * Mutations and retry. Every RPC that returns an `Operation` takes a non-blank `idempotency_key` (blank is INVALID_ARGUMENT)
+//    and is the triple (scope, key, request). The scope is the session, except session creation and run creation, which are
+//    scoped to the principal, each with a key space of its own. Retry with the IDENTICAL key and an equal request: the host
+//    returns the recorded operation (PENDING while the first attempt still runs) and never executes twice. The same key with a
+//    different request, or for another command, is KEY_REUSED_WITH_DIFFERENT_REQUEST and changes nothing. Equality is semantic
+//    (a canonical fingerprint of the decoded request), never byte equality, so two languages agree. A NEW key is a new command:
+//    the host does not enforce uniqueness across keys, so never mint a fresh key to retry. A refusal changes nothing and
+//    creates no record; a failure that is not a refusal (INFRASTRUCTURE, a lost response, a deadline) leaves the effect to be
+//    learned with the same key. Records are never evicted, so a key the host does not know is genuinely new (the one exception
+//    is a close of an already ended session under a fresh key, which keeps no record).
+//  * Outcomes. An operation settles as SUCCEEDED, FAILED (the effect is known not to have happened) or UNRESOLVED (the backend
+//    could not say whether it happened). UNRESOLVED is never read as success or as failure; it keeps the resource's conflict
+//    boundary locked until authoritative inspection resolves it or the session ends, and a command that needs that boundary
+//    is refused UNRESOLVED_CONFLICT meanwhile.
+//  * Deadlines and cancellation. A gRPC deadline or cancellation bounds only the client's wait. The host decides that a key is
+//    new and reserves it before it calls the backend, and a deadline or cancellation never undoes that: after a deadline on a
+//    mutation, ask again with the same key (or Operations.Get) to learn whether it is PENDING, settled or UNRESOLVED. A wait
+//    (Events.Await, Faults.WaitFault, Faults.WaitConnectionRule) that the client cancels or that passes its deadline releases the
+//    waiter and changes nothing else; a rule stays armed. The `timeout_millis` of a wait is its own bound, not a client deadline:
+//    positive and at most Limits.max_await_millis, else INVALID_ARGUMENT, and a timeout says nothing about absence.
+//  * Ordering. Commands are linearised per conflict boundary (a rule id, a session's lifecycle, all cluster mutations of a
+//    session); a command under a new key that finds another in flight on its boundary is refused BUSY (retryable) without a
+//    record. No global order is promised. An event's `sequence` is observation order, not processing order and not causality.
+//  * Streams. Events.Subscribe and Scenarios.StreamRunEvents end only in the ways their RPC comments list. A stream that ends
+//    any other way ended without telling the reader how the session or run ended, and is never a result.
+//  * Host loss. A host that is killed fails every pending call with a transport UNAVAILABLE that carries no typed result,
+//    never a success, and a mutation in flight is of unknown effect. After a restart nothing of the earlier instance exists:
+//    a request that names its `host_instance_id` is HOST_RESTARTED, an unnamed one for its session or run is NOT_FOUND, and a
+//    creation key is a new request against a new world (C71, C72). A service the host does not serve answers UNIMPLEMENTED,
+//    which is read as unsupported; GetCapabilities.supported_features says what is served.
 
 // Code generated by protoc-gen-go. DO NOT EDIT.
 // versions:
@@ -168,10 +213,10 @@ type OperationState int32
 
 const (
 	OperationState_OPERATION_STATE_UNSPECIFIED OperationState = 0 // never a success
-	OperationState_PENDING                     OperationState = 1 // admitted, effect not yet known
+	OperationState_PENDING                     OperationState = 1 // admitted, effect not yet known: ask again with the same key (or Operations.Get)
 	OperationState_SUCCEEDED                   OperationState = 2 // terminal
 	OperationState_FAILED                      OperationState = 3 // terminal: the effect is known not to have happened
-	OperationState_UNRESOLVED                  OperationState = 4 // the backend could not say whether it happened: never success
+	OperationState_UNRESOLVED                  OperationState = 4 // the backend could not say whether it happened: never success, never failure. The same key
 )
 
 // Enum value maps for OperationState.
@@ -3535,26 +3580,28 @@ func (RunOutcomeKind) EnumDescriptor() ([]byte, []int) {
 
 // The remote kinds of the taxonomy (java-remote-mapping.md, 2.1). Additive: new values are new members. `unrecognised`
 // is client side only: a host never sends it.
+//
+// What a refusal means for the caller (a refusal changes nothing and creates no record):
 type ErrorKind int32
 
 const (
-	ErrorKind_ERROR_KIND_UNSPECIFIED                       ErrorKind = 0
-	ErrorKind_ERROR_KIND_UNSUPPORTED                       ErrorKind = 1
-	ErrorKind_ERROR_KIND_INVALID_ARGUMENT                  ErrorKind = 2
-	ErrorKind_ERROR_KIND_NOT_FOUND                         ErrorKind = 3
-	ErrorKind_ERROR_KIND_ALREADY_EXISTS                    ErrorKind = 4
-	ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST ErrorKind = 5
-	ErrorKind_ERROR_KIND_BUSY                              ErrorKind = 6
-	ErrorKind_ERROR_KIND_UNRESOLVED_CONFLICT               ErrorKind = 7
-	ErrorKind_ERROR_KIND_RESOURCE_EXHAUSTED                ErrorKind = 8
-	ErrorKind_ERROR_KIND_FORBIDDEN                         ErrorKind = 9
-	ErrorKind_ERROR_KIND_UNAUTHENTICATED                   ErrorKind = 10
-	ErrorKind_ERROR_KIND_SESSION_ENDED                     ErrorKind = 11
-	ErrorKind_ERROR_KIND_HOST_RESTARTED                    ErrorKind = 12
+	ErrorKind_ERROR_KIND_UNSPECIFIED                       ErrorKind = 0  // never valid: an unrecognised failure
+	ErrorKind_ERROR_KIND_UNSUPPORTED                       ErrorKind = 1  // refused before any change; what is missing is in missing_capability_ids
+	ErrorKind_ERROR_KIND_INVALID_ARGUMENT                  ErrorKind = 2  // the request cannot mean one thing; nothing was changed
+	ErrorKind_ERROR_KIND_NOT_FOUND                         ErrorKind = 3  // no such session, run, rule or key, or no right to it: never told apart
+	ErrorKind_ERROR_KIND_ALREADY_EXISTS                    ErrorKind = 4  // for example a rule id that is already armed
+	ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST ErrorKind = 5  // the key belongs to another request or command; nothing was changed
+	ErrorKind_ERROR_KIND_BUSY                              ErrorKind = 6  // another command holds the conflict boundary; retryable, no record
+	ErrorKind_ERROR_KIND_UNRESOLVED_CONFLICT               ErrorKind = 7  // an earlier operation of unknown effect holds the boundary
+	ErrorKind_ERROR_KIND_RESOURCE_EXHAUSTED                ErrorKind = 8  // a cap or limit; `retryable` says whether waiting helps
+	ErrorKind_ERROR_KIND_FORBIDDEN                         ErrorKind = 9  // for attachment permissions, which are not built: this host does not send it
+	ErrorKind_ERROR_KIND_UNAUTHENTICATED                   ErrorKind = 10 // the credential is missing or is not the one the call needs
+	ErrorKind_ERROR_KIND_SESSION_ENDED                     ErrorKind = 11 // the session has ended; reads and waits are refused, recorded keys still answer
+	ErrorKind_ERROR_KIND_HOST_RESTARTED                    ErrorKind = 12 // the request names another host instance; nothing is inferred about earlier operations
 	ErrorKind_ERROR_KIND_TIMEOUT                           ErrorKind = 13
 	ErrorKind_ERROR_KIND_CANCELLED                         ErrorKind = 14
-	ErrorKind_ERROR_KIND_OBSERVATION_LOST                  ErrorKind = 15
-	ErrorKind_ERROR_KIND_INFRASTRUCTURE                    ErrorKind = 16
+	ErrorKind_ERROR_KIND_OBSERVATION_LOST                  ErrorKind = 15 // events the call needed are gone (see the cursors); a retry does not bring them back
+	ErrorKind_ERROR_KIND_INFRASTRUCTURE                    ErrorKind = 16 // the host or the backend failed; on a mutation learn the effect with the same key
 )
 
 // Enum value maps for ErrorKind.
@@ -3626,6 +3673,7 @@ func (ErrorKind) EnumDescriptor() ([]byte, []int) {
 	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{63}
 }
 
+// Why an operation is UNRESOLVED. Informational: an unspecified or unknown cause is still unresolved, never a success.
 type UnresolvedCause int32
 
 const (
@@ -3681,7 +3729,8 @@ func (UnresolvedCause) EnumDescriptor() ([]byte, []int) {
 	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{64}
 }
 
-// Unspecified preserves the old no-retention behavior. Retention is in host memory only.
+// Unspecified preserves the old no-retention behavior. Retention is in host memory only. It is part of CreateRun's request
+// identity.
 type RunEvidencePolicy int32
 
 const (
@@ -3728,16 +3777,18 @@ func (RunEvidencePolicy) EnumDescriptor() ([]byte, []int) {
 	return file_kestrel_remote_v1_remote_proto_rawDescGZIP(), []int{65}
 }
 
+// Only COMPLETE carries items. COMPLETE means the archive is complete: it does not say the run passed or that every witness was
+// present and complete. An unspecified or unknown status is not success.
 type RunEvidenceStatus int32
 
 const (
 	RunEvidenceStatus_RUN_EVIDENCE_STATUS_UNSPECIFIED         RunEvidenceStatus = 0
 	RunEvidenceStatus_RUN_EVIDENCE_STATUS_COMPLETE            RunEvidenceStatus = 1
-	RunEvidenceStatus_RUN_EVIDENCE_STATUS_NOT_REQUESTED       RunEvidenceStatus = 2
-	RunEvidenceStatus_RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED RunEvidenceStatus = 3
-	RunEvidenceStatus_RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED      RunEvidenceStatus = 4
-	RunEvidenceStatus_RUN_EVIDENCE_STATUS_NOT_EXECUTED        RunEvidenceStatus = 5
-	RunEvidenceStatus_RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED RunEvidenceStatus = 6
+	RunEvidenceStatus_RUN_EVIDENCE_STATUS_NOT_REQUESTED       RunEvidenceStatus = 2 // the run was created without RETAIN_TERMINAL
+	RunEvidenceStatus_RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED RunEvidenceStatus = 3 // the run never judged a complete trace, so there is no evidence to keep
+	RunEvidenceStatus_RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED      RunEvidenceStatus = 4 // an item or the total exceeded a limit: nothing is archived, never a partial archive
+	RunEvidenceStatus_RUN_EVIDENCE_STATUS_NOT_EXECUTED        RunEvidenceStatus = 5 // the run ended UNSUPPORTED or INAPPLICABLE at preflight and executed nothing
+	RunEvidenceStatus_RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED RunEvidenceStatus = 6 // the evidence could not be captured or encoded
 )
 
 // Enum value maps for RunEvidenceStatus.
@@ -3844,8 +3895,10 @@ func (BrokerLifecycleAssertion_Kind) EnumDescriptor() ([]byte, []int) {
 type GetCapabilitiesRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Features the client REQUIRES (TIER 3). The host refuses UNSUPPORTED, before any change, any it does not implement.
+	// Empty requires nothing. Every request of this API carries the same field, with the same meaning.
 	RequiredFeatures []string `protobuf:"bytes,1,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	// When set, a host that is not this instance refuses HOST_RESTARTED.
+	// When set, a host that is not this instance refuses HOST_RESTARTED. Empty states nothing and is never refused. Every request
+	// of this API carries the same field; pass the value of GetCapabilitiesResponse.host_instance_id to be told of a restart.
 	HostInstanceId string `protobuf:"bytes,2,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -3897,14 +3950,19 @@ func (x *GetCapabilitiesRequest) GetHostInstanceId() string {
 
 type GetCapabilitiesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Changes on every host start; a request naming an old one is refused HOST_RESTARTED.
+	// Changes on every host start; a request naming an old one is refused HOST_RESTARTED. Sessions, runs and operation records
+	// do not survive a restart, and the host never infers that an earlier operation did or did not happen.
 	HostInstanceId string `protobuf:"bytes,1,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	// The major version is the package.
 	ProtocolMinor uint32 `protobuf:"varint,2,opt,name=protocol_minor,json=protocolMinor,proto3" json:"protocol_minor,omitempty"`
 	// Advertised so clients adapt. Values are provisional, never normative.
 	Limits *Limits `protobuf:"bytes,3,opt,name=limits,proto3" json:"limits,omitempty"`
-	// The backends the host's registry knows, by name.
-	Backends          []string `protobuf:"bytes,4,rep,name=backends,proto3" json:"backends,omitempty"`
+	// The backends the host's registry knows, by name: the values CreateSessionRequest.backend and ExecutionTarget.backend accept
+	// (any other name is INVALID_ARGUMENT). What a backend can honour is negotiated per session and per run by capability id, not here.
+	Backends []string `protobuf:"bytes,4,rep,name=backends,proto3" json:"backends,omitempty"`
+	// The feature ids the host implements and serves, the vocabulary of every `required_features`. A client states the features
+	// a request depends on, and a feature that is not listed here is refused, never ignored. A feature id of a service the host
+	// was started without (for example scenario.v1 with no scenarios) is absent, and the scenario limits below are 0.
 	SupportedFeatures []string `protobuf:"bytes,5,rep,name=supported_features,json=supportedFeatures,proto3" json:"supported_features,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -3982,7 +4040,8 @@ type Limits struct {
 	// A lifetime cap, per host lifetime (ADR-0017 section 6).
 	MaxSessionsCreatedPerPrincipal uint32 `protobuf:"varint,2,opt,name=max_sessions_created_per_principal,json=maxSessionsCreatedPerPrincipal,proto3" json:"max_sessions_created_per_principal,omitempty"`
 	MaxSubscriptionsPerSession     uint32 `protobuf:"varint,5,opt,name=max_subscriptions_per_session,json=maxSubscriptionsPerSession,proto3" json:"max_subscriptions_per_session,omitempty"`
-	// The longest an Await may wait.
+	// The longest a bounded wait may be asked to wait: the upper bound of `timeout_millis` of Events.Await, Faults.WaitFault and
+	// Faults.WaitConnectionRule (a larger value, and 0, is INVALID_ARGUMENT).
 	MaxAwaitMillis uint32 `protobuf:"varint,6,opt,name=max_await_millis,json=maxAwaitMillis,proto3" json:"max_await_millis,omitempty"`
 	// The most events a FinishSession result carries inline; a larger trace is reported Incomplete, never truncated.
 	MaxFinishEvents uint32 `protobuf:"varint,7,opt,name=max_finish_events,json=maxFinishEvents,proto3" json:"max_finish_events,omitempty"`
@@ -4002,13 +4061,19 @@ type Limits struct {
 	// stream asking for it is OBSERVATION_LOST, never silently shortened. 0 means the host serves no run event stream.
 	MaxRunEvents uint32 `protobuf:"varint,13,opt,name=max_run_events,json=maxRunEvents,proto3" json:"max_run_events,omitempty"`
 	// The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
-	MaxStreamsPerRun            uint32 `protobuf:"varint,14,opt,name=max_streams_per_run,json=maxStreamsPerRun,proto3" json:"max_streams_per_run,omitempty"`
-	MaxRunEvidenceBytes         uint32 `protobuf:"varint,15,opt,name=max_run_evidence_bytes,json=maxRunEvidenceBytes,proto3" json:"max_run_evidence_bytes,omitempty"`
+	MaxStreamsPerRun uint32 `protobuf:"varint,14,opt,name=max_streams_per_run,json=maxStreamsPerRun,proto3" json:"max_streams_per_run,omitempty"`
+	// Terminal run evidence (feature scenario.evidence.v1; docs/design/terminal-run-evidence.md). The most serialized bytes of
+	// typed evidence retained for one run that opted in; evidence over it is LIMIT_EXCEEDED, never a partial archive.
+	MaxRunEvidenceBytes uint32 `protobuf:"varint,15,opt,name=max_run_evidence_bytes,json=maxRunEvidenceBytes,proto3" json:"max_run_evidence_bytes,omitempty"`
+	// The host-wide quota of retained terminal evidence, in memory until the host stops (no eviction). A creation that would
+	// exceed it is RESOURCE_EXHAUSTED and creates no run.
 	MaxRetainedRunEvidenceBytes uint32 `protobuf:"varint,16,opt,name=max_retained_run_evidence_bytes,json=maxRetainedRunEvidenceBytes,proto3" json:"max_retained_run_evidence_bytes,omitempty"`
-	MaxRunEvidenceItems         uint32 `protobuf:"varint,17,opt,name=max_run_evidence_items,json=maxRunEvidenceItems,proto3" json:"max_run_evidence_items,omitempty"`
-	MaxRunEvidencePageBytes     uint32 `protobuf:"varint,18,opt,name=max_run_evidence_page_bytes,json=maxRunEvidencePageBytes,proto3" json:"max_run_evidence_page_bytes,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// The most items (trace events, witnesses and the workload report) one run's evidence holds.
+	MaxRunEvidenceItems uint32 `protobuf:"varint,17,opt,name=max_run_evidence_items,json=maxRunEvidenceItems,proto3" json:"max_run_evidence_items,omitempty"`
+	// The most serialized bytes of one ReadRunEvidence page.
+	MaxRunEvidencePageBytes uint32 `protobuf:"varint,18,opt,name=max_run_evidence_page_bytes,json=maxRunEvidencePageBytes,proto3" json:"max_run_evidence_page_bytes,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *Limits) Reset() {
@@ -4156,12 +4221,19 @@ func (x *Limits) GetMaxRunEvidencePageBytes() uint32 {
 // A mutation is (scope, idempotency_key, request). The same key and an equal request returns the recorded operation and
 // never executes twice; the same key with a different request is refused KEY_REUSED_WITH_DIFFERENT_REQUEST. Request
 // equality is semantic: a canonical, versioned fingerprint the host computes, never serialised bytes.
+//
+// The record of a mutation, retained for the life of the session (the host, for a creation) and never evicted. Retrying with
+// the identical key and request, or Operations.Get, returns the record as it stands: reconcile a lost acknowledgment, a client
+// deadline or a cancelled call by asking again, never by sending the command under a new key. The command is never executed a
+// second time.
 type Operation struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Echoes the key of the request.
+	IdempotencyKey string `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	// TIER 2: a state number a client does not know is UNRECOGNISED: not success, not failure, effect unknown.
 	State OperationState `protobuf:"varint,2,opt,name=state,proto3,enum=kestrel.remote.v1.OperationState" json:"state,omitempty"`
-	// Set only when state is SUCCEEDED.
+	// Set only when state is SUCCEEDED; which member is set is decided by the command. A SUCCEEDED operation is not always a
+	// positive answer: a command whose answer is a typed negative (for example CreateSessionResult.unsupported) succeeds with it.
 	//
 	// Types that are valid to be assigned to Result:
 	//
@@ -4177,7 +4249,7 @@ type Operation struct {
 	//	*Operation_DisarmConnectionRule
 	//	*Operation_ExecuteMutation
 	Result isOperation_Result `protobuf_oneof:"result"`
-	// Set when state is FAILED, or UNRESOLVED (the cause).
+	// Set when state is FAILED, or UNRESOLVED (the cause). Not set for PENDING and SUCCEEDED.
 	Error         *ErrorDetail `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4422,10 +4494,11 @@ type GetOperationRequest struct {
 	//	*GetOperationRequest_SessionId
 	//	*GetOperationRequest_CreationScope
 	//	*GetOperationRequest_RunCreationScope
-	Scope            isGetOperationRequest_Scope `protobuf_oneof:"scope"`
-	IdempotencyKey   string                      `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	RequiredFeatures []string                    `protobuf:"bytes,4,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	HostInstanceId   string                      `protobuf:"bytes,5,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
+	Scope isGetOperationRequest_Scope `protobuf_oneof:"scope"`
+	// The key of the operation to read, in the namespace of the scope above.
+	IdempotencyKey   string   `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	RequiredFeatures []string `protobuf:"bytes,4,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
+	HostInstanceId   string   `protobuf:"bytes,5,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -4599,14 +4672,20 @@ func (x *CredentialVerifier) GetDigest() []byte {
 }
 
 type CreateSessionRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	// A registered backend name.
-	Backend               string            `protobuf:"bytes,2,opt,name=backend,proto3" json:"backend,omitempty"`
-	BackendOptions        map[string]string `protobuf:"bytes,3,rep,name=backend_options,json=backendOptions,proto3" json:"backend_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Specification         *ClusterSpec      `protobuf:"bytes,4,opt,name=specification,proto3" json:"specification,omitempty"`
-	DeclaredCapabilityIds []string          `protobuf:"bytes,5,rep,name=declared_capability_ids,json=declaredCapabilityIds,proto3" json:"declared_capability_ids,omitempty"`
-	RequiredFeatures      []string          `protobuf:"bytes,7,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required: blank is INVALID_ARGUMENT. Scoped to the principal and never evicted. The request identity of a retry is the
+	// backend, its options, the specification (a secret only as a keyed digest), the declared capability ids and both credential
+	// verifiers; topics and options are compared as sets, not by order.
+	IdempotencyKey string `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	// A registered backend name (GetCapabilitiesResponse.backends); any other, including empty, is INVALID_ARGUMENT.
+	Backend        string            `protobuf:"bytes,2,opt,name=backend,proto3" json:"backend,omitempty"`
+	BackendOptions map[string]string `protobuf:"bytes,3,rep,name=backend_options,json=backendOptions,proto3" json:"backend_options,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Required, and it must state `kafka_release`; a request without either is INVALID_ARGUMENT and creates no record.
+	Specification *ClusterSpec `protobuf:"bytes,4,opt,name=specification,proto3" json:"specification,omitempty"`
+	// What the caller requires of the backend. A backend that cannot honour them answers an `unsupported` opening (a SUCCEEDED
+	// operation), never a session without them.
+	DeclaredCapabilityIds []string `protobuf:"bytes,5,rep,name=declared_capability_ids,json=declaredCapabilityIds,proto3" json:"declared_capability_ids,omitempty"`
+	RequiredFeatures      []string `protobuf:"bytes,7,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
 	// REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
 	// response loses nothing.
 	SessionCredentialVerifier *CredentialVerifier `protobuf:"bytes,8,opt,name=session_credential_verifier,json=sessionCredentialVerifier,proto3" json:"session_credential_verifier,omitempty"`
@@ -6268,7 +6347,8 @@ func (x *SubscribeRequest) GetHostInstanceId() string {
 
 type SubscribeResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// TIER 2 for every member but `event`: an unknown message of the stream is never ignored.
+	// TIER 2 for every member but `event`: an unknown message of the stream is never ignored. Exactly one member is set; an unset
+	// one is an unknown message.
 	//
 	// Types that are valid to be assigned to Message:
 	//
@@ -15188,11 +15268,12 @@ func (x *ListScenariosResponse) GetScenarios() []*CatalogueScenario {
 }
 
 type DescribeScenarioRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Revision         string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	RequiredFeatures []string               `protobuf:"bytes,3,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	HostInstanceId   string                 `protobuf:"bytes,4,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The exact entry. Both are required and neither is a pattern: an unknown pair, an empty revision and `latest` are NOT_FOUND.
+	Id               string   `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision         string   `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	RequiredFeatures []string `protobuf:"bytes,3,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
+	HostInstanceId   string   `protobuf:"bytes,4,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -15256,12 +15337,13 @@ func (x *DescribeScenarioRequest) GetHostInstanceId() string {
 }
 
 type InstantiateScenarioRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Revision         string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	Arguments        map[string]string      `protobuf:"bytes,3,rep,name=arguments,proto3" json:"arguments,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	RequiredFeatures []string               `protobuf:"bytes,4,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	HostInstanceId   string                 `protobuf:"bytes,5,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	// Values for the declared parameters, as text (an integer in canonical decimal). Not set takes the declared default.
+	Arguments        map[string]string `protobuf:"bytes,3,rep,name=arguments,proto3" json:"arguments,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	RequiredFeatures []string          `protobuf:"bytes,4,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
+	HostInstanceId   string            `protobuf:"bytes,5,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -15770,18 +15852,26 @@ func (x *CataloguePhase) GetOffsets() []*CatalogueOffsetCheck {
 }
 
 type CatalogueScenario struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	Id                    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Revision              string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
-	Description           string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	Definition            *ScenarioDefinition    `protobuf:"bytes,4,opt,name=definition,proto3" json:"definition,omitempty"`
-	RequiredCapabilityIds []string               `protobuf:"bytes,5,rep,name=required_capability_ids,json=requiredCapabilityIds,proto3" json:"required_capability_ids,omitempty"`
-	DefinitionDigest      string                 `protobuf:"bytes,6,opt,name=definition_digest,json=definitionDigest,proto3" json:"definition_digest,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Revision    string                 `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Description string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	// The concrete, portable definition. Changing only its `arguments` does not rebind the recipe's concrete values: instantiate
+	// again. A modified definition submitted to CreateRun is an ordinary user scenario, not an instance of the recipe.
+	Definition *ScenarioDefinition `protobuf:"bytes,4,opt,name=definition,proto3" json:"definition,omitempty"`
+	// Derived by the ordinary validator, the same ids ValidateScenario returns for `definition`.
+	RequiredCapabilityIds []string `protobuf:"bytes,5,rep,name=required_capability_ids,json=requiredCapabilityIds,proto3" json:"required_capability_ids,omitempty"`
+	// The digest ValidateScenario and a run's DefinitionProvenance.digest give for `definition`. Keep it, with the exact
+	// revision, when reporting a catalogue run; no digest of the workload instructions is implied.
+	DefinitionDigest string `protobuf:"bytes,6,opt,name=definition_digest,json=definitionDigest,proto3" json:"definition_digest,omitempty"`
 	// Human-readable instructions for the external workload, not broker evidence.
 	WorkloadInstructions []string `protobuf:"bytes,7,rep,name=workload_instructions,json=workloadInstructions,proto3" json:"workload_instructions,omitempty"`
-	// Declarations and canonical bound values also appear in the concrete definition's provenance.
+	// Declarations and canonical bound values also appear in the concrete definition's provenance. Not set when the definition
+	// carries an `actor_workload`: that plan is then the workload.
 	Workload *CatalogueWorkload `protobuf:"bytes,8,opt,name=workload,proto3" json:"workload,omitempty"`
-	// Sorted unique remote extensions required by the concrete definition, not backend capability IDs.
+	// Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
+	// definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
+	// `required_features`; a missing one is refused UNSUPPORTED before any change.
 	RequiredFeatureIds []string `protobuf:"bytes,9,rep,name=required_feature_ids,json=requiredFeatureIds,proto3" json:"required_feature_ids,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
@@ -16031,7 +16121,9 @@ type StreamRunEventsRequest struct {
 	RunId            string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	RequiredFeatures []string               `protobuf:"bytes,2,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
 	HostInstanceId   string                 `protobuf:"bytes,3,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
-	// Events strictly after this sequence. Not set: from the first event of the run (OBSERVATION_LOST if it is no longer retained).
+	// Events strictly after this sequence: pass the sequence of the last event processed to resume. Not set: from the first event of
+	// the run (OBSERVATION_LOST if it is no longer retained). 0 is a real value that also means from the first event, and one
+	// beyond the last event the run has recorded is INVALID_ARGUMENT.
 	AfterSequence *uint64 `protobuf:"varint,4,opt,name=after_sequence,json=afterSequence,proto3,oneof" json:"after_sequence,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -16811,15 +16903,18 @@ func (x *WitnessReference) GetProvenance() string {
 
 // The portable definition (schema_version 1). A version the host does not know is refused UNSUPPORTED before any effect.
 type ScenarioDefinition struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SchemaVersion uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required: 0 (not set) is INVALID_ARGUMENT, and a version the host does not know is UNSUPPORTED, both before any effect.
+	SchemaVersion uint32 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	// The logical cluster under test. A portable definition states no endpoints and no security (they come with the target):
 	// a nondefault `cluster.endpoints` or any `cluster.security` is refused INVALID_ARGUMENT.
-	Cluster    *ClusterSpec         `protobuf:"bytes,5,opt,name=cluster,proto3" json:"cluster,omitempty"`
-	Steps      []*ScenarioStep      `protobuf:"bytes,6,rep,name=steps,proto3" json:"steps,omitempty"`
+	Cluster *ClusterSpec    `protobuf:"bytes,5,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	Steps   []*ScenarioStep `protobuf:"bytes,6,rep,name=steps,proto3" json:"steps,omitempty"`
+	// At least one is required: a definition with no assertions proves nothing and is INVALID_ARGUMENT.
 	Assertions []*ScenarioAssertion `protobuf:"bytes,7,rep,name=assertions,proto3" json:"assertions,omitempty"`
-	// Positive; bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL FAILED, never cancelled.
+	// Positive (0, not set, is INVALID_ARGUMENT); bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL
+	// FAILED, never cancelled. It is the run's own bound on the host, not a gRPC deadline: a call that expires does not shorten it.
 	DeadlineMillis uint32 `protobuf:"varint,8,opt,name=deadline_millis,json=deadlineMillis,proto3" json:"deadline_millis,omitempty"`
 	// True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
 	// closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
@@ -41057,13 +41152,17 @@ func (x *CreateManagedRunRequest) GetExecutor() *ManagedExecutorReference {
 }
 
 type CreateRunRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	IdempotencyKey   string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	Definition       *ScenarioDefinition    `protobuf:"bytes,2,opt,name=definition,proto3" json:"definition,omitempty"`
-	RequiredFeatures []string               `protobuf:"bytes,3,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	HostInstanceId   string                 `protobuf:"bytes,4,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required: blank is INVALID_ARGUMENT. Scoped to the principal, in a key space of its own apart from session creation keys.
+	IdempotencyKey string              `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	Definition     *ScenarioDefinition `protobuf:"bytes,2,opt,name=definition,proto3" json:"definition,omitempty"`
+	// Must list every extension the definition needs (ValidateScenarioResponse.required_feature_ids), or the call is refused
+	// UNSUPPORTED before any change; a feature the definition does not need may be listed too.
+	RequiredFeatures []string `protobuf:"bytes,3,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
+	HostInstanceId   string   `protobuf:"bytes,4,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	// REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
-	Target         *ExecutionTarget  `protobuf:"bytes,5,opt,name=target,proto3" json:"target,omitempty"`
+	Target *ExecutionTarget `protobuf:"bytes,5,opt,name=target,proto3" json:"target,omitempty"`
+	// UNSPECIFIED retains nothing, as before the field existed. Part of the request identity, so a retry must repeat it.
 	EvidencePolicy RunEvidencePolicy `protobuf:"varint,6,opt,name=evidence_policy,json=evidencePolicy,proto3,enum=kestrel.remote.v1.RunEvidencePolicy" json:"evidence_policy,omitempty"`
 	// Opt-in actor binding contract. Required with scenario.actor-report.v1 for actor definitions.
 	ActorBinding  *ActorBinding `protobuf:"bytes,7,opt,name=actor_binding,json=actorBinding,proto3" json:"actor_binding,omitempty"`
@@ -44945,7 +45044,8 @@ func (x *CancelRunRequest) GetHostInstanceId() string {
 type Run struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	RunId string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	// TIER 2: an unspecified or unknown state is UNRECOGNISED: never read as terminal and never as a pass.
+	// TIER 2: an unspecified or unknown state is UNRECOGNISED: never read as terminal and never as a pass. A run moves forward
+	// only (CREATED, RUNNING, TERMINAL), once.
 	State RunState `protobuf:"varint,2,opt,name=state,proto3,enum=kestrel.remote.v1.RunState" json:"state,omitempty"`
 	// While RUNNING with an external workload and the cluster open: what the workload connects to. Empty otherwise.
 	BootstrapServers []string `protobuf:"bytes,3,rep,name=bootstrap_servers,json=bootstrapServers,proto3" json:"bootstrap_servers,omitempty"`
@@ -44967,8 +45067,10 @@ type Run struct {
 	// Where the run executed (#205). Always set on a run this host created.
 	Execution *ExecutionProvenance `protobuf:"bytes,11,opt,name=execution,proto3" json:"execution,omitempty"`
 	// Selected mandatory checkpoints, published with bootstrap servers, in execution order.
-	WorkloadCheckpoints        []string               `protobuf:"bytes,12,rep,name=workload_checkpoints,json=workloadCheckpoints,proto3" json:"workload_checkpoints,omitempty"`
-	ArrivedWorkloadCheckpoints []string               `protobuf:"bytes,13,rep,name=arrived_workload_checkpoints,json=arrivedWorkloadCheckpoints,proto3" json:"arrived_workload_checkpoints,omitempty"`
+	WorkloadCheckpoints []string `protobuf:"bytes,12,rep,name=workload_checkpoints,json=workloadCheckpoints,proto3" json:"workload_checkpoints,omitempty"`
+	// Checkpoints the workload has claimed to have reached (SignalWorkload.checkpoint): a claim, not broker evidence.
+	ArrivedWorkloadCheckpoints []string `protobuf:"bytes,13,rep,name=arrived_workload_checkpoints,json=arrivedWorkloadCheckpoints,proto3" json:"arrived_workload_checkpoints,omitempty"`
+	// Checkpoints the engine has permitted the workload to continue past. Wait for a name here before driving further traffic.
 	ResumedWorkloadCheckpoints []string               `protobuf:"bytes,14,rep,name=resumed_workload_checkpoints,json=resumedWorkloadCheckpoints,proto3" json:"resumed_workload_checkpoints,omitempty"`
 	ActorBinding               *ActorBinding          `protobuf:"bytes,15,opt,name=actor_binding,json=actorBinding,proto3" json:"actor_binding,omitempty"`
 	InterventionReceipts       []*InterventionReceipt `protobuf:"bytes,16,rep,name=intervention_receipts,json=interventionReceipts,proto3" json:"intervention_receipts,omitempty"`
@@ -45205,7 +45307,9 @@ func (x *StepStatus) GetDetail() string {
 	return ""
 }
 
-// TIER 2: a kind this reader does not know (or an unset one) is an unrecognised, non-pass outcome.
+// TIER 2: a kind this reader does not know (or an unset one) is an unrecognised, non-pass outcome. A pass is PASSED with at least
+// one verdict assertion in `assertions` and every one of them passed; PASSED with none, or with one that did not pass, is not
+// a pass (row C82).
 type RunOutcome struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Kind  RunOutcomeKind         `protobuf:"varint,1,opt,name=kind,proto3,enum=kestrel.remote.v1.RunOutcomeKind" json:"kind,omitempty"`
@@ -45351,7 +45455,8 @@ func (x *AssertionOutcome) GetDetail() string {
 	return ""
 }
 
-// Carried as the standard status details of a failed call, and inside Operation.error.
+// Carried as the standard status details of a failed call, and inside Operation.error. Branch on `kind`: the contract compares
+// kinds, never the gRPC status code or the text of `hint` or of the status message.
 type ErrorDetail struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// TIER 2: a kind a client does not know is a failure of unknown cause, never a pass, and for a mutation the effect is
@@ -45359,7 +45464,9 @@ type ErrorDetail struct {
 	Kind ErrorKind `protobuf:"varint,1,opt,name=kind,proto3,enum=kestrel.remote.v1.ErrorKind" json:"kind,omitempty"`
 	// What the failure is about, when it can be named.
 	Resource string `protobuf:"bytes,2,opt,name=resource,proto3" json:"resource,omitempty"`
-	// A generic retry, for example BUSY.
+	// A generic retry, for example BUSY. The host sets it where a later attempt can succeed: BUSY, and the caps on concurrent runs
+	// and on open run streams. A lifetime cap (sessions, runs, operation records) is not retryable. For a mutation a retry is
+	// with the identical key and request.
 	Retryable bool `protobuf:"varint,3,opt,name=retryable,proto3" json:"retryable,omitempty"`
 	// For a mutation: only with the identical key AND request.
 	SafeToRetryWithSameKey bool `protobuf:"varint,4,opt,name=safe_to_retry_with_same_key,json=safeToRetryWithSameKey,proto3" json:"safe_to_retry_with_same_key,omitempty"`
@@ -45475,7 +45582,9 @@ type ReadRunEvidenceRequest struct {
 	RequiredFeatures []string               `protobuf:"bytes,2,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
 	HostInstanceId   string                 `protobuf:"bytes,3,opt,name=host_instance_id,json=hostInstanceId,proto3" json:"host_instance_id,omitempty"`
 	// Empty only on initial request. Cursor is bound to this run and snapshot.
-	SnapshotId    string `protobuf:"bytes,4,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	SnapshotId string `protobuf:"bytes,4,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	// 0 on the initial request; afterwards the index of the last item received (the previous page's next_after_item). Items are
+	// indexed from 1.
 	AfterItem     uint32 `protobuf:"varint,5,opt,name=after_item,json=afterItem,proto3" json:"after_item,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -45704,19 +45813,28 @@ func (*RunEvidenceItem_Witness) isRunEvidenceItem_Item() {}
 
 func (*RunEvidenceItem_WorkloadReport) isRunEvidenceItem_Item() {}
 
+// One page of a frozen snapshot. Check `status` first, then that run_id, snapshot_id and the outcome are those of the run and of
+// the previous page. A status other than COMPLETE has no items, an empty snapshot_id and `end` set.
 type RunEvidencePage struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Status        RunEvidenceStatus      `protobuf:"varint,1,opt,name=status,proto3,enum=kestrel.remote.v1.RunEvidenceStatus" json:"status,omitempty"`
-	SnapshotId    string                 `protobuf:"bytes,2,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
-	RunId         string                 `protobuf:"bytes,3,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	Provenance    *DefinitionProvenance  `protobuf:"bytes,4,opt,name=provenance,proto3" json:"provenance,omitempty"`
-	Execution     *ExecutionProvenance   `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
-	Outcome       *RunOutcome            `protobuf:"bytes,6,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	Reference     *EvidenceReference     `protobuf:"bytes,7,opt,name=reference,proto3" json:"reference,omitempty"`
-	Items         []*RunEvidenceItem     `protobuf:"bytes,8,rep,name=items,proto3" json:"items,omitempty"`
-	TotalItems    uint32                 `protobuf:"varint,9,opt,name=total_items,json=totalItems,proto3" json:"total_items,omitempty"`
-	NextAfterItem uint32                 `protobuf:"varint,10,opt,name=next_after_item,json=nextAfterItem,proto3" json:"next_after_item,omitempty"`
-	End           bool                   `protobuf:"varint,11,opt,name=end,proto3" json:"end,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Status RunEvidenceStatus      `protobuf:"varint,1,opt,name=status,proto3,enum=kestrel.remote.v1.RunEvidenceStatus" json:"status,omitempty"`
+	// Names the snapshot; echo it with next_after_item to read on. Empty unless the status is COMPLETE.
+	SnapshotId string `protobuf:"bytes,2,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	RunId      string `protobuf:"bytes,3,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	// These, the outcome and the reference are frozen with the snapshot and bind the page to the run.
+	Provenance *DefinitionProvenance `protobuf:"bytes,4,opt,name=provenance,proto3" json:"provenance,omitempty"`
+	Execution  *ExecutionProvenance  `protobuf:"bytes,5,opt,name=execution,proto3" json:"execution,omitempty"`
+	Outcome    *RunOutcome           `protobuf:"bytes,6,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Reference  *EvidenceReference    `protobuf:"bytes,7,opt,name=reference,proto3" json:"reference,omitempty"`
+	// In order: the trace events in trace order, then the witnesses by name, then the workload report if there is one. Each item
+	// carries its own index.
+	Items []*RunEvidenceItem `protobuf:"bytes,8,rep,name=items,proto3" json:"items,omitempty"`
+	// The items of the whole snapshot, not of this page.
+	TotalItems uint32 `protobuf:"varint,9,opt,name=total_items,json=totalItems,proto3" json:"total_items,omitempty"`
+	// The `after_item` of the next request.
+	NextAfterItem uint32 `protobuf:"varint,10,opt,name=next_after_item,json=nextAfterItem,proto3" json:"next_after_item,omitempty"`
+	// Set on the last page; reading its cursor again returns an empty page that is also `end`.
+	End           bool `protobuf:"varint,11,opt,name=end,proto3" json:"end,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

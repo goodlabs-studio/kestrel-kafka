@@ -34,6 +34,51 @@
 //    creation and the host's own calls; a session's secret authorises everything inside that session.
 //  * Failures of a call are gRPC statuses carrying a typed ErrorDetail in the standard status details. A negative
 //    answer that IS the answer (an opening that is unsupported) is a successful operation with a typed result.
+//
+// What a consumer needs to read the rest of this file correctly (ADR-0017 sections 3, 6 and 7 and the rows of
+// kestrel-tests/remote-go/contracts/contracts.tsv; the per-RPC comments give the detail):
+//  * Presence. Where 0, false or "" is a real answer (broker 0, acks 0, a null Kafka key against an empty one, an offset of 0)
+//    the field is `optional` or a message, and NOT SET means "not stated" or "not reported", never the zero value: read it that
+//    way and do not send 0 to mean "unset". On a request a field that must say something and does not is INVALID_ARGUMENT,
+//    before any change. An empty `host_instance_id` states nothing; a non-empty one that is not this host's is HOST_RESTARTED.
+//  * Enums on a request. UNSPECIFIED is never a default: a required value that is unspecified or that the host does not know
+//    is refused before any change (UNSUPPORTED for an unknown event type or request phase), unless the field says otherwise
+//    (EventMatch.type: UNSPECIFIED means any). A request is refused UNSUPPORTED, before any change, for any name in
+//    `required_features` the host does not implement; an unknown request FIELD is dropped silently by protobuf, which is why
+//    `required_features` exists.
+//  * Enums in a response. A reader that meets UNSPECIFIED or a number it does not know for an OperationState, RunState,
+//    StepState, RunOutcomeKind, WitnessAnswerKind, ErrorKind or a stream-ending message treats it as unrecognised: neither a
+//    success nor a pass, and for a mutation the effect is unknown (tier 2 above; rows C17, C82, C89, C94).
+//  * Mutations and retry. Every RPC that returns an `Operation` takes a non-blank `idempotency_key` (blank is INVALID_ARGUMENT)
+//    and is the triple (scope, key, request). The scope is the session, except session creation and run creation, which are
+//    scoped to the principal, each with a key space of its own. Retry with the IDENTICAL key and an equal request: the host
+//    returns the recorded operation (PENDING while the first attempt still runs) and never executes twice. The same key with a
+//    different request, or for another command, is KEY_REUSED_WITH_DIFFERENT_REQUEST and changes nothing. Equality is semantic
+//    (a canonical fingerprint of the decoded request), never byte equality, so two languages agree. A NEW key is a new command:
+//    the host does not enforce uniqueness across keys, so never mint a fresh key to retry. A refusal changes nothing and
+//    creates no record; a failure that is not a refusal (INFRASTRUCTURE, a lost response, a deadline) leaves the effect to be
+//    learned with the same key. Records are never evicted, so a key the host does not know is genuinely new (the one exception
+//    is a close of an already ended session under a fresh key, which keeps no record).
+//  * Outcomes. An operation settles as SUCCEEDED, FAILED (the effect is known not to have happened) or UNRESOLVED (the backend
+//    could not say whether it happened). UNRESOLVED is never read as success or as failure; it keeps the resource's conflict
+//    boundary locked until authoritative inspection resolves it or the session ends, and a command that needs that boundary
+//    is refused UNRESOLVED_CONFLICT meanwhile.
+//  * Deadlines and cancellation. A gRPC deadline or cancellation bounds only the client's wait. The host decides that a key is
+//    new and reserves it before it calls the backend, and a deadline or cancellation never undoes that: after a deadline on a
+//    mutation, ask again with the same key (or Operations.Get) to learn whether it is PENDING, settled or UNRESOLVED. A wait
+//    (Events.Await, Faults.WaitFault, Faults.WaitConnectionRule) that the client cancels or that passes its deadline releases the
+//    waiter and changes nothing else; a rule stays armed. The `timeout_millis` of a wait is its own bound, not a client deadline:
+//    positive and at most Limits.max_await_millis, else INVALID_ARGUMENT, and a timeout says nothing about absence.
+//  * Ordering. Commands are linearised per conflict boundary (a rule id, a session's lifecycle, all cluster mutations of a
+//    session); a command under a new key that finds another in flight on its boundary is refused BUSY (retryable) without a
+//    record. No global order is promised. An event's `sequence` is observation order, not processing order and not causality.
+//  * Streams. Events.Subscribe and Scenarios.StreamRunEvents end only in the ways their RPC comments list. A stream that ends
+//    any other way ended without telling the reader how the session or run ended, and is never a result.
+//  * Host loss. A host that is killed fails every pending call with a transport UNAVAILABLE that carries no typed result,
+//    never a success, and a mutation in flight is of unknown effect. After a restart nothing of the earlier instance exists:
+//    a request that names its `host_instance_id` is HOST_RESTARTED, an unnamed one for its session or run is NOT_FOUND, and a
+//    creation key is a new request against a new world (C71, C72). A service the host does not serve answers UNIMPLEMENTED,
+//    which is read as unsupported; GetCapabilities.supported_features says what is served.
 
 syntax = "proto3";
 
@@ -64,26 +109,36 @@ enum FaultErrorOrigin {
 // ---- Host-level -----------------------------------------------------------------------------------------------
 
 service Host {
-  // Unary and informational. Needs the principal's credential only.
+  // Unary and informational. Needs the principal's credential only; it creates nothing and has no idempotency key. It is also the
+  // negotiation probe: a name in `required_features` that the host does not implement is refused UNSUPPORTED, with the missing
+  // names in ErrorDetail.missing_capability_ids. Read `supported_features` before calling a service
+  // that is optional (State, Faults, Cluster, Scenarios, Catalogue): a host started without one does not serve it.
   rpc GetCapabilities(GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
 }
 
 message GetCapabilitiesRequest {
   // Features the client REQUIRES (TIER 3). The host refuses UNSUPPORTED, before any change, any it does not implement.
+  // Empty requires nothing. Every request of this API carries the same field, with the same meaning.
   repeated string required_features = 1;
-  // When set, a host that is not this instance refuses HOST_RESTARTED.
+  // When set, a host that is not this instance refuses HOST_RESTARTED. Empty states nothing and is never refused. Every request
+  // of this API carries the same field; pass the value of GetCapabilitiesResponse.host_instance_id to be told of a restart.
   string host_instance_id = 2;
 }
 
 message GetCapabilitiesResponse {
-  // Changes on every host start; a request naming an old one is refused HOST_RESTARTED.
+  // Changes on every host start; a request naming an old one is refused HOST_RESTARTED. Sessions, runs and operation records
+  // do not survive a restart, and the host never infers that an earlier operation did or did not happen.
   string host_instance_id = 1;
   // The major version is the package.
   uint32 protocol_minor = 2;
   // Advertised so clients adapt. Values are provisional, never normative.
   Limits limits = 3;
-  // The backends the host's registry knows, by name.
+  // The backends the host's registry knows, by name: the values CreateSessionRequest.backend and ExecutionTarget.backend accept
+  // (any other name is INVALID_ARGUMENT). What a backend can honour is negotiated per session and per run by capability id, not here.
   repeated string backends = 4;
+  // The feature ids the host implements and serves, the vocabulary of every `required_features`. A client states the features
+  // a request depends on, and a feature that is not listed here is refused, never ignored. A feature id of a service the host
+  // was started without (for example scenario.v1 with no scenarios) is absent, and the scenario limits below are 0.
   repeated string supported_features = 5;
 }
 
@@ -93,7 +148,8 @@ message Limits {
   // A lifetime cap, per host lifetime (ADR-0017 section 6).
   uint32 max_sessions_created_per_principal = 2;
   uint32 max_subscriptions_per_session = 5;
-  // The longest an Await may wait.
+  // The longest a bounded wait may be asked to wait: the upper bound of `timeout_millis` of Events.Await, Faults.WaitFault and
+  // Faults.WaitConnectionRule (a larger value, and 0, is INVALID_ARGUMENT).
   uint32 max_await_millis = 6;
   // The most events a FinishSession result carries inline; a larger trace is reported Incomplete, never truncated.
   uint32 max_finish_events = 7;
@@ -114,9 +170,15 @@ message Limits {
   uint32 max_run_events = 13;
   // The most run event streams open on one run at a time; one more is RESOURCE_EXHAUSTED (retryable).
   uint32 max_streams_per_run = 14;
+  // Terminal run evidence (feature scenario.evidence.v1; docs/design/terminal-run-evidence.md). The most serialized bytes of
+  // typed evidence retained for one run that opted in; evidence over it is LIMIT_EXCEEDED, never a partial archive.
   uint32 max_run_evidence_bytes = 15;
+  // The host-wide quota of retained terminal evidence, in memory until the host stops (no eviction). A creation that would
+  // exceed it is RESOURCE_EXHAUSTED and creates no run.
   uint32 max_retained_run_evidence_bytes = 16;
+  // The most items (trace events, witnesses and the workload report) one run's evidence holds.
   uint32 max_run_evidence_items = 17;
+  // The most serialized bytes of one ReadRunEvidence page.
   uint32 max_run_evidence_page_bytes = 18;
 }
 
@@ -125,11 +187,18 @@ message Limits {
 // A mutation is (scope, idempotency_key, request). The same key and an equal request returns the recorded operation and
 // never executes twice; the same key with a different request is refused KEY_REUSED_WITH_DIFFERENT_REQUEST. Request
 // equality is semantic: a canonical, versioned fingerprint the host computes, never serialised bytes.
+//
+// The record of a mutation, retained for the life of the session (the host, for a creation) and never evicted. Retrying with
+// the identical key and request, or Operations.Get, returns the record as it stands: reconcile a lost acknowledgment, a client
+// deadline or a cancelled call by asking again, never by sending the command under a new key. The command is never executed a
+// second time.
 message Operation {
+  // Echoes the key of the request.
   string idempotency_key = 1;
   // TIER 2: a state number a client does not know is UNRECOGNISED: not success, not failure, effect unknown.
   OperationState state = 2;
-  // Set only when state is SUCCEEDED.
+  // Set only when state is SUCCEEDED; which member is set is decided by the command. A SUCCEEDED operation is not always a
+  // positive answer: a command whose answer is a typed negative (for example CreateSessionResult.unsupported) succeeds with it.
   oneof result {
     CreateSessionResult create_session = 10;
     CloseSessionResult close_session = 11;
@@ -148,21 +217,27 @@ message Operation {
     // Accepted (the Cluster service): the result of a cluster mutation.
     ExecuteMutationResult execute_mutation = 20;
   }
-  // Set when state is FAILED, or UNRESOLVED (the cause).
+  // Set when state is FAILED, or UNRESOLVED (the cause). Not set for PENDING and SUCCEEDED.
   ErrorDetail error = 3;
 }
 
 enum OperationState {
   OPERATION_STATE_UNSPECIFIED = 0;  // never a success
-  PENDING = 1;                      // admitted, effect not yet known
+  PENDING = 1;                      // admitted, effect not yet known: ask again with the same key (or Operations.Get)
   SUCCEEDED = 2;                    // terminal
   FAILED = 3;                       // terminal: the effect is known not to have happened
-  UNRESOLVED = 4;                   // the backend could not say whether it happened: never success
+  UNRESOLVED = 4;                   // the backend could not say whether it happened: never success, never failure. The same key
+                                    // returns this record and does not execute again; the resource's boundary stays locked until
+                                    // it resolves or the session ends (UNRESOLVED_CONFLICT)
 }
 
 service Operations {
   // Reconcile a lost acknowledgment by asking. Scoped and authorised: a caller without the right gets the same
-  // refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle.
+  // refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle. A read: it creates no record, consumes no
+  // quota and executes nothing, so it is safe to repeat at any time.
+  // For a caller entitled to the scope, NOT_FOUND means no command was admitted under that key (records are never evicted); the
+  // exception is the close of an already ended session under a fresh key, which is answered without keeping a record. A request
+  // that names no scope is INVALID_ARGUMENT.
   rpc Get(GetOperationRequest) returns (Operation);
 }
 
@@ -179,6 +254,7 @@ message GetOperationRequest {
     // namespace and an unauthorised caller all get the same NOT_FOUND. The run itself is read through Scenarios.GetRun.
     google.protobuf.Empty run_creation_scope = 6;
   }
+  // The key of the operation to read, in the namespace of the scope above.
   string idempotency_key = 3;
   repeated string required_features = 4;
   string host_instance_id = 5;
@@ -187,12 +263,29 @@ message GetOperationRequest {
 // ---- Sessions -------------------------------------------------------------------------------------------------
 
 service Sessions {
-  // Requires the principal's credential. The key is per principal and never evicted.
+  // Requires the principal's credential. The key is per principal and never evicted. The key is recorded before the backend is
+  // asked to open anything, so a retry of the same key and an equal request while the first attempt is still opening returns the
+  // PENDING record, and after a lost response it returns the established one: the session secret was chosen by the client, so
+  // nothing is lost with the response (Operations.Get with `creation_scope` reads the same record). The operation SUCCEEDS with a
+  // CreateSessionResult even when no session opened (unsupported, inapplicable, cancelled, infrastructure error): read the
+  // result, and treat only `opened` as a session. Creation is capped per principal over the host's lifetime
+  // (Limits.max_sessions_created_per_principal): a new key at the cap is RESOURCE_EXHAUSTED and not retryable.
   rpc CreateSession(CreateSessionRequest) returns (Operation);
   // Valid in any state: a repeated close returns the established state. Lifecycle commands take part in request-identity
-  // validation: reusing another command's key for a close is refused.
+  // validation: reusing another command's key for a close is refused. A session has one lifecycle boundary shared with
+  // FinishSession: a command under a new key that finds the other in flight is refused BUSY (retryable) without a record, and
+  // the same key as the one in flight is the retry that reads it. A close of an open session is admitted even at the operation
+  // cap. A close whose release fails leaves the session open and the operation UNRESOLVED (FAILED for a definite refusal): the
+  // same key returns that record, and a close under a new key tries the release again. A close of an already ended session under
+  // a key not seen before answers SUCCEEDED/CLOSED without keeping a record (Operations.Get of that key is NOT_FOUND).
   rpc CloseSession(CloseSessionRequest) returns (Operation);
-  // Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close.
+  // Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close, with the same
+  // boundary and the same retry rules; the same key returns the same result, and after the session ended its terminal record is
+  // also readable with the recovery credential (CreateSessionRequest.recovery_verifier). The trace is carried inline: one over
+  // Limits.max_finish_events or max_finish_bytes is reported incomplete (TOO_LARGE_FOR_MESSAGE), never shortened, and the
+  // operation still SUCCEEDED. Unlike close, a finish is refused at the operation cap (RESOURCE_EXHAUSTED), and after a
+  // lifecycle command ended UNRESOLVED it is refused UNRESOLVED_CONFLICT until a lifecycle command succeeds; only a close under a
+  // new key is admitted then.
   rpc FinishSession(FinishSessionRequest) returns (Operation);
 }
 
@@ -204,11 +297,17 @@ message CredentialVerifier {
 }
 
 message CreateSessionRequest {
+  // Required: blank is INVALID_ARGUMENT. Scoped to the principal and never evicted. The request identity of a retry is the
+  // backend, its options, the specification (a secret only as a keyed digest), the declared capability ids and both credential
+  // verifiers; topics and options are compared as sets, not by order.
   string idempotency_key = 1;
-  // A registered backend name.
+  // A registered backend name (GetCapabilitiesResponse.backends); any other, including empty, is INVALID_ARGUMENT.
   string backend = 2;
   map<string, string> backend_options = 3;
+  // Required, and it must state `kafka_release`; a request without either is INVALID_ARGUMENT and creates no record.
   ClusterSpec specification = 4;
+  // What the caller requires of the backend. A backend that cannot honour them answers an `unsupported` opening (a SUCCEEDED
+  // operation), never a session without them.
   repeated string declared_capability_ids = 5;
   repeated string required_features = 7;
   // REQUIRED: the credential that confers rights within this session. Chosen by the client, so a lost creation
@@ -466,8 +565,25 @@ enum IncompleteReason {
 
 service Events {
   // A server stream, resumable by cursor, flow controlled. A loss ends it and is never repaired by resubscribing.
+  //
+  // Refused with a gRPC status before any message: SESSION_ENDED once the session has ended, RESOURCE_EXHAUSTED when the session
+  // already has Limits.max_subscriptions_per_session streams open, INVALID_ARGUMENT for a malformed cursor. Otherwise the
+  // first message is always `subscribed`, and `event` messages follow in observation order with no sequence skipped: the host
+  // ends the stream with `lost` rather than deliver around a gap. A slow reader is back pressure on the host, never unbounded
+  // memory. The stream ends in exactly one of these ways, and a reader treats every other end as a failure with no result:
+  //   - `completed`, then the call completes: the session closed and every retained event was delivered. Only a stream read
+  //     from the start (`from_start`) that ends this way, gap free, supports a claim that something NEVER happened.
+  //   - `lost`, then the call completes normally (not as an error): evidence was lost. Resubscribing does not repair it.
+  //   - a gRPC error status carrying an ErrorDetail: the host could not go on.
+  //   - a transport UNAVAILABLE with no detail: the host or the connection is gone; the session's fate is then unknown.
+  // `ended`, or any message this reader does not know, is a tier 2 item: end the subscription as unrecognised (rows C14, C94).
+  // To resume, echo the cursor of the last event processed; the event after it is delivered once, never repeated. Cancelling
+  // the call ends only the stream and frees its slot; the session is untouched.
   rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
   // The one canonical await by position (ADR-0014 P1): from this position, until this match, within this bound.
+  // A read: no key, no record, nothing consumed. Refused with a gRPC status when the bound is 0 or over Limits.max_await_millis
+  // or the cursor is malformed (INVALID_ARGUMENT), when `match.type` is a value the host does not know (UNSUPPORTED), and once
+  // the session has ended (SESSION_ENDED). A cancelled call or one past its deadline releases the wait.
   rpc Await(AwaitRequest) returns (AwaitResponse);
 }
 
@@ -484,7 +600,8 @@ message SubscribeRequest {
 }
 
 message SubscribeResponse {
-  // TIER 2 for every member but `event`: an unknown message of the stream is never ignored.
+  // TIER 2 for every member but `event`: an unknown message of the stream is never ignored. Exactly one member is set; an unset
+  // one is an unknown message.
   oneof message {
     // The first message. For a replay or a resume, the position is fixed from here (ADR-0006).
     Subscribed subscribed = 1;
@@ -1993,13 +2110,29 @@ message ConnectionWaitTimedOut {}
 
 // Read-only, host-owned portable recipes. No resource is allocated by these calls.
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
+// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
+// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
+// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
+// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
 service Catalogue {
+  // The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
+  // `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
+  // the host's `supported_features` (GetCapabilities) shows every entry the host serves.
   rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
   // PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+  // A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
+  // capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
   rpc ListScenarioDescriptors(ListScenarioDescriptorsRequest) returns (ListScenarioDescriptorsResponse);
+  // PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
   rpc DescribeScenarioDescriptor(DescribeScenarioRequest) returns (CatalogueDescriptor);
+  // The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
+  // the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
   rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
   // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+  // An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
+  // INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+  // value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
   rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
 }
 // PROPOSED. A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
@@ -2028,6 +2161,7 @@ message ListScenariosRequest {
 }
 message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
 message DescribeScenarioRequest {
+  // The exact entry. Both are required and neither is a pattern: an unknown pair, an empty revision and `latest` are NOT_FOUND.
   string id = 1;
   string revision = 2;
   repeated string required_features = 3;
@@ -2036,6 +2170,7 @@ message DescribeScenarioRequest {
 message InstantiateScenarioRequest {
   string id = 1;
   string revision = 2;
+  // Values for the declared parameters, as text (an integer in canonical decimal). Not set takes the declared default.
   map<string, string> arguments = 3;
   repeated string required_features = 4;
   string host_instance_id = 5;
@@ -2106,14 +2241,22 @@ message CatalogueScenario {
   string id = 1;
   string revision = 2;
   string description = 3;
+  // The concrete, portable definition. Changing only its `arguments` does not rebind the recipe's concrete values: instantiate
+  // again. A modified definition submitted to CreateRun is an ordinary user scenario, not an instance of the recipe.
   ScenarioDefinition definition = 4;
+  // Derived by the ordinary validator, the same ids ValidateScenario returns for `definition`.
   repeated string required_capability_ids = 5;
+  // The digest ValidateScenario and a run's DefinitionProvenance.digest give for `definition`. Keep it, with the exact
+  // revision, when reporting a catalogue run; no digest of the workload instructions is implied.
   string definition_digest = 6;
   // Human-readable instructions for the external workload, not broker evidence.
   repeated string workload_instructions = 7;
-  // Declarations and canonical bound values also appear in the concrete definition's provenance.
+  // Declarations and canonical bound values also appear in the concrete definition's provenance. Not set when the definition
+  // carries an `actor_workload`: that plan is then the workload.
   CatalogueWorkload workload = 8;
-  // Sorted unique remote extensions required by the concrete definition, not backend capability IDs.
+  // Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
+  // definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
+  // `required_features`; a missing one is refused UNSUPPORTED before any change.
   repeated string required_feature_ids = 9;
 }
 
@@ -2123,7 +2266,10 @@ message CatalogueScenario {
 service Scenarios {
   // A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
   // provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
-  // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+  // An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED. A definition larger than
+  // Limits.max_definition_bytes is RESOURCE_EXHAUSTED, refused whole. The request must list in `required_features` every
+  // extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
+  // UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
   // PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
   rpc ComposeScenario(ComposeScenarioRequest) returns (ComposeScenarioResponse);
@@ -2133,20 +2279,59 @@ service Scenarios {
   // Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
   rpc CreateManagedRun(CreateManagedRunRequest) returns (Operation);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+  //
+  // The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
+  // UNSUPPORTED or CANCELLED is the run's own outcome, read with GetRun, never a failed creation (row C131). In particular a
+  // backend that cannot honour the definition is found when the run starts, so it is a terminal UNSUPPORTED run, not a refusal.
+  // Refused before any run or record exists: a blank key, a definition that cannot mean one thing, a missing or invalid `target`
+  // (INVALID_ARGUMENT), a schema version the host does not know or an extension the definition needs and `required_features`
+  // does not list (UNSUPPORTED), a definition over Limits.max_definition_bytes (RESOURCE_EXHAUSTED).
+  // Retry with the identical key and an equal request: the recorded operation and the same run_id come back and at most one run
+  // starts. The request identity is the definition, the execution target and `evidence_policy` together, compared semantically
+  // (map order and the default endpoint and security settings make no difference), not by bytes; a different definition, target
+  // or policy under the key is KEY_REUSED_WITH_DIFFERENT_REQUEST and starts nothing. After a lost response, retry the same key or
+  // read Operations.Get with `run_creation_scope`. Runs are never evicted: Limits.max_runs_per_principal is a lifetime cap, so a
+  // new key at it is RESOURCE_EXHAUSTED (not retryable) while recorded keys are still answered; Limits.max_concurrent_runs bounds
+  // the runs that are not yet TERMINAL, and a new key over it is RESOURCE_EXHAUSTED and retryable once one ends (nothing is queued).
   rpc CreateRun(CreateRunRequest) returns (Operation);
-  // A read: the run as it stands.
+  // A read: the run as it stands. It has no effect and is safe to repeat; the fields of a TERMINAL run never change afterwards. A
+  // run id the principal does not own and one that does not exist are both NOT_FOUND. A run is never evicted while the host runs,
+  // so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
+  // exists.
   rpc GetRun(GetRunRequest) returns (Run);
   // The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
   // of backend state; idempotent by state. Refused if the run has no external workload.
+  // A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
+  // three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
+  // arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
+  // run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
+  // for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
+  // INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
   rpc SignalWorkload(SignalWorkloadRequest) returns (Run);
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
+  // The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
+  // has been admitted and continues, so read the run again with GetRun; a client deadline shorter than that only bounds the
+  // client's wait. A run cancelled before it started ends CANCELLED at once. Once cancellation is admitted, a run whose PASSED or
+  // FAILED verdict has not yet been published ends CANCELLED, with the assertions it had decided as diagnostic_assertions and not
+  // as a verdict; an INFRASTRUCTURE_ERROR or other non-verdict outcome is unchanged.
   rpc CancelRun(CancelRunRequest) returns (Run);
   // The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
   // TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
   // terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
   // retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
   // event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+  //
+  // Stream termination. The only normal end is the `terminal` event, which is the last, followed by the call completing: it carries
+  // the immutable outcome, and nothing follows it. The host ends the stream, not the client. A stream opened from the
+  // first event or from any cursor replays the retained events, then follows the run live. A cursor at the terminal event streams
+  // nothing and completes, and a terminal run can be streamed again for as long as the host runs. Every other end is a failure
+  // with no result: a gRPC status carrying an ErrorDetail (NOT_FOUND for an unknown run and RESOURCE_EXHAUSTED, retryable, when
+  // the run already has Limits.max_streams_per_run streams open, both before any event; OBSERVATION_LOST if a slow reader falls
+  // behind the retained window while streaming), a transport failure (the host is gone), or the client's own cancellation. After
+  // such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
+  // authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
+  // (CancelRun does).
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
   // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
   // #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2161,6 +2346,15 @@ service Scenarios {
   // (retryable) and reports nothing; an unknown run is NOT_FOUND.
   rpc ExportRunReport(ExportRunReportRequest) returns (RunReportExport);
   // Read-only, terminal, principal-owned, opt-in evidence. No session access.
+  // Feature `scenario.evidence.v1` (docs/design/terminal-run-evidence.md). Only a run created with
+  // evidence_policy RETAIN_TERMINAL has typed evidence; for any other run the call succeeds with status NOT_REQUESTED and no items.
+  // A run that is not TERMINAL is BUSY (retryable), an unknown run is NOT_FOUND, and the call never reexecutes anything or rereads
+  // a closed session. The snapshot is frozen when the run ends: replaying a cursor returns the same items. Read the pages in
+  // order, starting with an empty `snapshot_id` and `after_item` 0, then echoing each page's `snapshot_id` and `next_after_item`,
+  // until a page has `end` set. A cursor from another snapshot, an index out of range, or a nonzero index with no snapshot id is
+  // INVALID_ARGUMENT. Check the status, the page identity and the terminal outcome of every page; evidence is never partial, an
+  // item or total that does not fit is LIMIT_EXCEEDED. If the terminal metadata alone exceeds a page the read is
+  // RESOURCE_EXHAUSTED, and GetRun and ExportRunReport remain available. Evidence may hold application record bytes.
   rpc ReadRunEvidence(ReadRunEvidenceRequest) returns (RunEvidencePage);
 }
 
@@ -2185,7 +2379,9 @@ message StreamRunEventsRequest {
   string run_id = 1;
   repeated string required_features = 2;
   string host_instance_id = 3;
-  // Events strictly after this sequence. Not set: from the first event of the run (OBSERVATION_LOST if it is no longer retained).
+  // Events strictly after this sequence: pass the sequence of the last event processed to resume. Not set: from the first event of
+  // the run (OBSERVATION_LOST if it is no longer retained). 0 is a real value that also means from the first event, and one
+  // beyond the last event the run has recorded is INVALID_ARGUMENT.
   optional uint64 after_sequence = 4;
 }
 
@@ -2285,6 +2481,7 @@ message WitnessReference {
 
 // The portable definition (schema_version 1). A version the host does not know is refused UNSUPPORTED before any effect.
 message ScenarioDefinition {
+  // Required: 0 (not set) is INVALID_ARGUMENT, and a version the host does not know is UNSUPPORTED, both before any effect.
   uint32 schema_version = 1;
   string name = 2;
   // Removed (#205, breaking, pre-1.0): the definition says WHAT is tested, never WHERE it runs (ADR-0004). The backend, its
@@ -2295,8 +2492,10 @@ message ScenarioDefinition {
   // a nondefault `cluster.endpoints` or any `cluster.security` is refused INVALID_ARGUMENT.
   ClusterSpec cluster = 5;
   repeated ScenarioStep steps = 6;
+  // At least one is required: a definition with no assertions proves nothing and is INVALID_ARGUMENT.
   repeated ScenarioAssertion assertions = 7;
-  // Positive; bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL FAILED, never cancelled.
+  // Positive (0, not set, is INVALID_ARGUMENT); bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL
+  // FAILED, never cancelled. It is the run's own bound on the host, not a gRPC deadline: a call that expires does not shorten it.
   uint32 deadline_millis = 8;
   // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
   // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
@@ -3985,12 +4184,16 @@ message CreateManagedRunRequest {
 }
 
 message CreateRunRequest {
+  // Required: blank is INVALID_ARGUMENT. Scoped to the principal, in a key space of its own apart from session creation keys.
   string idempotency_key = 1;
   ScenarioDefinition definition = 2;
+  // Must list every extension the definition needs (ValidateScenarioResponse.required_feature_ids), or the call is refused
+  // UNSUPPORTED before any change; a feature the definition does not need may be listed too.
   repeated string required_features = 3;
   string host_instance_id = 4;
   // REQUIRED (#205): where and how the definition runs. Never part of the definition and never of its digest.
   ExecutionTarget target = 5;
+  // UNSPECIFIED retains nothing, as before the field existed. Part of the request identity, so a retry must repeat it.
   RunEvidencePolicy evidence_policy = 6;
   // Opt-in actor binding contract. Required with scenario.actor-report.v1 for actor definitions.
   ActorBinding actor_binding = 7;
@@ -4279,7 +4482,8 @@ enum RunState {
 
 message Run {
   string run_id = 1;
-  // TIER 2: an unspecified or unknown state is UNRECOGNISED: never read as terminal and never as a pass.
+  // TIER 2: an unspecified or unknown state is UNRECOGNISED: never read as terminal and never as a pass. A run moves forward
+  // only (CREATED, RUNNING, TERMINAL), once.
   RunState state = 2;
   // While RUNNING with an external workload and the cluster open: what the workload connects to. Empty otherwise.
   repeated string bootstrap_servers = 3;
@@ -4302,7 +4506,9 @@ message Run {
   ExecutionProvenance execution = 11;
   // Selected mandatory checkpoints, published with bootstrap servers, in execution order.
   repeated string workload_checkpoints = 12;
+  // Checkpoints the workload has claimed to have reached (SignalWorkload.checkpoint): a claim, not broker evidence.
   repeated string arrived_workload_checkpoints = 13;
+  // Checkpoints the engine has permitted the workload to continue past. Wait for a name here before driving further traffic.
   repeated string resumed_workload_checkpoints = 14;
   ActorBinding actor_binding = 15;
   repeated InterventionReceipt intervention_receipts = 16;
@@ -4343,7 +4549,9 @@ enum RunOutcomeKind {
   RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR = 7;
 }
 
-// TIER 2: a kind this reader does not know (or an unset one) is an unrecognised, non-pass outcome.
+// TIER 2: a kind this reader does not know (or an unset one) is an unrecognised, non-pass outcome. A pass is PASSED with at least
+// one verdict assertion in `assertions` and every one of them passed; PASSED with none, or with one that did not pass, is not
+// a pass (row C82).
 message RunOutcome {
   RunOutcomeKind kind = 1;
   // Human text, never a contract.
@@ -4369,14 +4577,17 @@ message AssertionOutcome {
 
 // ---- Errors ---------------------------------------------------------------------------------------------------
 
-// Carried as the standard status details of a failed call, and inside Operation.error.
+// Carried as the standard status details of a failed call, and inside Operation.error. Branch on `kind`: the contract compares
+// kinds, never the gRPC status code or the text of `hint` or of the status message.
 message ErrorDetail {
   // TIER 2: a kind a client does not know is a failure of unknown cause, never a pass, and for a mutation the effect is
   // unknown (reconcile with Operations.Get).
   ErrorKind kind = 1;
   // What the failure is about, when it can be named.
   string resource = 2;
-  // A generic retry, for example BUSY.
+  // A generic retry, for example BUSY. The host sets it where a later attempt can succeed: BUSY, and the caps on concurrent runs
+  // and on open run streams. A lifetime cap (sessions, runs, operation records) is not retryable. For a mutation a retry is
+  // with the identical key and request.
   bool retryable = 3;
   // For a mutation: only with the identical key AND request.
   bool safe_to_retry_with_same_key = 4;
@@ -4393,26 +4604,29 @@ message ErrorDetail {
 
 // The remote kinds of the taxonomy (java-remote-mapping.md, 2.1). Additive: new values are new members. `unrecognised`
 // is client side only: a host never sends it.
+//
+// What a refusal means for the caller (a refusal changes nothing and creates no record):
 enum ErrorKind {
-  ERROR_KIND_UNSPECIFIED = 0;
-  ERROR_KIND_UNSUPPORTED = 1;
-  ERROR_KIND_INVALID_ARGUMENT = 2;
-  ERROR_KIND_NOT_FOUND = 3;
-  ERROR_KIND_ALREADY_EXISTS = 4;
-  ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST = 5;
-  ERROR_KIND_BUSY = 6;
-  ERROR_KIND_UNRESOLVED_CONFLICT = 7;
-  ERROR_KIND_RESOURCE_EXHAUSTED = 8;
-  ERROR_KIND_FORBIDDEN = 9;
-  ERROR_KIND_UNAUTHENTICATED = 10;
-  ERROR_KIND_SESSION_ENDED = 11;
-  ERROR_KIND_HOST_RESTARTED = 12;
+  ERROR_KIND_UNSPECIFIED = 0;                          // never valid: an unrecognised failure
+  ERROR_KIND_UNSUPPORTED = 1;                          // refused before any change; what is missing is in missing_capability_ids
+  ERROR_KIND_INVALID_ARGUMENT = 2;                     // the request cannot mean one thing; nothing was changed
+  ERROR_KIND_NOT_FOUND = 3;                            // no such session, run, rule or key, or no right to it: never told apart
+  ERROR_KIND_ALREADY_EXISTS = 4;                       // for example a rule id that is already armed
+  ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST = 5;    // the key belongs to another request or command; nothing was changed
+  ERROR_KIND_BUSY = 6;                                 // another command holds the conflict boundary; retryable, no record
+  ERROR_KIND_UNRESOLVED_CONFLICT = 7;                  // an earlier operation of unknown effect holds the boundary
+  ERROR_KIND_RESOURCE_EXHAUSTED = 8;                   // a cap or limit; `retryable` says whether waiting helps
+  ERROR_KIND_FORBIDDEN = 9;                            // for attachment permissions, which are not built: this host does not send it
+  ERROR_KIND_UNAUTHENTICATED = 10;                     // the credential is missing or is not the one the call needs
+  ERROR_KIND_SESSION_ENDED = 11;                       // the session has ended; reads and waits are refused, recorded keys still answer
+  ERROR_KIND_HOST_RESTARTED = 12;                      // the request names another host instance; nothing is inferred about earlier operations
   ERROR_KIND_TIMEOUT = 13;
   ERROR_KIND_CANCELLED = 14;
-  ERROR_KIND_OBSERVATION_LOST = 15;
-  ERROR_KIND_INFRASTRUCTURE = 16;
+  ERROR_KIND_OBSERVATION_LOST = 15;                    // events the call needed are gone (see the cursors); a retry does not bring them back
+  ERROR_KIND_INFRASTRUCTURE = 16;                      // the host or the backend failed; on a mutation learn the effect with the same key
 }
 
+// Why an operation is UNRESOLVED. Informational: an unspecified or unknown cause is still unresolved, never a success.
 enum UnresolvedCause {
   UNRESOLVED_CAUSE_UNSPECIFIED = 0;
   UNRESOLVED_CAUSE_TIMEOUT = 1;
@@ -4421,19 +4635,22 @@ enum UnresolvedCause {
   UNRESOLVED_CAUSE_UNRECOGNISED_ERROR_KIND = 4;
 }
 
-// Unspecified preserves the old no-retention behavior. Retention is in host memory only.
+// Unspecified preserves the old no-retention behavior. Retention is in host memory only. It is part of CreateRun's request
+// identity.
 enum RunEvidencePolicy {
   RUN_EVIDENCE_POLICY_UNSPECIFIED = 0;
   RUN_EVIDENCE_POLICY_RETAIN_TERMINAL = 1;
 }
+// Only COMPLETE carries items. COMPLETE means the archive is complete: it does not say the run passed or that every witness was
+// present and complete. An unspecified or unknown status is not success.
 enum RunEvidenceStatus {
   RUN_EVIDENCE_STATUS_UNSPECIFIED = 0;
   RUN_EVIDENCE_STATUS_COMPLETE = 1;
-  RUN_EVIDENCE_STATUS_NOT_REQUESTED = 2;
-  RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED = 3;
-  RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED = 4;
-  RUN_EVIDENCE_STATUS_NOT_EXECUTED = 5;
-  RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED = 6;
+  RUN_EVIDENCE_STATUS_NOT_REQUESTED = 2;        // the run was created without RETAIN_TERMINAL
+  RUN_EVIDENCE_STATUS_TRACE_NOT_COMPLETED = 3;  // the run never judged a complete trace, so there is no evidence to keep
+  RUN_EVIDENCE_STATUS_LIMIT_EXCEEDED = 4;       // an item or the total exceeded a limit: nothing is archived, never a partial archive
+  RUN_EVIDENCE_STATUS_NOT_EXECUTED = 5;         // the run ended UNSUPPORTED or INAPPLICABLE at preflight and executed nothing
+  RUN_EVIDENCE_STATUS_CAPTURE_UNSUPPORTED = 6;  // the evidence could not be captured or encoded
 }
 message ReadRunEvidenceRequest {
   string run_id = 1;
@@ -4441,6 +4658,8 @@ message ReadRunEvidenceRequest {
   string host_instance_id = 3;
   // Empty only on initial request. Cursor is bound to this run and snapshot.
   string snapshot_id = 4;
+  // 0 on the initial request; afterwards the index of the last item received (the previous page's next_after_item). Items are
+  // indexed from 1.
   uint32 after_item = 5;
 }
 message NamedRunWitness {
@@ -4455,16 +4674,25 @@ message RunEvidenceItem {
     WorkloadReport workload_report = 4;
   }
 }
+// One page of a frozen snapshot. Check `status` first, then that run_id, snapshot_id and the outcome are those of the run and of
+// the previous page. A status other than COMPLETE has no items, an empty snapshot_id and `end` set.
 message RunEvidencePage {
   RunEvidenceStatus status = 1;
+  // Names the snapshot; echo it with next_after_item to read on. Empty unless the status is COMPLETE.
   string snapshot_id = 2;
   string run_id = 3;
+  // These, the outcome and the reference are frozen with the snapshot and bind the page to the run.
   DefinitionProvenance provenance = 4;
   ExecutionProvenance execution = 5;
   RunOutcome outcome = 6;
   EvidenceReference reference = 7;
+  // In order: the trace events in trace order, then the witnesses by name, then the workload report if there is one. Each item
+  // carries its own index.
   repeated RunEvidenceItem items = 8;
+  // The items of the whole snapshot, not of this page.
   uint32 total_items = 9;
+  // The `after_item` of the next request.
   uint32 next_after_item = 10;
+  // Set on the last page; reading its cursor again returns an empty page that is also `end`.
   bool end = 11;
 }

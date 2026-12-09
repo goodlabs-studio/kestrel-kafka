@@ -34,6 +34,51 @@
 //    creation and the host's own calls; a session's secret authorises everything inside that session.
 //  * Failures of a call are gRPC statuses carrying a typed ErrorDetail in the standard status details. A negative
 //    answer that IS the answer (an opening that is unsupported) is a successful operation with a typed result.
+//
+// What a consumer needs to read the rest of this file correctly (ADR-0017 sections 3, 6 and 7 and the rows of
+// kestrel-tests/remote-go/contracts/contracts.tsv; the per-RPC comments give the detail):
+//  * Presence. Where 0, false or "" is a real answer (broker 0, acks 0, a null Kafka key against an empty one, an offset of 0)
+//    the field is `optional` or a message, and NOT SET means "not stated" or "not reported", never the zero value: read it that
+//    way and do not send 0 to mean "unset". On a request a field that must say something and does not is INVALID_ARGUMENT,
+//    before any change. An empty `host_instance_id` states nothing; a non-empty one that is not this host's is HOST_RESTARTED.
+//  * Enums on a request. UNSPECIFIED is never a default: a required value that is unspecified or that the host does not know
+//    is refused before any change (UNSUPPORTED for an unknown event type or request phase), unless the field says otherwise
+//    (EventMatch.type: UNSPECIFIED means any). A request is refused UNSUPPORTED, before any change, for any name in
+//    `required_features` the host does not implement; an unknown request FIELD is dropped silently by protobuf, which is why
+//    `required_features` exists.
+//  * Enums in a response. A reader that meets UNSPECIFIED or a number it does not know for an OperationState, RunState,
+//    StepState, RunOutcomeKind, WitnessAnswerKind, ErrorKind or a stream-ending message treats it as unrecognised: neither a
+//    success nor a pass, and for a mutation the effect is unknown (tier 2 above; rows C17, C82, C89, C94).
+//  * Mutations and retry. Every RPC that returns an `Operation` takes a non-blank `idempotency_key` (blank is INVALID_ARGUMENT)
+//    and is the triple (scope, key, request). The scope is the session, except session creation and run creation, which are
+//    scoped to the principal, each with a key space of its own. Retry with the IDENTICAL key and an equal request: the host
+//    returns the recorded operation (PENDING while the first attempt still runs) and never executes twice. The same key with a
+//    different request, or for another command, is KEY_REUSED_WITH_DIFFERENT_REQUEST and changes nothing. Equality is semantic
+//    (a canonical fingerprint of the decoded request), never byte equality, so two languages agree. A NEW key is a new command:
+//    the host does not enforce uniqueness across keys, so never mint a fresh key to retry. A refusal changes nothing and
+//    creates no record; a failure that is not a refusal (INFRASTRUCTURE, a lost response, a deadline) leaves the effect to be
+//    learned with the same key. Records are never evicted, so a key the host does not know is genuinely new (the one exception
+//    is a close of an already ended session under a fresh key, which keeps no record).
+//  * Outcomes. An operation settles as SUCCEEDED, FAILED (the effect is known not to have happened) or UNRESOLVED (the backend
+//    could not say whether it happened). UNRESOLVED is never read as success or as failure; it keeps the resource's conflict
+//    boundary locked until authoritative inspection resolves it or the session ends, and a command that needs that boundary
+//    is refused UNRESOLVED_CONFLICT meanwhile.
+//  * Deadlines and cancellation. A gRPC deadline or cancellation bounds only the client's wait. The host decides that a key is
+//    new and reserves it before it calls the backend, and a deadline or cancellation never undoes that: after a deadline on a
+//    mutation, ask again with the same key (or Operations.Get) to learn whether it is PENDING, settled or UNRESOLVED. A wait
+//    (Events.Await, Faults.WaitFault, Faults.WaitConnectionRule) that the client cancels or that passes its deadline releases the
+//    waiter and changes nothing else; a rule stays armed. The `timeout_millis` of a wait is its own bound, not a client deadline:
+//    positive and at most Limits.max_await_millis, else INVALID_ARGUMENT, and a timeout says nothing about absence.
+//  * Ordering. Commands are linearised per conflict boundary (a rule id, a session's lifecycle, all cluster mutations of a
+//    session); a command under a new key that finds another in flight on its boundary is refused BUSY (retryable) without a
+//    record. No global order is promised. An event's `sequence` is observation order, not processing order and not causality.
+//  * Streams. Events.Subscribe and Scenarios.StreamRunEvents end only in the ways their RPC comments list. A stream that ends
+//    any other way ended without telling the reader how the session or run ended, and is never a result.
+//  * Host loss. A host that is killed fails every pending call with a transport UNAVAILABLE that carries no typed result,
+//    never a success, and a mutation in flight is of unknown effect. After a restart nothing of the earlier instance exists:
+//    a request that names its `host_instance_id` is HOST_RESTARTED, an unnamed one for its session or run is NOT_FOUND, and a
+//    creation key is a new request against a new world (C71, C72). A service the host does not serve answers UNIMPLEMENTED,
+//    which is read as unsupported; GetCapabilities.supported_features says what is served.
 
 // Code generated by protoc-gen-go-grpc. DO NOT EDIT.
 // versions:
@@ -63,7 +108,10 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type HostClient interface {
-	// Unary and informational. Needs the principal's credential only.
+	// Unary and informational. Needs the principal's credential only; it creates nothing and has no idempotency key. It is also the
+	// negotiation probe: a name in `required_features` that the host does not implement is refused UNSUPPORTED, with the missing
+	// names in ErrorDetail.missing_capability_ids. Read `supported_features` before calling a service
+	// that is optional (State, Faults, Cluster, Scenarios, Catalogue): a host started without one does not serve it.
 	GetCapabilities(ctx context.Context, in *GetCapabilitiesRequest, opts ...grpc.CallOption) (*GetCapabilitiesResponse, error)
 }
 
@@ -89,7 +137,10 @@ func (c *hostClient) GetCapabilities(ctx context.Context, in *GetCapabilitiesReq
 // All implementations must embed UnimplementedHostServer
 // for forward compatibility.
 type HostServer interface {
-	// Unary and informational. Needs the principal's credential only.
+	// Unary and informational. Needs the principal's credential only; it creates nothing and has no idempotency key. It is also the
+	// negotiation probe: a name in `required_features` that the host does not implement is refused UNSUPPORTED, with the missing
+	// names in ErrorDetail.missing_capability_ids. Read `supported_features` before calling a service
+	// that is optional (State, Faults, Cluster, Scenarios, Catalogue): a host started without one does not serve it.
 	GetCapabilities(context.Context, *GetCapabilitiesRequest) (*GetCapabilitiesResponse, error)
 	mustEmbedUnimplementedHostServer()
 }
@@ -168,7 +219,11 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type OperationsClient interface {
 	// Reconcile a lost acknowledgment by asking. Scoped and authorised: a caller without the right gets the same
-	// refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle.
+	// refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle. A read: it creates no record, consumes no
+	// quota and executes nothing, so it is safe to repeat at any time.
+	// For a caller entitled to the scope, NOT_FOUND means no command was admitted under that key (records are never evicted); the
+	// exception is the close of an already ended session under a fresh key, which is answered without keeping a record. A request
+	// that names no scope is INVALID_ARGUMENT.
 	Get(ctx context.Context, in *GetOperationRequest, opts ...grpc.CallOption) (*Operation, error)
 }
 
@@ -195,7 +250,11 @@ func (c *operationsClient) Get(ctx context.Context, in *GetOperationRequest, opt
 // for forward compatibility.
 type OperationsServer interface {
 	// Reconcile a lost acknowledgment by asking. Scoped and authorised: a caller without the right gets the same
-	// refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle.
+	// refusal (NOT_FOUND) as for an unknown key, so the call is no existence oracle. A read: it creates no record, consumes no
+	// quota and executes nothing, so it is safe to repeat at any time.
+	// For a caller entitled to the scope, NOT_FOUND means no command was admitted under that key (records are never evicted); the
+	// exception is the close of an already ended session under a fresh key, which is answered without keeping a record. A request
+	// that names no scope is INVALID_ARGUMENT.
 	Get(context.Context, *GetOperationRequest) (*Operation, error)
 	mustEmbedUnimplementedOperationsServer()
 }
@@ -275,12 +334,29 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type SessionsClient interface {
-	// Requires the principal's credential. The key is per principal and never evicted.
+	// Requires the principal's credential. The key is per principal and never evicted. The key is recorded before the backend is
+	// asked to open anything, so a retry of the same key and an equal request while the first attempt is still opening returns the
+	// PENDING record, and after a lost response it returns the established one: the session secret was chosen by the client, so
+	// nothing is lost with the response (Operations.Get with `creation_scope` reads the same record). The operation SUCCEEDS with a
+	// CreateSessionResult even when no session opened (unsupported, inapplicable, cancelled, infrastructure error): read the
+	// result, and treat only `opened` as a session. Creation is capped per principal over the host's lifetime
+	// (Limits.max_sessions_created_per_principal): a new key at the cap is RESOURCE_EXHAUSTED and not retryable.
 	CreateSession(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (*Operation, error)
 	// Valid in any state: a repeated close returns the established state. Lifecycle commands take part in request-identity
-	// validation: reusing another command's key for a close is refused.
+	// validation: reusing another command's key for a close is refused. A session has one lifecycle boundary shared with
+	// FinishSession: a command under a new key that finds the other in flight is refused BUSY (retryable) without a record, and
+	// the same key as the one in flight is the retry that reads it. A close of an open session is admitted even at the operation
+	// cap. A close whose release fails leaves the session open and the operation UNRESOLVED (FAILED for a definite refusal): the
+	// same key returns that record, and a close under a new key tries the release again. A close of an already ended session under
+	// a key not seen before answers SUCCEEDED/CLOSED without keeping a record (Operations.Get of that key is NOT_FOUND).
 	CloseSession(ctx context.Context, in *CloseSessionRequest, opts ...grpc.CallOption) (*Operation, error)
-	// Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close.
+	// Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close, with the same
+	// boundary and the same retry rules; the same key returns the same result, and after the session ended its terminal record is
+	// also readable with the recovery credential (CreateSessionRequest.recovery_verifier). The trace is carried inline: one over
+	// Limits.max_finish_events or max_finish_bytes is reported incomplete (TOO_LARGE_FOR_MESSAGE), never shortened, and the
+	// operation still SUCCEEDED. Unlike close, a finish is refused at the operation cap (RESOURCE_EXHAUSTED), and after a
+	// lifecycle command ended UNRESOLVED it is refused UNRESOLVED_CONFLICT until a lifecycle command succeeds; only a close under a
+	// new key is admitted then.
 	FinishSession(ctx context.Context, in *FinishSessionRequest, opts ...grpc.CallOption) (*Operation, error)
 }
 
@@ -326,12 +402,29 @@ func (c *sessionsClient) FinishSession(ctx context.Context, in *FinishSessionReq
 // All implementations must embed UnimplementedSessionsServer
 // for forward compatibility.
 type SessionsServer interface {
-	// Requires the principal's credential. The key is per principal and never evicted.
+	// Requires the principal's credential. The key is per principal and never evicted. The key is recorded before the backend is
+	// asked to open anything, so a retry of the same key and an equal request while the first attempt is still opening returns the
+	// PENDING record, and after a lost response it returns the established one: the session secret was chosen by the client, so
+	// nothing is lost with the response (Operations.Get with `creation_scope` reads the same record). The operation SUCCEEDS with a
+	// CreateSessionResult even when no session opened (unsupported, inapplicable, cancelled, infrastructure error): read the
+	// result, and treat only `opened` as a session. Creation is capped per principal over the host's lifetime
+	// (Limits.max_sessions_created_per_principal): a new key at the cap is RESOURCE_EXHAUSTED and not retryable.
 	CreateSession(context.Context, *CreateSessionRequest) (*Operation, error)
 	// Valid in any state: a repeated close returns the established state. Lifecycle commands take part in request-identity
-	// validation: reusing another command's key for a close is refused.
+	// validation: reusing another command's key for a close is refused. A session has one lifecycle boundary shared with
+	// FinishSession: a command under a new key that finds the other in flight is refused BUSY (retryable) without a record, and
+	// the same key as the one in flight is the retry that reads it. A close of an open session is admitted even at the operation
+	// cap. A close whose release fails leaves the session open and the operation UNRESOLVED (FAILED for a definite refusal): the
+	// same key returns that record, and a close under a new key tries the release again. A close of an already ended session under
+	// a key not seen before answers SUCCEEDED/CLOSED without keeping a record (Operations.Get of that key is NOT_FOUND).
 	CloseSession(context.Context, *CloseSessionRequest) (*Operation, error)
-	// Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close.
+	// Closes the cluster and returns its trace as evidence (ADR-0014, the finisher). A lifecycle command like close, with the same
+	// boundary and the same retry rules; the same key returns the same result, and after the session ended its terminal record is
+	// also readable with the recovery credential (CreateSessionRequest.recovery_verifier). The trace is carried inline: one over
+	// Limits.max_finish_events or max_finish_bytes is reported incomplete (TOO_LARGE_FOR_MESSAGE), never shortened, and the
+	// operation still SUCCEEDED. Unlike close, a finish is refused at the operation cap (RESOURCE_EXHAUSTED), and after a
+	// lifecycle command ended UNRESOLVED it is refused UNRESOLVED_CONFLICT until a lifecycle command succeeds; only a close under a
+	// new key is admitted then.
 	FinishSession(context.Context, *FinishSessionRequest) (*Operation, error)
 	mustEmbedUnimplementedSessionsServer()
 }
@@ -461,8 +554,26 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type EventsClient interface {
 	// A server stream, resumable by cursor, flow controlled. A loss ends it and is never repaired by resubscribing.
+	//
+	// Refused with a gRPC status before any message: SESSION_ENDED once the session has ended, RESOURCE_EXHAUSTED when the session
+	// already has Limits.max_subscriptions_per_session streams open, INVALID_ARGUMENT for a malformed cursor. Otherwise the
+	// first message is always `subscribed`, and `event` messages follow in observation order with no sequence skipped: the host
+	// ends the stream with `lost` rather than deliver around a gap. A slow reader is back pressure on the host, never unbounded
+	// memory. The stream ends in exactly one of these ways, and a reader treats every other end as a failure with no result:
+	//   - `completed`, then the call completes: the session closed and every retained event was delivered. Only a stream read
+	//     from the start (`from_start`) that ends this way, gap free, supports a claim that something NEVER happened.
+	//   - `lost`, then the call completes normally (not as an error): evidence was lost. Resubscribing does not repair it.
+	//   - a gRPC error status carrying an ErrorDetail: the host could not go on.
+	//   - a transport UNAVAILABLE with no detail: the host or the connection is gone; the session's fate is then unknown.
+	//
+	// `ended`, or any message this reader does not know, is a tier 2 item: end the subscription as unrecognised (rows C14, C94).
+	// To resume, echo the cursor of the last event processed; the event after it is delivered once, never repeated. Cancelling
+	// the call ends only the stream and frees its slot; the session is untouched.
 	Subscribe(ctx context.Context, in *SubscribeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[SubscribeResponse], error)
 	// The one canonical await by position (ADR-0014 P1): from this position, until this match, within this bound.
+	// A read: no key, no record, nothing consumed. Refused with a gRPC status when the bound is 0 or over Limits.max_await_millis
+	// or the cursor is malformed (INVALID_ARGUMENT), when `match.type` is a value the host does not know (UNSUPPORTED), and once
+	// the session has ended (SESSION_ENDED). A cancelled call or one past its deadline releases the wait.
 	Await(ctx context.Context, in *AwaitRequest, opts ...grpc.CallOption) (*AwaitResponse, error)
 }
 
@@ -508,8 +619,26 @@ func (c *eventsClient) Await(ctx context.Context, in *AwaitRequest, opts ...grpc
 // for forward compatibility.
 type EventsServer interface {
 	// A server stream, resumable by cursor, flow controlled. A loss ends it and is never repaired by resubscribing.
+	//
+	// Refused with a gRPC status before any message: SESSION_ENDED once the session has ended, RESOURCE_EXHAUSTED when the session
+	// already has Limits.max_subscriptions_per_session streams open, INVALID_ARGUMENT for a malformed cursor. Otherwise the
+	// first message is always `subscribed`, and `event` messages follow in observation order with no sequence skipped: the host
+	// ends the stream with `lost` rather than deliver around a gap. A slow reader is back pressure on the host, never unbounded
+	// memory. The stream ends in exactly one of these ways, and a reader treats every other end as a failure with no result:
+	//   - `completed`, then the call completes: the session closed and every retained event was delivered. Only a stream read
+	//     from the start (`from_start`) that ends this way, gap free, supports a claim that something NEVER happened.
+	//   - `lost`, then the call completes normally (not as an error): evidence was lost. Resubscribing does not repair it.
+	//   - a gRPC error status carrying an ErrorDetail: the host could not go on.
+	//   - a transport UNAVAILABLE with no detail: the host or the connection is gone; the session's fate is then unknown.
+	//
+	// `ended`, or any message this reader does not know, is a tier 2 item: end the subscription as unrecognised (rows C14, C94).
+	// To resume, echo the cursor of the last event processed; the event after it is delivered once, never repeated. Cancelling
+	// the call ends only the stream and frees its slot; the session is untouched.
 	Subscribe(*SubscribeRequest, grpc.ServerStreamingServer[SubscribeResponse]) error
 	// The one canonical await by position (ADR-0014 P1): from this position, until this match, within this bound.
+	// A read: no key, no record, nothing consumed. Refused with a gRPC status when the bound is 0 or over Limits.max_await_millis
+	// or the cursor is malformed (INVALID_ARGUMENT), when `match.type` is a value the host does not know (UNSUPPORTED), and once
+	// the session has ended (SESSION_ENDED). A cancelled call or one past its deadline releases the wait.
 	Await(context.Context, *AwaitRequest) (*AwaitResponse, error)
 	mustEmbedUnimplementedEventsServer()
 }
@@ -1443,13 +1572,29 @@ const (
 //
 // Read-only, host-owned portable recipes. No resource is allocated by these calls.
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
+// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
+// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
+// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
+// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
 type CatalogueClient interface {
+	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
+	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
+	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
 	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
 	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
+	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error)
+	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueDescriptor, error)
+	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
+	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
 	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
+	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 }
 
@@ -1517,13 +1662,29 @@ func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *Instantia
 //
 // Read-only, host-owned portable recipes. No resource is allocated by these calls.
 // Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
+// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
+// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
+// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
+// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
+// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
 type CatalogueServer interface {
+	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
+	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
+	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
 	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
 	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
+	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error)
+	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error)
+	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
+	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
 	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
 	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
+	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
 	mustEmbedUnimplementedCatalogueServer()
 }
@@ -1718,7 +1879,10 @@ const (
 type ScenariosClient interface {
 	// A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
 	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
-	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED. A definition larger than
+	// Limits.max_definition_bytes is RESOURCE_EXHAUSTED, refused whole. The request must list in `required_features` every
+	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
+	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
 	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
 	ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error)
@@ -1728,20 +1892,59 @@ type ScenariosClient interface {
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+	//
+	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
+	// UNSUPPORTED or CANCELLED is the run's own outcome, read with GetRun, never a failed creation (row C131). In particular a
+	// backend that cannot honour the definition is found when the run starts, so it is a terminal UNSUPPORTED run, not a refusal.
+	// Refused before any run or record exists: a blank key, a definition that cannot mean one thing, a missing or invalid `target`
+	// (INVALID_ARGUMENT), a schema version the host does not know or an extension the definition needs and `required_features`
+	// does not list (UNSUPPORTED), a definition over Limits.max_definition_bytes (RESOURCE_EXHAUSTED).
+	// Retry with the identical key and an equal request: the recorded operation and the same run_id come back and at most one run
+	// starts. The request identity is the definition, the execution target and `evidence_policy` together, compared semantically
+	// (map order and the default endpoint and security settings make no difference), not by bytes; a different definition, target
+	// or policy under the key is KEY_REUSED_WITH_DIFFERENT_REQUEST and starts nothing. After a lost response, retry the same key or
+	// read Operations.Get with `run_creation_scope`. Runs are never evicted: Limits.max_runs_per_principal is a lifetime cap, so a
+	// new key at it is RESOURCE_EXHAUSTED (not retryable) while recorded keys are still answered; Limits.max_concurrent_runs bounds
+	// the runs that are not yet TERMINAL, and a new key over it is RESOURCE_EXHAUSTED and retryable once one ends (nothing is queued).
 	CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error)
-	// A read: the run as it stands.
+	// A read: the run as it stands. It has no effect and is safe to repeat; the fields of a TERMINAL run never change afterwards. A
+	// run id the principal does not own and one that does not exist are both NOT_FOUND. A run is never evicted while the host runs,
+	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
+	// exists.
 	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error)
 	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
 	// of backend state; idempotent by state. Refused if the run has no external workload.
+	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
+	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
+	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
+	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
+	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
+	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
 	SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
+	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
+	// has been admitted and continues, so read the run again with GetRun; a client deadline shorter than that only bounds the
+	// client's wait. A run cancelled before it started ends CANCELLED at once. Once cancellation is admitted, a run whose PASSED or
+	// FAILED verdict has not yet been published ends CANCELLED, with the assertions it had decided as diagnostic_assertions and not
+	// as a verdict; an INFRASTRUCTURE_ERROR or other non-verdict outcome is unchanged.
 	CancelRun(ctx context.Context, in *CancelRunRequest, opts ...grpc.CallOption) (*Run, error)
 	// The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
 	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
 	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
 	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
 	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+	//
+	// Stream termination. The only normal end is the `terminal` event, which is the last, followed by the call completing: it carries
+	// the immutable outcome, and nothing follows it. The host ends the stream, not the client. A stream opened from the
+	// first event or from any cursor replays the retained events, then follows the run live. A cursor at the terminal event streams
+	// nothing and completes, and a terminal run can be streamed again for as long as the host runs. Every other end is a failure
+	// with no result: a gRPC status carrying an ErrorDetail (NOT_FOUND for an unknown run and RESOURCE_EXHAUSTED, retryable, when
+	// the run already has Limits.max_streams_per_run streams open, both before any event; OBSERVATION_LOST if a slow reader falls
+	// behind the retained window while streaming), a transport failure (the host is gone), or the client's own cancellation. After
+	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
+	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
+	// (CancelRun does).
 	StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error)
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -1756,6 +1959,15 @@ type ScenariosClient interface {
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(ctx context.Context, in *ExportRunReportRequest, opts ...grpc.CallOption) (*RunReportExport, error)
 	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	// Feature `scenario.evidence.v1` (docs/design/terminal-run-evidence.md). Only a run created with
+	// evidence_policy RETAIN_TERMINAL has typed evidence; for any other run the call succeeds with status NOT_REQUESTED and no items.
+	// A run that is not TERMINAL is BUSY (retryable), an unknown run is NOT_FOUND, and the call never reexecutes anything or rereads
+	// a closed session. The snapshot is frozen when the run ends: replaying a cursor returns the same items. Read the pages in
+	// order, starting with an empty `snapshot_id` and `after_item` 0, then echoing each page's `snapshot_id` and `next_after_item`,
+	// until a page has `end` set. A cursor from another snapshot, an index out of range, or a nonzero index with no snapshot id is
+	// INVALID_ARGUMENT. Check the status, the page identity and the terminal outcome of every page; evidence is never partial, an
+	// item or total that does not fit is LIMIT_EXCEEDED. If the terminal metadata alone exceeds a page the read is
+	// RESOURCE_EXHAUSTED, and GetRun and ExportRunReport remain available. Evidence may hold application record bytes.
 	ReadRunEvidence(ctx context.Context, in *ReadRunEvidenceRequest, opts ...grpc.CallOption) (*RunEvidencePage, error)
 }
 
@@ -1906,7 +2118,10 @@ func (c *scenariosClient) ReadRunEvidence(ctx context.Context, in *ReadRunEviden
 type ScenariosServer interface {
 	// A read with no effect: decodes and checks the DEFINITION exactly as CreateRun would (it takes no backend and no target and
 	// provisions nothing), starts nothing and records nothing. Whether a backend can run it is what CreateRun answers.
-	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED.
+	// An invalid definition is INVALID_ARGUMENT, a schema version this host does not know is UNSUPPORTED. A definition larger than
+	// Limits.max_definition_bytes is RESOURCE_EXHAUSTED, refused whole. The request must list in `required_features` every
+	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
+	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
 	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
 	ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error)
@@ -1916,20 +2131,59 @@ type ScenariosServer interface {
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
+	//
+	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
+	// UNSUPPORTED or CANCELLED is the run's own outcome, read with GetRun, never a failed creation (row C131). In particular a
+	// backend that cannot honour the definition is found when the run starts, so it is a terminal UNSUPPORTED run, not a refusal.
+	// Refused before any run or record exists: a blank key, a definition that cannot mean one thing, a missing or invalid `target`
+	// (INVALID_ARGUMENT), a schema version the host does not know or an extension the definition needs and `required_features`
+	// does not list (UNSUPPORTED), a definition over Limits.max_definition_bytes (RESOURCE_EXHAUSTED).
+	// Retry with the identical key and an equal request: the recorded operation and the same run_id come back and at most one run
+	// starts. The request identity is the definition, the execution target and `evidence_policy` together, compared semantically
+	// (map order and the default endpoint and security settings make no difference), not by bytes; a different definition, target
+	// or policy under the key is KEY_REUSED_WITH_DIFFERENT_REQUEST and starts nothing. After a lost response, retry the same key or
+	// read Operations.Get with `run_creation_scope`. Runs are never evicted: Limits.max_runs_per_principal is a lifetime cap, so a
+	// new key at it is RESOURCE_EXHAUSTED (not retryable) while recorded keys are still answered; Limits.max_concurrent_runs bounds
+	// the runs that are not yet TERMINAL, and a new key over it is RESOURCE_EXHAUSTED and retryable once one ends (nothing is queued).
 	CreateRun(context.Context, *CreateRunRequest) (*Operation, error)
-	// A read: the run as it stands.
+	// A read: the run as it stands. It has no effect and is safe to repeat; the fields of a TERMINAL run never change afterwards. A
+	// run id the principal does not own and one that does not exist are both NOT_FOUND. A run is never evicted while the host runs,
+	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
+	// exists.
 	GetRun(context.Context, *GetRunRequest) (*Run, error)
 	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
 	// of backend state; idempotent by state. Refused if the run has no external workload.
+	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
+	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
+	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
+	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
+	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
+	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
 	SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
+	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
+	// has been admitted and continues, so read the run again with GetRun; a client deadline shorter than that only bounds the
+	// client's wait. A run cancelled before it started ends CANCELLED at once. Once cancellation is admitted, a run whose PASSED or
+	// FAILED verdict has not yet been published ends CANCELLED, with the assertions it had decided as diagnostic_assertions and not
+	// as a verdict; an INFRASTRUCTURE_ERROR or other non-verdict outcome is unchanged.
 	CancelRun(context.Context, *CancelRunRequest) (*Run, error)
 	// The run's own events (D9-09, D9-10; feature `scenario.events.v1`), from a cursor, live until the run is
 	// TERMINAL. Each event has a sequence (1, 2, 3, ... gap free per run); the last event of a stream that ends normally is the
 	// terminal one. A reader that reconnects with `after_sequence` gets exactly the events after it, replayed from a bounded
 	// retained window; an `after_sequence` older than the window is OBSERVATION_LOST (never a silent skip), one beyond the last
 	// event is INVALID_ARGUMENT. A stream that ends any other way ended without telling the reader how the run did: never a result.
+	//
+	// Stream termination. The only normal end is the `terminal` event, which is the last, followed by the call completing: it carries
+	// the immutable outcome, and nothing follows it. The host ends the stream, not the client. A stream opened from the
+	// first event or from any cursor replays the retained events, then follows the run live. A cursor at the terminal event streams
+	// nothing and completes, and a terminal run can be streamed again for as long as the host runs. Every other end is a failure
+	// with no result: a gRPC status carrying an ErrorDetail (NOT_FOUND for an unknown run and RESOURCE_EXHAUSTED, retryable, when
+	// the run already has Limits.max_streams_per_run streams open, both before any event; OBSERVATION_LOST if a slow reader falls
+	// behind the retained window while streaming), a transport failure (the host is gone), or the client's own cancellation. After
+	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
+	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
+	// (CancelRun does).
 	StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -1944,6 +2198,15 @@ type ScenariosServer interface {
 	// (retryable) and reports nothing; an unknown run is NOT_FOUND.
 	ExportRunReport(context.Context, *ExportRunReportRequest) (*RunReportExport, error)
 	// Read-only, terminal, principal-owned, opt-in evidence. No session access.
+	// Feature `scenario.evidence.v1` (docs/design/terminal-run-evidence.md). Only a run created with
+	// evidence_policy RETAIN_TERMINAL has typed evidence; for any other run the call succeeds with status NOT_REQUESTED and no items.
+	// A run that is not TERMINAL is BUSY (retryable), an unknown run is NOT_FOUND, and the call never reexecutes anything or rereads
+	// a closed session. The snapshot is frozen when the run ends: replaying a cursor returns the same items. Read the pages in
+	// order, starting with an empty `snapshot_id` and `after_item` 0, then echoing each page's `snapshot_id` and `next_after_item`,
+	// until a page has `end` set. A cursor from another snapshot, an index out of range, or a nonzero index with no snapshot id is
+	// INVALID_ARGUMENT. Check the status, the page identity and the terminal outcome of every page; evidence is never partial, an
+	// item or total that does not fit is LIMIT_EXCEEDED. If the terminal metadata alone exceeds a page the read is
+	// RESOURCE_EXHAUSTED, and GetRun and ExportRunReport remain available. Evidence may hold application record bytes.
 	ReadRunEvidence(context.Context, *ReadRunEvidenceRequest) (*RunEvidencePage, error)
 	mustEmbedUnimplementedScenariosServer()
 }
