@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-labelledby="t d" font-family="'Helvetica Neue', Arial, sans-serif">
+  <title id="t">A lost Produce acknowledgement and idempotent recovery</title>
+  <desc id="d">An idempotent producer sends a record. KESTREL lets the broker apply the Produce and closes the connection before the response is written. The producer retries the same batch and succeeds. KESTREL then checks the recorded fault, the retry identity and the partition log, which holds the record exactly once.</desc>
+  <style>
+    :root { --ink: #062046; --muted: #4a5d78; --bg: #ffffff; --card: #f3f6fa; --line: #b9c6d8; --accent: #FD6805; --good: #1a7f4b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #e8eef7; --muted: #a9b8cc; --bg: #0b1a30; --card: #10213a; --line: #35496a; --accent: #ffad73; --good: #5fd09a; }
+    }
+    .bg { fill: var(--bg); stroke: var(--line); stroke-width: 1; }
+    .card { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+    .fault { fill: var(--card); stroke: var(--accent); stroke-width: 2.5; }
+    .ev { fill: var(--card); stroke: var(--good); stroke-width: 2.5; }
+    .step { fill: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+    .h { fill: var(--ink); font-size: 17px; font-weight: 700; }
+    .t { fill: var(--ink); font-size: 14px; }
+    .m { fill: var(--muted); font-size: 13px; }
+    .arrow { stroke: var(--muted); stroke-width: 2; fill: none; }
+    .head { fill: var(--muted); }
+    .tag { font-size: 12px; font-weight: 700; letter-spacing: .06em; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" class="head"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="959" height="299" rx="12"/>
+  <rect class="card" x="12" y="40" width="210" height="150" rx="10"/>
+  <text class="step" x="28" y="66">1 · WORKLOAD</text>
+  <text class="h" x="28" y="94">Idempotent producer</text>
+  <text class="t" x="28" y="122">acks=all, one partition,</text>
+  <text class="t" x="28" y="142">sends record "order-1"</text>
+  <text class="m" x="28" y="170">an unmodified Kafka client</text>
+
+  <rect class="fault" x="262" y="40" width="210" height="150" rx="10"/>
+  <text class="step" x="278" y="66">2 · FAULT</text>
+  <text class="h" x="278" y="94">Applied, then lost</text>
+  <text class="t" x="278" y="122">Broker appends the record,</text>
+  <text class="t" x="278" y="142">connection closes before</text>
+  <text class="t" x="278" y="162">the response is written</text>
+
+  <rect class="card" x="512" y="40" width="210" height="150" rx="10"/>
+  <text class="step" x="528" y="66">3 · RECOVERY</text>
+  <text class="h" x="528" y="94">Producer retries</text>
+  <text class="t" x="528" y="122">Same batch identity;</text>
+  <text class="t" x="528" y="142">the broker deduplicates</text>
+  <text class="t" x="528" y="162">and the send succeeds</text>
+
+  <rect class="ev" x="762" y="40" width="186" height="150" rx="10"/>
+  <text class="step" x="778" y="66">4 · EVIDENCE</text>
+  <text class="h" x="778" y="94">Verdict: Passed</text>
+  <text class="t" x="778" y="122">Fault applied once</text>
+  <text class="t" x="778" y="142">Retry, same identity</text>
+  <text class="t" x="778" y="162">Log: record stored once</text>
+
+  <path class="arrow" d="M222 115 H258" marker-end="url(#a)"/>
+  <path class="arrow" d="M472 115 H508" marker-end="url(#a)"/>
+  <path class="arrow" d="M722 115 H758" marker-end="url(#a)"/>
+
+  <text class="tag" x="262" y="214" style="fill: var(--accent)">INJECTED BY KESTREL</text>
+  <text class="m" x="262" y="234">Selected Produce, after apply,</text>
+  <text class="m" x="262" y="252">before the response</text>
+  <text class="tag" x="762" y="214" style="fill: var(--good)">JUDGED BY KESTREL</text>
+  <text class="m" x="762" y="234">Recorded protocol events and</text>
+  <text class="m" x="762" y="252">an independent log read,</text>
+  <text class="m" x="762" y="270">not the client's own report</text>
+</svg>
