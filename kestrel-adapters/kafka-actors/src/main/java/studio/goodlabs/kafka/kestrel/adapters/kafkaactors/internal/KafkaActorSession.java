@@ -112,6 +112,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     /** Builds the group member for an actor from its consumer configuration; replaced only by lifecycle tests. */
     interface MemberFactory { GroupMember create(String id, String topic, Map<String, Object> config); }
     private final MemberFactory memberFactory;
+    /** The BeginTransaction ordinals whose native initialization runs on an owned operation; see {@link #identityBesideQueuedWork}. */
+    private final Set<Integer> deferredBegins = new HashSet<>();
 
     public KafkaActorSession(ActorWorkload plan, BootstrapEndpoints endpoints) {
         this(plan, endpoints, (id, topic, config) -> new GroupMember(id, topic,
@@ -123,6 +125,25 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         this.plan = Objects.requireNonNull(plan);
         seeds = endpoints.asBootstrapServers();
         for (var actor : plan.actors()) declarations.put(actor.id(), actor);
+        deferredBegins.addAll(identityBesideQueuedWork(plan.actions()));
+    }
+    /**
+     * {@code initTransactions()} is synchronous, so an actor that blocks in it cannot reach a checkpoint at which the control lane acts
+     * while the identity exchange is outstanding. A plan that begins a transaction, queues work and then reaches a checkpoint declares
+     * exactly that shape (the identity is established beside the queued work), so its native initialization runs on an owned operation
+     * and the records it queues are held, in order, until the identity exists, which is what the Java client requires before it will send.
+     * Every other BeginTransaction initializes synchronously, as before.
+     */
+    static Set<Integer> identityBesideQueuedWork(List<Action> actions) {
+        var begins = new HashSet<Integer>();
+        for (int i = 0; i < actions.size(); i++) {
+            if (!(actions.get(i) instanceof BeginTransaction b)) continue;
+            int next = i + 1;
+            boolean queued = false;
+            while (next < actions.size() && actions.get(next) instanceof QueueProduce q && q.actor().equals(b.actor())) { queued = true; next++; }
+            if (queued && next < actions.size() && actions.get(next) instanceof Checkpoint) begins.add(i + 1);
+        }
+        return begins;
     }
 
     static final class Deadline {
@@ -184,8 +205,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         /** Present for a consume-transform-produce session: the group consumer whose record joins the transaction. */
         GroupInput input;
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
+        /** Records queued while the native identity is still being established; sent, in order, once it is. Null when none is pending. */
+        List<ActorWorkload.Record> deferred;
+        int initOrdinal;
         void queue(String topic, ActorWorkload.Record record) {
-            synchronized (this) { pending++; submitted.add(record); }
+            synchronized (this) {
+                pending++;
+                submitted.add(record);
+                if (deferred != null) { deferred.add(record); return; }
+            }
+            dispatch(topic, record);
+        }
+        void dispatch(String topic, ActorWorkload.Record record) {
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
                 synchronized (this) {
                     // Failed callbacks are retained as failures; a successful callback must refer to the submitted entity.
@@ -558,7 +589,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
      * judged against independently witnessed logs; a failed commit leaves the abort to the later settlement.
      */
     private void resolveTransaction(int ordinal, ResolveTransaction a) throws Exception {
-        var w = writer(a.actor());
+        var w = identifiedWriter(a.actor());
         require(w.transactional && w.inTransaction && w.drained(), "ResolveTransaction needs an open transaction with no outstanding callbacks");
         var state = new ResolutionState(a.actor(), ordinal, a);
         state.produced = a.lastRecord().isPresent();
@@ -667,7 +698,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
      * the client's internals. It is the client's own claim; the broker trace and the state witnesses judge it.
      */
     private void observeProducerIdentity(int ordinal, ObserveProducerIdentity a) throws Exception {
-        var w = writer(a.actor());
+        var w = identifiedWriter(a.actor());
         require(w.transactional && w.identified, "ObserveProducerIdentity needs a transactional producer that has initialized");
         var identity = ProducerIdentityProbe.read(w.producer);
         identities.add(new NativeProducerIdentityReport.Observation(a.actor(), ordinal, identity.producerId(), identity.epoch()));
@@ -1135,7 +1166,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     /** Consume the declared input and send its declared result inside the open transaction; the offset is staged at the end. */
     private void processOne(int ordinal, ProcessOne a) throws Exception {
-        var w = writer(a.actor());
+        var w = identifiedWriter(a.actor());
         require(w.input != null && w.inTransaction && w.drained() && !w.input.holdsRecord(), "ProcessOne needs an open group transaction that has consumed nothing");
         var deadline = new Deadline(a.timeoutMillis());
         var record = w.input.consume(a.input(), deadline);
@@ -1144,17 +1175,44 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         controls.add(new ControlLaneReport.Processed(ordinal, a.actor(), record.topic(), record.partition(), record.offset(), a.input(),
                 metadata.topic(), metadata.partition(), metadata.offset(), a.output()));
     }
-    private void begin(BeginTransaction a) {
+    private void begin(int ordinal, BeginTransaction a) {
         var w = writer(a.actor());
         require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
+        if (!w.identified && deferredBegins.contains(ordinal)) { startIdentity(ordinal, a.actor(), w); return; }
         if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
         w.producer.beginTransaction();
         w.inTransaction = true;
         w.used = true;
     }
+    /** Initialize and begin on an owned operation, so the actor returns while the identity exchange may still be outstanding. */
+    private void startIdentity(int ordinal, String actor, Writer w) {
+        w.deferred = new ArrayList<>();
+        w.initOrdinal = ordinal;
+        operations.launch(ordinal, actor, "kestrel-native-init-" + actor, () -> {
+            w.producer.initTransactions();
+            w.producer.beginTransaction();
+            return null;
+        }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
+    }
+    /** The writer, once any outstanding identity has been established and the work queued beside it has been sent. */
+    private Writer identifiedWriter(String id) throws Exception {
+        var w = writer(id);
+        if (w.deferred != null) {
+            var tracked = Objects.requireNonNull(operations.get(w.initOrdinal), "no outstanding initialization at " + w.initOrdinal);
+            tracked.op().await(tracked.timeoutMillis() + 5_000L);
+            operations.release(w.initOrdinal);
+            w.identified = true;
+            w.inTransaction = true;
+            w.used = true;
+            var queued = w.deferred;
+            w.deferred = null;
+            for (var record : queued) w.dispatch(plan.topic(), record);
+        }
+        return w;
+    }
     /** One native end. A reported retriable error is retried until the separate retry bound; nothing else is. */
     private void end(EndTransaction a) throws Exception {
-        var w = writer(a.actor());
+        var w = identifiedWriter(a.actor());
         require(w.transactional && (w.inTransaction || w.failed && !a.commit()) && w.drained(),
                 "EndTransaction needs an active transaction with no outstanding callbacks");
         var attempts = new Deadline(Math.max(a.timeoutMillis(), a.retryMillis()));
@@ -1173,7 +1231,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
     private void failedCommit(int ordinal, FailedCommit a) throws Exception {
-        var w = writer(a.actor());
+        var w = identifiedWriter(a.actor());
         require(w.transactional && w.inTransaction && w.drained(), "FailedCommit needs an active transaction with no outstanding callbacks");
         var deadline = new Deadline(a.timeoutMillis());
         try { w.producer.commitTransaction(); }
@@ -1190,8 +1248,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         throw new IllegalStateException("commit succeeded where a refusal was required");
     }
     /** Dispose of the producer. An optional abort is an attempt only; it is never reported as an outcome. */
-    private void abandon(AbandonTransaction a) {
-        var w = writer(a.actor());
+    private void abandon(AbandonTransaction a) throws Exception {
+        var w = identifiedWriter(a.actor());
         require(w.transactional && (w.inTransaction || w.failed), "AbandonTransaction needs an active or failed transaction");
         if (a.attemptAbort()) {
             try { w.producer.abortTransaction(); } catch (KafkaException ignored) { /* an attempt: the independent evidence decides */ }
@@ -1374,7 +1432,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof AwaitValues a) awaitValues(ordinal, a);
         else if (action instanceof CheckRevocations a) checkRevocations(ordinal, a);
         else if (action instanceof Metadata a) metadata(a);
-        else if (action instanceof BeginTransaction a) begin(a);
+        else if (action instanceof BeginTransaction a) begin(ordinal, a);
         else if (action instanceof EndTransaction a) end(a);
         else if (action instanceof FailedCommit a) failedCommit(ordinal, a);
         else if (action instanceof AbandonTransaction a) abandon(a);
@@ -1382,7 +1440,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);
         } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
-        else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),writer(a.actor()).await(a.timeoutMillis())));
+        else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));
         else if (action instanceof NoAcks a) controls.add(writer(a.actor()).quiet(ordinal,a.actor(),a.durationMillis()));
         else if (action instanceof ProduceAttempt a) attempt(ordinal,a);
         else if (action instanceof PollRecords a) pollRecords(ordinal,a);

@@ -103,7 +103,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 
 func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "transaction.init-response-loss", features)
+	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", features)
 	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
 		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
 	if err != nil || preflight.GetUnsupported() == nil || preflight.GetUnsupported().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {

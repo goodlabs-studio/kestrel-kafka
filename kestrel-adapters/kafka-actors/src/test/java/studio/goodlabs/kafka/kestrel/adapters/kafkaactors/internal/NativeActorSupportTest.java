@@ -10,5 +10,6 @@ import org.junit.jupiter.api.Test;
 class NativeActorSupportTest {
     @Test void actualVocabularyIsExplicit() { NativeActorSupportCases.catalogue(); }
     @Test void unsupportedBehaviourIsRefusedWithItsReason() { NativeActorSupportCases.refusalsAreExplicit(); }
+    @Test void identityBesideQueuedWorkReachesExactlyOnePlan() { NativeActorSupportCases.identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
     @Test void kfakeRestrictionsApplyOnlyToKfake() { NativeActorSupportCases.kfakeRestrictionsAreScopedToKfake(); }
 }

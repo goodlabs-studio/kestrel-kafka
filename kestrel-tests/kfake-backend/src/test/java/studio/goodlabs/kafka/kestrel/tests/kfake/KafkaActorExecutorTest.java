@@ -70,6 +70,8 @@ class KafkaActorExecutorTest {
     @Test void syncRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-sync"); }
     /** An outstanding raw Produce whose connection the broker kills before applying it ends within its bound, and a successor succeeds. */
     @Test void rawProduceKilledBeforeApplyEndsBoundedAndASuccessorSucceeds() throws Exception { run("produce.inflight-backend-disconnect"); }
+    /** A native transactional producer whose InitProducerId response is withheld: the actor reaches its checkpoint, the hold is released, and the queued record commits once. */
+    @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() throws Exception { run("transaction.init-response-loss"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();

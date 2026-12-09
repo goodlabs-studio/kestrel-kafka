@@ -30,7 +30,6 @@ final class NativeActorSupportCases {
     /** Capability rejection: behaviour the Java client cannot express is refused with its reason, never substituted. */
     static void refusalsAreExplicit() {
         var target = ExecutionTarget.of("kfake");
-        expectRefusal("transaction.init-response-loss", "initTransactions", target);
         expectRefusal("fetch.live-unknown-topic-id", "topic ID", target);
         expectRefusal("consumer.concurrent-produce-poll", "SUBSCRIBED_CONSUMER", target);
         expectRefusal("client.java37-broker-roll", "EXTERNAL_NATIVE", target);
@@ -46,6 +45,18 @@ final class NativeActorSupportCases {
         expectRefusal("client.throttle-response-and-recovery", "unsupported native", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("protocol.unknown-tag-equivalence", "ProtocolProbePair", target);
+    }
+    /**
+     * The native identity is established beside queued work only for the plans that declare that shape, so the change cannot reach any
+     * other transactional plan: exactly one catalogue plan has it.
+     */
+    static void identityIsEstablishedBesideQueuedWorkForExactlyOnePlan() {
+        var matching = new java.util.TreeSet<String>();
+        for (var entry : Catalogue.list()) {
+            if (entry.actorWorkload().isEmpty()) continue;
+            if (!KafkaActorSession.identityBesideQueuedWork(entry.actorWorkload().get().actions()).isEmpty()) matching.add(entry.id());
+        }
+        if (!matching.equals(java.util.Set.of("transaction.init-response-loss"))) throw new AssertionError("plans that establish the identity beside queued work: " + matching);
     }
     /** A restriction found only on kfake is scoped to kfake: on another target the plan is admitted (without a qualification claim). */
     static void kfakeRestrictionsAreScopedToKfake() {
@@ -67,5 +78,5 @@ final class NativeActorSupportCases {
         if (reasons.stream().noneMatch(r -> r.contains(fragment))) throw new AssertionError(id + " refusal lacks '" + fragment + "': " + reasons);
         if (NativeActorSupport.unsupported(entry.definition(), target).isEmpty()) throw new AssertionError(id + " must be refused");
     }
-    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); }
+    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
 }
