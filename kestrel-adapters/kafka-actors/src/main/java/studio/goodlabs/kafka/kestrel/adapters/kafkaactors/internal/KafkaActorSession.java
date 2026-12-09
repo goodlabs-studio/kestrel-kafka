@@ -232,30 +232,19 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         /** Present for a consume-transform-produce session: the group consumer whose record joins the transaction. */
         GroupInput input;
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
-        /** Records queued while the native identity is still being established; sent, in order, once it is. Null when none is pending. */
-        List<ActorWorkload.Record> deferred;
+        /** Records queued while the native identity is still being established; sent, in order, when the initialization completes. */
+        final DeferredQueue<ActorWorkload.Record> deferral = new DeferredQueue<>();
         /** An owned initialization has been started and its outcome not yet taken by an action that needs the identity. */
         boolean initPending;
         int initOrdinal;
+        /** The one budget of the initialization and of sending the work queued beside it, counted from when it began. */
+        Deadline initBudget;
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) {
                 pending++;
                 submitted.add(record);
-                if (deferred != null) { deferred.add(record); return; }
             }
-            dispatch(topic, record);
-        }
-        /** Sends, in queue order, every record held for the identity, then ends the deferral; a record queued meanwhile joins the batch. */
-        void flushDeferred(String topic) {
-            while (true) {
-                List<ActorWorkload.Record> batch;
-                synchronized (this) {
-                    if (deferred.isEmpty()) { deferred = null; return; }
-                    batch = List.copyOf(deferred);
-                    deferred.clear();
-                }
-                for (var record : batch) dispatch(topic, record);
-            }
+            if (!deferral.offer(record)) dispatch(topic, record);
         }
         void dispatch(String topic, ActorWorkload.Record record) {
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
@@ -1231,13 +1220,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     /** Initialize and begin on an owned operation, so the actor returns while the identity exchange may still be outstanding. */
     private void startIdentity(int ordinal, String actor, Writer w) {
-        w.deferred = new ArrayList<>();
+        w.deferral.begin();
+        w.initBudget = new Deadline(submissionBound(actor));
         w.initPending = true;
         w.initOrdinal = ordinal;
         operations.launch(ordinal, actor, "kestrel-native-init-" + actor, () -> {
             w.producer.initTransactions();
             w.producer.beginTransaction();
-            w.flushDeferred(plan.topic()); // the queued work is sent as the consequence of the identity existing, not of a later action asking
+            w.deferral.flush(record -> w.dispatch(plan.topic(), record)); // sent because the identity exists, not because a later action asks
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
     }
@@ -1246,7 +1236,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var w = writer(id);
         if (w.initPending) {
             var tracked = Objects.requireNonNull(operations.get(w.initOrdinal), "no outstanding initialization at " + w.initOrdinal);
-            tracked.op().await(tracked.timeoutMillis() + 5_000L);
+            // The initialization and the sending of the work queued beside it share one budget counted from when it began; what is left of
+            // it, not a fresh one, bounds this wait, and the grace is only for the worker thread to be joined.
+            tracked.op().await(TimeUnit.NANOSECONDS.toMillis(w.initBudget.left()) + 5_000L);
             operations.release(w.initOrdinal);
             w.initPending = false;
             w.identified = true;

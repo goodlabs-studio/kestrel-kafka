@@ -1,0 +1,42 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Work submitted while the identity it needs is still being established. While deferring, {@link #offer} holds an item in submission
+ * order and says so; {@link #flush} then sends everything held, in that order, from whichever thread established the identity, and ends
+ * the deferral only under the lock that {@code offer} takes, so an item offered while a batch is being sent joins the next batch and
+ * nothing is sent out of order or lost. Once the deferral has ended {@code offer} returns false and the caller sends directly.
+ */
+final class DeferredQueue<T> {
+    private final List<T> held = new ArrayList<>();
+    private boolean deferring;
+
+    synchronized void begin() { deferring = true; }
+
+    /** True if the item was held for {@link #flush}; false if there is no deferral and the caller sends it. */
+    synchronized boolean offer(T item) {
+        if (!deferring) return false;
+        held.add(item);
+        return true;
+    }
+
+    void flush(Consumer<T> send) {
+        while (true) {
+            List<T> batch;
+            synchronized (this) {
+                if (held.isEmpty()) { deferring = false; return; }
+                batch = List.copyOf(held);
+                held.clear();
+            }
+            for (var item : batch) send.accept(item);
+        }
+    }
+}
