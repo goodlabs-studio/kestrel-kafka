@@ -88,6 +88,7 @@ public final class NativeActorSupport {
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
             else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
+        reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
         metadataReadiness(plan.actions(), roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
         undeliverableDuringOutage(definition, plan.actions(), reasons);

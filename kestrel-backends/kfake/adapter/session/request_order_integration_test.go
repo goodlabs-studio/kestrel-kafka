@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -283,6 +284,87 @@ func TestARequestThatCannotBeOrderedAfterAnUnrecordedResponseFailsTheTraceInstea
 			}
 			if !errors.Is(err, recorder.ErrRecorderFailed) {
 				t.Fatalf("the trace must fail with the recorder failure, not complete or end otherwise: %v", err)
+			}
+			break
+		}
+	})
+}
+
+// The barrier waits on a response write that is blocked on its socket, not only on one whose recording is suspended: a client that sent a
+// request and never reads the answer holds the write. A request of an unrelated client is then held for the bound, once, and the trace
+// fails, rather than the unrelated request being observed as though the blocked response were ordered before it. This is the residual
+// interference of the mechanism (docs/development/test-determinism.md, 8a): bounded, and failing closed, never silently wrong.
+func TestAnUnrelatedClientThatDoesNotReadItsResponseHoldsTheRequestLoopOnceAndFailsTheTrace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		network := new(kfake.VirtualNetwork)
+		s, err := New(context.Background(), "request-order-blocked-write", cluster.Spec{
+			Brokers:   1,
+			Topics:    []cluster.Topic{{Name: "t", Partitions: 1}},
+			Major:     3,
+			Minor:     7,
+			Endpoints: cluster.Endpoints{BasePort: 9092},
+			Network:   cluster.Network{Listen: network.Listen, Dial: network.DialContext},
+		}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		sub, err := s.rec.Subscribe(recorder.StartOfSession())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+
+		dial := func() net.Conn {
+			conn, err := network.DialContext(context.Background(), "tcp", s.Addrs()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			return conn
+		}
+		// The first client sends a request and never reads: the broker's write of the response blocks on the socket.
+		silent := dial()
+		go func() { _, _ = silent.Write(metadataFrame()) }()
+		synctest.Wait()
+
+		other := dial()
+		answered := make(chan error, 1)
+		go func() { answered <- readResponse(other) }()
+		go func() { _, _ = other.Write(metadataFrame()) }()
+		synctest.Wait()
+		select {
+		case <-answered:
+			t.Fatal("the unrelated request was observed while a response write was blocked and the bound had not passed")
+		default:
+		}
+		time.Sleep(time.Minute) // only the watchdog's bound passes
+		if err := <-answered; err != nil {
+			t.Fatalf("the unrelated request must still be served once the bound has passed: %v", err)
+		}
+		// Spent once: another unrelated request is not held again.
+		third := dial()
+		again := make(chan error, 1)
+		go func() { again <- readResponse(third) }()
+		go func() { _, _ = third.Write(metadataFrame()) }()
+		synctest.Wait()
+		select {
+		case err := <-again:
+			if err != nil {
+				t.Fatalf("the third request failed: %v", err)
+			}
+		default:
+			t.Fatal("a later request waited for the bound again")
+		}
+		_ = silent.Close() // lets the blocked write end
+		synctest.Wait()
+		for {
+			_, err := sub.Next(context.Background())
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, recorder.ErrRecorderFailed) {
+				t.Fatalf("the trace must fail with the recorder failure: %v", err)
 			}
 			break
 		}

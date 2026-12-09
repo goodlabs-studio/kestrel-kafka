@@ -146,6 +146,33 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return begins;
     }
 
+    /**
+     * What an actor may do between a deferred native initialization and the first action that needs the identity. The initialization runs
+     * on an owned operation and the records queued beside it are sent, in order, when it completes. Until an action that needs the
+     * identity (AwaitAcks, EndTransaction, FailedCommit, AbandonTransaction, ResolveTransaction, ObserveProducerIdentity, ProcessOne)
+     * takes its outcome, the actor may only queue more work: a synchronous send, a quiet window, an attempt, a settlement or a second
+     * begin would act on a producer whose identity is not yet established, so a plan that does that is refused at admission. The wait for
+     * the identity is bounded by the initialization's own bound (max.block.ms); the timeout of the later action applies once it exists.
+     */
+    static List<String> deferredInitializationProblems(List<Action> actions) {
+        var problems = new ArrayList<String>();
+        for (int begin : identityBesideQueuedWork(actions)) {
+            var actor = ((BeginTransaction) actions.get(begin - 1)).actor();
+            for (int i = begin; i < actions.size(); i++) {
+                var a = actions.get(i);
+                if (a instanceof AwaitAcks x && x.actor().equals(actor) || a instanceof EndTransaction x1 && x1.actor().equals(actor)
+                        || a instanceof FailedCommit x2 && x2.actor().equals(actor) || a instanceof AbandonTransaction x3 && x3.actor().equals(actor)
+                        || a instanceof ResolveTransaction x4 && x4.actor().equals(actor)
+                        || a instanceof ObserveProducerIdentity x5 && x5.actor().equals(actor) || a instanceof ProcessOne x6 && x6.actor().equals(actor)) break;
+                String blocked = a instanceof Produce x ? x.actor() : a instanceof NoAcks x ? x.actor() : a instanceof ProduceAttempt x ? x.actor()
+                        : a instanceof SettleTransaction x ? x.actor() : a instanceof BeginTransaction x ? x.actor() : null;
+                if (actor.equals(blocked))
+                    problems.add("[not implemented] " + actor + " performs " + a.getClass().getSimpleName() + " while its native transaction initialization, queued beside work, is still outstanding; only queueing more work is supported before an action that needs the identity");
+            }
+        }
+        return problems;
+    }
+
     static final class Deadline {
         private final java.util.function.LongSupplier clock;
         private final long started;
@@ -207,6 +234,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
         /** Records queued while the native identity is still being established; sent, in order, once it is. Null when none is pending. */
         List<ActorWorkload.Record> deferred;
+        /** An owned initialization has been started and its outcome not yet taken by an action that needs the identity. */
+        boolean initPending;
         int initOrdinal;
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) {
@@ -215,6 +244,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                 if (deferred != null) { deferred.add(record); return; }
             }
             dispatch(topic, record);
+        }
+        /** Sends, in queue order, every record held for the identity, then ends the deferral; a record queued meanwhile joins the batch. */
+        void flushDeferred(String topic) {
+            while (true) {
+                List<ActorWorkload.Record> batch;
+                synchronized (this) {
+                    if (deferred.isEmpty()) { deferred = null; return; }
+                    batch = List.copyOf(deferred);
+                    deferred.clear();
+                }
+                for (var record : batch) dispatch(topic, record);
+            }
         }
         void dispatch(String topic, ActorWorkload.Record record) {
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
@@ -1191,26 +1232,26 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     /** Initialize and begin on an owned operation, so the actor returns while the identity exchange may still be outstanding. */
     private void startIdentity(int ordinal, String actor, Writer w) {
         w.deferred = new ArrayList<>();
+        w.initPending = true;
         w.initOrdinal = ordinal;
         operations.launch(ordinal, actor, "kestrel-native-init-" + actor, () -> {
             w.producer.initTransactions();
             w.producer.beginTransaction();
+            w.flushDeferred(plan.topic()); // the queued work is sent as the consequence of the identity existing, not of a later action asking
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
     }
     /** The writer, once any outstanding identity has been established and the work queued beside it has been sent. */
     private Writer identifiedWriter(String id) throws Exception {
         var w = writer(id);
-        if (w.deferred != null) {
+        if (w.initPending) {
             var tracked = Objects.requireNonNull(operations.get(w.initOrdinal), "no outstanding initialization at " + w.initOrdinal);
             tracked.op().await(tracked.timeoutMillis() + 5_000L);
             operations.release(w.initOrdinal);
+            w.initPending = false;
             w.identified = true;
             w.inTransaction = true;
             w.used = true;
-            var queued = w.deferred;
-            w.deferred = null;
-            for (var record : queued) w.dispatch(plan.topic(), record);
         }
         return w;
     }

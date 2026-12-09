@@ -6,11 +6,13 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
@@ -64,12 +66,24 @@ class RealKafkaActorExecutorTest {
         assertThat(lines).isNotEmpty();
     }
 
+    /** The plans a qualification names: at least one, and no blank entry (a trailing or doubled comma is a mistake, never an empty list that passes). */
+    static List<String> selection(String requested) {
+        assertThat(requested).as("name the plans to qualify: -PrealKafkaPlans=<plan-id>[,<plan-id>...]").isNotBlank();
+        var ids = Arrays.stream(requested.split(",", -1)).map(String::trim).toList();
+        assertThat(ids).as("every entry of the selection %s must name a plan", requested).isNotEmpty().doesNotContain("");
+        return ids;
+    }
+
+    @Test void aMalformedOrEmptySelectionIsRefusedNeverRunAsZeroPlans() {
+        for (var bad : new String[] {null, "", " ", ",", ",,", "a,", ",a", "a,,b", "a, ,b"})
+            assertThatThrownBy(() -> selection(bad)).as("selection %s", bad).isInstanceOf(AssertionError.class);
+        assertThat(selection("a, b")).containsExactly("a", "b");
+    }
+
     @Tag("real-kafka-actor-qualification")
     @Test void aRequestedPlanPassesOnTheRealBackend() throws Exception {
         // Explicitly requested, never defaulted: a plan the real backend cannot validate (see the applicability inventory) fails here.
-        var requested = System.getProperty("kestrel.realKafkaPlans");
-        assertThat(requested).as("name the plans to qualify: -PrealKafkaPlans=<plan-id>[,<plan-id>...]").isNotBlank();
-        var ids = List.of(requested.split(","));
+        var ids = selection(System.getProperty("kestrel.realKafkaPlans"));
         var executor = new KafkaActorExecutor();
         try (var registry = BackendRegistry.of(List.of(new RealKafkaBackendProvider())); var kestrel = kestrel(registry)) {
             for (var id : ids) {
