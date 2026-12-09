@@ -38,7 +38,7 @@ void anIdempotentProducerRecoversFromALostAcknowledgementWithoutDuplicatingTheRe
 
 ## What KESTREL gives you
 
-- **Reusable experiments:** discover and run versioned catalogue scenarios, or write and share your own from workloads, faults, cluster changes, witnesses and assertions.
+- **Reusable experiments:** discover versioned catalogue scenarios and run them (with the published artifacts, through a workload you drive), or write and share your own from workloads, faults, cluster changes, witnesses and assertions.
 - **Evidence-based verdicts:** protocol events, workload reports and independent cluster-state witnesses are kept apart, so a client cannot vouch for itself.
 - **Precise faults:** match protocol requests and act at defined phases, instead of relying on wall-clock timing.
 - **Honest outcomes:** a backend or executor that cannot honour a scenario says so. Only `Passed` is success; unsupported never passes.

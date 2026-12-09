@@ -9,7 +9,7 @@ The catalogue provides reusable, immutable revisions of Kafka behavioral and res
 In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descriptors and instantiates exact revisions.
 
 !!! note "What a packaged Java consumer can run"
-    With the published artifacts you can **discover and bind** every catalogue revision, and **run** one by driving the workload yourself (an *external workload*, below). There is no packaged managed workload executor, so `startManaged` is not available to a packaged consumer: `managedExecutors()` is empty and the Kafka Java actor adapter is a source module, not a distributed artifact. Remote consumers have the same two routes. Which route a definition supports is declared by its workload form (actor plan or legacy phases) in the [generated catalogue](../../generated/inventory/catalogue.md).
+    With the published artifacts you can **discover and bind** every catalogue revision, and **run** one by driving the workload yourself (an *external workload*, below). There is no packaged managed workload executor, so `startManaged` is not available to a packaged consumer: `managedExecutors()` is empty and the Kafka Java actor adapter is a source module, not a distributed artifact. Remote consumers have the same two routes. The catalogue lists many definitions, but that is not the number of experiments a packaged consumer can run managed: today, none. Which route a definition supports is declared by its workload form (actor plan or legacy phases) in the [generated catalogue](../../generated/inventory/catalogue.md). Managed reuse of catalogue definitions is tracked in [#344](https://github.com/goodlabs-studio/kestrel-kafka/issues/344).
 
 ## Select, bind, run, verify
 
@@ -78,7 +78,10 @@ The second runs the revision with a workload the test drives. A legacy-phase def
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-external-run"
 ```
 
-The engine can pass while your own readback is skipped: the definition's required readback through the system under test is the harness's duty, so the test checks it itself and fails the outer test on any difference. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
+!!! warning "Known limitation: the engine does not enforce the readback"
+    A definition's required readback through the system under test is **not enforced by KESTREL today**: a run completed without reporting the readback can still return `Passed` ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455), a first-release blocker). Until that is fixed, the readback is entirely your harness's duty. Perform it, compare it with what the definition expects, and fail your own test on any difference, whatever the engine says. A `Passed` from a run whose readback you did not check does not establish the experiment.
+
+The example above does exactly that: it reads the records back through its own consumer and fails the outer test on any difference. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
 ??? example "Complete file: PackagedCatalogueTest.java"
 
