@@ -38,6 +38,9 @@ final class NativeActorSupportCases {
         expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
         expectRefusal("consumer.group-retention-disconnected", "GROUP_ID_NOT_FOUND", target);
+        expectRefusal("produce.first-init-loss-unknown-id", "first read that ends in EOF", target);
+        expectRefusal("metadata.broker-directory-omission", "produce overhead", target);
+        expectRefusal("produce.replica-shortfall-before-apply", "minimum interval between refreshes", target);
         expectRefusal("produce.leader-outage-bootstrap-up", "delivery.timeout.ms", target);
         expectRefusal("consumer.isolated-coordinator-move", "heartbeat cadence", target);
         expectRefusal("client.throttle-response-and-recovery", "unsupported native", target);

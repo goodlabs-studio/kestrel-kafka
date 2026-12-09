@@ -39,7 +39,7 @@ final class NativeActorCoverageCases {
             rule("EXTERNAL_NATIVE|ExternalOpen|ExternalSend|ExternalFinish|ProbeApiVersions", 360),
             rule("external interventions|static group membership", 361),
             rule("initTransactions|implicit enrolment|topic ID|FENCED_LEADER_EPOCH|heartbeat cadence|group expiry|delivery.timeout.ms", 362),
-            rule("producer profile", 372),
+            rule("producer profile|minimum metadata refresh|first read that ends in EOF|explicit idempotent delivery", 372),
             rule("ProduceAttempt", 373),
             rule("PollRecords|PollNative|tolerated consumer", 374),
             rule("WireBatchProduce|WireAcksProduce|WireThrottleProbe|WireMetadata|WirePartitionRead|WireInitProducerId|NativeTimedProduce|MetadataPipeline"
