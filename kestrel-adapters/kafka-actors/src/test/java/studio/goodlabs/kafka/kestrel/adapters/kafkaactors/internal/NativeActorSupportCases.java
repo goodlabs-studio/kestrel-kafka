@@ -47,11 +47,25 @@ final class NativeActorSupportCases {
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
         expectRefusal("protocol.unknown-tag-equivalence", "ProtocolProbePair", target);
     }
+    /** A restriction found only on kfake is scoped to kfake: on another target the plan is admitted (without a qualification claim). */
+    static void kfakeRestrictionsAreScopedToKfake() {
+        var kfake = ExecutionTarget.of("kfake");
+        var other = ExecutionTarget.of("kafka");
+        for (var id : java.util.List.of("fetch.live-fenced-epoch", "fetch.live-unknown-topic-id", "consumer.isolated-coordinator-move",
+                "fetch.truncation-reset-policy", "fetch.successor-fresh-session", "consumer.group-retention-disconnected")) {
+            var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
+            if (NativeActorSupport.blockers(entry.definition(), kfake).stream().noneMatch(r -> r.startsWith("[kfake qualification]")))
+                throw new AssertionError(id + " must be refused on kfake as a kfake qualification restriction");
+            var elsewhere = NativeActorSupport.blockers(entry.definition(), other);
+            if (elsewhere.stream().anyMatch(r -> r.startsWith("[kfake qualification]")))
+                throw new AssertionError(id + " carries a kfake restriction on another target: " + elsewhere);
+        }
+    }
     private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
         var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
         var reasons = NativeActorSupport.blockers(entry.definition(), target);
         if (reasons.stream().noneMatch(r -> r.contains(fragment))) throw new AssertionError(id + " refusal lacks '" + fragment + "': " + reasons);
         if (NativeActorSupport.unsupported(entry.definition(), target).isEmpty()) throw new AssertionError(id + " must be refused");
     }
-    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); }
+    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); }
 }

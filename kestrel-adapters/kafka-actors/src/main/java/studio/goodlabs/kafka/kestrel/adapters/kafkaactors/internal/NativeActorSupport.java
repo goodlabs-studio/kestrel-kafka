@@ -28,7 +28,7 @@ public final class NativeActorSupport {
     private NativeActorSupport() {}
 
     private static final Set<Role> ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER,
-            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE, Role.GROUP_TRANSACTION);
+            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE, Role.GROUP_TRANSACTION, Role.MANUAL_GROUP_CONSUMER);
     private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
 
     /** First reason, or empty when this executor can run the plan on the target. */
@@ -46,15 +46,16 @@ public final class NativeActorSupport {
         var plan = definition.actorWorkload().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
             reasons.add("[not implemented] external interventions and barriers need explicit consumer control");
+        // Restrictions found only by running a plan on kfake are a statement about kfake: they apply to that target and no other. On any
+        // other target the plan is admitted with no qualification claim, so it can be qualified there; admission is not support.
+        boolean kfake = "kfake".equals(target.backend());
         var roles = new HashMap<String, Role>();
         for (var a : plan.actors()) {
             roles.put(a.id(), a.role());
             if (!ROLES.contains(a.role())) {
-                reasons.add(switch (a.role()) {
-                    case SUBSCRIBED_CONSUMER -> "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)";
-                    case MANUAL_GROUP_CONSUMER -> "[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset";
-                    default -> "[not implemented] unsupported native actor role: " + a.role();
-                });
+                reasons.add(a.role() == Role.SUBSCRIBED_CONSUMER
+                        ? "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)"
+                        : "[not implemented] unsupported native actor role: " + a.role());
                 continue;
             }
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
@@ -67,6 +68,8 @@ public final class NativeActorSupport {
                 reasons.add("[client limit] " + a.id() + " requires retrying a first read that ends in EOF, a franz-go connection behaviour for which the Java client has no stated equivalent setting");
             if (a.idempotentDeliveryMillis() != 0)
                 reasons.add("[not implemented] explicit idempotent delivery timeout of " + a.id() + " (delivery.timeout.ms) is not qualified");
+            if (kfake && a.role() == Role.MANUAL_GROUP_CONSUMER)
+                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset");
             if (a.role() == Role.CONSUMER && !a.instanceId().isEmpty())
                 reasons.add("[not implemented] static group membership (instance id, session and heartbeat timing) needs an external-intervention binding: " + a.id());
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
@@ -74,10 +77,10 @@ public final class NativeActorSupport {
         }
         for (int i = 0; i < plan.actions().size(); i++) {
             var a = plan.actions().get(i);
-            if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT)
-                reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed: the plans declaring it did not pass on kfake (truncation fault never matched)");
-            else if (a instanceof PollNative n && n.tolerateErrors())
-                reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed: the declaring plan did not pass on kfake (no incremental Fetch observed)");
+            if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT && kfake)
+                reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed on kfake: the plans declaring it did not pass there (truncation fault never matched)");
+            else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
+                reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed on kfake: the declaring plan did not pass there (no incremental Fetch observed)");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
@@ -86,12 +89,12 @@ public final class NativeActorSupport {
         }
         metadataReadiness(plan.actions(), roles, reasons);
         heldTransactionIdentity(definition, roles, reasons);
-        topicIdFetchFaults(definition, reasons);
+        if (kfake) topicIdFetchFaults(definition, reasons);
         undeliverableDuringOutage(definition, plan.actions(), reasons);
         nativeCreateOnKfake(plan.actions(), target, reasons);
         groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
-        heartbeatRefusalWindow(definition, plan.actors(), reasons);
-        epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
+        if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
+        if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
     }
 
@@ -260,10 +263,11 @@ public final class NativeActorSupport {
         if (a instanceof WireConnect || a instanceof WireProduce || a instanceof WireListOffset || a instanceof EstablishRouting
                 || a instanceof WireInitProducerId || a instanceof WireBatchProduce || a instanceof WireAcksProduce) return true;
         if (a instanceof OpenDirectConsumer d) return d.metadataMinAgeMillis() == 0;
+        if (a instanceof OpenGroupConsumer g) return g.metadataMinAgeMillis() == 0;
+        if (a instanceof CommitRecord) return true;
         // An expected consumer error is observed as the client surfaces it, with the Kafka error it maps to. Tolerated-error
-        // policies are not executed: the plans that declare them did not pass on kfake and no passing plan verifies them.
-        if (a instanceof PollRecords p) return p.errorPolicy() == PollErrors.STRICT;
-        if (a instanceof PollNative p) return !p.tolerateErrors();
+        // policies are executed; blockers() refuses them on kfake only, where the plans that declare them did not pass.
+        if (a instanceof PollRecords || a instanceof PollNative) return true;
         return a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof AwaitAcks || a instanceof NoAcks
                 || a instanceof Readback || a instanceof ReadValuesWindow || a instanceof NoCommittedRecords
                 || a instanceof NativeListOffset || a instanceof SetFetchPaused || a instanceof WaitInterval
