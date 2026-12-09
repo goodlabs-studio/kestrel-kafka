@@ -164,8 +164,11 @@ if args.site_url:
             problems.append(f"canonical URL does not match sitemap: {url} ({parser.canonicals})")
         if parser.noindex:
             problems.append(f"sitemap page is noindex: {url}")
-    # Each Markdown page rendered by MkDocs has a canonical. Ensure none are silently omitted.
+    # Each Markdown page rendered by MkDocs has a canonical. Ensure none are silently omitted. The copied Javadoc trees
+    # are not MkDocs pages (some JDKs give their redirect pages a canonical link), so they are not held to the sitemap.
     for page, parser in pages.items():
+        if page.relative_to(site).as_posix().startswith("generated/java/"):
+            continue
         if parser.canonicals and page not in listed:
             problems.append(f"canonical page missing from sitemap: {page.relative_to(site)}")
     required = ["index.html"] if links_only else [

@@ -272,6 +272,22 @@ class HostedChecks(unittest.TestCase):
         self.assertIn("sitemap URL has no HTML page", result.stderr)
         self.assertEqual(result.returncode, 1)
 
+    def test_a_javadoc_redirect_page_with_a_canonical_need_not_be_in_the_sitemap(self):
+        # Javadoc is copied static HTML, not a MkDocs page; newer JDKs give its redirect pages a canonical link.
+        tree = self.site()
+        tree.write("generated/java/java-api/index.html", "<title>API</title>")
+        tree.write("generated/java/java-api/overview-summary.html", '<link rel="canonical" href="index.html">')
+        result = self.check(tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_authored_page_missing_from_the_sitemap_fails_the_check(self):
+        tree = self.site()
+        tree.write("guide/omitted.html", f'<link rel="canonical" href="{self.BASE}guide/omitted.html">')
+        result = self.check(tree)
+        self.assertIn("canonical page missing from sitemap", result.stderr)
+        self.assertIn("omitted.html", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
 
 CATALOGUE = """# Scenario catalogue reference
 
