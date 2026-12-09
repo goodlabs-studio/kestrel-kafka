@@ -26,6 +26,7 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
@@ -115,7 +116,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         for (var actor : plan.actors()) declarations.put(actor.id(), actor);
     }
 
-    private static final class Deadline {
+    static final class Deadline {
         private final long started = System.nanoTime();
         private final long budget;
         Deadline(int millis) { budget = TimeUnit.MILLISECONDS.toNanos(millis); }
@@ -160,6 +161,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         boolean inTransaction;
         boolean failed;
         boolean used;
+        /** Present for a consume-transform-produce session: the group consumer whose record joins the transaction. */
+        GroupInput input;
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) { pending++; submitted.add(record); }
@@ -212,7 +215,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private KafkaProducer<byte[],byte[]> producer(Actor actor) {
         var config = common(actor.id());
         config.put("acks", "all");
-        boolean transactional = actor.role() == Role.TRANSACTIONAL_PRODUCER;
+        boolean transactional = actor.role() == Role.TRANSACTIONAL_PRODUCER || actor.role() == Role.GROUP_TRANSACTION;
         config.put("enable.idempotence", actor.role() == Role.IDEMPOTENT_PRODUCER || transactional);
         if (!transactional || actor.maxInflight() != 0) config.put("max.in.flight.requests.per.connection", actor.maxInflight());
         if (transactional) {
@@ -233,7 +236,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     private int submissionBound(String id) {
         var actor = declarations.get(id);
-        if (actor != null && actor.role() == Role.TRANSACTIONAL_PRODUCER) {
+        if (actor != null && (actor.role() == Role.TRANSACTIONAL_PRODUCER || actor.role() == Role.GROUP_TRANSACTION)) {
             // KafkaProducer's commit, abort and identity calls take no per-call timeout; the producer-wide bound is the
             // longest declared operation, and each action then checks its own deadline when the call returns.
             int longest = 0;
@@ -290,8 +293,13 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             return;
         }
         require(actor.role() == Role.PRODUCER || actor.role() == Role.IDEMPOTENT_PRODUCER
-                || actor.role() == Role.TRANSACTIONAL_PRODUCER, "unsupported Open role");
-        writers.put(id, new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER));
+                || actor.role() == Role.TRANSACTIONAL_PRODUCER || actor.role() == Role.GROUP_TRANSACTION, "unsupported Open role");
+        var created = new Writer(producer(actor), actor.role() == Role.TRANSACTIONAL_PRODUCER || actor.role() == Role.GROUP_TRANSACTION);
+        if (actor.role() == Role.GROUP_TRANSACTION) {
+            try { created.input = groupInput(actor); }
+            catch (RuntimeException failure) { closeProducer(created.producer, Duration.ZERO); throw failure; }
+        }
+        writers.put(id, created);
     }
     /** FindCoordinator v4 exactly as stated: one request naming every key, one response, answers in request order. */
     private void lookup(int ordinal, LookupCoordinator a) throws Exception {
@@ -532,7 +540,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (state.commitAttempted) {
             var deadline = new Deadline(a.commitMillis());
             while (true) {
-                try { w.producer.commitTransaction(); state.committed = true; state.commitError = ""; break; }
+                try { if (w.input != null) w.input.stage(w.producer); w.producer.commitTransaction(); state.committed = true; state.commitError = ""; break; }
                 catch (KafkaException failure) {
                     state.commitError = failure.getClass().getName();
                     if (a.retryCommit() && failure instanceof RetriableException && deadline.left() > 0) continue;
@@ -540,7 +548,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
                 }
             }
         }
-        if (state.committed) w.inTransaction = false;
+        if (state.committed) { w.inTransaction = false; if (w.input != null) w.input.ended(true); }
         resolutions.put(ordinal, state);
     }
     /** Abort the transaction an earlier resolution did not commit, after any declared restoration; a committed result is a no-op. */
@@ -551,7 +559,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (state.committed) return;
         var w = writer(a.actor());
         state.abortAttempted = true;
-        try { w.producer.abortTransaction(); w.inTransaction = false; w.failed = false; }
+        try { w.producer.abortTransaction(); w.inTransaction = false; w.failed = false; if (w.input != null) w.input.ended(false); }
         catch (KafkaException failure) { state.abortError = failure.getClass().getName(); }
         require(!state.policy.requireAbort() || state.abortError.isEmpty(), "the required abort failed: " + state.abortError);
     }
@@ -561,14 +569,27 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(prior.actor.equals(a.priorActor()), "recovery names another prior actor");
         boolean skipped = prior.committed;
         if (!skipped) {
-            var producer = producer(declarations.get(a.actor()));
+            var actor = declarations.get(a.actor());
+            var producer = producer(actor);
+            GroupInput input = null;
             try {
                 producer.initTransactions();
                 producer.beginTransaction();
-                var record = a.record().orElseThrow();
-                producer.send(new ProducerRecord<>(plan.topic(), fixed(record), bytes(record.key()), bytes(record.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
+                var deadline = new Deadline(a.timeoutMillis());
+                if (a.record().isPresent()) {
+                    var record = a.record().get();
+                    producer.send(new ProducerRecord<>(plan.topic(), fixed(record), bytes(record.key()), bytes(record.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
+                } else {
+                    // A consume-transform-produce session reprocesses its input under the same transactional ID.
+                    input = groupInput(actor);
+                    input.consume(a.input(), deadline);
+                    producer.send(new ProducerRecord<>(plan.topic(), 0, null, bytes(a.output()))).get(deadline.remaining().toMillis(), TimeUnit.MILLISECONDS);
+                    input.stage(producer);
+                }
                 producer.commitTransaction();
-            } finally { closeProducer(producer, Duration.ofSeconds(2)); }
+            } finally {
+                try { closeProducer(producer, Duration.ofSeconds(2)); } finally { if (input != null) input.close(); }
+            }
         }
         require(closed.add(a.actor()), "actor closed twice");
         recoveries.add(new TransactionResolutionReport.Recovery(a.actor(), ordinal, a.priorOrdinal(), skipped, !skipped));
@@ -1004,6 +1025,41 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         require(partitions != null && !partitions.isEmpty(), "Metadata returned no partitions for " + plan.topic());
         w.used = true;
     }
+    /** The group consumer of a consume-transform-produce session: one record per poll, read_committed, from the group's own start. */
+    private GroupInput groupInput(Actor actor) {
+        var config = common(actor.id() + "-input");
+        config.put("group.id", actor.group());
+        config.put("enable.auto.commit", false);
+        config.put("allow.auto.create.topics", false);
+        config.put("isolation.level", "read_committed");
+        config.put("auto.offset.reset", "earliest");
+        config.put("max.poll.records", 1);
+        var consumer = new KafkaConsumer<byte[],byte[]>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer());
+        try { consumer.subscribe(List.of(actor.inputTopic())); }
+        catch (RuntimeException failure) { closeConsumer(consumer, Duration.ZERO); throw failure; }
+        return new GroupInput(consumer);
+    }
+    /** An independent native producer places one input record where the plan says; its acknowledgement is the only claim. */
+    private void seedRecord(SeedRecord a) throws Exception {
+        var config = common("seed-" + a.topic());
+        config.put("acks", "all");
+        config.put("max.block.ms", a.timeoutMillis());
+        try (var seed = new KafkaProducer<byte[],byte[]>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
+            var metadata = seed.send(new ProducerRecord<>(a.topic(), a.partition(), null, bytes(a.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
+            require(metadata.partition() == a.partition() && metadata.offset() >= 0, "the seed was acknowledged at another position");
+        }
+    }
+    /** Consume the declared input and send its declared result inside the open transaction; the offset is staged at the end. */
+    private void processOne(int ordinal, ProcessOne a) throws Exception {
+        var w = writer(a.actor());
+        require(w.input != null && w.inTransaction && w.drained() && !w.input.holdsRecord(), "ProcessOne needs an open group transaction that has consumed nothing");
+        var deadline = new Deadline(a.timeoutMillis());
+        var record = w.input.consume(a.input(), deadline);
+        var metadata = w.producer.send(new ProducerRecord<>(plan.topic(), 0, null, bytes(a.output()))).get(deadline.remaining().toMillis(), TimeUnit.MILLISECONDS);
+        w.used = true;
+        controls.add(new ControlLaneReport.Processed(ordinal, a.actor(), record.topic(), record.partition(), record.offset(), a.input(),
+                metadata.topic(), metadata.partition(), metadata.offset(), a.output()));
+    }
     private void begin(BeginTransaction a) {
         var w = writer(a.actor());
         require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
@@ -1020,7 +1076,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var attempts = new Deadline(Math.max(a.timeoutMillis(), a.retryMillis()));
         while (true) {
             try {
-                if (a.commit()) w.producer.commitTransaction(); else w.producer.abortTransaction();
+                if (a.commit()) { if (w.input != null) w.input.stage(w.producer); w.producer.commitTransaction(); } else w.producer.abortTransaction();
                 break;
             } catch (RetriableException failure) {
                 if (a.retryMillis() == 0) throw failure;
@@ -1029,6 +1085,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         }
         w.inTransaction = false;
         w.failed = false;
+        if (w.input != null) w.input.ended(a.commit());
     }
     /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
     private void failedCommit(int ordinal, FailedCommit a) throws Exception {
@@ -1199,6 +1256,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
+        else if (action instanceof SeedRecord a) seedRecord(a);
+        else if (action instanceof ProcessOne a) processOne(ordinal, a);
         else if (action instanceof ObserveProducerIdentity a) observeProducerIdentity(ordinal, a);
         else if (action instanceof StartTransactionInit a) startTransactionInit(ordinal, a);
         else if (action instanceof AwaitTransactionInit a) awaitTransactionInit(ordinal, a);
@@ -1321,7 +1380,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var w = writers.get(id);
         if (w != null) {
             require(w.drained(), "actor closed with outstanding callbacks");
-            closeProducer(w.producer,CLOSE); writers.remove(id);
+            try { closeProducer(w.producer,CLOSE); } finally { writers.remove(id); if (w.input != null) w.input.close(); }
         } else {
             var r = reader(id); closeConsumer(r,CLOSE); readers.remove(id);
         }
@@ -1352,6 +1411,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         for (var w : writers.values()) {
             try { closeProducer(w.producer,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }
             catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
+            if (w.input != null) {
+                try { w.input.close(); }
+                catch (RuntimeException e) { if (failure == null) failure=e; else failure.addSuppressed(e); }
+            }
         }
         for (var r : readers.values()) {
             try { closeConsumer(r,Duration.ofNanos(Math.max(0,CLOSE.toNanos()-(System.nanoTime()-start)))); }

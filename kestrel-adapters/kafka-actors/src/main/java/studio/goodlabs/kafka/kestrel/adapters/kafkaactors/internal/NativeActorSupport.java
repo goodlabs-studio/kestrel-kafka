@@ -28,7 +28,7 @@ public final class NativeActorSupport {
     private NativeActorSupport() {}
 
     private static final Set<Role> ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER,
-            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE);
+            Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE, Role.GROUP_TRANSACTION);
     private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
 
     /** First reason, or empty when this executor can run the plan on the target. */
@@ -217,7 +217,7 @@ public final class NativeActorSupport {
         if (a instanceof OpenDiscovery d) return d.allowAutoCreation() && d.unknownTopicRetries().isEmpty() && d.deliveryMillis() == 0
                 && d.metadataMinAgeMillis() == 0 && d.metadataMaxAgeMillis() == 0;
         if (a instanceof StartTransactionInit || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction) return true;
-        if (a instanceof ObserveProducerIdentity) return true;
+        if (a instanceof ObserveProducerIdentity || a instanceof SeedRecord || a instanceof ProcessOne) return true;
         if (a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction) return true;
         if (a instanceof BatchOffsetFetch || a instanceof StageTransactionalOffset || a instanceof StableOffsetFetch) return true;
         if (a instanceof LookupCoordinator || a instanceof InitAtCoordinator || a instanceof BindGroupCoordinator) return true;

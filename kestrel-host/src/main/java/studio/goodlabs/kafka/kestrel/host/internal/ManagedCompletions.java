@@ -70,6 +70,7 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.BindPartition || action instanceof ActorWorkload.CheckRevocations
                 || action instanceof ActorWorkload.FailedCommit || action instanceof ActorWorkload.CommitConsumed
                 || action instanceof ActorWorkload.CheckConsumerErrors
+                || action instanceof ActorWorkload.ProcessOne
                 || action instanceof ActorWorkload.CaptureLeaderEpoch || action instanceof ActorWorkload.EpochEndOffset || action instanceof ActorWorkload.MetadataPipeline || action instanceof ActorWorkload.MemberRequest || action instanceof ActorWorkload.AwaitMemberRequest
                 || action instanceof ActorWorkload.WireMetadata m && !m.retryFreshTransport()
                 || action instanceof ActorWorkload.TopicAdmin t && t.route() == ActorWorkload.AdminRoute.NATIVE
@@ -283,12 +284,21 @@ final class ManagedCompletions {
             return ActorControlReceipt.newBuilder().setActionOrdinal(values.ordinal()).setValues(ActorValuesSnapshot.newBuilder()
                     .setActor(values.actor()).addAllValues(values.values()).addAllErrors(values.errors()));
         }
+        if (receipt instanceof ControlLaneReport.Processed p) {
+            return ActorControlReceipt.newBuilder().setActionOrdinal(p.ordinal()).setProcessed(ActorProcessedRecord.newBuilder()
+                    .setActor(p.actor()).setInputTopic(p.inputTopic()).setInput(processedPosition(p.inputPartition(), p.inputOffset(), p.input()))
+                    .setOutputTopic(p.outputTopic()).setOutput(processedPosition(p.outputPartition(), p.outputOffset(), p.output())));
+        }
         if (receipt instanceof ControlLaneReport.Revocations revocations) {
             var wire = ActorRevocationSnapshot.newBuilder().setActor(revocations.actor());
             for (var event : revocations.events()) wire.addEvents(ActorRevocationObservation.newBuilder().addAllPartitions(event));
             return ActorControlReceipt.newBuilder().setActionOrdinal(revocations.ordinal()).setRevocations(wire);
         }
         throw unsupported(receipt);
+    }
+
+    private static ActorProcessedPosition processedPosition(int partition, long offset, String value) {
+        return ActorProcessedPosition.newBuilder().setPartition(partition).setOffset(offset).setValue(value).build();
     }
 
     private static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.EpochEndOffsetResult epochResult(studio.goodlabs.kafka.kestrel.domain.assertion.LeaderEpochReport.Result r) {

@@ -60,6 +60,9 @@ class KafkaActorExecutorTest {
     @Test void nativeTransactionCommitIsAdmitted() { assertAdmitted("transaction.acknowledged-abort-finality"); }
     /** The client's own producer ID and epoch are read from the pinned client and judged against the broker trace, not trusted. */
     @Test void nativeProducerIdentityIsJudgedAgainstTheBrokerTrace() throws Exception { run("transaction.native-produce-identity"); }
+    /** A consume-transform-produce session commits its output and the consumed offset together; the group move recovers by reprocessing. */
+    @Test void classicConsumeTransformProduceCommitsOutputAndOffsetTogether() throws Exception { run("transaction.classic-offset-atomicity"); }
+    @Test void groupTransactionSurvivesACoordinatorMoveOnItsOffsetCommit() throws Exception { run("transaction.group-coordinator-move-atomicity"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
