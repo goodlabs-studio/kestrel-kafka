@@ -1,0 +1,59 @@
+# -- LICENSE HEADER -------------------------------------------
+# SPDX-FileCopyrightText: 2026 GoodLabs Studio
+# SPDX-License-Identifier: Apache-2.0
+# -- END LICENSE HEADER ---------------------------------------
+name: Bug report
+description: A scenario, backend, API or documentation behaves differently from what the documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read [Troubleshooting](https://goodlabs-studio.github.io/kestrel-kafka/guide/troubleshooting.html) first.
+        **Redact credentials, security secrets and sensitive application payloads** from everything you paste.
+  - type: input
+    id: distribution
+    attributes:
+      label: Distribution
+      description: The pinned version and the archive's SHA-256 (or the source commit).
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, architecture, Java version, and how you control KESTREL (Java, or remote with which language).
+    validations:
+      required: true
+  - type: input
+    id: backend
+    attributes:
+      label: Backend and Kafka client
+      description: kfake or real Apache Kafka (with its options), and the Kafka client and version of your workload.
+    validations:
+      required: true
+  - type: input
+    id: scenario
+    attributes:
+      label: Scenario
+      description: The catalogue identifier and revision with the parameters you bound, or "own definition".
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual outcome and evidence
+      description: The outcome (`Passed`, `Failed`, `Unsupported`, ...), the failing assertions with their details, and relevant evidence.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: The smallest scenario and workload that shows the problem.
+    validations:
+      required: true
