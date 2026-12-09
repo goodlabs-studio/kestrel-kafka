@@ -41,7 +41,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
 /**
- * Required of a backend that advertises one of the error cells whose code a Kafka client does not report as what it is (ORKA G11):
+ * Required of a backend that advertises one of the error cells whose code a Kafka client does not report as what it is:
  * {@code fault.before-apply.error.api-11.code-30} (JoinGroup GROUP_AUTHORIZATION_FAILED: a consumer is never assigned, so no
  * consumer test can be written), {@code api-1.code-neg1} and {@code api-8.code-neg1} (UNKNOWN_SERVER_ERROR on a Fetch and on an
  * OffsetCommit: a client maps it to a generic exception, retries it or raises a different one), and every

@@ -276,6 +276,6 @@ W10 and W11 are not deferred because the remote API does not exist yet: authoris
 
 ## 6. Not covered here (deliberately)
 
-- ORKA-specific concepts (trace adapter, BoundaryResidue, Docker lifecycle): they stay in ORKA.
+- Consumer-product-specific concepts (a trace adapter, product residue checks, container lifecycle): they stay in the consumer.
 - Security of the remote API beyond W10 (transport protection, credentials): to be decided with E1 and E2.
 - Fault families beyond the ADR-0015 baseline (TLS/SASL, protocol-version faults): they would reuse the same workflow shapes.

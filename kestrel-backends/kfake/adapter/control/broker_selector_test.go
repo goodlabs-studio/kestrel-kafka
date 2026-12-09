@@ -31,7 +31,7 @@ func fetchRuleOnBroker(id string, broker *uint32, code int32) *wire.FaultRule {
 
 // Given a partition led by one broker and followed by another, and a rule that fails a Fetch with an error when the LEADER received it, when
 // both brokers are asked, then the follower's answer is the cluster's own and does not count towards the rule, and the leader's is the
-// error (ORKA: set-preferred-read-replica on the leader's answers only). A rule that names no broker is the rule as it was.
+// error (set-preferred-read-replica on the leader's answers only). A rule that names no broker is the rule as it was.
 func TestARuleThatNamesABrokerActsOnTheRequestsThatBrokerReceivedAndOnNoOtherBrokersRequests(t *testing.T) {
 	h := newHarness(t, control.Options{})
 	started := h.start("s1", spec(3, nil))
@@ -98,7 +98,7 @@ func TestABrokerPredicateOnAnApiWithoutItsCellIsRefusedNamingTheExactId(t *testi
 }
 
 // A Heartbeat rule may select the serving broker: the heartbeat goes to the group's coordinator, and a scenario that moves one group's
-// coordinator must be able to fault the old coordinator's answer without touching the others (ORKA: G-19, G-10). The cell is advertised for
+// coordinator must be able to fault the old coordinator's answer without touching the others. The cell is advertised for
 // API 12, so arming such a rule is not refused for a missing broker cell.
 func TestAHeartbeatRuleMayNameABrokerWithoutBeingRefusedForAMissingBrokerCell(t *testing.T) {
 	h := newHarness(t, control.Options{})

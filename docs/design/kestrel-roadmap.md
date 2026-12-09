@@ -28,14 +28,14 @@ This document keeps the strategic material only: the review gates and their deci
 | **G2** | The coherent Java and remote API design and the minimum releasable profile | A2 |
 | **G3** | kfake strategy, in particular whether a fork is maintained | A3 |
 | **G4** | Automated integration acceptance of the remote execution path (section 6) | B5 |
-| **G5** | ORKA integration with no ORKA concept in a production module | C4 |
+| **G5** | Downstream-consumer integration with no consumer-product concept in a production module | C4 |
 | **G6** | Release acceptance of the minimum releasable profile | E2 |
 
 G4 is a CI gate, not a meeting: it passes when the automated suite defined in section 6 is green on `linux-amd64` in CI. A person reviews the suite's definition at G2, not each run.
 
 **First-alpha readiness: NOT READY.** G6 is outstanding. The required items of section 3 and the required clauses of section 7 are a work list, not a result.
 
-**Gate status (2026-11-20; updated 2026-11-27, #280).** **G1: accepted** (ADR-0015, #119). **G2: design decisions resolved** (the API design and the MRCP; "G2" in section 5 and section 3). **G3: design decisions resolved** (ADR-0018 accepted as the general strategy; "G3" in section 5). **G4: accepted.** **G5: accepted for the optional ORKA shadow integration only** (section 4, C4; no parity or conformance claim; the scope limits are listed there). **G6: outstanding.** Accepting a gate accepts that gate only and is not evidence that the implementation satisfies it. *Superseded: the 2026-11-20 sentence that the Proposed API surfaces stay Proposed. ADR-0017 accepted the Experimental pre-1.0 surface on 2026-11-23 and its extensions C139 to C217 on 2026-11-27; the notes in section 6 and under C4 are dated records.*
+**Gate status (2026-11-20; updated 2026-11-27, #280).** **G1: accepted** (ADR-0015, #119). **G2: design decisions resolved** (the API design and the MRCP; "G2" in section 5 and section 3). **G3: design decisions resolved** (ADR-0018 accepted as the general strategy; "G3" in section 5). **G4: accepted.** **G5: accepted for the optional downstream shadow integration only** (section 4, C4; no parity or conformance claim; the scope limits are listed there). **G6: outstanding.** Accepting a gate accepts that gate only and is not evidence that the implementation satisfies it. *Superseded: the 2026-11-20 sentence that the Proposed API surfaces stay Proposed. ADR-0017 accepted the Experimental pre-1.0 surface on 2026-11-23 and its extensions C139 to C217 on 2026-11-27; the notes in section 6 and under C4 are dated records.*
 
 ## 3. Minimum releasable capability profile (MRCP; accepted 2026-11-27 with first-alpha scope, #280)
 
@@ -43,7 +43,7 @@ G4 is a CI gate, not a meeting: it passes when the automated suite defined in se
 
 - **Required for the first alpha:** M1 to M10 as described. M5 is the committed-offset and log witnesses. M6 is verified cells or a documented `Unsupported`. M7 is a non-JVM consumer on **Go generated bindings** (no Python). M9 is pinned, checksummed consumption.
 - **Verified platform:** `linux-amd64`. Other platforms are experimental and claim nothing.
-- **Deferred (not in the first alpha):** a Python interoperability suite (AC-DU2); shared hosting; attachments, delegation and revocation; owner leases and durable recovery; non-loopback hosting (it needs an accepted authenticated and encrypted transport first); run expiry (a run is never evicted, the run cap is bounded); an independently published Go bindings module; a scenario file format and CLI; the complete scenario catalog; ORKA migration; a second backend; controller election, broker restart and storage recovery; comprehensive real-Kafka fault conformance (#26 stays open and its waivable gate unchanged).
+- **Deferred (not in the first alpha):** a Python interoperability suite (AC-DU2); shared hosting; attachments, delegation and revocation; owner leases and durable recovery; non-loopback hosting (it needs an accepted authenticated and encrypted transport first); run expiry (a run is never evicted, the run cap is bounded); an independently published Go bindings module; a scenario file format and CLI; the complete scenario catalog; migration of a downstream consumer's legacy tests; a second backend; controller election, broker restart and storage recovery; comprehensive real-Kafka fault conformance (#26 stays open and its waivable gate unchanged).
 - **A binary compatibility gate is required from 1.0** (#132, japicmp); it is not a first-alpha requirement.
 
 **M5 evidence status.** A bounded kfake log witness now has a candidate implementation and activates the shared log contract tests. M5 remains unqualified until the native contract and integration tests pass; neither the requirement nor the real-Kafka capability is changed.
@@ -69,9 +69,9 @@ Defined by observable capabilities and the automated acceptance that proves each
 
 ## 4. Work units
 
-Tracked as GitHub issues (the original Milestones A to E: foundations, execution foundations, ORKA capability, general capabilities D1 to D10b, hardening and release). The evidence of the one gate-bearing unit follows.
+Tracked as GitHub issues (the original Milestones A to E: foundations, execution foundations, downstream-consumer capability, general capabilities D1 to D10b, hardening and release). The evidence of the one gate-bearing unit follows.
 
-**C4, ORKA acceptance (G5).** The spike's idempotent-retry test through the pinned artifacts and the remote surface, in shadow mode, with a negative control and a focused real-Kafka comparison. Done in the ORKA repository `goodlabs-studio/orka-lite-protocol-tests` (PRs #34, #35 and #38 merged into its `kestrel-integration` branch), pinned to KESTREL `main` at f2d72dd (archive `0.1.0-pin.c4b`, sha256 `6beceda9d314ee308b89b7aba76339614d634df7fa01540827547e897f234b34`): the idempotent-retry shadow test with 3 KESTREL and 2 real-Kafka negative controls, and a real-Kafka 3.7.0 comparison. **Scope limits:** the Docker runs were agent-reported on Windows only; the proxy image is local and unpushed, with no registry digest; the pin archive is not permanently hosted (#122); no parity or conformance with Kafka is claimed (#26 stays open); ORKA's own `main` does not yet take the branch. G5 accepts the optional shadow integration with no ORKA concept in a KESTREL production module; it does not accept the Proposed remote surfaces it uses
+**C4, downstream-consumer acceptance (G5).** The spike's idempotent-retry test through the pinned artifacts and the remote surface, in shadow mode, with a negative control and a focused real-Kafka comparison. Done in the downstream consumer's own repository (its integration branch), pinned to KESTREL `main` at f2d72dd (archive `0.1.0-pin.c4b`, sha256 `6beceda9d314ee308b89b7aba76339614d634df7fa01540827547e897f234b34`): the idempotent-retry shadow test with 3 KESTREL and 2 real-Kafka negative controls, and a real-Kafka 3.7.0 comparison. **Scope limits:** the Docker runs were agent-reported on Windows only; the proxy image is local and unpushed, with no registry digest; the pin archive is not permanently hosted (#122); no parity or conformance with Kafka is claimed (#26 stays open); the consumer's own main branch does not yet take the integration. G5 accepts the optional shadow integration with no consumer-product concept in a KESTREL production module; it does not accept the Proposed remote surfaces it uses
 
 ## 5. Gate decisions and open decisions
 

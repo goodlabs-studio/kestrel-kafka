@@ -91,7 +91,7 @@ control "pending: a parked Fetch is never adopted" $ENGINE \
 # The hold that answers: released, the request is processed instead of answered.
 control "hold answer: the release processes the request" $HOLDS \
   'decision.AnswerOnRelease = &code' '_ = code' \
-  ./adapter/control/ -run 'TestAHeldProduceThatIsToBeAnswered|TestZ11|TestTheAnswerOfAHeldProduce'
+  ./adapter/control/ -run 'TestAHeldProduceThatIsToBeAnswered|TestThe|TestTheAnswerOfAHeldProduce'
 
 # Coordinator move: a move that moves nothing is accepted; the next broker is chosen wrongly.
 control "coordinator move: a move to the same broker is accepted" $CLUSTER \
@@ -101,7 +101,7 @@ control "coordinator move: the next broker is the same broker" $CLUSTER \
   'if id > from {' 'if id >= from {' \
   ./adapter/control/ -run 'TestTheNthHeartbeatMovesOnlyThatGroupsCoordinatorNatively|TestAStandaloneCoordinatorMove'
 
-# Raw error codes (G11): the JoinGroup answer loses its code; a Fetch/OffsetCommit answer words -1 as another code.
+# Raw error codes: the JoinGroup answer loses its code; a Fetch/OffsetCommit answer words -1 as another code.
 control "raw error code: the JoinGroup answer loses its code" $CLUSTER   $'resp.SetVersion(join.GetVersion())
 		resp.ErrorCode = code' $'resp.SetVersion(join.GetVersion())
 		resp.ErrorCode = 0'   ./adapter/control/ -run 'TestAJoinGroupAnsweredWith'

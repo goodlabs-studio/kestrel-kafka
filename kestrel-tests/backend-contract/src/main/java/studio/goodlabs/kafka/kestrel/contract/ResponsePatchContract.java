@@ -332,7 +332,7 @@ public interface ResponsePatchContract extends ObservationFixture {
                             .isEqualTo(genuine);
                 } else if (api == 10) {
                     assertThat(traffic.findCoordinatorEntry(session))
-                            .as("%s: the error the patch states for the key, and the entry names no broker, as a real broker's error entry does (G24)", id)
+                            .as("%s: the error the patch states for the key, and the entry names no broker, as a real broker's error entry does", id)
                             .isEqualTo("15:-1::-1");
                     assertThat(traffic.findCoordinatorError(session))
                             .as("%s: the rule fired once and the cluster was never changed: the next answer is the genuine one", id)
@@ -493,7 +493,7 @@ public interface ResponsePatchContract extends ObservationFixture {
     }
 
     /**
-     * A truncating election, as one answer (G13): the partition's error, its high watermark, its last stable offset, its log start
+     * A truncating election, as one answer: the partition's error, its high watermark, its last stable offset, its log start
      * offset and no records, in a single Fetch answer of a single rule, while the log is as it was and the next answer is the genuine one.
      */
     @Test

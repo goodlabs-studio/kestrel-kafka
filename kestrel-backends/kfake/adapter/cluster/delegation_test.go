@@ -28,7 +28,7 @@ func createTopicErrorAtVersion(t *testing.T, addr, topic string, version int16) 
 	return resp.Topics[0].ErrorCode
 }
 
-// F-CTRL-1 (ORKA, 2026-11-25): a delegation is a request of the backend's own, so it reaches the controller by the address the broker is
+// A delegation (2026-11-25): is a request of the backend's own, so it reaches the controller by the address the broker is
 // bound to and never by the one the cluster advertises. With an advertised host that is not the bind host, a controller request sent to
 // another broker is still executed by the controller and answered, and the delegation is still reported.
 func TestADelegationReachesTheControllerWhateverHostTheClusterAdvertises(t *testing.T) {

@@ -193,7 +193,7 @@ class RealKafkaConformanceWitness {
     }
 
     /**
-     * What a real broker's FindCoordinator entry names when it answers with an error (G24): no broker, node -1, no host, port -1. The
+     * What a real broker's FindCoordinator entry names when it answers with an error: no broker, node -1, no host, port -1. The
      * {@code set-coordinator-error} patch reports the same, so a client and a test read an errored entry as they would from Kafka.
      */
     @Test
@@ -205,7 +205,7 @@ class RealKafkaConformanceWitness {
     /**
      * A known divergence, pinned so that it is noticed when it ends: a broker answers an ApiVersions request of a version it does not
      * know with UNSUPPORTED_VERSION (35) and the versions it does, so a client can retry; kfake closes the connection instead. The
-     * ceiling contract's "future-version ApiVersions" stimulus therefore cannot run against kfake (docs/development/protocol-test-traceability.md).
+     * ceiling contract's "future-version ApiVersions" stimulus therefore cannot run against kfake.
      */
     @Test
     void aFutureVersionOfApiVersionsIsAnswered35ByTheBrokerAndClosedByKfake() throws Exception {

@@ -19,7 +19,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-// C213 to C217 (#56): the residual capabilities of the ORKA integration, over the remote protocol against the real sidecar: a
+// C213 to C217 (#56): the residual capabilities, over the remote protocol against the real sidecar: a
 // truncation that keeps exactly N bytes, the controller a Metadata answer names, a stop-reading that also acts on the connections a broker has
 // open, and the lifecycle of a broker id (add on a new endpoint, removal of the controller, the move recorded).
 

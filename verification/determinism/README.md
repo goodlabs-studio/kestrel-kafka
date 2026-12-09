@@ -168,7 +168,7 @@ Next owner gate: apply the consolidated patch to the exact source branch; `git a
 
 **Source/checkpoint:** owner whole-tree `kestrel-kafka-20261130-225727.zip`, SHA-256 `29e790c13053757ba46d62f61f22b26d6dbdcd51c916b1af9eb064baa979c644`. Owner logs `kestrel-stabilization-A1.log` and `kestrel-stabilization-A1-probes.log` establish A1 ordinary acceptance: full fresh-verification build succeeded in 2m 9s, 105 tasks (43 executed, 62 up-to-date), with 119 reported standalone case groups (25 explicit-clock and 7 scheduler/progress groups). This supersedes A1's local build blocker, but is not repeated-run/distribution/real-Kafka acceptance.
 
-**Design:** [A2 behavioral contract](../../docs/design/deterministic-execution.md), ADR-0012/0017 candidate amendments and Java/remote mapping. No backend SPI, backend wire or ORKA-specific change. System-time production runs use the same engine with a no-op readiness observer; a controlled time source may attach the contract's run-owned observer. This is not a product virtual-time service.
+**Design:** [A2 behavioral contract](../../docs/design/deterministic-execution.md), ADR-0012/0017 candidate amendments and Java/remote mapping. No backend SPI, backend wire or consumer-product-specific change. System-time production runs use the same engine with a no-op readiness observer; a controlled time source may attach the contract's run-owned observer. This is not a product virtual-time service.
 
 | Behavior / finding | Executable evidence and implementation |
 | --- | --- |

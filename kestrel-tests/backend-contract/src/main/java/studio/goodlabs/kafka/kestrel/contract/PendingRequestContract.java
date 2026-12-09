@@ -35,7 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaErrorCode;
 
 /**
- * Required of a backend that advertises {@code fault.match.api-N.pending} (ADR-0005 and ADR-0015 amendment of #56, ORKA F-FETCH-1): a
+ * Required of a backend that advertises {@code fault.match.api-N.pending} (ADR-0005 and ADR-0015 amendment of #56): a
  * rule armed while a long-poll request is parked at the broker may ask to act on it, and then the broker's answer to <em>that very
  * request</em> is the rule's, with the other rules' semantics unchanged. A cell is advertised for the APIs this contract drives (Fetch).
  *

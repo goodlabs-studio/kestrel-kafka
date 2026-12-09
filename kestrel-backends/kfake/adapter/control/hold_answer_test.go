@@ -18,7 +18,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// A request held with an answer is, when released, answered with the error and never processed (ORKA HoldFaultedResponse, Z-11).
+// A request held with an answer is, when released, answered with the error and never processed.
 
 func holdAnsweringAction(code int32) *wire.RuleAction {
 	return &wire.RuleAction{Action: &wire.RuleAction_HoldRequest_{HoldRequest: &wire.RuleAction_HoldRequest{AnswerOnReleaseErrorCode: &code}}}

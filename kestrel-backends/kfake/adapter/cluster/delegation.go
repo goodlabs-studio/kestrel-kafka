@@ -16,7 +16,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
-// Controller delegation (owner decision of 2026-11-25, adapted from ORKA's controller proxy).
+// Controller delegation (owner decision of 2026-11-25, adapted from a proxy's controller delegation).
 //
 // kfake serves the requests only the controller serves (CreateTopics, DeleteTopics, CreatePartitions, and the SCRAM credential
 // changes) on the controller alone, and answers NOT_CONTROLLER on every other broker. A real broker forwards them. While

@@ -205,7 +205,7 @@ func TestAnAdminThrottleIsReported(t *testing.T) {
 }
 
 // Given a batched FindCoordinator answer in which two keys were found, when one is patched to an error, then that entry names no broker (node -1,
-// no host, port -1), as a real broker's error entry does, and the other entry still names the broker the cluster chose (G24). Before version 4 the
+// no host, port -1), as a real broker's error entry does, and the other entry still names the broker the cluster chose. Before version 4 the
 // whole answer is the one entry.
 func TestAFindCoordinatorKeyPatchedToAnErrorNamesNoBroker(t *testing.T) {
 	r := kmsg.NewPtrFindCoordinatorResponse()

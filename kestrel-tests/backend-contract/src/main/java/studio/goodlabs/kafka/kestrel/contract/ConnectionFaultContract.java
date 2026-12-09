@@ -398,7 +398,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
     }
 
     /**
-     * A stop-reading scoped to one broker acts on that broker's connections only (Q-10: a backend that stops draining its sockets blocks only
+     * A stop-reading scoped to one broker acts on that broker's connections only (a backend that stops draining its sockets blocks only
      * its own node): a new connection to the scoped broker is held, one to the other broker is served, and the stall is recorded for the
      * held connection alone.
      */
@@ -428,7 +428,7 @@ public interface ConnectionFaultContract extends ObservationFixture {
 
     /**
      * A stop-reading that includes open connections also holds the connections its broker already had open, which a rule that counts only new
-     * connections never reaches (StallNodeReads): the other broker's open connection is served; the stall is recorded for the held connection,
+     * connections never reaches: the other broker's open connection is served; the stall is recorded for the held connection,
      * caused by the arming; the held request completes once, in full, when the rule is disarmed.
      */
     @Test

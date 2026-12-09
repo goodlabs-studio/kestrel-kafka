@@ -78,7 +78,7 @@ are still enforced by the workload binding, not a host-retained actor report.
 Acceptance drivers: acknowledged abort finality, lost EndTxn(commit) response,
 lost EndTxn(abort) response followed by same-producer recovery, and three
 CONCURRENT_TRANSACTIONS errors with at most ten AddPartitionsToTxn attempts.
-Qualification must exercise direct and proxied native clients; no ORKA-specific
+Qualification must exercise direct and proxied native clients; no consumer-product-specific
 scenario logic is introduced in the framework. All are classic transaction
 protocol (Kafka 3.7 target). Exact-wire, concurrent transactional end, EOS
 consume-process-produce, product interventions and Java facade remain open.

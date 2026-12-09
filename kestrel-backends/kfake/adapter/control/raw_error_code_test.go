@@ -18,7 +18,7 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// The raw error codes of ORKA G11 (RawErrorCodeContract in Java, against the sidecar): a code a Kafka client does not report as what it is is
+// The raw error codes (RawErrorCodeContract in Java, against the sidecar): a code a Kafka client does not report as what it is is
 // proven where it is written. A request written by hand is answered with exactly the code, read as encoded, before it is applied, and the
 // rule fires once. This is the Go negative control of the contract: a backend that words the code differently (or not at all) fails here.
 

@@ -87,7 +87,7 @@ Every run, and each comparison, records enough to be reproduced and audited:
 
 ### Real-Kafka runs are opt-in
 
-Ordinary builds and PR CI never need a real Kafka. The lightweight checks (the matrix and the record format are well formed, a record round trips) can run in ordinary CI. Real-broker comparison runs are separate, explicitly requested (`:kestrel-tests:kfake-backend:realKafkaConformance`, or the `real-kafka-conformance` workflow started by hand or by a pull request label) and report into the same record. The design accommodates later workloads (Kafka Streams, Flink, ORKA) because the record names the client and workload, not a client kind.
+Ordinary builds and PR CI never need a real Kafka. The lightweight checks (the matrix and the record format are well formed, a record round trips) can run in ordinary CI. Real-broker comparison runs are separate, explicitly requested (`:kestrel-tests:kfake-backend:realKafkaConformance`, or the `real-kafka-conformance` workflow started by hand or by a pull request label) and report into the same record. The design accommodates later workloads (Kafka Streams, Flink, a downstream product's own tests) because the record names the client and workload, not a client kind.
 
 ### Clean Architecture
 

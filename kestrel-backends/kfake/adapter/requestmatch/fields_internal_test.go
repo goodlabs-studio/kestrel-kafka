@@ -214,7 +214,7 @@ func TestClassicEnrollmentPartitionEvidence(t *testing.T) {
 }
 
 // An OffsetForLeaderEpoch request names the partitions whose epoch end offset it asks, so an exact-version epoch query is attributable to
-// its partition in the observed trace (ORKA EPOCH-01), and a request naming no partition names none.
+// its partition in the observed trace, and a request naming no partition names none.
 func TestAnOffsetForLeaderEpochRequestNamesItsTopicsAndPartitions(t *testing.T) {
 	req := kmsg.NewPtrOffsetForLeaderEpochRequest()
 	req.Version = 4

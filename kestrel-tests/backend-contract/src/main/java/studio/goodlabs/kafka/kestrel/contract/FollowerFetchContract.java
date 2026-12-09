@@ -23,7 +23,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
 
 /**
- * Required of a backend that advertises {@code cluster.mutation.set-followers} (ask 10, follower fetch): naming a broker a
+ * Required of a backend that advertises {@code cluster.mutation.set-followers} (follower fetch): naming a broker a
  * follower of a partition lets it serve Fetch for it, and nothing else changes.
  *
  * <ul>

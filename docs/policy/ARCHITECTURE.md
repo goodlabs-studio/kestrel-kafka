@@ -7,7 +7,7 @@
 
 | Boundary | Responsibility | Constraint |
 | --- | --- | --- |
-| Java domain/application core | Scenarios, steps, semantic faults, capabilities, observations, outcomes, and execution orchestration | Must not depend on Go/kfake, gRPC, ORKA, or infrastructure-specific types |
+| Java domain/application core | Scenarios, steps, semantic faults, capabilities, observations, outcomes, and execution orchestration | Must not depend on Go/kfake, gRPC, consumer products, or infrastructure-specific types |
 | Public Java consumer API | In-JVM access to the Java execution engine | Expresses domain semantics; not a façade over kfake internals |
 | Versioned external consumer control API (`kestrel.remote.v1`) | Non-JVM access to the **same Java engine** | A first-class consumer surface; do not confuse it with the backend wire protocol. It is Experimental and pre-1.0 (ADR-0017 accepted the baseline on 2026-11-23 and its extensions C139 to C217 on 2026-11-27); a later amendment stays Proposed until accepted |
 | Backend SPI / ports | Session-scoped contracts between Java orchestration and pluggable backends | Backend mechanics stay behind ports; unsupported capabilities are explicit |
@@ -24,7 +24,7 @@ The public Java and future external APIs are **consumer boundaries**. The Java-t
 4. **Capability declarations are contracts.** Qualify support at the needed phase, API, or action granularity; reject behavior outside advertised support. Compatibility/variant selection and capability negotiation are different concerns.
 5. **Observations are evidence, not decoration.** Preserve substantiated request, response, fault, connection, and causal relationships. Unknown attribution remains unknown; sequence/order does not by itself prove causality.
 6. **Lifecycle is explicit.** Model session and broker ownership, endpoint reachability, closure/cleanup, and concurrent activity consistently. Maintain existing close-before-drain semantics until an accepted ADR changes them.
-7. **No product leakage.** ORKA-specific assertions and fixtures remain in ORKA test repositories; KESTREL exposes reusable generic constructs.
+7. **No product leakage.** Consumer-product-specific assertions and fixtures remain in the consumer's own test repositories; KESTREL exposes reusable generic constructs.
 
 ## Contract and change control
 

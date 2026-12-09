@@ -189,7 +189,7 @@ S5 (PR #190, merged) is accepted as part of the Experimental remote surface (ADR
 |---|---|---|
 | D10a-01..05 client matrix | S10a | Partial: `docs/design/cross-client-matrix.md` records which behaviours are driven by the Java client and by franz-go; no third client library is available to the build, and no contract body is executed with both clients |
 | D10a-06 / 07 real-Kafka comparison and report | S10, depends on #26 | Blocked |
-| D10a-09 ORKA regression | exists (G5) | Exists |
+| D10a-09 downstream regression | exists (G5) | Exists |
 | D10b-01..03 manifest, shared contracts, refusal | exists (ADR-0004) | Exists |
 | D10b-04 / 05 provenance, no fork | exists (ADR-0018) | Exists |
 | D10b-07..09 robustness, stress, bounds | partial, each slice adds | Partial |

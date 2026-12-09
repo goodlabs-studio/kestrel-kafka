@@ -132,7 +132,7 @@ A failed release leaves a **draft** and **no tag**. Nothing public changes until
 
 ## Setup the repository cannot do for itself
 
-- **`RELEASE_PLEASE_TOKEN`**: a repository secret holding a dedicated **fine-grained personal access token**, scoped to this repository only, with *Contents: read and write* and *Pull requests: read and write* (and the metadata read that every token has). It is used only by the Release Please job. A release PR opened with the default `GITHUB_TOKEN` starts no workflow, so its checks would never run; this is the same convention as ORKA Lite. Rotate it before it expires.
+- **`RELEASE_PLEASE_TOKEN`**: a repository secret holding a dedicated **fine-grained personal access token**, scoped to this repository only, with *Contents: read and write* and *Pull requests: read and write* (and the metadata read that every token has). It is used only by the Release Please job. A release PR opened with the default `GITHUB_TOKEN` starts no workflow, so its checks would never run. Rotate it before it expires.
 - A **tag ruleset** protecting `v*` (no update, no deletion) so a release tag is immutable.
 - **Immutable releases** (*Settings → General → Releases*, if the plan offers it), so that a published release's assets cannot be replaced either. The workflow never edits a published release, but only this setting prevents it.
 - *Settings → Actions → General*: allow GitHub Actions to create and approve pull requests is **not** needed; the token above opens the PR.

@@ -4,7 +4,7 @@
 
 **Objective.** Resolve admission and retry safety, hosting, authorisation and transport together; evaluate alternatives against W1-W19; define adversarial BDD acceptance contracts; recommend one coherent architecture.
 
-**Governing principle.** *KESTREL's external control API must be safe and practical to consume directly through standard generated gRPC bindings, independently of the consumer's programming language. Client libraries may improve ergonomics but must not be required to implement correctness-critical protocol machinery.* ORKA is the first consumer, not the shape of the API: one Java-owned semantic engine, one versioned remote API, many independent consumers.
+**Governing principle.** *KESTREL's external control API must be safe and practical to consume directly through standard generated gRPC bindings, independently of the consumer's programming language. Client libraries may improve ergonomics but must not be required to implement correctness-critical protocol machinery.* The first consumer is a proxy test suite, not the shape of the API: one Java-owned semantic engine, one versioned remote API, many independent consumers.
 
 ## 1. Recommendation in one page
 
@@ -197,7 +197,7 @@ KESTREL has **two public API surfaces**, and both are conformance-tested:
 | Surface | Language | Purpose |
 |---|---|---|
 | **Direct Java API** (in-process) | Java (JUnit 5) | The **primary public programming API**: cluster lifecycle, scenario execution, faults, synchronisation, observations, outcomes and cleanup, without gRPC. Not merely an interoperability test |
-| **Versioned remote gRPC API** | Go | Direct use through plain generated bindings (AC-DU1); ORKA may use the same bindings in production |
+| **Versioned remote gRPC API** | Go | Direct use through plain generated bindings (AC-DU1); a downstream consumer may use the same bindings in production |
 | **Versioned remote gRPC API** | Python | Independent language-neutral interoperability (AC-DU2) |
 
 The three suites derive their **behavioural expectations from the same Given/When/Then contracts** (this section and `api-workflows.md`), so Java and remote consumers cannot silently diverge: each contract has an identifier, each suite tags its tests with the identifiers it covers, and a check reports any contract that an applicable suite does not cover. The Go and Python suites verify **equivalent observable semantics**, accounting for the differences between in-process and remote execution (for example an in-process call has no lost acknowledgment, so the idempotency-key contracts apply to the remote suites; the Java suite covers the in-process equivalents). The mechanism for sharing the contracts (a language-neutral catalogue of identifiers and expectations in `docs/`) is a delivery detail, not an architectural layer.

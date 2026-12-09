@@ -20,13 +20,13 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-backends/kfake/internal/wire"
 )
 
-// ORKA Z-11 (TestStaleNotLeaderAnswerDoesNotRedirectLaterProducesToOldLeader), reproduced with real clients on the hold that answers: the
-// original froze a NOT_LEADER answer for a Produce that was never applied (HoldFaultedResponse skips kfake's handling), moved the
+// The stale NOT_LEADER scenario, reproduced with real clients on the hold that answers: the
+// original froze a NOT_LEADER answer for a Produce that was never applied (skipping kfake's handling), moved the
 // leader, let a second client learn it, and released. The victim retries once told, so all four records are stored in order and every
 // Produce after the release reaches the new leader.
 // It runs over the in-memory network in a bubble, so the clients' retry backoffs are virtual time. The hold that answers is exercised
 // over real TCP by TestTheAnswerOfAHeldProduceHasTheFieldsOfTheOriginalFrozenAnswer and the other tests of hold_answer_test.go.
-func TestZ11TheStaleNotLeaderAnswerDoesNotRedirectLaterProducesToTheOldLeader(t *testing.T) {
+func TestTheStaleNotLeaderAnswerDoesNotRedirectLaterProducesToTheOldLeader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newVirtualHarness(t, control.Options{})
 		started := h.start("s1", vspec(2))
@@ -94,7 +94,7 @@ func TestZ11TheStaleNotLeaderAnswerDoesNotRedirectLaterProducesToTheOldLeader(t 
 	})
 }
 
-// The frozen answer of the original (ORKA faultedResponseFor) is, for a Produce, an error for every partition with base offset, log append
+// The frozen answer of the original is, for a Produce, an error for every partition with base offset, log append
 // time and log start offset -1 and no throttle; the hold that answers writes exactly that on the wire, at the version the request used.
 func TestTheAnswerOfAHeldProduceHasTheFieldsOfTheOriginalFrozenAnswer(t *testing.T) {
 	h := newHarness(t, control.Options{})

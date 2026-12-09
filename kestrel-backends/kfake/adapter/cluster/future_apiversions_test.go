@@ -13,14 +13,14 @@ import (
 	"time"
 )
 
-// A canary for a known gap between kfake and a broker (ORKA ask 6, the future-version ApiVersions stimulus). A broker answers an
+// A canary for a known gap between kfake and a broker (the future-version ApiVersions stimulus). A broker answers an
 // ApiVersions request of a version it does not know with UNSUPPORTED_VERSION (35) and, in the version 0 layout, the versions it
 // supports (KIP-511), and keeps the connection open so the client can ask again with one it knows. kfake closes the connection
 // without an answer. The transport could answer in its place only by taking the frame out of the bytes kfake reads, which changes
 // the read path every attribution depends on, so the capability is NOT built and a scenario needing it is Unsupported.
 //
 // The test pins the present behaviour so that a kfake that starts answering is noticed: when it fails because an answer arrived,
-// the gap is closed upstream and the traceability row for ask 6 can be moved.
+// the gap is closed upstream and this canary can be retired.
 func TestKfakeClosesTheConnectionOnAnApiVersionsRequestOfAFutureVersionInsteadOfAnswering(t *testing.T) {
 	c, err := Start(Spec{Brokers: 1, Major: 3, Minor: 7})
 	if err != nil {
@@ -43,6 +43,6 @@ func TestKfakeClosesTheConnectionOnAnApiVersionsRequestOfAFutureVersionInsteadOf
 	}
 	size := make([]byte, 4)
 	if _, err := io.ReadFull(conn, size); err == nil {
-		t.Fatalf("kfake now answers an ApiVersions request of a future version: the gap is closed upstream, and ask 6 can move")
+		t.Fatalf("kfake now answers an ApiVersions request of a future version: the gap is closed upstream, and this canary can be retired")
 	}
 }

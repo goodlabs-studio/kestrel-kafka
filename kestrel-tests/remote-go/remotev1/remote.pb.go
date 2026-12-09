@@ -10178,7 +10178,7 @@ type FaultAction_PatchResponse struct {
 }
 
 type FaultAction_ApplyMutation struct {
-	// Accepted (feature fault.action.apply-mutation.v1, #56, G08): apply a cluster mutation when the Nth matching request arrives (a counted
+	// Accepted (feature fault.action.apply-mutation.v1, #56): apply a cluster mutation when the Nth matching request arrives (a counted
 	// trigger with a completion barrier). Its phase is BEFORE_APPLY: the request is handled natively and the mutation completes before
 	// the response that concludes the request is written, so a wait for the rule's fire is the barrier. Only the cells the session
 	// advertises (`fault.before-apply.mutation.api-N.<kind>`) are armed; a kind or an API that does not have one is refused unsupported
@@ -10614,7 +10614,7 @@ type ResponsePatchSpec_ReplayResponse struct {
 }
 
 type ResponsePatchSpec_SetTopicError struct {
-	// Accepted (#56, G12/G13; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
+	// Accepted (#56; per cell `fault.before-send.patch.api-N.<op>`; `set_partition_error` and `set_throttle` above also
 	// apply to Fetch and Produce, and to Fetch, Metadata and CreateTopics, by the rule's API).
 	SetTopicError *SetTopicErrorPatch `protobuf:"bytes,14,opt,name=set_topic_error,json=setTopicError,proto3,oneof"`
 }
@@ -12088,7 +12088,7 @@ type HoldRequestAction struct {
 	ReleaseAfterMillis *uint32                `protobuf:"varint,1,opt,name=release_after_millis,json=releaseAfterMillis,proto3,oneof" json:"release_after_millis,omitempty"`
 	// Accepted (feature `fault.hold.answer-error.v1`, per cells `fault.before-apply.hold.api-N.answer-error` and `fault.before-apply.error.api-N.code-M`;
 	// #56): when the hold is released the request is not processed but answered with this error code, decided from the request alone, so a
-	// change of the cluster while it was held (a leader or a coordinator moved) does not reach the answer (ORKA HoldFaultedResponse). 0 is a real
+	// change of the cluster while it was held (a leader or a coordinator moved) does not reach the answer. 0 is a real
 	// code, so not set is the previous behaviour: the released request is processed. A backend without the cells refuses the rule unsupported
 	// naming them.
 	AnswerOnReleaseErrorCode *int32 `protobuf:"varint,2,opt,name=answer_on_release_error_code,json=answerOnReleaseErrorCode,proto3,oneof" json:"answer_on_release_error_code,omitempty"`
