@@ -53,9 +53,11 @@ public final class NativeActorSupport {
         for (var a : plan.actors()) {
             roles.put(a.id(), a.role());
             if (!ROLES.contains(a.role())) {
-                reasons.add(a.role() == Role.SUBSCRIBED_CONSUMER
-                        ? "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)"
-                        : "[not implemented] unsupported native actor role: " + a.role());
+                reasons.add(switch (a.role()) {
+                    case SUBSCRIBED_CONSUMER -> "[client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully)";
+                    case EXTERNAL_NATIVE -> "[consumer binding] unsupported native actor role: EXTERNAL_NATIVE (the actor is a client of another library or language in the consumer's own runtime, supplied through startExternal; this executor drives only the Java client)";
+                    default -> "[not implemented] unsupported native actor role: " + a.role();
+                });
                 continue;
             }
             // franz-go-specific overhead, minimum refresh age, first-EOF recovery and explicit delivery
@@ -84,7 +86,7 @@ public final class NativeActorSupport {
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
                 reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
-            else if (!supports(a)) reasons.add("[not implemented] unsupported native action: " + a.getClass().getSimpleName());
+            else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
         metadataReadiness(plan.actions(), roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
@@ -94,6 +96,20 @@ public final class NativeActorSupport {
         if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
         if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
+    }
+
+    /** The kind and reason for an action this executor does not execute: what is missing is stated by what it is, not as unfinished work. */
+    private static String unsupportedAction(Action a) {
+        var name = a.getClass().getSimpleName();
+        if (a instanceof ExternalOpen || a instanceof ExternalSend || a instanceof ExternalFinish)
+            return "[consumer binding] unsupported native action: " + name + " (it drives a client in the consumer's own runtime)";
+        if (a instanceof AwaitDirectFetch)
+            return "[client limit] unsupported native action: " + name + " (the Java consumer exposes no public signal that its first Fetch has been written)";
+        if (a instanceof NativeTimedProduce)
+            return "[client limit] unsupported native action: " + name + " (the Java producer exposes no public per-request throttle observation, only windowed metrics)";
+        if (a instanceof ControllerExchange c && c.create())
+            return "[kfake qualification] unsupported native action: " + name + " (its creation goes through native CreateTopics, which fails against kfake, #379; the controller probes alone are not implemented)";
+        return "[not implemented] unsupported native action: " + name;
     }
 
     /** Why a discovery profile cannot be reproduced: each setting is stated by what the Java producer lacks, not as unfinished work. */
