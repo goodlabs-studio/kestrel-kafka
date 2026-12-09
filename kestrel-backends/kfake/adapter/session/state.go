@@ -58,6 +58,18 @@ func (s *Session) begin(ctx context.Context) (StateRead, error) {
 	return StateRead{Frontier: s.rec.Latest()}, nil
 }
 
+// Settle makes the record of every response a client has already been given precede whatever the caller does next. A control action
+// (arming or disarming a rule, releasing a hold, a mutation) is taken after the workload reached a checkpoint, that is after clients read
+// their responses; without this the action's own events could be sequenced before the record of a response its client had already read,
+// and a trace consumer would read the action as having come first. It refuses, as a state read does, when the recording is too far behind
+// to give that order.
+func (s *Session) Settle(ctx context.Context) error {
+	if s.Closed() {
+		return ErrAborted
+	}
+	return awaitSettled(ctx, s.AwaitRecorded)
+}
+
 // awaitSettled drains the responses in flight with await (Session.AwaitRecorded). It refuses if the caller gave up first (the
 // caller's own error is the answer, not a verdict about the recorder) or if any response is still unrecorded afterwards.
 func awaitSettled(ctx context.Context, await func(context.Context, time.Duration) int) error {

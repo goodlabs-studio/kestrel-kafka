@@ -339,6 +339,11 @@ func (t *Transport) AwaitRecorded(ctx context.Context, limit time.Duration) int 
 	return t.outstandingThrough(through)
 }
 
+// requestSettleLimit bounds how long the request loop lets the responses already on their way to clients be recorded before it observes
+// the next request. Recording a response takes microseconds; the bound only keeps a response that cannot finish (a client that does not
+// read it) from stalling every other request, and a request observed after the bound is still observed, only without the ordering.
+const requestSettleLimit = 2 * time.Second
+
 // frame is one request frame the transport has read from a connection.
 type frame struct {
 	conn *tconn

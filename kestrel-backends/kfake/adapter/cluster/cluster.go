@@ -258,6 +258,7 @@ func Start(spec Spec) (*Cluster, error) {
 	eng.SetRequestSizer(tr.CurrentRequestBytes)
 	eng.SetConnectionProbe(tr.CurrentRequestConnection)
 	eng.SetInternalProbe(tr.CurrentRequestInternal)
+	eng.SetBeforeObserve(func() { tr.AwaitRecorded(context.Background(), requestSettleLimit) })
 	cl := &Cluster{c: c, eng: eng, tr: tr, readSlots: make(chan struct{}, MaxPendingStateReads), ep: ep, major: spec.Major, minor: spec.Minor, nodes: map[int32]node{}, controller: int32(spec.Brokers - 1)}
 	cl.deleg.controller.Store(int32(spec.Brokers - 1))
 	cl.probeDial = spec.Network.Dial
