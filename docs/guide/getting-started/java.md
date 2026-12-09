@@ -7,7 +7,7 @@ description: Run a Kafka producer resilience test in Java and JUnit using an iso
 Run an ordinary Apache Kafka producer against an isolated test cluster, inject a retriable error and verify recovery in JUnit. The examples come from KESTREL's [consumer acceptance tests](#how-these-examples-are-kept-true).
 
 KESTREL is experimental and pre-1.0. It is **not published to Maven Central**; you obtain it as a verified pinned
-distribution (see [Obtain KESTREL](#obtain-kestrel)). Match this page to the version you consume: the source tree may
+distribution (see [Install KESTREL](install.md)). Match this page to the version you consume: the source tree may
 be ahead of the release you pinned.
 
 ## What you will build
@@ -36,32 +36,9 @@ test run ends.
 The quickstart uses the packaged kfake backend. Packaged platforms are not necessarily verified platforms: only
 `linux-amd64` is exercised by KESTREL's CI.
 
-## Obtain KESTREL
+## Obtain and verify KESTREL
 
-These are three different situations. Decide which one applies before you run anything:
-
-| Situation | What you do |
-|---|---|
-| **A released pinned distribution** (what a consumer uses) | Download `kestrel-pinned-<version>.tar.gz` and `SHA256SUMS` from the [GitHub Releases](https://github.com/goodlabs-studio/kestrel-kafka/releases) page and record the version and the archive's SHA-256. See [obtaining a released distribution](../../development/pinned-consumption.md#obtaining-a-released-distribution). |
-| **A locally produced development pin** | A maintainer produces it from a commit ([producing a development pin](../../development/pinned-consumption.md#producing-a-development-pin)); you consume it the same way, by its version and SHA-256. A development pin is not a release. |
-| **Running the repository's examples from a source checkout** | KESTREL's own CI builds the packaged artifacts and runs the test files shown below with `./gradlew :kestrel-dist:acceptConsumer`. That is a repository workflow, not an example you can run from a released distribution alone. |
-
-See [release distribution](../../RELEASING.md) and [pinned consumption](../../development/pinned-consumption.md) for
-verification, platform limits and consumption commands. The archives are not signed. Use `<version>` below for the
-version you selected.
-
-## 1. Consume the pinned distribution
-
-Vendor [`kestrel-pin.sh`](../../../kestrel-consumer-acceptance/pin/kestrel-pin.sh) into your project, then:
-
-```sh
-bash kestrel-pin.sh consume --archive kestrel-pinned-<version>.tar.gz --version <version> --sha256 <64 hex digits> --into build/kestrel
-```
-
-The last line printed is `repo=build/kestrel/repo`: a Maven repository that holds only KESTREL. The script verifies
-the archive's SHA-256 and every file in it, and leaves nothing behind if anything fails. KESTREL artifacts resolve from
-this extracted local Maven repository; third-party dependencies such as `kafka-clients` and JUnit still resolve from your
-normal dependency repositories.
+Follow [Install KESTREL](install.md): pin a release, verify the archive with the pin script, and keep the docs and artifacts on one version. The rest of this page assumes the verified repository is in `build/kestrel/repo`.
 
 ## 2. The build
 
@@ -212,14 +189,7 @@ an explicit JUnit *abort*, which is reported as skipped and is never a pass:
 
 ## Common problems
 
-* **`kestrel.staging is not set` or `kestrel.version is not set`** - pass both `-P` properties to Gradle.
-* **A KESTREL artifact cannot be resolved** - the build resolves the group `studio.goodlabs.kafka.kestrel` only from
-  `build/kestrel/repo`; check that the pin was consumed and the version matches.
-* **`no kestrel sidecar is packaged for ...`** - the pin does not cover your operating system or architecture
-  (`KESTREL_PIN_PLATFORM` overrides detection; see [Pinned consumption](../../development/pinned-consumption.md)).
-* **A scenario is `Unsupported`** - read the message: it names the missing capability. See
-  [Capabilities and unsupported operations](../concepts/capabilities.md) and the
-  [unsupported-capabilities recipe](../recipes/unsupported-capabilities.md).
+See [Troubleshooting and reading results](../troubleshooting.md) for resolution and startup failures, unsupported scenarios and how to read a failing result.
 
 ## How these examples are kept true
 

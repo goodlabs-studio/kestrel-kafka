@@ -101,11 +101,13 @@ nav:
   - Home: index.md
 
   - Getting started:
+      - Install KESTREL: guide/getting-started/install.md
       - Choose a testing workflow: guide/concepts/index.md
       - What can I test?: guide/what-can-i-test.md
       - "Test Kafka with Java and JUnit": guide/getting-started/java.md
       - "Test Kafka with remote control": guide/getting-started/remote.md
-      - Obtain and verify a distribution: development/pinned-consumption.md
+      - Pinned distributions (reference): development/pinned-consumption.md
+      - Troubleshooting and reading results: guide/troubleshooting.md
 
   - Scenario library:
       - Use the scenario catalogue: guide/using/catalogue.md
@@ -129,6 +131,7 @@ nav:
       - Execute managed Java actors: guide/using/managed-actors.md
       - Integrate an external harness: guide/using/external-harness.md
       - Imperative cluster control: guide/using/imperative.md
+      - Run KESTREL in CI: guide/using/ci.md
       - Run many scenarios efficiently: guide/using/efficient-hosts.md
       - Running against real Apache Kafka: guide/real-kafka-backend.md
 

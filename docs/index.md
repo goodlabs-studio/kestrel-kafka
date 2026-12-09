@@ -14,8 +14,17 @@ KESTREL helps you test how Kafka clients, proxies and applications behave under 
 
 A [GoodLabs Studio](https://goodlabs.studio) project.
 
-[Start with Java](guide/getting-started/java.md){ .md-button .md-button--primary }
-[Use the remote API](guide/getting-started/remote.md){ .md-button }
+[Install KESTREL](guide/getting-started/install.md){ .md-button .md-button--primary }
+[Run a resilience test](guide/getting-started/java.md){ .md-button }
+[Reuse a catalogue experiment](guide/using/catalogue.md){ .md-button }
+
+## Start here
+
+1. **[Install KESTREL](guide/getting-started/install.md):** pin a verified distribution and confirm it works.
+2. **[Run a resilience test](guide/getting-started/java.md):** start an isolated cluster, inject a controlled fault and verify recovery. Prefer another language? Use [remote control](guide/getting-started/remote.md).
+3. **[Reuse a catalogue experiment](guide/using/catalogue.md):** discover, configure and run an existing behavioral specification.
+
+When a result is not what you expect, see [troubleshooting and reading results](guide/troubleshooting.md).
 
 ## What would you like to test?
 
