@@ -20,10 +20,39 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
 
-/** One owned execution. Await timeout is not cancellation; close joins bounded cleanup. */
+/**
+ * One owned execution of a scenario, running on a daemon thread of its own that {@link Kestrel} has already started.
+ * The handle is the only way to observe, bound, cancel and clean up that run.
+ *
+ * <p><b>Lifecycle.</b> {@link State} moves {@code CREATED}, {@code RUNNING}, {@code TERMINAL}, and a terminal handle
+ * keeps its {@link Result} for as long as it is referenced. Every run ends in exactly one {@link ScenarioOutcome}; an
+ * unexpected {@link RuntimeException} or {@link AssertionError} inside the run becomes an {@code InfrastructureError},
+ * never a pass. Only {@link ScenarioOutcome.Passed} is a pass.
+ *
+ * <p><b>Waiting and cancellation.</b> {@link #await} is bounded and is not cancellation: a {@link TimeoutException}
+ * leaves the run executing. {@link #cancel()} is a request, not a wait: it interrupts the run, and a cancelled run
+ * that is not an infrastructure error ends as {@code Cancelled}, even if it was about to pass. It has no effect once the
+ * run is terminal.
+ *
+ * <p><b>Cleanup.</b> {@link #close()} cancels, then waits up to 15 seconds for the run to finish its own cleanup (restoring
+ * armed rules, closing its session and any workload it owns). A run that does not finish in that time makes {@code close}
+ * throw {@link IllegalStateException}. Use try-with-resources so a run is never left behind; {@link Kestrel#close()}
+ * closes any run still open.
+ *
+ * <p><b>Thread safety.</b> All methods may be called from any thread except {@link #close()}, which a run cannot call on
+ * itself.
+ */
 public final class RunHandle<R extends WorkloadObservations> implements AutoCloseable {
+    /** Where the run is. {@code TERMINAL} means the {@link Result} is available and the run's execution has finished. */
     public enum State { CREATED, RUNNING, TERMINAL }
-    /** A report is a workload claim; judgedEvidence exists only after actual completed-trace capture. */
+    /**
+     * The terminal result of a run. {@code scenario} carries the outcome, the step results and, when the backend
+     * completed the trace, an evidence summary; the outcome alone decides pass or fail. {@code report} is the workload's
+     * own claim, present only when a workload produced one, and is not evidence of client traffic: it can be present
+     * on a run that did not pass. {@code judgedEvidence} is the evidence the verdict was judged on; it exists only if the
+     * run was started with {@link RunOptions.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
+     * captured as complete.
+     */
     public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence) {
         public Result {
             Objects.requireNonNull(scenario);
@@ -83,12 +112,29 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     private synchronized boolean cancelled() { return cancelled; }
     /** Definition and execution identity; remains readable after terminal cleanup and close. */
     public RunProvenance provenance() { return provenance; }
+    /** The current state; non-blocking. */
     public synchronized State state() { return state; }
+    /** A snapshot of what became of each step so far, in commit order. Safe to call while the run executes; once the run is
+     * terminal it is the final, frozen record. */
     public List<StepResult> steps() { return progress.snapshot(); }
+    /** The result if the run is terminal, otherwise empty. Non-blocking; see {@link #await}. */
     public synchronized Optional<Result<R>> outcome() { return Optional.ofNullable(terminal); }
+    /** Requests cancellation and returns without waiting; repeated calls and calls on a terminal run do nothing. The run
+     * is cancelled cooperatively: foreign code that ignores interruption is not forcibly stopped, and a run that cannot
+     * finish its cleanup is an {@code InfrastructureError}, not a behavioural verdict. Follow with {@link #await} or
+     * {@link #close()} to learn when it has ended. */
     public synchronized void cancel() {
         if (state != State.TERMINAL && !cancelled) { cancelled = true; onCancel.run(); worker.interrupt(); }
     }
+    /**
+     * Blocks until the run is terminal or the bound elapses, and returns the same {@link Result} to every caller.
+     * The bound is a wait, not a deadline for the run: on {@link TimeoutException} the run keeps executing (the scenario's
+     * own deadline is a separate, outcome-level limit).
+     *
+     * @throws IllegalArgumentException if {@code bound} is zero or negative
+     * @throws TimeoutException if the run is not terminal within {@code bound}
+     * @throws InterruptedException if the calling thread is interrupted while waiting; the run is not cancelled by this
+     */
     public synchronized Result<R> await(Duration bound) throws InterruptedException, TimeoutException {
         if (bound.isNegative() || bound.isZero()) throw new IllegalArgumentException("positive await bound required");
         long remaining = bound.toNanos();
@@ -100,6 +146,14 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         }
         return terminal;
     }
+    /**
+     * Cancels the run, then waits up to 15 seconds for its thread to finish, so that when this returns the run has
+     * completed its own cleanup (a cleanup that failed is reported as an {@code InfrastructureError} outcome). Safe on a
+     * terminal run. An interrupt of the calling thread does not shorten the wait and is restored on return.
+     *
+     * @throws IllegalStateException if called from the run's own thread, if cleanup did not finish within the bound, or if
+     *         the run ended without a terminal outcome
+     */
     @Override public void close() {
         if (Thread.currentThread() == worker) throw new IllegalStateException("a run cannot close itself");
         cancel();

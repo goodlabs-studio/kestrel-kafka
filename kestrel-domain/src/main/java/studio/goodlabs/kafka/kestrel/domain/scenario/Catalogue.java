@@ -15,7 +15,23 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
-/** Built-in, immutable recipes. Java and remote consumers use the same scenario and workload contract. */
+/**
+ * Built-in, immutable recipes. Java and remote consumers use the same scenario and workload contract.
+ *
+ * <p><b>Discovery.</b> A recipe is identified by an exact {@link Reference} (id and revision); there is no latest or
+ * nearest revision. {@link #descriptors()} and {@link #describe} give unbound metadata, {@link #list()} gives every
+ * revision bound with its defaults, and {@link #instantiate} binds chosen arguments into an {@link Entry}. All of them derive
+ * from one registration source, and none provisions anything.
+ *
+ * <p><b>What an entry is not.</b> A descriptor or entry declares a recipe, its parameters and the shape of its workload. It
+ * does not say that any backend, client or Kafka version supports it: support is negotiated when it runs, and an entry
+ * that cannot run ends as {@code Unsupported}, {@code Inapplicable} or {@code Invalid}, never as a pass. The workload form
+ * says what the consumer must supply; it is not an implementation.
+ *
+ * <p><b>Errors.</b> {@link #describe} reports an unknown reference as {@link NoSuchElementException}. {@link #instantiate} and
+ * {@link #verify} report an unknown id or revision, and a missing, unknown or invalid argument, as
+ * {@link IllegalArgumentException}.
+ */
 public final class Catalogue {
     public static final String PRODUCE = "produce.after-apply-response-loss-retry";
     public static final String TRANSACTION = "transaction.commit-abort-record-visibility";
@@ -56,7 +72,10 @@ public final class Catalogue {
     /** Describes the declared workload, not its implementation or qualification status. */
     public enum WorkloadForm { NONE, EXTERNAL, LEGACY_PHASES, ACTOR_PLAN }
 
-    /** Unbound catalogue metadata. Required parameters need not have defaults. */
+    /**
+     * Unbound catalogue metadata: the recipe's description, its parameters and the form of workload it declares. Required
+     * parameters need not have defaults, so a descriptor is not necessarily instantiable without arguments.
+     */
     public record Descriptor(Reference reference, String description, List<Fragment.Parameter> parameters,
                              WorkloadForm workloadForm) {
         public Descriptor {
@@ -123,6 +142,12 @@ public final class Catalogue {
             this(operation,records,checkpoint,readback,offset,topic,List.of());
         }
     }
+    /**
+     * A recipe bound to its arguments: the portable definition together with the canonical bound arguments (defaults
+     * included) and the workload description the consumer drives. Starting a run from an entry records the catalogue
+     * revision and arguments in the run's provenance, and {@link #verify} refuses an entry that was hand-built or altered
+     * but carries a catalogue label. The definition carries no target and declares an external workload.
+     */
     public record Entry(String id, String revision, String description, PortableScenario definition,
                         List<Fragment.Parameter> parameters, Map<String,String> arguments,
                         String topic, String group, List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer, Optional<KafkaTarget> maxClientTarget) {
@@ -311,10 +336,13 @@ public final class Catalogue {
     public static List<Entry> list() {
         return REFERENCES.stream().map(r -> instantiate(r.id(), r.revision(), Map.of())).toList();
     }
+    /** Whether the exact id and revision is registered. Never throws; null or blank is simply not registered. */
     public static boolean contains(String id, String revision) {
         return id != null && revision != null && !id.isBlank() && !revision.isBlank() && REGISTERED.contains(new Reference(id, revision));
     }
-    /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning. */
+    /** Bind and validate all parameters before constructing topology, steps, assertions or workload. No provisioning.
+     * The entry retains every canonical bound argument, defaults included. An unknown id or revision, or a missing,
+     * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
         if (ControllerCatalogue.ID.equals(id)) return ControllerCatalogue.instantiate(id,arguments);
