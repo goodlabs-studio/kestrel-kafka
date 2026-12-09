@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1 v0.0.0
 	github.com/twmb/franz-go v1.22.3
-	github.com/twmb/franz-go/pkg/kmsg v1.15.1
+	github.com/twmb/franz-go/pkg/kmsg v1.15.3
 	google.golang.org/grpc v1.68.1
 	google.golang.org/protobuf v1.36.0
 )
