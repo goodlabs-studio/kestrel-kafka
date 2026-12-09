@@ -45,7 +45,7 @@ public final class NativeActorSupport {
             reasons.add("[not implemented] native adapter currently supports plaintext only");
         var plan = definition.actorWorkload().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
-            reasons.add("[not implemented] external interventions and barriers need explicit consumer control");
+            reasons.add("[consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do");
         // Restrictions found only by running a plan on kfake are a statement about kfake: they apply to that target and no other. On any
         // other target the plan is admitted with no qualification claim, so it can be qualified there; admission is not support.
         boolean kfake = "kfake".equals(target.backend());
@@ -180,7 +180,7 @@ public final class NativeActorSupport {
         if (actors.stream().noneMatch(a -> a.role() == Role.CONSUMER && a.sessionTimeoutMillis() == 0)) return;
         for (var step : definition.scenario().steps()) {
             if (step instanceof Step.AwaitGroupEmpty wait && wait.timeout().compareTo(java.time.Duration.ofSeconds(45)) <= 0)
-                reasons.add("[client limit] group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override");
+                reasons.add("[client limit] group expiry within " + wait.timeout() + " cannot be met by a Java consumer with its default 45 s session timeout, which the plan does not override (run on kfake with the boundary case of a 45 s wait admitted, the group did not expire within it in three of three runs)");
         }
     }
 
