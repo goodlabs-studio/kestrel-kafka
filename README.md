@@ -39,7 +39,7 @@ void anIdempotentProducerRecoversFromALostAcknowledgementWithoutDuplicatingTheRe
 ## What KESTREL gives you
 
 - **Reusable experiments:** discover versioned catalogue scenarios and run them (with the published artifacts, through a workload you drive), or write and share your own from workloads, faults, cluster changes, witnesses and assertions.
-- **Evidence-based verdicts:** protocol events, workload reports and independent cluster-state witnesses are kept apart, so a client cannot vouch for itself.
+- **Evidence-based verdicts:** protocol events, workload reports and independent cluster-state witnesses are kept apart, so a client cannot vouch for itself. The lost-acknowledgement experiment above demonstrates this. It is not yet enforced for every catalogue definition: a definition's required record readback is currently the harness's duty ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455)).
 - **Precise faults:** match protocol requests and act at defined phases, instead of relying on wall-clock timing.
 - **Honest outcomes:** a backend or executor that cannot honour a scenario says so. Only `Passed` is success; unsupported never passes.
 - **Replaceable backends:** the packaged backend is [franz-go kfake](https://github.com/twmb/franz-go/tree/master/pkg/kfake), a Kafka protocol simulator that needs no Docker or broker. A real Apache Kafka backend is available for narrower, separately recorded comparisons. A simulator shows how a client reacts to responses a cluster could give, not that a real broker would give them, and KESTREL does not replace real-Kafka integration, compatibility or performance testing.
