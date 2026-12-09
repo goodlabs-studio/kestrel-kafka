@@ -70,8 +70,6 @@ public final class NativeActorSupport {
                 reasons.add("[client limit] " + a.id() + " requires retrying a first read that ends in EOF, a franz-go connection behaviour for which the Java client has no stated equivalent setting");
             if (a.idempotentDeliveryMillis() != 0)
                 reasons.add("[not implemented] explicit idempotent delivery timeout of " + a.id() + " (delivery.timeout.ms) is not qualified");
-            if (kfake && a.role() == Role.MANUAL_GROUP_CONSUMER)
-                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset");
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
                 reasons.add("[client limit] Java idempotent producer requires at most five in-flight requests");
         }
@@ -81,6 +79,8 @@ public final class NativeActorSupport {
                 reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not executed on kfake: the plans declaring it did not pass there (truncation fault never matched)");
             else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
                 reasons.add("[kfake qualification] tolerated consumer errors in a native poll are not executed on kfake: the declaring plan did not pass there (no incremental Fetch observed)");
+            else if (a instanceof TopicAdmin t && t.route() == AdminRoute.DIRECT_CONTROLLER)
+                reasons.add("[not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established");
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
@@ -90,6 +90,7 @@ public final class NativeActorSupport {
             else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
+        if (kfake) manualGroupFirstFetch(plan.actors(), plan.actions(), reasons);
         metadataReadiness(plan.actions(), roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
         undeliverableDuringOutage(definition, plan.actions(), reasons);
@@ -98,6 +99,39 @@ public final class NativeActorSupport {
         if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
         if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);
         return List.copyOf(reasons);
+    }
+
+    /**
+     * A manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned
+     * Java client treats as fatal (reproduced; Apache Kafka answers with no committed offset, not yet verified differentially: #410). The
+     * restriction is scoped to that situation: it applies only when no earlier action of the plan commits offsets for the member's group
+     * before the member first uses it. A commit by any actor of the same group counts; an action that is not recognised as a commit does not.
+     */
+    static void manualGroupFirstFetch(List<Actor> actors, List<Action> actions, Set<String> reasons) {
+        var byId = new java.util.HashMap<String, Actor>();
+        for (var a : actors) byId.put(a.id(), a);
+        for (var member : actors) {
+            if (member.role() != Role.MANUAL_GROUP_CONSUMER) continue;
+            boolean committed = false;
+            for (var action : actions) {
+                var owner = actorOf(action, byId);
+                if (owner != null && owner.id().equals(member.id()) && (action instanceof Open || action instanceof OpenGroupConsumer || action instanceof PollRecords)) break;
+                if (owner != null && member.group().equals(owner.group()) && isOffsetCommit(action)) committed = true;
+            }
+            if (!committed) {
+                reasons.add("[kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal (#410); no earlier action of the plan commits offsets for group " + member.group());
+                return;
+            }
+        }
+    }
+    /** Only a commit the plan expects to succeed establishes committed group state; one expected to fail commits nothing. */
+    private static boolean isOffsetCommit(Action a) {
+        return a instanceof CommitRecord || a instanceof CommitConsumed || a instanceof GroupExchange g && g.operation() == GroupOperation.COMMIT && g.expectedError() == 0;
+    }
+    private static Actor actorOf(Action a, Map<String, Actor> byId) {
+        String id = a instanceof Open o ? o.actor() : a instanceof OpenGroupConsumer o ? o.actor() : a instanceof PollRecords p ? p.actor()
+                : a instanceof CommitRecord c ? c.actor() : a instanceof CommitConsumed c ? c.actor() : a instanceof GroupExchange g ? g.actor() : null;
+        return id == null ? null : byId.get(id);
     }
 
     /** The kind and reason for an action this executor does not execute: what is missing is stated by what it is, not as unfinished work. */
@@ -158,7 +192,7 @@ public final class NativeActorSupport {
             if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
                     && inject.rule().action() instanceof RuleAction.ReturnError e
                     && (e.error().value() == 100 || e.error().value() == 103))
-                reasons.add("[kfake qualification] the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied");
+                reasons.add("[kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established");
         }
     }
 
@@ -185,7 +219,7 @@ public final class NativeActorSupport {
         for (var step : definition.scenario().steps()) {
             if (step instanceof Step.Inject inject && inject.rule().selector().api().equals(KnownKafkaIds.FETCH)
                     && inject.rule().action() instanceof RuleAction.ReturnError e && e.error().value() == 74)
-                reasons.add("[kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established)");
+                reasons.add("[kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer: its incremental Fetches name no partition after the first two requests (measured), so the selector has nothing to match until the client names the partition again; the cause is not established beyond that");
         }
     }
 
@@ -197,8 +231,11 @@ public final class NativeActorSupport {
     private static void nativeCreateOnKfake(List<Action> actions, ExecutionTarget target, Set<String> reasons) {
         if (!"kfake".equals(target.backend())) return;
         for (var a : actions) {
-            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE || a instanceof ControllerExchange c && c.create())
-                reasons.add("[kfake qualification] native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
+            // The native Admin client decodes the response, so a native CreateTopics and a controller exchange that creates (a native
+            // controller-routed CreateTopics) are restricted; an exact controller route of TopicAdmin does not use it and is refused separately.
+            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE && t.route() == AdminRoute.NATIVE
+                    || a instanceof ControllerExchange c && c.create())
+                reasons.add("[kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (#379; a kfake change needs its own ADR-0018 authorisation)");
         }
     }
 

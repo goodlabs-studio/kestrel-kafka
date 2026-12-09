@@ -58,6 +58,27 @@ final class NativeActorSupportCases {
         if (!NativeActorSupport.blockers(Catalogue.list().stream().filter(e -> e.id().equals("protocol.unknown-tag-equivalence")).findFirst().orElseThrow().definition(), target).isEmpty())
             throw new AssertionError("the default probe matrix must be admitted");
     }
+    /** Native versus exact-controller CreateTopics, the direct-controller route and another backend: pure admission, no sidecar. */
+    static void createTopicsAdmissionIsScopedToTheClientThatDecodesIt() {
+        var kfake = ExecutionTarget.of("kfake");
+        var other = ExecutionTarget.of("kafka");
+        // native CreateTopics against kfake: restricted, with the mechanism
+        var nativeCreate = Catalogue.list().stream().filter(e -> e.id().equals("admin.multi-resource-create-topics")).findFirst().orElseThrow();
+        var restricted = NativeActorSupport.blockers(nativeCreate.definition(), kfake);
+        if (restricted.stream().noneMatch(r -> r.startsWith("[kfake qualification] native CreateTopics against kfake") && r.contains("null configuration list")))
+            throw new AssertionError("native CreateTopics must carry the kfake restriction: " + restricted);
+        // the same plan against another backend carries no kfake-specific restriction
+        var elsewhere = NativeActorSupport.blockers(nativeCreate.definition(), other);
+        if (elsewhere.stream().anyMatch(r -> r.startsWith("[kfake qualification]"))) throw new AssertionError("a kfake restriction leaked to another backend: " + elsewhere);
+        // exact controller routes do not use the Admin client: no native-decoding restriction, only the missing routes
+        var exact = Catalogue.list().stream().filter(e -> e.id().equals("admin.validate-only")).findFirst().orElseThrow();
+        var exactReasons = NativeActorSupport.blockers(exact.definition(), kfake);
+        if (exactReasons.stream().anyMatch(r -> r.contains("native CreateTopics"))) throw new AssertionError("an exact controller route is not a native CreateTopics: " + exactReasons);
+        if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (CONTROLLER)")))
+            throw new AssertionError("the exact CONTROLLER route is an unimplemented operation: " + exactReasons);
+        if (exactReasons.stream().noneMatch(r -> r.startsWith("[not implemented] exact controller administration route (DIRECT_CONTROLLER)") && r.contains("control endpoint")))
+            throw new AssertionError("DIRECT_CONTROLLER needs a control endpoint the executor is not given: " + exactReasons);
+    }
     /**
      * The native identity is established beside queued work only for the plans that declare that shape, so the change cannot reach any
      * other transactional plan: exactly one catalogue plan has it.
@@ -90,5 +111,5 @@ final class NativeActorSupportCases {
         if (reasons.stream().noneMatch(r -> r.contains(fragment))) throw new AssertionError(id + " refusal lacks '" + fragment + "': " + reasons);
         if (NativeActorSupport.unsupported(entry.definition(), target).isEmpty()) throw new AssertionError(id + " must be refused");
     }
-    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
+    public static void main(String[] args) { catalogue(); refusalsAreExplicit(); kfakeRestrictionsAreScopedToKfake(); createTopicsAdmissionIsScopedToTheClientThatDecodesIt(); identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
 }
