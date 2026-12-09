@@ -663,21 +663,14 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         probeReceipts.add(new OverlappingInitReport.Probe(a.actor(), ordinal, codes));
     }
     /**
-     * The producer ID and epoch the native client itself holds. The Kafka public API exposes neither, so this reads them, read-only, from
-     * the pinned client's transaction manager; it is the client's own claim and the broker trace and state witnesses judge it.
+     * The producer ID and epoch the native client itself holds, read by {@link ProducerIdentityProbe}, the one place that reaches into
+     * the client's internals. It is the client's own claim; the broker trace and the state witnesses judge it.
      */
     private void observeProducerIdentity(int ordinal, ObserveProducerIdentity a) throws Exception {
         var w = writer(a.actor());
         require(w.transactional && w.identified, "ObserveProducerIdentity needs a transactional producer that has initialized");
-        var field = KafkaProducer.class.getDeclaredField("transactionManager");
-        field.setAccessible(true);
-        var manager = Objects.requireNonNull(field.get(w.producer), "the producer has no transaction manager");
-        var method = manager.getClass().getDeclaredMethod("producerIdAndEpoch");
-        method.setAccessible(true);
-        var identity = method.invoke(manager);
-        long producerId = identity.getClass().getField("producerId").getLong(identity);
-        int epoch = identity.getClass().getField("epoch").getShort(identity);
-        identities.add(new NativeProducerIdentityReport.Observation(a.actor(), ordinal, producerId, epoch));
+        var identity = ProducerIdentityProbe.read(w.producer);
+        identities.add(new NativeProducerIdentityReport.Observation(a.actor(), ordinal, identity.producerId(), identity.epoch()));
     }
     private void wireProduce(WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
