@@ -1,0 +1,4 @@
+Licence: Apache-2.0.
+Established: org.jspecify:jspecify 1.0.1. The POM on Maven Central declares The Apache License, Version 2.0, and every source file of the -sources jar carries the Apache-2.0 header ("Copyright 2018-2022 The JSpecify Authors"). Upstream: https://github.com/jspecify/jspecify at tag v1.0.1, whose LICENSE is the Apache License 2.0; it has no NOTICE file.
+LICENSE is the Apache License 2.0 text, identical to https://www.apache.org/licenses/LICENSE-2.0.txt (the same text as this project's LICENSE); the dependency's jar carries no licence text of its own.
+Reviewed for #471 when the gRPC upgrade began to bring this dependency into the host jar.
