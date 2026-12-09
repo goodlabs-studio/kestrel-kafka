@@ -199,6 +199,42 @@ val verifyStagedRepository by tasks.registering {
     }
 }
 
+/**
+ * The third-party notices of a sidecar jar, which embeds a compiled Go executable: GO-DEPENDENCIES.txt names each package the executable
+ * is compiled from with its identified licence, modules/ holds the licence and notice files found for them, go-standard-library/ the
+ * Go distribution's own.
+ */
+fun goNoticeProblems(jar: File, platform: String): List<String> {
+    val root = "META-INF/kestrel/third-party/go/"
+    val problems = mutableListOf<String>()
+    val all = entries(jar).toSet()
+    val index = root + "GO-DEPENDENCIES.txt"
+    if (index !in all) return listOf("${jar.name} embeds a Go executable but has no $index (third-party notices for $platform)")
+    val listed = String(entryBytes(jar, index)).lines().filter { it.isNotBlank() && !it.startsWith("#") }
+    val packages = listed.map { it.substringBefore('\t') to it.substringAfter('\t', "") }
+    for (needed in listOf("github.com/twmb/franz-go/pkg/kfake", "google.golang.org/grpc", "google.golang.org/protobuf")) {
+        if (packages.none { it.first.startsWith(needed) }) problems += "${jar.name}: $index does not list $needed, which the executable is compiled from"
+    }
+    packages.filter { it.second.isBlank() || it.second.equals("Unknown", ignoreCase = true) }
+        .forEach { problems += "${jar.name}: the licence of ${it.first} is not identified" }
+    val licenceFiles = all.filter { it.startsWith(root + "modules/") && !it.endsWith("/") }
+    if (licenceFiles.none { it.startsWith(root + "modules/github.com/twmb/franz-go/pkg/kfake/LICENSE") }) problems += "${jar.name} carries no licence of the vendored kfake"
+    if (licenceFiles.none { it.startsWith(root + "modules/google.golang.org/grpc/NOTICE") }) problems += "${jar.name} does not preserve the NOTICE file of grpc-go"
+    // Every listed package has a licence file in its own directory or in a parent of it (a module's licence sits at the module root).
+    for ((pkg, _) in packages) {
+        var dir: String? = pkg
+        var found = false
+        while (dir != null && !found) {
+            val here = root + "modules/" + dir + "/"
+            found = licenceFiles.any { f -> f.startsWith(here) && !f.removePrefix(here).contains('/') && f.substringAfterLast('/').uppercase().let { n -> n.startsWith("LICENSE") || n.startsWith("COPYING") } }
+            dir = if (dir.contains('/')) dir.substringBeforeLast('/') else null
+        }
+        if (!found) problems += "${jar.name}: no licence file for $pkg under ${root}modules/"
+    }
+    for (std in listOf("LICENSE", "PATENTS")) if (root + "go-standard-library/$std" !in all) problems += "${jar.name} carries no Go standard library $std"
+    return problems
+}
+
 val verifyArtifactContents by tasks.registering {
     description = "Checks what is inside the jars: boundaries, licence, checksums and executables, and runs the host sidecar."
     dependsOn(verifyStagedRepository)
@@ -272,6 +308,7 @@ val verifyArtifactContents by tasks.registering {
                 val v = manifestVersion(s.file)
                 if (v != releaseVersion) problems += "${s.file.name}: Implementation-Version is $v, not $releaseVersion"
                 if ("META-INF/LICENSE" !in entries(s.file)) problems += "${s.file.name} does not carry the licence"
+                if ("META-INF/NOTICE" !in entries(s.file)) problems += "${s.file.name} does not carry the project NOTICE"
             }
         }
 
@@ -313,6 +350,15 @@ val verifyArtifactContents by tasks.registering {
         // The sources of the sidecar never include the feasibility spike (#12).
         val sourcesJar = staged(sidecar).single { it.type == "jar" && it.suffix == "" && it.classifier == "sources" }.file
         entries(sourcesJar).filter { it.startsWith("spike/") || it.contains("spike-broker") }.forEach { problems += "the sidecar sources contain the spike: $it" }
+
+        // The sources carry the vendored kfake (BSD-3-Clause, modified): its licence and the record of the modifications travel with it.
+        val sourceEntries = entries(sourcesJar).toSet()
+        for (required in listOf("third_party/kfake/LICENSE", "third_party/kfake/PATCHES.md")) {
+            if (required !in sourceEntries) problems += "${sourcesJar.name} includes the vendored kfake source but not $required"
+        }
+
+        // Every platform jar embeds a compiled Go executable, so it carries the notices of what that executable was compiled from.
+        for (p in platforms) problems += goNoticeProblems(primaryJar(sidecar, p), p)
 
         // The executable of this machine is run: it must be this release.
         val exe = hostExecutable
@@ -521,7 +567,7 @@ fun gitOutput(vararg args: String): String {
 /** Everything a pin verifies except the pinned consumption itself, which needs the archive. */
 val verifiedForPinning by tasks.registering {
     description = "What the pin depends on: the checks of verifyDistribution that do not consume the pin."
-    dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer)
+    dependsOn(verifyVersionCoherence, verifyPackageClassification, verifyPackageClassificationBites, verifySidecarImportGraph, verifyReproducibleSidecar, acceptConsumer, ":kestrel-host:verifyHostLegalMerge", ":kestrel-dist:kestrel-backend-kfake-sidecar:verifySidecarNoticeGateBites")
 }
 
 /**
@@ -603,6 +649,8 @@ fun Tar.pinPayload(staging: Any) {
     }
     from(hostPinDir) { into("repo") }
     from(pinMetadataDir)
+    // The project's own legal files travel at the root of the archive, beside the manifest.
+    from(rootProject.layout.projectDirectory.files("LICENSE", "NOTICE", "THIRD_PARTY.md"))
 }
 
 val pinnedArchive by tasks.registering(Tar::class) {
@@ -619,6 +667,62 @@ val pinnedArchive by tasks.registering(Tar::class) {
             File(pinMetadataDir.get().asFile, "PIN-MANIFEST.properties").readText() + "archive=$pinArchiveName\narchive.sha256=$sum\n",
         )
         println("pin: version=$releaseVersion sha256=$sum")
+    }
+}
+
+/** The names of the entries of a ustar tar.gz (names, prefixes and sizes only: all the legal-metadata check needs). */
+fun tarEntryNames(archive: File): List<String> {
+    val names = mutableListOf<String>()
+    java.util.zip.GZIPInputStream(archive.inputStream().buffered()).use { gz ->
+        val header = ByteArray(512)
+        while (true) {
+            if (gz.readNBytes(header, 0, 512) < 512) break
+            if (header.all { it == 0.toByte() }) break
+            fun field(from: Int, len: Int) = String(header, from, len, Charsets.UTF_8).substringBefore('\u0000')
+            val prefix = field(345, 155)
+            names += (if (prefix.isEmpty()) "" else "$prefix/") + field(0, 100)
+            val size = field(124, 12).trim().ifEmpty { "0" }.toLong(8)
+            var skip = (size + 511) / 512 * 512
+            while (skip > 0) { val n = gz.skip(skip); if (n <= 0) break; skip -= n }
+        }
+    }
+    return names
+}
+
+val verifyPinLegalMetadata by tasks.registering {
+    description = "Checks that the pinned archive and the host jar it carries preserve the legal metadata of what they redistribute."
+    group = "verification"
+    dependsOn(pinnedArchive)
+    doLast {
+        val problems = mutableListOf<String>()
+        val archive = pinnedArchive.get().archiveFile.get().asFile
+        val names = tarEntryNames(archive).map { it.removePrefix("./") }.toSet()
+        for (f in listOf("LICENSE", "NOTICE", "THIRD_PARTY.md")) if (f !in names) problems += "${archive.name} has no $f at its root"
+        // The host jar is the one third-party-bearing Java archive of a pin: its dependencies' notices are kept per dependency.
+        val hostJar = File(hostPinDir.get().asFile, "studio/goodlabs/kafka/kestrel/kestrel-host/$releaseVersion/kestrel-host-$releaseVersion-all.jar")
+        if (!hostJar.isFile) {
+            problems += "the pin carries no host jar at ${hostJar.path}"
+        } else {
+            val inside = entries(hostJar).toSet()
+            for (f in listOf("META-INF/LICENSE", "META-INF/NOTICE")) if (f !in inside) problems += "${hostJar.name} has no $f of the project"
+            val index = "META-INF/kestrel/third-party/host-dependencies.txt"
+            if (index !in inside) {
+                problems += "${hostJar.name} has no $index"
+            } else {
+                val dependencies = String(entryBytes(hostJar, index)).lines().filter { it.isNotBlank() && !it.startsWith("#") }
+                for (needed in listOf("io.grpc-grpc-api-", "com.google.protobuf-protobuf-java-", "io.grpc-grpc-netty-shaded-", "com.google.guava-guava-")) {
+                    if (dependencies.none { it.startsWith(needed) }) problems += "$index does not list $needed*, which the host jar bundles"
+                }
+                for (d in dependencies) {
+                    val dir = "META-INF/licenses/$d/"
+                    val files = inside.filter { it.startsWith(dir) && !it.endsWith("/") }
+                    if (files.none { f -> f.removePrefix(dir).let { r -> r.substringAfterLast('/').uppercase().let { n -> n.startsWith("LICENSE") || n.startsWith("LICENCE") || n.startsWith("COPYING") } || r.startsWith("license/") || r.startsWith("licenses/") } }) {
+                        problems += "${hostJar.name} preserves no licence text of $d under $dir"
+                    }
+                }
+            }
+        }
+        fail(problems, "the pin does not preserve the legal metadata of what it redistributes")
     }
 }
 
@@ -771,7 +875,7 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
+    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------

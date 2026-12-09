@@ -1,0 +1,4 @@
+Licence: BSD-3-Clause.
+Established: com.google.protobuf:protobuf-java 3.25.5. The POM of its parent, com.google.protobuf:protobuf-parent 3.25.5, declares BSD-3-Clause.
+LICENSE is the LICENSE file of the protobuf repository at tag v25.5 (Copyright 2008 Google Inc.), taken from the upstream repository; the jar carries no licence text of its own.
+Reviewed for #463.
