@@ -101,3 +101,16 @@ What a distribution redistributes carries the notices of it, derived from what i
 - **Sidecar jars** (Go): `:kestrel-dist:kestrel-backend-kfake-sidecar:sidecarNotices-<platform>` runs `go-licenses` (pinned `goLicensesVersion`, installed from the Go module cache or proxy into `build/tools`, so the first run needs the network or a warm cache) on the package graph of the executable for that GOOS/GOARCH. It fails on a licence it cannot identify or that is not in `allowedGoLicenses`; review the licence before adding it. `verifySidecarNoticeGateBites` proves the gate refuses.
 - **Host jar** (Java, pin only): `hostAllJar` keeps each bundled dependency's licence and notice files under `META-INF/licenses/<group>-<artifact>-<version>/`. A dependency whose jar has no licence text fails the build: establish its licence, then add `kestrel-host/legal/<group>-<artifact>/LICENSE` (and a `NOTICE` if the project has one) with a `SOURCE.txt` saying where the text and the licence were established. `:kestrel-host:verifyHostLegalMerge` is the fixture test of the merge.
 - `:kestrel-dist:verifyDistribution` checks the results in the staged jars, the host jar and the pinned archive.
+
+### Dependency updates and licence compliance
+
+Treat a dependency update and its licensing obligations as one atomic change.
+
+Agents may amend a Dependabot PR directly to resolve a licensing-gate failure, without separate approval, provided they:
+
+- verify the licence terms and attribution requirements against the exact dependency version and authoritative sources (the artifact's POM, its source headers, the upstream release), and use the licence text that applies to the artifact rather than a broader repository-wide file;
+- preserve the applicable licence text, copyright notices and any required attribution, and keep the verified copyright statement in the legal metadata that accompanies the distributed artifact (the `SOURCE.txt` and `NOTICE` of `kestrel-host/legal/<group>-<artifact>/` are packaged with it; an absent upstream `NOTICE` does not remove the copyright notice);
+- record provenance with the existing `legal/` conventions (`LICENSE`, a `NOTICE` where the project has one, and a `SOURCE.txt` naming the coordinates, the version reviewed and where the licence was established);
+- leave every licensing gate unchanged, bring the PR up to date with `main` so CI exercises the gate on the integration candidate, and pass the applicable distribution verification (`hostAllJar`, `:kestrel-dist:verifyDistribution`).
+
+Escalate incompatible, ambiguous or unverifiable licence terms for human review. Never bypass a licensing gate to admit a dependency update.
