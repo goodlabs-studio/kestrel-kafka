@@ -8,10 +8,14 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
-import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
@@ -28,54 +32,102 @@ import static org.assertj.core.api.Assertions.assertThat;
  * a plan cannot be advertised as executable without a real run. Refused plans are not run; their reasons are pinned by
  * the pure admission tests.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KafkaActorExecutorTest {
-    private static void run(String id) throws Exception {
+    /**
+     * One sidecar, registry and facade serve every plan of the class, as {@link SidecarProcess} documents ("one process serves
+     * many sessions"). Nothing mutable is shared: each run opens its own backend session on the sidecar and its own actor
+     * clients, and the sidecar keeps no state between sessions.
+     */
+    private final QualificationTimings timings = new QualificationTimings("KafkaActorExecutorTest");
+    private SidecarProcess sidecar;
+    private BackendRegistry registry;
+    private Kestrel kestrel;
+
+    @BeforeAll void startSharedInfrastructure() throws Exception {
+        timings.phase("(class)", QualificationTimings.STARTUP, () -> {
+            sidecar = new SidecarProcess(0);
+            registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+            kestrel = Kestrel.builder().sharedRegistry(registry).build();
+        });
+    }
+
+    @AfterAll void stopSharedInfrastructure() throws Exception {
+        try {
+            timings.phase("(class)", QualificationTimings.CLEANUP, () -> {
+                if (kestrel != null) kestrel.close();
+                if (registry != null) registry.close();
+                if (sidecar != null) sidecar.close();
+            });
+        } finally {
+            timings.flush();
+        }
+    }
+
+    private void run(String id) throws Exception {
         run(id, Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition());
     }
-    private static void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
-        try (var sidecar = new SidecarProcess(0);
-                var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
-            var options = new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            var executor = new KafkaActorExecutor();
-            assertThat(kestrel.scenarios().validateActors(definition,options,executor)).isEmpty();
-            var result = kestrel.scenarios().runActors(definition,options,executor,Duration.ofMinutes(5));
+    private void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
+        var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
+        var options = new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var executor = new KafkaActorExecutor();
+        timings.phase(id, QualificationTimings.VALIDATE, () -> assertThat(kestrel.scenarios().validateActors(definition,options,executor)).isEmpty());
+        var result = timings.phase(id, QualificationTimings.EXECUTE, () -> kestrel.scenarios().runActors(definition,options,executor,Duration.ofMinutes(5)));
+        timings.phase(id, QualificationTimings.JUDGE, () -> {
             assertThat(result.scenario().outcome()).as("actual native workload: %s",id).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(result.judgedEvidence()).isPresent();
             assertThat(result.report()).isPresent();
-        }
+        });
     }
-    /** Every admitted plan, judged by the backend's independent witnesses and oracles. */
-    @TestFactory Stream<DynamicTest> everyAdmittedPlanPasses() {
+
+    /** The plan ids the Java executor admits for kfake, from the executor itself so this never lags its admission. */
+    static List<String> admittedPlans() {
         var executor = new KafkaActorExecutor();
         var target = ExecutionTarget.of("kfake");
         return Catalogue.list().stream()
                 .filter(e -> e.actorWorkload().isPresent())
                 .filter(e -> executor.unsupported(e.definition(), target).isEmpty())
-                .map(e -> DynamicTest.dynamicTest(e.id(), () -> run(e.id())));
+                .map(Catalogue.Entry::id)
+                .toList();
     }
 
-    /** The first admitted capabilities remain named, so a regression in any of them is visible by name. */
-    @Test void heldHeadPipelineIsAdmitted() { assertAdmitted("produce.held-head-pipeline"); }
-    @Test void exactWireCoordinatorDirectoryBatchesIsAdmitted() { assertAdmitted("coordinator.ordered-directory-batches"); }
-    @Test void nativeTransactionCommitIsAdmitted() { assertAdmitted("transaction.acknowledged-abort-finality"); }
-    /** The client's own producer ID and epoch are read from the pinned client and judged against the broker trace, not trusted. */
-    @Test void nativeProducerIdentityIsJudgedAgainstTheBrokerTrace() throws Exception { run("transaction.native-produce-identity"); }
-    /** A consume-transform-produce session commits its output and the consumed offset together; the group move recovers by reprocessing. */
-    @Test void classicConsumeTransformProduceCommitsOutputAndOffsetTogether() throws Exception { run("transaction.classic-offset-atomicity"); }
-    @Test void groupTransactionSurvivesACoordinatorMoveOnItsOffsetCommit() throws Exception { run("transaction.group-coordinator-move-atomicity"); }
-    /** The share key carries the topic UUID the broker advertised; placement is judged by an independent witness and the request trace. */
-    @Test void shareCoordinatorLookupUsesTheAdvertisedTopicIdAndIsJudgedByPlacement() throws Exception { run("coordinator.share-partition-isolation"); }
-    /** Bounded client recovery after a coordinator move: the wire traffic must stay inside the plan's declared request counts and error sets. */
-    @Test void joinRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-join"); }
-    @Test void syncRecoversAfterACoordinatorMove() throws Exception { run("consumer.coordinator-move-sync"); }
-    /** An outstanding raw Produce whose connection the broker kills before applying it ends within its bound, and a successor succeeds. */
-    @Test void rawProduceKilledBeforeApplyEndsBoundedAndASuccessorSucceeds() throws Exception { run("produce.inflight-backend-disconnect"); }
-    /** A native transactional producer whose InitProducerId response is withheld: the actor reaches its checkpoint, the hold is released, and the queued record commits once. */
-    @Test void nativeIdentityIsEstablishedWhileItsResponseIsHeld() throws Exception { run("transaction.init-response-loss"); }
-    /** The same exchange with and without an unknown body tag produces the same ordered errors: the probe judges what the broker did, not what the client sent. */
-    @Test void anUnknownBodyTagDoesNotChangeTheOrderedErrorsOfTheProbedExchanges() throws Exception { run("protocol.unknown-tag-equivalence"); }
+    /**
+     * Every admitted plan, judged by the backend's independent witnesses and oracles. Plans run concurrently, up to
+     * {@code -Pkestrel.qualification.parallelism} at a time (see {@code junit-platform.properties}); each is its own test, so a
+     * failure names its plan, and none shares a session with another.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("admittedPlans")
+    @Execution(ExecutionMode.CONCURRENT)
+    void everyAdmittedPlanPasses(String id) throws Exception {
+        run(id);
+    }
+
+    /**
+     * The capabilities that used to have a named test of their own stay pinned by name: each is executed by
+     * {@link #everyAdmittedPlanPasses} under its catalogue id, with identical assertions, so a second run of the same
+     * definition would add cost and no evidence. What remains is that dropping one from admission cannot silently drop its run.
+     */
+    @Test void theNamedCapabilitiesAreAdmittedSoTheirRunIsNotSilentlyDropped() {
+        assertThat(admittedPlans()).contains(
+                "produce.held-head-pipeline", "coordinator.ordered-directory-batches", "transaction.acknowledged-abort-finality",
+                // the client's own producer ID and epoch, judged against the broker trace rather than trusted
+                "transaction.native-produce-identity",
+                // consume-transform-produce commits output and consumed offset together; the group move recovers by reprocessing
+                "transaction.classic-offset-atomicity", "transaction.group-coordinator-move-atomicity",
+                // the share key carries the advertised topic UUID, placement judged by an independent witness
+                "coordinator.share-partition-isolation",
+                // bounded client recovery after a coordinator move
+                "consumer.coordinator-move-join", "consumer.coordinator-move-sync",
+                // an outstanding raw Produce killed before apply ends bounded and a successor succeeds
+                "produce.inflight-backend-disconnect",
+                // a withheld InitProducerId response: checkpoint, release, the queued record commits once
+                "transaction.init-response-loss",
+                // the probe judges what the broker did, not what the client sent
+                "protocol.unknown-tag-equivalence",
+                // a second client with the same static instance ID fences the first
+                "consumer.duplicate-static-fencing");
+    }
 
     /**
      * An authored plan, not a catalogue one: the held-InitProducerId shape (begin, queue, checkpoint while the identity response is
@@ -114,11 +166,4 @@ class KafkaActorExecutorTest {
         run("authored.deferred-identity-ordering", authored);
     }
 
-    /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */
-    @Test void duplicateStaticInstanceFencesTheFirstMember() throws Exception { run("consumer.duplicate-static-fencing"); }
-
-    private static void assertAdmitted(String id) {
-        var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
-        assertThat(new KafkaActorExecutor().unsupported(definition, ExecutionTarget.of("kfake"))).isEmpty();
-    }
 }

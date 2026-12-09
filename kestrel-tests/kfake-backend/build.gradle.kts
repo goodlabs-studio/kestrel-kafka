@@ -35,6 +35,7 @@ val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar"
 // 475/261/154/104 s). Each fork is a JVM plus Go sidecars and real Kafka clients, so several agents building at once are bounded by
 // memory before CPU: 4 takes most of the gain without the footprint of 8.
 val DEFAULT_TEST_FORKS = 4
+val DEFAULT_QUALIFICATION_PARALLELISM = 2
 
 tasks.test {
     // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
@@ -44,6 +45,23 @@ tasks.test {
     jvmArgumentProviders.add(
         CommandLineArgumentProvider {
             listOf("-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath)
+        },
+    )
+    // How many plans of an exhaustive qualification run at once inside one fork (KafkaActorExecutorTest, ManagedHostWorkflowTest).
+    // Each plan has its own backend session and clients, so this changes wall-clock and never what is judged; 1 is the serial
+    // diagnostic mode. The default is what the two-vCPU CI runner holds; it multiplies with -Pkestrel.test.forks. Neither this nor
+    // the timings directory is an input of the result: the same plans pass or fail at any width.
+    val qualificationParallelism = providers.gradleProperty("kestrel.qualification.parallelism").map {
+        requireNotNull(it.toIntOrNull()?.takeIf { n -> n >= 1 }) { "-Pkestrel.qualification.parallelism must be a whole number of at least 1, not '$it'" }
+    }.getOrElse(DEFAULT_QUALIFICATION_PARALLELISM)
+    val timingsDir = layout.buildDirectory.dir("qualification-timings")
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dkestrel.qualification.parallelism=$qualificationParallelism",
+                "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=$qualificationParallelism",
+                "-Dkestrel.timings.dir=" + timingsDir.get().asFile.absolutePath,
+            )
         },
     )
     // The sidecar is an external process whose source Gradle cannot see through the Java inputs. Both inputs are keyed by content,

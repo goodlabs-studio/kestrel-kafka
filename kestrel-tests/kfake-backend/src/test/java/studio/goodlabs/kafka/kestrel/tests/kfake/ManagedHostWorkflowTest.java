@@ -16,9 +16,13 @@ import io.grpc.stub.AbstractStub;
 import io.grpc.stub.MetadataUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
@@ -353,25 +357,54 @@ class ManagedHostWorkflowTest {
      * not count; the plans the host refuses are pinned above, and a refused run is never a pass.
      */
     @Test void everyPlanTheShippedProviderExecutesAndTheHostServesPassesThroughTheRemoteHost() throws Exception {
-        withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            for (var id : admittedByTheProvider()) {
-                if (REFUSED_BY_THE_HOST.contains(id)) {
-                    var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("refused-" + id)
-                            .setDefinition(definition(wire, id)).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
-                    var refused = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
-                    assertThat(refused.getOutcome().getKind()).as(id).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
-                    continue;
+        var timings = new QualificationTimings("ManagedHostWorkflowTest");
+        try {
+            withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
+                // One host and registry serve every plan; each plan is its own managed run with its own backend session. Up to
+                // -Pkestrel.qualification.parallelism run at once, every plan is still created, awaited and judged, and every failure
+                // is reported with its plan (a failing plan never hides another).
+                var pool = Executors.newFixedThreadPool(QualificationTimings.parallelism());
+                try {
+                    var failures = new ConcurrentLinkedQueue<String>();
+                    var pending = new ArrayList<Future<?>>();
+                    for (var id : admittedByTheProvider()) {
+                        pending.add(pool.submit(() -> {
+                            try {
+                                parityRun(wire, id, timings);
+                            } catch (Throwable t) {
+                                failures.add(id + ": " + t);
+                            }
+                        }));
+                    }
+                    for (var task : pending) task.get();
+                    assertThat(failures).as("plans that did not pass through the remote host").isEmpty();
+                } finally {
+                    pool.shutdownNow();
                 }
-                var definition = definition(wire, id);
-                var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("parity-" + id)
-                        .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
-                        .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build());
-                var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
-                assertThat(done.getOutcome().getKind()).as(id + ": " + done.getOutcome().getDetail())
-                        .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
-                assertThat(done.hasEvidence()).as(id + " has judged evidence").isTrue();
-                assertThat(done.getActorReport().getCompletedActionsCount()).as(id).isEqualTo(definition.getActorWorkload().getActionsCount());
-            }
+            });
+        } finally {
+            timings.flush();
+        }
+    }
+
+    private static void parityRun(Wire wire, String id, QualificationTimings timings) throws Exception {
+        if (REFUSED_BY_THE_HOST.contains(id)) {
+            var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("refused-" + id)
+                    .setDefinition(definition(wire, id)).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+            var refused = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
+            assertThat(refused.getOutcome().getKind()).as(id).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+            return;
+        }
+        var definition = timings.phase(id, QualificationTimings.VALIDATE, () -> definition(wire, id));
+        var created = timings.phase(id, "create", () -> wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("parity-" + id)
+                .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
+                .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build()));
+        var done = timings.phase(id, QualificationTimings.EXECUTE, () -> await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL));
+        timings.phase(id, QualificationTimings.JUDGE, () -> {
+            assertThat(done.getOutcome().getKind()).as(id + ": " + done.getOutcome().getDetail())
+                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
+            assertThat(done.hasEvidence()).as(id + " has judged evidence").isTrue();
+            assertThat(done.getActorReport().getCompletedActionsCount()).as(id).isEqualTo(definition.getActorWorkload().getActionsCount());
         });
     }
 }
