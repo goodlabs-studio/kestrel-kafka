@@ -107,8 +107,8 @@ public final class NativeActorSupport {
             return "[client limit] unsupported native action: " + name + " (the Java consumer exposes no public signal that its first Fetch has been written)";
         if (a instanceof NativeTimedProduce)
             return "[client limit] unsupported native action: " + name + " (the Java producer exposes no public per-request throttle observation, only windowed metrics)";
-        if (a instanceof ControllerExchange c && c.create())
-            return "[kfake qualification] unsupported native action: " + name + " (its creation goes through native CreateTopics, which fails against kfake, #379; the controller probes alone are not implemented)";
+        if (a instanceof ControllerExchange)
+            return "[not implemented] unsupported native action: " + name + " (the controller probes are not implemented)";
         return "[not implemented] unsupported native action: " + name;
     }
 
@@ -195,7 +195,7 @@ public final class NativeActorSupport {
     private static void nativeCreateOnKfake(List<Action> actions, ExecutionTarget target, Set<String> reasons) {
         if (!"kfake".equals(target.backend())) return;
         for (var a : actions) {
-            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE)
+            if (a instanceof CreateTopics || a instanceof TopicAdmin t && t.kind() == TopicAdminKind.CREATE || a instanceof ControllerExchange c && c.create())
                 reasons.add("[kfake qualification] native CreateTopics against kfake: its response carries no configuration list and the Java Admin client fails decoding it (a kfake patch is not authorised by ADR-0018)");
         }
     }

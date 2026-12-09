@@ -36,7 +36,8 @@ final class NativeActorSupportCases {
         expectRefusal("client.java37-broker-roll", "[consumer binding]", target);
         expectRefusal("fetch.latest-offset-election", "first Fetch has been written", target);
         expectRefusal("client.throttle-response-and-recovery", "per-request throttle observation", target);
-        expectRefusal("metadata.controller-advertisement-follow", "#379", target);
+        expectRefusal("metadata.controller-advertisement-follow", "controller probes are not implemented", target);
+        expectRefusal("metadata.controller-advertisement-follow", "[kfake qualification] native CreateTopics against kfake", target);
         expectRefusal("admin.validate-only", "exact controller", target);
         expectRefusal("admin.multi-resource-create-topics", "CreateTopics against kfake", target);
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);

@@ -1330,15 +1330,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private void readback(Readback a) throws Exception { readExpected(plan.topic(), a.isolation(), a.records(), 30_000); }
     /** A fresh native subscriber reads the exact per-partition prefix of every declared topic, in the declared isolation. */
     private void readTopics(ReadTopics a) throws Exception {
-        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), a.timeoutMillis());
+        var deadline = new Deadline(a.timeoutMillis()); // one budget for the action, however many topics it reads
+        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), deadline);
     }
     private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, int timeoutMillis) throws Exception {
+        readExpected(topic, isolation, records, new Deadline(timeoutMillis));
+    }
+    private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, Deadline deadline) throws Exception {
         var expected = new LinkedHashMap<TopicPartition,Deque<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>>();
         for (var record : records) expected.computeIfAbsent(tp(topic,record.partition()),ignored -> new ArrayDeque<>()).add(record);
         var client = consumer("readback",isolation,ResetPolicy.EARLIEST,0,0);
         try {
             client.assign(expected.keySet()); for (var p : expected.keySet()) client.seek(p,0);
-            var deadline = new Deadline(timeoutMillis);
             while (expected.values().stream().anyMatch(q -> !q.isEmpty())) {
                 for (ConsumerRecord<byte[],byte[]> got : client.poll(deadline.remaining())) {
                     var queue = expected.get(tp(got.topic(),got.partition()));
