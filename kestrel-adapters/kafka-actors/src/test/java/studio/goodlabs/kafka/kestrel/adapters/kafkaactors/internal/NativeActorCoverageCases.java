@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -71,9 +73,17 @@ final class NativeActorCoverageCases {
                 .sorted(Comparator.comparing(Catalogue.Entry::id)).toList();
         var rows = new StringBuilder();
         int executable = 0;
+        var combinations = new TreeMap<String, Integer>();
+        var perKind = new TreeMap<String, Integer>();
         for (var e : plans) {
             var blockers = NativeActorSupport.blockers(e.definition(), target);
             if (blockers.isEmpty()) executable++;
+            else {
+                var kinds = new TreeSet<String>();
+                for (var reason : blockers) kinds.add(reason.substring(1, reason.indexOf(']')));
+                kinds.forEach(k -> perKind.merge(k, 1, Integer::sum));
+                combinations.merge(String.join(" + ", kinds), 1, Integer::sum);
+            }
             var kinds = ActorObligations.of(e.actorWorkload().orElseThrow()).stream().map(Enum::name).sorted().collect(Collectors.joining(", "));
             rows.append("| `").append(e.id()).append("` | ").append(kinds).append(" | ")
                 .append(blockers.isEmpty() ? "executable" : "refused").append(" | ")
@@ -82,7 +92,17 @@ final class NativeActorCoverageCases {
         }
         return BEGIN + "\n\n" + plans.size() + " default actor plans: **" + executable + " executable** by the Java native executor, "
                 + (plans.size() - executable) + " refused.\n\n| Plan | Obligations | Java native executor | Reasons refused | Tracked in |\n|---|---|---|---|---|\n"
-                + rows + "\n" + END;
+                + rows + "\n" + breakdown(plans.size() - executable, perKind, combinations) + "\n" + END;
+    }
+
+    /** The refusal kinds counted from the same admission, never maintained by hand: plans carrying each kind, and the exact combinations. */
+    private static String breakdown(int refused, Map<String, Integer> perKind, Map<String, Integer> combinations) {
+        var out = new StringBuilder("### Refusal breakdown\n\nPlans carrying each kind (a plan can carry several, so these overlap):\n\n| Kind | Plans |\n|---|---|\n");
+        perKind.forEach((k, n) -> out.append("| ").append(k).append(" | ").append(n).append(" |\n"));
+        out.append("\nExact combinations of kinds (no double counting, total ").append(refused).append("):\n\n| Kinds | Plans |\n|---|---|\n");
+        combinations.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .forEach(en -> out.append("| ").append(en.getKey()).append(" | ").append(en.getValue()).append(" |\n"));
+        return out.toString();
     }
 
     static void inventoryIsCurrent() throws IOException {

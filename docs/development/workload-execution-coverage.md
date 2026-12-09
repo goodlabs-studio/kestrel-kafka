@@ -36,49 +36,31 @@ Qualifying a plan on real Kafka is a separate, explicit act: `./gradlew :kestrel
 
 ## Blocker analysis
 
-Tracked is not the same as demonstrably blocked. This section separates what has been measured from what is only recorded, so the 60 refusals can be dispositioned by evidence.
+Tracked is not the same as demonstrably blocked. This section keeps three things apart: what was **observed**, what is **established** from it, and what is only a **hypothesis**. Aggregate counts are not kept here: the generated **Refusal breakdown** under the table is derived from the same admission and cannot drift. It shows that implementing the remaining unimplemented operations in isolation admits almost nothing (only one plan is refused for an unimplemented operation alone), and that the plans carrying only a kfake restriction are a minority of those carrying any kfake restriction. An earlier statement that kfake changes would unblock "about 28" plans was wrong.
 
-**Breakdown of the 60 refused plans** (categories overlap; exact combinations, no double counting):
+**Method.** Each plan whose only refusal is a kfake restriction was run through the executor and the sidecar with the restriction bypassed by a throwaway wrapper (not committed, never counted as support). Separately, the Java consumer was driven directly against the sidecar with a request-observation probe, because a run that ends at a step deadline retains no trace. The probe records every request the client sends: its version, the partitions it names and its fetch session.
 
-| Combination | Plans |
-|---|---|
-| Java client limit only | 14 |
-| kfake qualification only | 9 |
-| Consumer binding only | 5 |
-| Client limit + kfake qualification | 8 |
-| Client limit + not implemented | 7 |
-| Consumer binding + not implemented | 5 |
-| Client limit + kfake qualification + not implemented | 5 |
-| kfake qualification + not implemented | 3 |
-| Client limit + consumer binding + not implemented | 2 |
-| Client limit + consumer binding | 2 |
+| Plan | Observed | Established | Hypothesis, not established |
+|---|---|---|---|
+| `admin.multi-resource-create-topics`, `admin.not-controller-recovery` | `NullPointerException: ... "configs" is null` in the Java Admin client | kfake builds the CreateTopics response configuration list only from entries (`third_party/kfake/19_create_topics.go`), so a topic created without configuration is answered with a null array (#379) | That Apache Kafka never answers a null list (not re-verified against a live broker) |
+| `consumer.group-retention-disconnected` | `KafkaException: Unexpected error in fetch offset response: The group id does not exist.` | The Java consumer treats GROUP_ID_NOT_FOUND on its first OffsetFetch as fatal (#410) | That Apache Kafka answers this request without an error (not re-verified) |
+| `consumer.isolated-coordinator-move` | The Heartbeat fault was applied (`fault-applied:move=1` passed) but no Heartbeat response with error 16 was attributable in the declared window | The Java consumer heartbeats every 3 s (measured: +3011, +6011, +9015, +12029 ms after the first request); the plan declares no heartbeat profile for its dynamic member | That the cadence alone, rather than how the response is attributed, explains the missing response |
+| `fetch.live-fenced-epoch`, `fetch.live-unknown-topic-id`, `fetch.live-inconsistent-topic-id` | `DEADLINE_EXCEEDED` waiting for the second fault (`fetch-error-2`) to be applied | The Java 3.9.0 consumer sends **Fetch v17 (addressed by topic ID)** to kfake, so an earlier recorded claim that it does not address Fetch by topic ID was wrong. After its first two Fetches every later Fetch names **no partition** (measured: sessions 2 to 12 carry an empty partition list), so a selector that names the partition has nothing to match until the client names it again | Whether and when the client names the partition again after an injected error, and so whether the second occurrence can ever match |
+| `fetch.truncation-reset-policy` | `DEADLINE_EXCEEDED` waiting for the truncating answer to be matched | The declared fault never matched | Client, matcher, workload or backend: the request stream of this plan was not captured. The same partition-less incremental Fetch behaviour is a candidate, not a finding |
+| `fetch.successor-fresh-session` | Passed 5 of 6 runs; the sixth ended `DEADLINE_EXCEEDED` waiting for an incremental Fetch on broker 0 | Intermittent, so not qualified; its restriction stays | Whether the intermittence comes from client polling, session state transitions, broker responses or how the executor drives the poll |
 
-Per category, the plans carrying it: client limit 38, kfake qualification 25, not implemented 22, consumer binding 14. No plan is blocked by an unimplemented operation alone, so implementing the remaining operations in isolation admits no plan; an earlier statement that kfake changes would unblock "about 28" plans was wrong (25 carry a kfake restriction and only 9 carry nothing else).
+Of these, only the two admin plans and `consumer.group-retention-disconnected` have an established kfake behaviour that blocks them. The rest are unexplained or are specification gaps, and none of them needs permission to modify kfake to investigate.
 
-**What was measured** (2026-12-09: each kfake-only plan run through the executor and the sidecar with its admission restriction bypassed by a throwaway wrapper, nothing committed):
+**Admission restrictions that were broader than the evidence.** The native CreateTopics restriction no longer applies to a `TopicAdmin` exact controller route, which does not use the Admin client; a native controller-routed `ControllerExchange` that creates keeps it, because that action is a native CreateTopics. The manual-group-consumer restriction now applies only when no earlier action of the plan commits offsets for the member's group before the member first uses it, which is the situation shown to fail; both catalogue plans that carry it still do. The `DIRECT_CONTROLLER` administration route is recorded as an unimplemented operation that needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only). Whether the framework or the consumer should supply that endpoint is not established, and no public API is proposed here.
 
-| Plan | Observed | Established |
-|---|---|---|
-| `admin.multi-resource-create-topics`, `admin.not-controller-recovery` | `NullPointerException: Cannot invoke "java.util.List.stream()" because "configs" is null` in the Java Admin client | kfake builds the CreateTopics response configuration list only from entries (`third_party/kfake/19_create_topics.go`), so a topic created without configuration is answered with a null array. #379. |
-| `consumer.group-retention-disconnected` | `KafkaException: Unexpected error in fetch offset response: The group id does not exist.` | kfake answers OffsetFetch for a group that has never committed with GROUP_ID_NOT_FOUND, which the Java consumer treats as fatal. #410. |
-| `consumer.isolated-coordinator-move` | Assertion failed: Heartbeat (API 12) error 16 "no attributable required response" | The plan declares no heartbeat profile for its dynamic member, so the client's default cadence applies and the declared window is not met. A scenario-specification gap; no kfake defect shown. |
-| `fetch.live-fenced-epoch`, `fetch.live-unknown-topic-id`, `fetch.live-inconsistent-topic-id` | `DEADLINE_EXCEEDED` waiting for the second fault (`fetch-error-2`) to be applied | The plan's own note records that an idle incremental Fetch names no partition and cannot match its selector. Whether the client addresses Fetch by topic ID here was not measured. Cause hypothesised, not proven; no kfake defect shown. |
-| `fetch.truncation-reset-policy` | `DEADLINE_EXCEEDED` waiting for the truncating answer to be matched | The fault never matched; the request stream was not captured, so client, matcher and backend are not yet separated. |
-| `fetch.successor-fresh-session` | Passed 5 of 6 runs; the sixth ended `DEADLINE_EXCEEDED` waiting for an incremental Fetch on broker 0 | Intermittent, so not qualified and the restriction stays. "No incremental Fetch observed" is a timing property of the Java client's fetch sessions, not evidence of a kfake defect. |
+**Proposals (not authorised, nothing implemented; each needs its own ADR-0018 authorisation and a differential check against Apache Kafka first):**
 
-Of the nine kfake-only plans, three (the two admin plans and `consumer.group-retention-disconnected`) have a demonstrated kfake defect. The others are unexplained or are specification gaps.
+* #379. Two fidelity levels must be kept apart. *Interoperability:* a non-nil empty configuration list when the topic has none, enough for the Java Admin client to decode the response. *Fidelity:* the effective topic configuration entries (defaults, sources, per-entry semantics) that Apache Kafka returns. The proposal must say which it needs, distinguish successful creation, validation-only requests and per-topic errors, and not initialise every entry indiscriminately, since an absent list can mean different things for different outcomes. The interoperability level may be enough for the blocked experiments; that is to be shown, not assumed.
+* #410. The conditions that matter must not be collapsed into one change: a group that has never existed, a group that exists but has never committed, a group with committed offsets, a group that was deleted, a request naming explicit partitions, a request for all offsets, and the legacy versus the batched OffsetFetch. The change must be scoped to the request versions and group state the failing Java consumer actually produces (a manual group consumer's first OffsetFetch for a group with no coordinator state). It must not suppress GROUP_ID_NOT_FOUND generally, and a synthetic committed offset is not an acceptable workaround, because it changes the experiment's initial state.
 
-**Admission restrictions that were broader than the evidence.** The native CreateTopics restriction no longer applies to a `TopicAdmin` exact controller route, which does not use the Admin client (a native controller-routed `ControllerExchange` that creates still does). `DIRECT_CONTROLLER` is now classified `[consumer binding]` rather than unimplemented: it bypasses the consumer target and needs a control endpoint, and the executor receives bootstrap addresses only. Still broader than the demonstrated failure: the manual-group-consumer restriction applies to every manual group consumer, while only a group that has never committed was shown to fail.
+**Open investigations** (no kfake authorisation needed): capture the request stream of the truncation plan and of the fetch-fault plans through an injected error, to separate client, executor, matcher and backend; capture where the Heartbeat response goes in the isolated-coordinator plan and decide whether that plan should declare a heartbeat profile; and run the successor-fresh-session plan repeatedly, with its request stream, to explain the intermittent miss.
 
-**Proposals (not authorised, nothing implemented):**
-
-* #379: initialise the response's configuration list as a non-nil empty list when the topic has none (one line in the vendored handler), with a differential check that Apache Kafka never answers a null list. The Java Admin client's decoding is the minimal reproduction (`admin.multi-resource-create-topics`).
-* #410: answer OffsetFetch for a group that has never committed with no committed offset (offset -1, no error) for the request versions the Java consumer sends, matching Apache Kafka's documented behaviour; reproduction `consumer.group-retention-disconnected`. A synthetic committed offset is not an acceptable workaround, because it changes the experiment's initial state.
-* Both rest on Apache Kafka's behaviour that was not re-verified against a live broker in this analysis (the Docker daemon was unavailable); the differential check must precede any patch, and each patch needs its own ADR-0018 authorisation.
-
-**Open investigations** (no kfake authorisation needed): capture the request stream for the fetch-session and truncation plans to separate client, executor, matcher and backend; decide whether `consumer.isolated-coordinator-move` should declare a heartbeat profile; narrow the manual-group-consumer restriction to groups that never commit.
-
-**Client routes (assessment only).** The 38 client-limit plans split into intrinsic Java API differences (a subscription without a group, per-request throttle observation), behaviour a newer client may provide (KIP-890 implicit enrolment, which the pinned 3.9.0 client does not use), and behaviour that is another client's (franz-go minimum metadata refresh age, counted unknown-topic retries). A client upgrade and a managed franz-go executor are separate architectural decisions that preserve Java-owned orchestration and the typed evidence contracts; neither is started.
+**Client routes (assessment only).** The client-limit plans split into intrinsic Java API differences (a subscription without a group, per-request throttle observation), behaviour a newer client may provide (KIP-890 implicit enrolment, which the pinned 3.9.0 client does not use), configuration the actor model may already express (the heartbeat and session timing of a member, a producer delivery timeout, where a plan declares it) and behaviour that is another client's (franz-go minimum metadata refresh age, counted unknown-topic retries). A client upgrade and a managed franz-go executor are separate architectural decisions that preserve Java-owned orchestration and the typed evidence contracts; neither is started.
 
 ## Evidence limits
 
@@ -120,7 +102,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `admin.multi-resource-create-topics` | EXACT_WIRE | refused | [kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (#379; a kfake change needs its own ADR-0018 authorisation) | #379 |
 | `admin.multi-resource-delete-topics` | EXACT_WIRE | executable |  |  |
 | `admin.not-controller-recovery` | EXACT_WIRE, NATIVE_CLIENT | refused | [kfake qualification] native CreateTopics against kfake: a topic created without configuration is answered with a null configuration list (kfake builds the list only when there are entries) and the Java Admin client fails with a NullPointerException decoding it (#379; a kfake change needs its own ADR-0018 authorisation) | #379 |
-| `admin.validate-only` | EXACT_WIRE | refused | [not implemented] exact controller administration route (CONTROLLER) is not executed; [consumer binding] exact controller administration route (DIRECT_CONTROLLER) bypasses the consumer target and needs a control endpoint the executor is not given: it receives bootstrap addresses only | #375 |
+| `admin.validate-only` | EXACT_WIRE | refused | [not implemented] exact controller administration route (CONTROLLER) is not executed; [not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established | #375 |
 | `authorization.scoped-topic-batch` | NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [not implemented] unsupported native action: ScopedTopicExchange | #361, #375 |
 | `client.broker-incarnation-recovery` | NATIVE_CLIENT | refused | [client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully; [not implemented] explicit idempotent delivery timeout of writer (delivery.timeout.ms) is not qualified; [not implemented] unsupported native action: OpenDirectConsumer; [kfake qualification] tolerated consumer-error poll policy ANY is not executed on kfake: the plans declaring it did not pass there (truncation fault never matched) | #372, #362, #378, #374 |
 | `client.broker-retirement-recovery` | NATIVE_CLIENT | refused | [client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully; [not implemented] explicit idempotent delivery timeout of writer (delivery.timeout.ms) is not qualified; [not implemented] unsupported native action: OpenDirectConsumer; [kfake qualification] tolerated consumer-error poll policy ANY is not executed on kfake: the plans declaring it did not pass there (truncation fault never matched) | #372, #362, #378, #374 |
@@ -150,7 +132,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `consumer.explicit-member-leave` | NATIVE_CLIENT | executable |  |  |
 | `consumer.group-authorization-retained` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `consumer.group-capacity-retained` | EXACT_WIRE | executable |  |  |
-| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset | #410 |
+| `consumer.group-retention-disconnected` | NATIVE_CLIENT | refused | [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal (#410); no earlier action of the plan commits offsets for group orders-reset | #410 |
 | `consumer.isolated-coordinator-move` | NATIVE_CLIENT | refused | [kfake qualification] the native Java consumer's own heartbeat cadence did not produce the declared refused Heartbeat response in its window (cause not established) | #362 |
 | `consumer.late-join-after-removal` | EXACT_WIRE | executable |  |  |
 | `consumer.live-illegal-generation` | NATIVE_CLIENT | executable |  |  |
@@ -175,9 +157,9 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `fetch.future-epoch-relay` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.held-response-leader-move` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully); [kfake qualification] tolerated consumer errors in a native poll are not executed on kfake: the declaring plan did not pass there (no incremental Fetch observed) | #359, #374 |
 | `fetch.latest-offset-election` | NATIVE_CLIENT | refused | [client limit] unsupported native action: AwaitDirectFetch (the Java consumer exposes no public signal that its first Fetch has been written) | #378 |
-| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | [kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer (cause not established) | #362 |
-| `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | [kfake qualification] the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
-| `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | [kfake qualification] the Java consumer does not address Fetch by topic ID here, so the topic-ID error fault is never applied | #362 |
+| `fetch.live-fenced-epoch` | EXACT_WIRE, NATIVE_CLIENT | refused | [kfake qualification] the declared FENCED_LEADER_EPOCH Fetch fault is not applied the declared number of times to the native Java consumer: its incremental Fetches name no partition after the first two requests (measured), so the selector has nothing to match until the client names the partition again; the cause is not established beyond that | #362 |
+| `fetch.live-inconsistent-topic-id` | NATIVE_CLIENT | refused | [kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established | #362 |
+| `fetch.live-unknown-topic-id` | NATIVE_CLIENT | refused | [kfake qualification] the declared topic ID Fetch error fault is not applied the declared number of times to the native Java consumer: the consumer sends Fetch addressed by topic ID (v17, measured) but after its first two requests its incremental Fetches name no partition, so a selector that names the partition has nothing to match until the client names it again; whether and when it does after an error is not established | #362 |
 | `fetch.retention-mid-read` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.retention-reset-policy` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
 | `fetch.sequential-reader-sessions` | NATIVE_CLIENT | refused | [client limit] unsupported native actor role: SUBSCRIBED_CONSUMER (an ungrouped topic subscription is a franz-go behaviour; the Java consumer cannot subscribe without a group, so it cannot be executed faithfully) | #359 |
@@ -202,7 +184,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `metadata.leader-unavailable-recovery` | NATIVE_CLIENT | executable |  |  |
 | `metadata.missing-topic-bounded` | EXACT_WIRE, NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [client limit] writer must not auto-create the topic, but a Java producer's Metadata request always permits it (auto-creation is the broker's setting, allow.auto.create.topics is a consumer setting); [client limit] writer counts unknown-topic retries; a Java producer has no such count (max.block.ms bounds how long it waits for the topic's metadata); [client limit] writer requires a minimum metadata refresh age; the Java producer has no setting that states a minimum interval between refreshes (metadata.max.age.ms is a maximum; retry.backoff.ms paces refreshes only after a failure), so the declared refresh behaviour is not reproduced faithfully; [not implemented] explicit discovery delivery and metadata-age settings of writer (delivery.timeout.ms, metadata.max.age.ms) are not qualified | #361, #378, #372, #362 |
 | `metadata.offline-replica-routing` | EXACT_WIRE, NATIVE_CLIENT | executable |  |  |
-| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal; Apache Kafka answers with no committed offset; [not implemented] unsupported native action: OpenKeyedProducer; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: ProduceKeyed; [not implemented] unsupported native action: PollProduced; [consumer binding] exact controller administration route (DIRECT_CONTROLLER) bypasses the consumer target and needs a control endpoint the executor is not given: it receives bootstrap addresses only | #410, #378, #375 |
+| `metadata.partition-growth-live-clients` | EXACT_WIRE, NATIVE_CLIENT | refused | [not implemented] unsupported native action: OpenKeyedProducer; [not implemented] unsupported native action: OpenGroupConsumer; [not implemented] unsupported native action: ProduceKeyed; [not implemented] unsupported native action: PollProduced; [not implemented] exact controller administration route (DIRECT_CONTROLLER) needs a control endpoint, separate from the consumer target, that the executor is not given (it receives bootstrap addresses only); whether the framework or the consumer should supply it is not established; [kfake qualification] a manual group consumer's first OffsetFetch for a group that has never committed is answered GROUP_ID_NOT_FOUND by kfake, which the pinned Java client treats as fatal (#410); no earlier action of the plan commits offsets for group orders-group | #378, #375, #410 |
 | `metadata.pipeline-fifo` | EXACT_WIRE | executable |  |  |
 | `metadata.pipeline-isolation` | EXACT_WIRE | executable |  |  |
 | `metadata.topic-incarnation` | EXACT_WIRE, NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [not implemented] unsupported native action: WirePartitionRead | #361, #375 |
@@ -278,5 +260,32 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.wire-repeated-abort` | EXACT_WIRE | executable |  |  |
 | `transaction.wire-unknown-producer-reinit` | EXACT_WIRE | executable |  |  |
 | `transaction.wire-wrong-epoch-recovery` | EXACT_WIRE | executable |  |  |
+
+### Refusal breakdown
+
+Plans carrying each kind (a plan can carry several, so these overlap):
+
+| Kind | Plans |
+|---|---|
+| client limit | 38 |
+| consumer binding | 14 |
+| kfake qualification | 24 |
+| not implemented | 22 |
+
+Exact combinations of kinds (no double counting, total 60):
+
+| Kinds | Plans |
+|---|---|
+| client limit | 14 |
+| kfake qualification | 9 |
+| client limit + kfake qualification | 8 |
+| client limit + not implemented | 7 |
+| client limit + kfake qualification + not implemented | 5 |
+| consumer binding | 5 |
+| consumer binding + not implemented | 5 |
+| client limit + consumer binding | 2 |
+| client limit + consumer binding + not implemented | 2 |
+| kfake qualification + not implemented | 2 |
+| not implemented | 1 |
 
 <!-- END GENERATED COVERAGE -->
