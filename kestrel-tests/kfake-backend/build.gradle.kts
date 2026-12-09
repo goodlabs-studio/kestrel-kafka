@@ -136,6 +136,9 @@ val realKafkaConformance by tasks.registering(Test::class) {
             listOf(
                 "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
                 "-Dkestrel.version=" + project.version,
+            ) + listOfNotNull(
+                // Plans for RealKafkaActorExecutorTest to run, comma separated: -PrealKafkaPlans=transaction.native-produce-identity
+                providers.gradleProperty("realKafkaPlans").orNull?.let { "-Dkestrel.realKafkaPlans=$it" },
             )
         },
     )
