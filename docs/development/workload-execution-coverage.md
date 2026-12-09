@@ -58,7 +58,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **92 executable** by the Java native executor, 70 refused.
+162 default actor plans: **93 executable** by the Java native executor, 69 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -212,7 +212,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `transaction.invalid-state-enrol` | NATIVE_CLIENT | executable |  |  |
 | `transaction.leader-crash-atomicity` | NATIVE_CLIENT | executable |  |  |
 | `transaction.multi-partition-leader-move` | NATIVE_CLIENT | executable |  |  |
-| `transaction.native-produce-identity` | NATIVE_CLIENT | refused | [not implemented] unsupported native action: ObserveProducerIdentity | #376 |
+| `transaction.native-produce-identity` | NATIVE_CLIENT | executable |  |  |
 | `transaction.overlapping-init-fencing` | EXACT_WIRE | executable |  |  |
 | `transaction.producer-fenced-end` | NATIVE_CLIENT | executable |  |  |
 | `transaction.producer-fenced-enrol` | NATIVE_CLIENT | executable |  |  |

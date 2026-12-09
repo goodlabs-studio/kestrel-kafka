@@ -58,6 +58,8 @@ class KafkaActorExecutorTest {
     @Test void heldHeadPipelineIsAdmitted() { assertAdmitted("produce.held-head-pipeline"); }
     @Test void exactWireCoordinatorDirectoryBatchesIsAdmitted() { assertAdmitted("coordinator.ordered-directory-batches"); }
     @Test void nativeTransactionCommitIsAdmitted() { assertAdmitted("transaction.acknowledged-abort-finality"); }
+    /** The client's own producer ID and epoch are read from the pinned client and judged against the broker trace, not trusted. */
+    @Test void nativeProducerIdentityIsJudgedAgainstTheBrokerTrace() throws Exception { run("transaction.native-produce-identity"); }
 
     private static void assertAdmitted(String id) {
         var definition = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition();
