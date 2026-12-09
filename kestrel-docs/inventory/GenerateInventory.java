@@ -75,8 +75,8 @@ public final class GenerateInventory {
 
                 ## Index of definitions { #index-of-definitions }
 
-                Grouped by the namespace of the scenario identifier (the text before its first dot). Each row links to the
-                detailed entry of that exact revision.
+                Grouped by the namespace of the scenario identifier (the text before its first dot), each with the behavioral
+                objective that namespace covers. Each row links to the detailed entry of that exact revision.
 
                 """);
         var namespaces = new TreeMap<String, List<Catalogue.Entry>>();
@@ -92,7 +92,8 @@ public final class GenerateInventory {
         for (var group : namespaces.entrySet()) {
             catalogue.append("**`").append(group.getKey()).append("`** (").append(group.getValue().size())
                     .append(group.getValue().size() == 1 ? " definition)" : " definitions)")
-                    .append("\n\n| Definition | Revision | Purpose |\n|---|---|---|\n");
+                    .append("\n\n*").append(objective(group.getKey())).append("*\n")
+                    .append("\n| Definition | Revision | Purpose |\n|---|---|---|\n");
             for (Catalogue.Entry entry : group.getValue()) {
                 catalogue.append("| [`").append(entry.id()).append("`](#").append(anchor(entry)).append(") | ")
                         .append(cell(entry.revision())).append(" | ").append(cell(entry.description())).append(" |\n");
@@ -209,6 +210,28 @@ public final class GenerateInventory {
             return "group " + traffic.group() + " traffic " + traffic.from() + ".." + traffic.to() + " " + expectations;
         }
         return assertion.name();
+    }
+
+    /**
+     * What the definitions of a namespace are about, in the words of a consumer choosing an experiment. The catalogue
+     * descriptor carries no category, so the identifier namespace is the one authoritative grouping, and this only names it.
+     * A namespace without a name here fails the build rather than appearing unlabelled.
+     */
+    private static String objective(String namespace) {
+        return switch (namespace) {
+            case "admin" -> "Topic and configuration administration through a native admin client.";
+            case "authorization" -> "Per-topic authorization outcomes under a limited principal.";
+            case "client" -> "Client recovery across broker movement, replacement, discovery and protocol-version changes.";
+            case "consumer" -> "Consumer groups, committed offsets, coordination and consumer correctness.";
+            case "coordinator" -> "Group, transaction and share coordinator discovery and placement.";
+            case "fetch" -> "Fetch behavior, ordering and continuity across disruption.";
+            case "metadata" -> "Metadata, topic lifecycle and broker discovery.";
+            case "produce" -> "Producer delivery, retries, idempotence and recovery after faults.";
+            case "protocol" -> "Protocol-level behavior, such as how unknown fields are handled.";
+            case "transaction" -> "Transaction commit, abort, recovery and record visibility.";
+            default -> throw new IllegalStateException("no behavioral objective is named for the catalogue namespace '" + namespace
+                    + "'; add one in GenerateInventory.objective");
+        };
     }
 
     private static String namespace(String id) {

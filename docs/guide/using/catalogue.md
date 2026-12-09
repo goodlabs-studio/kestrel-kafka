@@ -21,6 +21,12 @@ In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descri
 
 Instantiation is read-only and provisions nothing. Choose an exact revision rather than implicitly choosing the latest. Bind arguments through instantiation: editing only the arguments field of a materialized definition does not change the concrete topology, rules or assertions. Keep the revision, definition digest and inputs in test results. The definition digest identifies the materialized remote definition; retain the returned workload contract as well, because legacy workload instructions outside that definition are not covered by its digest.
 
+## Find an experiment by what it establishes
+
+The [generated catalogue reference](../../generated/inventory/catalogue.md) groups every definition by the behavior it covers, such as producer delivery and idempotence, consumer groups and offsets, transaction visibility, fetch continuity, metadata and coordinator discovery, and client recovery across broker changes. Each group is a namespace of the scenario identifier, so the grouping is derived from the runtime catalogue and cannot drift from it. Within a group, read the one-line purpose, then open the entry for the exact revision: it shows the parameters, the workload contract and the capabilities it requires.
+
+Definitions do not yet carry structured preconditions, expected behavior or limitations; that is tracked in [#441](https://github.com/goodlabs-studio/kestrel-kafka/issues/441). Until then, read the bound definition for what it asserts.
+
 ## Which experiment should I use?
 
 The table is **illustrative**: four of the available definitions, chosen to show how their distinctions read. It is not the complete catalogue. Discover the available definitions in the [generated scenario catalogue](../../generated/inventory/catalogue.md).
