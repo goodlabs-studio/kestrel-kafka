@@ -209,6 +209,8 @@ type Transport struct {
 	writeSeq    uint64              // the ordinal of the latest write begun
 	inFlight    map[uint64]struct{} // the ordinals of the writes begun and not yet recorded
 	writeGaveUp bool
+	// orderingFailed is set once a request could not be ordered after the responses before it (SettleBeforeRequest); guarded by writeMu.
+	orderingFailed bool
 }
 
 func newTransport() *Transport {
@@ -340,9 +342,37 @@ func (t *Transport) AwaitRecorded(ctx context.Context, limit time.Duration) int 
 }
 
 // requestSettleLimit bounds how long the request loop lets the responses already on their way to clients be recorded before it observes
-// the next request. Recording a response takes microseconds; the bound only keeps a response that cannot finish (a client that does not
-// read it) from stalling every other request, and a request observed after the bound is still observed, only without the ordering.
+// the next request. Recording a response takes microseconds, so the bound is a watchdog on a response that cannot finish (a client that
+// does not read it); it does not decide whether the ordering holds.
 const requestSettleLimit = 2 * time.Second
+
+// SettleBeforeRequest is what the request loop does before it observes a request: it lets the responses already on their way to clients
+// be recorded, so the request is sequenced after the record of any response its client had read. If they are not recorded within limit
+// the ordering cannot be established, and the observation fails (a transport defect, as for every other attribution the transport
+// cannot make): the request is still served, but the trace is never completed as though its order held. Once failed, the trace has no
+// order left to protect, so later requests do not wait again.
+func (t *Transport) SettleBeforeRequest(limit time.Duration) {
+	t.writeMu.Lock()
+	failed := t.orderingFailed
+	t.writeMu.Unlock()
+	if failed {
+		return
+	}
+	n := t.AwaitRecorded(context.Background(), limit)
+	if n == 0 {
+		return
+	}
+	t.writeMu.Lock()
+	first := !t.orderingFailed
+	t.orderingFailed = true
+	t.writeMu.Unlock()
+	if !first {
+		return
+	}
+	if obs := t.observer(); obs != nil {
+		obs.Defect(fmt.Errorf("transport: %d response writes were not recorded within %s, so a request that followed them cannot be ordered after them", n, limit))
+	}
+}
 
 // frame is one request frame the transport has read from a connection.
 type frame struct {

@@ -8,10 +8,12 @@ package session
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kfake"
 
@@ -198,6 +200,91 @@ func TestAControlActionWaitsForTheRecordOfAResponseItsClientHadRead(t *testing.T
 		synctest.Wait()
 		if err := <-settled; err != nil {
 			t.Fatalf("the control action did not proceed once the recording completed: %v", err)
+		}
+	})
+}
+
+// When the recording of a response a client had read cannot settle within the bound, the request that follows is still served, but the
+// order cannot be established, so the trace fails: no subscriber is given a trace that claims the request came after the response. A
+// response whose client does not read it (here, whose recording never completes) stalls the request loop once, for the bound, and not for
+// every request after it.
+func TestARequestThatCannotBeOrderedAfterAnUnrecordedResponseFailsTheTraceInsteadOfClaimingTheOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		network := new(kfake.VirtualNetwork)
+		s, err := New(context.Background(), "request-order-expiry", cluster.Spec{
+			Brokers:   1,
+			Topics:    []cluster.Topic{{Name: "t", Partitions: 1}},
+			Major:     3,
+			Minor:     7,
+			Endpoints: cluster.Endpoints{BasePort: 9092},
+			Network:   cluster.Network{Listen: network.Listen, Dial: network.DialContext},
+		}, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+
+		observer := &firstResponseSuspended{TransportObserver: transportObserver{s.obs}, entered: make(chan struct{}), release: make(chan struct{})}
+		defer observer.resume()
+		s.cl.Transport().Observe(observer)
+		sub, err := s.rec.Subscribe(recorder.StartOfSession())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Close()
+
+		request := func() chan error {
+			conn, err := network.DialContext(context.Background(), "tcp", s.Addrs()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			answered := make(chan error, 1)
+			go func() { answered <- readResponse(conn) }()
+			if _, err := conn.Write(metadataFrame()); err != nil {
+				t.Fatal(err)
+			}
+			return answered
+		}
+		if err := <-request(); err != nil {
+			t.Fatalf("the client did not receive the first response: %v", err)
+		}
+		<-observer.entered // the client has the response; its record never completes in this test
+
+		second := request()
+		synctest.Wait()
+		select {
+		case <-second:
+			t.Fatal("the second request was answered before the bound, while the order could still be established")
+		default:
+		}
+		time.Sleep(time.Minute) // only the watchdog's bound passes; nothing is released
+		if err := <-second; err != nil {
+			t.Fatalf("a request whose order cannot be established must still be served: %v", err)
+		}
+		// The bound is spent once: the next request is not made to wait for it again.
+		third := request()
+		synctest.Wait()
+		select {
+		case err := <-third:
+			if err != nil {
+				t.Fatalf("the third request failed: %v", err)
+			}
+		default:
+			t.Fatal("a later request waited for the bound again although the trace had already failed")
+		}
+
+		observer.resume()
+		synctest.Wait()
+		for {
+			_, err := sub.Next(context.Background())
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, recorder.ErrRecorderFailed) {
+				t.Fatalf("the trace must fail with the recorder failure, not complete or end otherwise: %v", err)
+			}
+			break
 		}
 	})
 }
