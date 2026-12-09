@@ -38,6 +38,7 @@ final class NativeActorSupportCases {
         expectRefusal("consumer.coordinator-outage-expiry", "45 s session timeout", target);
         expectRefusal("consumer.group-retention-disconnected", "GROUP_ID_NOT_FOUND", target);
         expectRefusal("produce.first-init-loss-unknown-id", "first read that ends in EOF", target);
+        expectRefusal("metadata.auto-create-transient", "unknown-topic retries", target);
         expectRefusal("metadata.broker-directory-omission", "produce overhead", target);
         expectRefusal("produce.replica-shortfall-before-apply", "minimum interval between refreshes", target);
         expectRefusal("produce.leader-outage-bootstrap-up", "delivery.timeout.ms", target);
