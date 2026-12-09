@@ -40,6 +40,8 @@ type Engine struct {
 	connector func() (string, bool)
 	// internal says whether the request being handled is one of the backend's own, set once before traffic.
 	internal func() bool
+	// beforeObserve runs in the request loop, before a request is counted and reported, set once before traffic.
+	beforeObserve func()
 
 	ruleSeq uint64
 	pend    map[kmsg.Request]*pendingFetch // guarded by mu
@@ -69,6 +71,16 @@ func (e *Engine) SetAttributionProbe(f func() bool) {
 func (e *Engine) SetInternalProbe(f func() bool) {
 	e.mu.Lock()
 	e.internal = f
+	e.mu.Unlock()
+}
+
+// SetBeforeObserve sets what the request loop does before it counts and reports a request of the system under test. The transport uses
+// it to let the responses already on their way to clients be recorded first, so a request a client sent after reading a response is
+// sequenced after that response's record, whatever the recorder's scheduling. It runs in the request loop, so it must be bounded and must
+// not wait for another request. Call it before traffic.
+func (e *Engine) SetBeforeObserve(f func()) {
+	e.mu.Lock()
+	e.beforeObserve = f
 	e.mu.Unlock()
 }
 
@@ -289,6 +301,16 @@ func (e *Engine) observe(r kmsg.Request) (kmsg.Response, error, bool) { //nolint
 	e.mu.Unlock()
 	if internal != nil && internal() {
 		return nil, nil, false
+	}
+
+	// A client sends a request only after it has read the response it depends on, but a response is visible to its client before its
+	// record is made. The responses already on their way are recorded first, so this request cannot be sequenced before the record of a
+	// response its client had already read. The wait covers the finite set that began before now and takes no engine lock.
+	e.mu.Lock()
+	before := e.beforeObserve
+	e.mu.Unlock()
+	if before != nil {
+		before()
 	}
 
 	// Resolving entities calls into the cluster, so it happens outside the engine's lock.

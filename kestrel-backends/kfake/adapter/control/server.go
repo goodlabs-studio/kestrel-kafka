@@ -289,6 +289,9 @@ func (s *Server) ArmRule(ctx context.Context, req *wire.ArmRuleRequest) (*wire.A
 	if err != nil {
 		return nil, err
 	}
+	if err := sess.Settle(ctx); err != nil {
+		return nil, translate(ctx, err)
+	}
 	rule, err := ruleOf(req.GetRule())
 	if err != nil {
 		return nil, invalid(ctx, "%v", err)
@@ -312,6 +315,9 @@ func (s *Server) ArmConnectionRule(ctx context.Context, req *wire.ArmConnectionR
 	sess, err := s.open(ctx, req.GetSessionId())
 	if err != nil {
 		return nil, err
+	}
+	if err := sess.Settle(ctx); err != nil {
+		return nil, translate(ctx, err)
 	}
 	r := req.GetRule()
 	if r.GetRefuse() == nil && r.GetStall() == nil && r.GetPace() == nil {
@@ -368,6 +374,9 @@ func (s *Server) DisarmRule(ctx context.Context, req *wire.DisarmRuleRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := sess.Settle(ctx); err != nil {
+		return nil, translate(ctx, err)
+	}
 	if err := sess.Disarm(req.GetRuleId()); err != nil {
 		// A rule that is not armed is not-found, never a silent success.
 		return nil, translate(ctx, err)
@@ -382,6 +391,9 @@ func (s *Server) ReleaseHold(ctx context.Context, req *wire.ReleaseHoldRequest) 
 	sess, err := s.open(ctx, req.GetSessionId())
 	if err != nil {
 		return nil, err
+	}
+	if err := sess.Settle(ctx); err != nil {
+		return nil, translate(ctx, err)
 	}
 	resolved, err := sess.Release(req.GetRuleId())
 	if err != nil {
@@ -488,6 +500,9 @@ func (s *Server) ExecuteMutation(ctx context.Context, req *wire.ExecuteMutationR
 	sess, err := s.open(ctx, req.GetSessionId())
 	if err != nil {
 		return nil, err
+	}
+	if err := sess.Settle(ctx); err != nil {
+		return nil, translate(ctx, err)
 	}
 	mut := req.GetMutation()
 	var err2 error
