@@ -3,6 +3,7 @@
 # includes a named region of one: --8<-- "<path below>:<region>".
 kestrel-consumer-acceptance/build.gradle.kts
 kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java
+kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java
 kestrel-tests/remote-go/conformance/crossclient_test.go
 kestrel-tests/remote-go/conformance/scenario_test.go
 kestrel-tests/remote-go/conformance/group_tx_test.go
