@@ -86,6 +86,7 @@ public final class NativeActorSupport {
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
                 reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
+            else if (a instanceof ProtocolProbePair p && !supports(a)) reasons.add("[not implemented] " + ProtocolProbe.problem(p).orElseThrow());
             else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
@@ -253,6 +254,7 @@ public final class NativeActorSupport {
         // delivery/refresh profile, so only discovery at the client's own defaults with auto-creation permitted is executed.
         if (a instanceof OpenDiscovery d) return d.allowAutoCreation() && d.unknownTopicRetries().isEmpty() && d.deliveryMillis() == 0
                 && d.metadataMinAgeMillis() == 0 && d.metadataMaxAgeMillis() == 0;
+        if (a instanceof ProtocolProbePair p) return ProtocolProbe.problem(p).isEmpty();
         if (a instanceof StartTransactionInit || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction) return true;
         if (a instanceof ObserveProducerIdentity || a instanceof SeedRecord || a instanceof ProcessOne || a instanceof ShareCoordinatorLookup
                 || a instanceof OpenRawProducer || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection) return true;

@@ -66,7 +66,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 
 <!-- BEGIN GENERATED COVERAGE -->
 
-162 default actor plans: **101 executable** by the Java native executor, 61 refused.
+162 default actor plans: **102 executable** by the Java native executor, 60 refused.
 
 | Plan | Obligations | Java native executor | Reasons refused | Tracked in |
 |---|---|---|---|---|
@@ -194,7 +194,7 @@ Every refusal reason maps to an issue, and the inventory test fails if one does 
 | `produce.topic-authorization-isolation` | NATIVE_CLIENT | executable |  |  |
 | `produce.two-topic-leader-move` | NATIVE_CLIENT | executable |  |  |
 | `produce.unknown-producer-recovery` | NATIVE_CLIENT | executable |  |  |
-| `protocol.unknown-tag-equivalence` | EXACT_WIRE | refused | [not implemented] unsupported native action: ProtocolProbePair | #375 |
+| `protocol.unknown-tag-equivalence` | EXACT_WIRE | executable |  |  |
 | `transaction.abortable-end-recovery` | NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
 | `transaction.abortable-produce-recovery` | NATIVE_CLIENT | refused | [consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do; [client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake | #361, #362 |
 | `transaction.acknowledged-abort-finality` | NATIVE_CLIENT | executable |  |  |

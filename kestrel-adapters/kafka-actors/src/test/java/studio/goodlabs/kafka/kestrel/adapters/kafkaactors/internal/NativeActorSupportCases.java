@@ -50,7 +50,13 @@ final class NativeActorSupportCases {
         expectRefusal("consumer.isolated-coordinator-move", "heartbeat cadence", target);
         expectRefusal("client.throttle-response-and-recovery", "unsupported native", target);
         expectRefusal("fetch.live-fenced-epoch", "FENCED_LEADER_EPOCH", target);
-        expectRefusal("protocol.unknown-tag-equivalence", "ProtocolProbePair", target);
+        // The default matrix (Produce v9 on the leader, ApiVersions v3 on a fresh connection) is executed; a cell this executor does not build is refused.
+        var probe = Catalogue.instantiate("protocol.unknown-tag-equivalence", "1", java.util.Map.of("matrix", "0:9:LEADER,3:12:ANY_BROKER"));
+        var reasons = NativeActorSupport.blockers(probe.definition(), target);
+        if (reasons.stream().noneMatch(r -> r.startsWith("[not implemented] protocol probe of API 3 v12 via ANY_BROKER"))) throw new AssertionError("probe cell refusal: " + reasons);
+        if (reasons.size() != 1) throw new AssertionError("only the unbuilt cell may be refused: " + reasons);
+        if (!NativeActorSupport.blockers(Catalogue.list().stream().filter(e -> e.id().equals("protocol.unknown-tag-equivalence")).findFirst().orElseThrow().definition(), target).isEmpty())
+            throw new AssertionError("the default probe matrix must be admitted");
     }
     /**
      * The native identity is established beside queued work only for the plans that declare that shape, so the change cannot reach any
