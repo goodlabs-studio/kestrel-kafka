@@ -6,11 +6,13 @@
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
@@ -31,11 +33,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  *
  * <p>Two questions are kept apart. {@link #applicability} asks, without starting a broker, which plans the real backend can validate at
  * all (the capabilities a plan needs are advertised by the backend or they are not), and writes the answer so it is evidence rather
- * than a guess. {@link #aQualifiedPlanPassesOnTheRealBackend} runs the plans named by the {@code kestrel.realKafkaPlans} system
- * property, or a default set, and requires a Passed verdict with judged evidence: admission on a target is not support, and only a
+ * than a guess. {@link #aRequestedPlanPassesOnTheRealBackend} runs the plans named by the {@code kestrel.realKafkaPlans} system
+ * property (there is no default, and it is not part of the conformance task, which must stay satisfiable: it is the
+ * {@code realKafkaActorQualification} task) and requires a Passed verdict with judged evidence: admission on a target is not support, and only a
  * run that passes is a qualification.
  */
-@Tag("real-kafka")
 class RealKafkaActorExecutorTest {
     private static final ExecutionTarget TARGET = new ExecutionTarget("kafka", Map.of("provisioner", "managed"));
 
@@ -43,6 +45,7 @@ class RealKafkaActorExecutorTest {
         return Kestrel.builder().sharedRegistry(registry).build();
     }
 
+    @Tag("real-kafka")
     @Test void applicability() throws Exception {
         var lines = new ArrayList<String>();
         var executor = new KafkaActorExecutor();
@@ -63,8 +66,24 @@ class RealKafkaActorExecutorTest {
         assertThat(lines).isNotEmpty();
     }
 
-    @Test void aQualifiedPlanPassesOnTheRealBackend() throws Exception {
-        var ids = List.of(System.getProperty("kestrel.realKafkaPlans", "transaction.native-produce-identity").split(","));
+    /** The plans a qualification names: at least one, and no blank entry (a trailing or doubled comma is a mistake, never an empty list that passes). */
+    static List<String> selection(String requested) {
+        assertThat(requested).as("name the plans to qualify: -PrealKafkaPlans=<plan-id>[,<plan-id>...]").isNotBlank();
+        var ids = Arrays.stream(requested.split(",", -1)).map(String::trim).toList();
+        assertThat(ids).as("every entry of the selection %s must name a plan", requested).isNotEmpty().doesNotContain("");
+        return ids;
+    }
+
+    @Test void aMalformedOrEmptySelectionIsRefusedNeverRunAsZeroPlans() {
+        for (var bad : new String[] {null, "", " ", ",", ",,", "a,", ",a", "a,,b", "a, ,b"})
+            assertThatThrownBy(() -> selection(bad)).as("selection %s", bad).isInstanceOf(AssertionError.class);
+        assertThat(selection("a, b")).containsExactly("a", "b");
+    }
+
+    @Tag("real-kafka-actor-qualification")
+    @Test void aRequestedPlanPassesOnTheRealBackend() throws Exception {
+        // Explicitly requested, never defaulted: a plan the real backend cannot validate (see the applicability inventory) fails here.
+        var ids = selection(System.getProperty("kestrel.realKafkaPlans"));
         var executor = new KafkaActorExecutor();
         try (var registry = BackendRegistry.of(List.of(new RealKafkaBackendProvider())); var kestrel = kestrel(registry)) {
             for (var id : ids) {

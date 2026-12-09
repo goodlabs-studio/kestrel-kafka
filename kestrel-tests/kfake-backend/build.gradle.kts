@@ -38,7 +38,7 @@ val DEFAULT_TEST_FORKS = 4
 
 tasks.test {
     // The Docker-network witness needs a Docker daemon, so it is opt-in (see dockerWitness below).
-    useJUnitPlatform { excludeTags("docker", "real-kafka") }
+    useJUnitPlatform { excludeTags("docker", "real-kafka", "real-kafka-actor-qualification") }
     dependsOn(buildSidecar)
     // Resolved when the task runs, so configuring the build never needs Go.
     jvmArgumentProviders.add(
@@ -129,6 +129,28 @@ val realKafkaConformance by tasks.registering(Test::class) {
     testClassesDirs = sourceSets["test"].output.classesDirs
     classpath = sourceSets["test"].runtimeClasspath
     useJUnitPlatform { includeTags("real-kafka") }
+    dependsOn(buildSidecar)
+    inputs.files(buildSidecar.get().outputs.files)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
+                "-Dkestrel.version=" + project.version,
+            )
+        },
+    )
+    // never up to date: whether Docker answers, and what real Kafka does, are not inputs Gradle can see
+    outputs.upToDateWhen { false }
+    testLogging { events("passed", "failed") }
+}
+
+val realKafkaActorQualification by tasks.registering(Test::class) {
+    description = "Qualifies the actor plans named by -PrealKafkaPlans on real Kafka (needs Docker; fails without plans, without Docker, or when a plan cannot run)."
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform { includeTags("real-kafka-actor-qualification") }
+    doFirst { require(providers.gradleProperty("realKafkaPlans").isPresent) { "name the plans to qualify: -PrealKafkaPlans=<plan-id>[,<plan-id>...]" } }
     dependsOn(buildSidecar)
     inputs.files(buildSidecar.get().outputs.files)
     jvmArgumentProviders.add(

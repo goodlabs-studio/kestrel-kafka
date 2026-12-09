@@ -146,6 +146,33 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         return begins;
     }
 
+    /**
+     * What an actor may do between a deferred native initialization and the first action that needs the identity. The initialization runs
+     * on an owned operation and the records queued beside it are sent, in order, when it completes. Until an action that needs the
+     * identity (AwaitAcks, EndTransaction, FailedCommit, AbandonTransaction, ResolveTransaction, ObserveProducerIdentity, ProcessOne)
+     * takes its outcome, the actor may only queue more work: a synchronous send, a quiet window, an attempt, a settlement or a second
+     * begin would act on a producer whose identity is not yet established, so a plan that does that is refused at admission. The wait for
+     * the identity is bounded by the initialization's own bound (max.block.ms); the timeout of the later action applies once it exists.
+     */
+    static List<String> deferredInitializationProblems(List<Action> actions) {
+        var problems = new ArrayList<String>();
+        for (int begin : identityBesideQueuedWork(actions)) {
+            var actor = ((BeginTransaction) actions.get(begin - 1)).actor();
+            for (int i = begin; i < actions.size(); i++) {
+                var a = actions.get(i);
+                if (a instanceof AwaitAcks x && x.actor().equals(actor) || a instanceof EndTransaction x1 && x1.actor().equals(actor)
+                        || a instanceof FailedCommit x2 && x2.actor().equals(actor) || a instanceof AbandonTransaction x3 && x3.actor().equals(actor)
+                        || a instanceof ResolveTransaction x4 && x4.actor().equals(actor)
+                        || a instanceof ObserveProducerIdentity x5 && x5.actor().equals(actor) || a instanceof ProcessOne x6 && x6.actor().equals(actor)) break;
+                String blocked = a instanceof Produce x ? x.actor() : a instanceof NoAcks x ? x.actor() : a instanceof ProduceAttempt x ? x.actor()
+                        : a instanceof SettleTransaction x ? x.actor() : a instanceof BeginTransaction x ? x.actor() : null;
+                if (actor.equals(blocked))
+                    problems.add("[not implemented] " + actor + " performs " + a.getClass().getSimpleName() + " while its native transaction initialization, queued beside work, is still outstanding; only queueing more work is supported before an action that needs the identity");
+            }
+        }
+        return problems;
+    }
+
     static final class Deadline {
         private final java.util.function.LongSupplier clock;
         private final long started;
@@ -205,16 +232,19 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         /** Present for a consume-transform-produce session: the group consumer whose record joins the transaction. */
         GroupInput input;
         Writer(KafkaProducer<byte[],byte[]> producer, boolean transactional) { this.producer = producer; this.transactional = transactional; }
-        /** Records queued while the native identity is still being established; sent, in order, once it is. Null when none is pending. */
-        List<ActorWorkload.Record> deferred;
+        /** Records queued while the native identity is still being established; sent, in order, when the initialization completes. */
+        final DeferredQueue<ActorWorkload.Record> deferral = new DeferredQueue<>();
+        /** An owned initialization has been started and its outcome not yet taken by an action that needs the identity. */
+        boolean initPending;
         int initOrdinal;
+        /** The one budget of the initialization and of sending the work queued beside it, counted from when it began. */
+        Deadline initBudget;
         void queue(String topic, ActorWorkload.Record record) {
             synchronized (this) {
                 pending++;
                 submitted.add(record);
-                if (deferred != null) { deferred.add(record); return; }
             }
-            dispatch(topic, record);
+            if (!deferral.offer(record)) dispatch(topic, record);
         }
         void dispatch(String topic, ActorWorkload.Record record) {
             producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())), (metadata, error) -> {
@@ -1190,27 +1220,30 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     }
     /** Initialize and begin on an owned operation, so the actor returns while the identity exchange may still be outstanding. */
     private void startIdentity(int ordinal, String actor, Writer w) {
-        w.deferred = new ArrayList<>();
+        w.deferral.begin();
+        w.initBudget = new Deadline(submissionBound(actor));
+        w.initPending = true;
         w.initOrdinal = ordinal;
         operations.launch(ordinal, actor, "kestrel-native-init-" + actor, () -> {
             w.producer.initTransactions();
             w.producer.beginTransaction();
+            w.deferral.flush(record -> w.dispatch(plan.topic(), record)); // sent because the identity exists, not because a later action asks
             return null;
         }, () -> { /* cancellation interrupts the thread; the client's own wait is interruptible */ }, submissionBound(actor));
     }
     /** The writer, once any outstanding identity has been established and the work queued beside it has been sent. */
     private Writer identifiedWriter(String id) throws Exception {
         var w = writer(id);
-        if (w.deferred != null) {
+        if (w.initPending) {
             var tracked = Objects.requireNonNull(operations.get(w.initOrdinal), "no outstanding initialization at " + w.initOrdinal);
-            tracked.op().await(tracked.timeoutMillis() + 5_000L);
+            // The initialization and the sending of the work queued beside it share one budget counted from when it began; what is left of
+            // it, not a fresh one, bounds this wait, and the grace is only for the worker thread to be joined.
+            tracked.op().await(TimeUnit.NANOSECONDS.toMillis(w.initBudget.left()) + 5_000L);
             operations.release(w.initOrdinal);
+            w.initPending = false;
             w.identified = true;
             w.inTransaction = true;
             w.used = true;
-            var queued = w.deferred;
-            w.deferred = null;
-            for (var record : queued) w.dispatch(plan.topic(), record);
         }
         return w;
     }
@@ -1330,15 +1363,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private void readback(Readback a) throws Exception { readExpected(plan.topic(), a.isolation(), a.records(), 30_000); }
     /** A fresh native subscriber reads the exact per-partition prefix of every declared topic, in the declared isolation. */
     private void readTopics(ReadTopics a) throws Exception {
-        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), a.timeoutMillis());
+        var deadline = new Deadline(a.timeoutMillis()); // one budget for the action, however many topics it reads
+        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), deadline);
     }
     private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, int timeoutMillis) throws Exception {
+        readExpected(topic, isolation, records, new Deadline(timeoutMillis));
+    }
+    private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, Deadline deadline) throws Exception {
         var expected = new LinkedHashMap<TopicPartition,Deque<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>>();
         for (var record : records) expected.computeIfAbsent(tp(topic,record.partition()),ignored -> new ArrayDeque<>()).add(record);
         var client = consumer("readback",isolation,ResetPolicy.EARLIEST,0,0);
         try {
             client.assign(expected.keySet()); for (var p : expected.keySet()) client.seek(p,0);
-            var deadline = new Deadline(timeoutMillis);
             while (expected.values().stream().anyMatch(q -> !q.isEmpty())) {
                 for (ConsumerRecord<byte[],byte[]> got : client.poll(deadline.remaining())) {
                     var queue = expected.get(tp(got.topic(),got.partition()));
