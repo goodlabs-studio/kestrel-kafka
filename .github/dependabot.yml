@@ -3,6 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # -- END LICENSE HEADER ---------------------------------------
 version: 2
+
+# Routine maintenance is grouped: one pull request per ecosystem and directory for minor and patch updates, not one per
+# dependency. Major versions are not proposed here (the ignore rule below): a major upgrade (a JUnit, Gradle or Kafka major, for
+# example) is a deliberate change with its own issue, qualification and evidence, not routine maintenance. Security updates are
+# configured by the repository's Dependabot security settings, not by this file; they must keep arriving, so nothing here is
+# meant to silence them.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -11,8 +17,12 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      actions:
+      routine:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gradle
     directory: /
@@ -21,6 +31,13 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 5
+    groups:
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gradle
     directory: /kestrel-consumer-acceptance
@@ -29,6 +46,13 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 3
+    groups:
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gomod
     directory: /kestrel-backends/kfake
@@ -37,6 +61,13 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 3
+    groups:
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gomod
     directory: /kestrel-tests/remote-go
@@ -45,6 +76,13 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 3
+    groups:
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: gomod
     directory: /kestrel-docs/tools
@@ -53,3 +91,10 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     open-pull-requests-limit: 2
+    groups:
+      routine:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
