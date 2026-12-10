@@ -5,24 +5,68 @@
 
 name: Publish documentation
 
-# A maintainer explicitly authorizes publication after launch. The ordinary build stays read-only.
+# The site follows main: it is published after a `build` run of a push to main succeeded, docs-examples-gate included (#503).
+# The ordinary build stays read-only and publishes nothing. A maintainer can publish the tip of main by hand (recovery); that
+# run is verified exactly like an automatic one.
 on:
+  workflow_run:
+    workflows: [build]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
 
 permissions: {}
+
+# One publication at a time, never cancelled half-way. A run that waits is replaced by a newer one, and a run for a commit that
+# is no longer the tip of main publishes nothing, so a retry or a late run cannot overwrite a newer site.
 concurrency:
   group: docs-pages
   cancel-in-progress: false
 
 jobs:
-  build:
-    if: ${{ github.repository == 'goodlabs-studio/kestrel-kafka' && github.ref == 'refs/heads/main' && !github.event.repository.private }}
+  verify:
+    # The branch filter alone is not enough: a pull request from a fork's own main reports head_branch main, so the script also
+    # requires a push event of this repository. A manual run must start from main.
+    if: >-
+      ${{ github.repository == 'goodlabs-studio/kestrel-kafka' && !github.event.repository.private
+      && ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+    outputs:
+      publish: ${{ steps.verify.outputs.publish }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      # The script comes from the default branch's checkout, not from the commit being published.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: bash .github/scripts/docs-publish-verify.sh verify
+  build:
+    needs: verify
+    if: ${{ needs.verify.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.current.outputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          # The verified commit, never the moving tip of main.
+          ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -38,12 +82,22 @@ jobs:
       - name: Build and verify the hosted site
         env:
           SITE_URL: ${{ vars.KESTREL_DOCS_SITE_URL || 'https://goodlabs-studio.github.io/kestrel-kafka/' }}
-        run: bash .github/scripts/gradle-retry.sh docs "-Pkestrel.docs.siteUrl=$SITE_URL"
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+        run: bash .github/scripts/gradle-retry.sh docs "-Pkestrel.docs.siteUrl=$SITE_URL" "-Pkestrel.docs.revision=$SOURCE_SHA"
+      # The build takes minutes: confirm the commit is still the tip of main right before the site is handed over.
+      - id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+        run: bash .github/scripts/docs-publish-verify.sh current
+      - if: ${{ steps.current.outputs.publish == 'true' }}
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: kestrel-docs/build/docs/site
   deploy:
     needs: build
+    if: ${{ needs.build.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write

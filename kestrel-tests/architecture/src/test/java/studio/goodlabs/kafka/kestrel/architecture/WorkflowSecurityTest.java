@@ -36,6 +36,7 @@ class WorkflowSecurityTest {
     private static final Pattern PINNED = Pattern.compile("[^@]+@[0-9a-f]{40}( .*)?");
     private static final String RELEASE_WORKFLOW = "release.yml";
     private static final String RELEASE_TOKEN = "RELEASE_PLEASE_TOKEN";
+    private static final String PAGES_WORKFLOW = "docs-pages.yml";
 
     private static Path repositoryRoot() {
         // Gradle runs the tests of a module with the module directory as the working directory.
@@ -232,6 +233,66 @@ class WorkflowSecurityTest {
         assertThat(text.substring(text.lastIndexOf("googleapis/release-please-action", prOnly), prOnly))
                 .contains("steps.release.outputs.release_created != 'true'");
         assertThat(text).as("the tag is never looked up with an unauthenticated git call").doesNotContain("ls-remote");
+    }
+
+    /** The site is published after a verified push build of main, or by hand from main; never for a pull request or a fork (#503). */
+    @Test
+    void theSiteIsPublishedOnlyAfterAVerifiedBuildOfMainOrByHand() throws IOException {
+        Map<String, Object> workflow = load(workflows().resolve(PAGES_WORKFLOW));
+        Map<String, Object> triggers = triggers(workflow);
+
+        assertThat(triggers.keySet()).as("never a pull request, a push or a schedule").containsExactlyInAnyOrder("workflow_run", "workflow_dispatch");
+        assertThat(triggers.get("workflow_run")).as("after a completed build run of main, and nothing else")
+                .isEqualTo(Map.of("workflows", List.of("build"), "branches", List.of("main"), "types", List.of("completed")));
+        assertThat(workflow.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
+        assertThat(secretsIn(workflow)).as("no secret is needed").isEmpty();
+        assertThat(new Yaml().dump(workflow.get("concurrency"))).as("publications are serialized and never cancelled half-way")
+                .contains("group: docs-pages").contains("cancel-in-progress: false");
+
+        Map<String, Map<String, Object>> jobs = jobs(workflow);
+        String gate = String.valueOf(jobs.get("verify").get("if"));
+        assertThat(gate).as("only the public upstream repository").contains("goodlabs-studio/kestrel-kafka").contains("repository.private");
+        assertThat(gate).as("an automatic run needs a successful build").contains("workflow_run.conclusion == 'success'");
+        assertThat(gate).as("a manual run starts from main").contains("github.ref == 'refs/heads/main'");
+        assertThat(jobs.get("verify").get("permissions")).as("the verification reads the repository and the build's runs")
+                .isEqualTo(Map.of("contents", "read", "actions", "read"));
+        assertThat(jobs.get("build").get("permissions")).as("the build reads the repository and nothing else").isEqualTo(Map.of("contents", "read"));
+        assertThat(jobs.get("deploy").get("permissions")).as("only the deployment may publish")
+                .isEqualTo(Map.of("pages", "write", "id-token", "write"));
+        assertThat(jobs.get("build").get("needs")).as("the build follows the verification").isEqualTo("verify");
+        assertThat(jobs.get("deploy").get("needs")).as("the deployment follows the build").isEqualTo("build");
+    }
+
+    /** What is built is the verified commit, so a moving main cannot change the site between verification and build. */
+    @Test
+    void theSiteIsBuiltFromTheVerifiedCommitAndOnlyWhileItIsTheTipOfMain() throws IOException {
+        Map<String, Map<String, Object>> jobs = jobs(load(workflows().resolve(PAGES_WORKFLOW)));
+        String build = new Yaml().dump(jobs.get("build"));
+        String verify = new Yaml().dump(jobs.get("verify"));
+        String script = Files.readString(repositoryRoot().resolve(".github/scripts/docs-publish-verify.sh"));
+
+        assertThat(verify).as("the commit comes from the triggering run, or from the manual run's own commit")
+                .contains("github.event.workflow_run.head_sha || github.sha");
+        assertThat(steps(jobs.get("build"), "actions/checkout").get("ref")).as("the build checks out the verified commit")
+                .isEqualTo("${{ needs.verify.outputs.sha }}");
+        assertThat(build).as("it builds the hosted site naming that commit").contains("kestrel.docs.siteUrl").contains("kestrel.docs.revision");
+        assertThat(build.indexOf("docs-publish-verify.sh current")).as("the tip of main is checked after the build, before the upload")
+                .isGreaterThan(build.indexOf("gradle-retry.sh docs")).isLessThan(build.indexOf("upload-pages-artifact"));
+        assertThat(String.valueOf(jobs.get("deploy").get("if"))).as("the deployment needs that last check")
+                .contains("needs.build.outputs.publish == 'true'");
+        assertThat(script).as("the build run must be a successful push of this repository to main, with the examples gate passed")
+                .contains(".event != \"push\"").contains(".head_branch != \"main\"").contains(".head_repository.full_name != $repo")
+                .contains("docs-examples-gate").contains(".head_sha != $sha");
+    }
+
+    @Test
+    void everyActionOfThePublicationWorkflowIsPinnedToACommit() throws IOException {
+        jobs(load(workflows().resolve(PAGES_WORKFLOW))).forEach((name, job) -> {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> steps = (List<Map<String, Object>>) job.get("steps");
+            steps.stream().map(step -> step.get("uses")).filter(java.util.Objects::nonNull).forEach(uses ->
+                    assertThat(String.valueOf(uses)).as("pages/" + name + " step uses a pinned action").matches(PINNED));
+        });
     }
 
     @Test

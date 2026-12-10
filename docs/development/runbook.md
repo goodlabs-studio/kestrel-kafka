@@ -23,6 +23,7 @@ documents it, so CI does not repeat them: run the ones that match a change, and 
 | The release scripts | `test-release-flow.sh` |
 | `check-pr-title.sh` | `test-check-pr-title.sh` |
 | `gradle-retry.sh` | `test-gradle-retry.sh` |
+| `docs-publish-verify.sh` | `test-docs-publish-verify.sh` |
 | The documentation toolchain (tool versions, the virtual-environment handling, anything that could make the site differ between builds) | `docs-venv-recovery.sh`, `docs-reproducibility.sh` |
 
 The incrementality scripts edit and restore two Go files and refuse to start if either has an uncommitted change. CI still runs the real

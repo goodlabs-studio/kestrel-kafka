@@ -97,14 +97,18 @@ The default `./gradlew docs` remains an offline-capable artifact. For a hosted b
 
 This sets canonical URLs, generates a populated sitemap and uses ordinary web search assets rather than offline search. `docsVerify` checks that sitemap URLs resolve to HTML, that canonical tags agree, that key entry points have descriptions, and that listed pages are not marked `noindex`. The read-only CI job checks both modes. Staged snippet inputs are not shipped; snippets still render in the guide.
 
-After the repository is public and the examples gate on `main` is green:
+The site is published automatically (#503). **Publish documentation** (`docs-pages.yml`) runs after a `build` run of a push to `main` completes, and publishes only when that run succeeded, `docs-examples-gate` included. Its `verify` job (`.github/scripts/docs-publish-verify.sh`) re-checks through the API that the run belongs to this repository, was a push (not a fork's pull request) to `main`, built the exact commit being published and passed the gate. The site is then built from that commit, not from the moving tip of `main`, with a read-only token; only the separate deployment job can publish. A commit that is no longer the tip of `main` (checked again right before the upload) is skipped, not an error, so a late or retried run never overwrites a newer site; the newer commit publishes its own. Each page's banner states the development version and, in a published build, the commit it was built from (`-Pkestrel.docs.revision=<sha>`).
 
-1. In repository **Settings → Pages**, select **GitHub Actions** as the source. Run **Publish documentation** on `main`. It builds and verifies with a read-only token; only the separate deployment job can publish. It is manual and restricted to the public upstream repository.
+To recover (for example after a Pages outage), run **Publish documentation** by hand on `main`. It publishes the tip of `main` after the same verification, so it fails when that commit has no successful build; it is never a way around CI.
+
+One-time setup, once the repository is public:
+
+1. In repository **Settings → Pages**, select **GitHub Actions** as the source. The workflow is restricted to the public upstream repository.
 2. Prefer one stable documentation URL. The default is `https://goodlabs-studio.github.io/kestrel-kafka/`; if using a custom domain, configure DNS and Pages HTTPS first, and set the repository Actions variable `KESTREL_DOCS_SITE_URL` to the matching absolute HTTPS URL ending in `/`. Do not publish with canonical URLs for a different host or path.
 3. Check that the deployed home page, Java/remote quickstarts and `sitemap.xml` return HTTP 200 without authentication. Inspect canonical tags and try navigation/search from a deep link, including on mobile. Add a public link from the repository README and from [GoodLabs Studio](https://goodlabs.studio) after deployment is live.
 4. Verify the site in Google Search Console and Bing Webmaster Tools; submit the deployed `sitemap.xml`. Check indexing reports and URL inspection. A sitemap is a discovery hint, not a guarantee of indexing. For a custom root domain, a root `/robots.txt` may advertise the sitemap; a project-path robots file does not govern the GitHub Pages origin.
 
-The hosted site is a snapshot of `main`, not a release-specific manual. Do not claim that a documented feature is available in an older pinned distribution. Keep one canonical public URL rather than publishing identical sites under several names. Maintain release-specific docs separately if the compatibility burden warrants it.
+The hosted site is a snapshot of `main`, not a release-specific manual. Do not claim that a documented feature is available in an older pinned distribution. Keep one canonical public URL rather than publishing identical sites under several names. Maintain release-specific docs separately if the compatibility burden warrants it (the hook `hooks/repo_links.py` links source files to `main`, which would change then).
 
 
 ## Developer learning path and review criteria
