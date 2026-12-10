@@ -89,7 +89,7 @@ class InterposerOverKfakeTest {
                 ClusterSession session = new RealKafkaBackendProvider().create(Map.of(
                                 "bootstrap", kfake.bootstrapEndpoints().addresses().get(0),
                                 "witness-bootstrap", kfake.bootstrapEndpoints().addresses().get(0),
-                                "kafka-release", "3.9.0",
+                                "kafka-release", "3.9.2",
                                 "interposer-port", String.valueOf(freePort())))
                         .start(new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 9)))) {
             ObservationProbe probe = ObservationProbe.subscribe(session, ReplayPosition.startOfSession());
@@ -141,7 +141,7 @@ class InterposerOverKfakeTest {
                 ClusterSession session = new RealKafkaBackendProvider().create(Map.of(
                                 "bootstrap", kfake.bootstrapEndpoints().addresses().get(0),
                                 "witness-bootstrap", kfake.bootstrapEndpoints().addresses().get(0),
-                                "kafka-release", "3.9.0",
+                                "kafka-release", "3.9.2",
                                 "interposer-port", String.valueOf(freePort())))
                         .start(new ClusterSpecification(1, List.of(), KafkaTarget.of(3, 9)))) {
             var profile = session.effectiveCompatibility().orElseThrow().brokers().values().iterator().next();

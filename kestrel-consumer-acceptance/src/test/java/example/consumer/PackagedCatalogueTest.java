@@ -85,7 +85,7 @@ class PackagedCatalogueTest {
             Catalogue.Entry entry =
                     kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", "orders", "prefix", "example-"));
             ExternalWorkloadBinding binding =
-                    ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.0", Set.of()));
+                    ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.2", Set.of()));
             RunOptions options = new RunOptions(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())));
 
             try (ExternalRun run = kestrel.scenarios().startExternal(entry, options, binding)) {

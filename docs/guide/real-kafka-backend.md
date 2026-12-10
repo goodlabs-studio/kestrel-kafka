@@ -45,7 +45,7 @@ provisioner when the second is.
 | `provisioner` | `external` (default), or `managed` when the managed artifact is on the classpath |
 | `bootstrap`, `witness-bootstrap` | the cluster to use and a second listener of it that is never interposed (`external`) |
 | `broker-id`, `kafka-release` | what the cluster is, for the record (`external`; an unknown release stays `unknown`) |
-| `kafka-image` | the image (`managed`; default `apache/kafka:3.9.0`) |
+| `kafka-image` | the image (`managed`; default `apache/kafka:3.9.2`) |
 | `interposer-listen-host`, `interposer-port`, `interposer-advertised-host` | where the workload connects; the advertised host must be reachable from where the workload runs |
 | `startup-timeout`, `event-retention` | seconds for provisioning, and events kept for replay |
 
@@ -72,7 +72,7 @@ session (`Opened.witness_bootstrap_servers`). A scenario run does not return it 
 ## What is verified
 
 Two fault scenarios are compared with kfake and retained as **Reproduced**: `produce.lost-ack-retry`, variant
-`withhold-before-send`, and `produce.before-apply-disconnect`, on Apache Kafka 3.9.0 with `kafka-clients` 3.9.0 and the
+`withhold-before-send`, and `produce.before-apply-disconnect`, on Apache Kafka 3.9.2 with `kafka-clients` 3.9.2 and the
 recorded configuration. The other declared variant of the first, `disconnect-after-apply`, is not comparable (the
 interposer has no such phase) and stays Unverified. That says nothing about other Kafka releases, clients or faults; see the [fidelity catalogue](../conformance/fidelity-catalogue.tsv) and
 ADR-0009. To run the real-Kafka tests: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` (needs Docker, fails

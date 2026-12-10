@@ -34,7 +34,7 @@ import org.testcontainers.utility.DockerImageName;
 public final class RealKafkaFixture implements AutoCloseable {
 
     /** The release under test. A new release is a new constant and new cells, each "not run" until run. */
-    public static final String RELEASE = "3.9.0";
+    public static final String RELEASE = "3.9.2";
 
     public static final String IMAGE = "apache/kafka:" + RELEASE;
 

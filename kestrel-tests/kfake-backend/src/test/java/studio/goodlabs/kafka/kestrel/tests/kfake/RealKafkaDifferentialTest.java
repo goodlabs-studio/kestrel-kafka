@@ -68,7 +68,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 @Tag("real-kafka")
 class RealKafkaDifferentialTest {
 
-    private static final String RELEASE = "3.9.0";
+    private static final String RELEASE = "3.9.2";
 
     /** A scenario: its identity, the topic it needs, what its workload reports, and which of that must agree. */
     private record Scenario(String id, String topic, Map<String, String> clientConfig, Comparison.Contract contract,

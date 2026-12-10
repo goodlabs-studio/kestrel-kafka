@@ -43,7 +43,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
  * {@code fault.before-apply.error.api-22.code-N} with exactly that code is the protocol contract of {@link RawErrorCodeContract}
  * (the encoded answer, the correlation id, a response that names no producer, one application, the attributable trace); the cell is advertised
  * on that proof. What a client does with the answer is the client's own behaviour and is proven here, for an unmodified Java
- * producer (kafka-clients 3.9.0) that asks for its producer id on its first send, with ordinary traffic from {@link InitProducerIdTraffic}:
+ * producer (kafka-clients 3.9.2) that asks for its producer id on its first send, with ordinary traffic from {@link InitProducerIdTraffic}:
  *
  * <ul>
  *   <li>a retriable code (15, 51) is retried by the client, which gets its producer id and the record is acknowledged;

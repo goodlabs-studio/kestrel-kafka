@@ -20,7 +20,7 @@ import org.apache.kafka.common.utils.AppInfoParser;
  * the Kafka adapter sees this, and it is not a general facility for client internals.
  */
 final class ProducerIdentityProbe {
-    /** The kafka-clients series whose internals this reads; the pinned client is 3.9.0. */
+    /** The kafka-clients series whose internals this reads; the pinned client is 3.9.2. */
     static final String SUPPORTED_SERIES = "3.9.";
 
     /** What the client holds: both are -1 until it has initialized its transactional identity. */
