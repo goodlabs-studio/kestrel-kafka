@@ -34,9 +34,11 @@ import studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.api.RunOptions;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
 /**
  * A catalogue experiment, reused from a project that sees only the published artifacts: discover a revision, bind its
@@ -44,15 +46,16 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * so a packaged consumer runs a catalogue definition as an external workload: KESTREL owns the cluster, the fault and the
  * verdict, and the test drives an ordinary Kafka producer through the checkpoints the definition declares.
  *
- * <p>The engine's verdict does not replace the test's own checks: the definition requires the workload to read its
- * records back through the system under test, and a difference fails the outer test even when the engine passes.
+ * <p>The definition requires the workload to read its records back through the system under test and to report what it read.
+ * KESTREL judges that readback with the rest of the experiment: a run completed without it, or with records that differ from the
+ * declared ones, is not a pass.
  */
 @Timeout(300)
 class PackagedCatalogueTest {
 
     // --8<-- [start:catalogue-bind]
     private static final Catalogue.Reference LOST_ACKNOWLEDGEMENT =
-            new Catalogue.Reference("produce.after-apply-response-loss-retry", "4");
+            new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");
 
     private static Kestrel kestrel(Path sidecarCache) {
         return Kestrel.builder()
@@ -95,23 +98,27 @@ class PackagedCatalogueTest {
                 }
                 String bootstrap = state.bootstrapServers().get(0);
 
-                // The phases of the definition, in order: arrive at a checkpoint, wait for its resume, then send.
+                // The phases of the definition, in order: arrive at a checkpoint, wait for its resume, then send. The phases
+                // that declare a readback (here the third and the last, by position) need what the client actually read.
+                List<ReadbackReport.ObservedRecord> readAtRetried;
+                List<ReadbackReport.ObservedRecord> readAtEnd;
                 try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(idempotentProducer(bootstrap))) {
                     arriveAndAwaitResume(run, "ready");
                     send(producer, "example-before");
                     arriveAndAwaitResume(run, "baseline");
                     send(producer, "example-ambiguous");
+                    readAtRetried = readBack(bootstrap, 2);
                     arriveAndAwaitResume(run, "retried");
                     send(producer, "example-after");
+                    readAtEnd = readBack(bootstrap, 3);
                 }
-                List<String> readBack = readBack(bootstrap, 3);
-                run.complete(new ExternalRun.Bare());
+                run.complete(ExternalRun.Legacy.readback(new ReadbackReport(List.of(
+                        new ReadbackReport.Observation(2, ReadIsolation.READ_UNCOMMITTED, readAtRetried),
+                        new ReadbackReport.Observation(3, ReadIsolation.READ_UNCOMMITTED, readAtEnd)))));
 
                 assertThat(run.await(Duration.ofSeconds(60)).scenario().outcome())
                         .isInstanceOfSatisfying(ScenarioOutcome.Passed.class, passed ->
                                 assertThat(passed.assertions()).allMatch(AssertionResult::passed));
-                // The caller's own duty, checked whatever the engine says.
-                assertThat(readBack).containsExactly("example-before", "example-ambiguous", "example-after");
             }
         }
     }
@@ -141,24 +148,28 @@ class PackagedCatalogueTest {
                 .get(30, TimeUnit.SECONDS);
     }
 
-    private static List<String> readBack(String bootstrap, int expected) {
+    private static List<ReadbackReport.ObservedRecord> readBack(String bootstrap, int expected) {
         Properties config = new Properties();
         config.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
         config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_uncommitted");
         config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        List<String> values = new ArrayList<>();
+        List<ReadbackReport.ObservedRecord> observed = new ArrayList<>();
         TopicPartition partition = new TopicPartition("orders", 0);
         try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(config)) {
             consumer.assign(List.of(partition));
             consumer.seekToBeginning(List.of(partition));
             long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-            while (values.size() < expected && System.nanoTime() < deadline) {
+            while (observed.size() < expected && System.nanoTime() < deadline) {
                 for (ConsumerRecord<byte[], byte[]> record : consumer.poll(Duration.ofMillis(200))) {
-                    values.add(new String(record.value(), StandardCharsets.UTF_8));
+                    observed.add(new ReadbackReport.ObservedRecord(
+                            record.partition(),
+                            record.offset(),
+                            record.key() == null ? null : new String(record.key(), StandardCharsets.UTF_8),
+                            record.value() == null ? null : new String(record.value(), StandardCharsets.UTF_8)));
                 }
             }
         }
-        return values;
+        return observed;
     }
 }

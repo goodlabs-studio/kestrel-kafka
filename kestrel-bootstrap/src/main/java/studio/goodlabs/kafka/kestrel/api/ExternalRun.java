@@ -42,7 +42,23 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.*;
 public final class ExternalRun implements AutoCloseable {
     public sealed interface Completion permits Bare, Legacy, Actors {}
     public record Bare() implements Completion {}
-    public record Legacy(KafkaWorkloadReport report) implements Completion { public Legacy { Objects.requireNonNull(report); } }
+    /**
+     * What a workload without a typed actor plan reports: the records it sent ({@code report}), what it read back through the
+     * system under test ({@code readback}), or both. At least one is present. A definition that declares a readback judges it,
+     * so a run that completes without a matching {@code readback} is not a pass.
+     */
+    public record Legacy(KafkaWorkloadReport report, ReadbackReport readback) implements Completion {
+        public Legacy {
+            if (report == null && readback == null) throw new IllegalArgumentException("a legacy completion reports something");
+        }
+        public Legacy(KafkaWorkloadReport report) { this(Objects.requireNonNull(report), null); }
+        public static Legacy readback(ReadbackReport readback) { return new Legacy(null, Objects.requireNonNull(readback)); }
+        WorkloadObservations observations() {
+            if (report == null) return readback;
+            if (readback == null) return report;
+            return new WorkloadObservationBundle(List.of(report, readback));
+        }
+    }
     public record Actors(ActorReportContract.Completion report) implements Completion { public Actors { Objects.requireNonNull(report); } }
     public record State(List<String> bootstrapServers, List<String> checkpoints, List<String> arrived,
             List<String> resumed, List<String> barriers, boolean completed, boolean cancelled, boolean terminal) {
@@ -130,7 +146,7 @@ public final class ExternalRun implements AutoCloseable {
             if (completion instanceof Legacy legacy) {
                 if (definition.scenario().assertions().stream().noneMatch(a -> a instanceof EvidenceAssertion e && e.requiresWorkload()))
                     throw new IllegalArgumentException("no portable assertion reads the workload report");
-                observations=legacy.report();
+                observations=legacy.observations();
             }
         }
         control.complete(completion,observations);

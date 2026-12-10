@@ -188,22 +188,24 @@ public final class Catalogue {
 
     private static List<Reference> registered() {
         var refs = new ArrayList<Reference>();
-        add(refs, PRODUCE, "1");
-        add(refs, PRODUCE, "2");
-        add(refs, TRANSACTION, "1");
-        add(refs, PRODUCE, "3");
-        add(refs, TRANSACTION, "2");
+        // Revisions that declare a client readback are registered only as the revisions that enforce it (#455); the
+        // earlier revisions, whose Passed did not establish the readback, are retired and are no longer registered.
+        add(refs, PRODUCE, "5");
+        add(refs, PRODUCE, "6");
+        add(refs, TRANSACTION, "3");
+        add(refs, PRODUCE, "7");
+        add(refs, TRANSACTION, "4");
         add(refs, OFFSET, "1");
-        add(refs, LEADER, "1");
+        add(refs, LEADER, "2");
         add(refs, OFFSET, "2");
-        add(refs, PRODUCE, "4");
+        add(refs, PRODUCE, "8");
         add(refs, DURABILITY, "1");
-        add(refs, ROUNDTRIP, "1");
+        add(refs, ROUNDTRIP, "2");
         add(refs, DISCOVERY, "1");
         add(refs, METADATA_ISOLATION, "1");
         add(refs, TRIGGERED_LEADER, "1");
         add(refs, PARTIAL_COMMIT, "1");
-        add(refs, APPLIED_TIMEOUT, "1");
+        add(refs, APPLIED_TIMEOUT, "2");
         add(refs, ActorCatalogue.COOPERATIVE, "1");
         add(refs, ActorCatalogue.LEAVE, "1");
         add(refs, ActorCatalogue.PIPELINE, "1");
@@ -399,6 +401,22 @@ public final class Catalogue {
         if (DirectConsumerCatalogue.IDS.contains(id)) return DirectConsumerCatalogue.instantiate(id,arguments);
         if (PartitionRecoveryCatalogue.IDS.contains(id)) return PartitionRecoveryCatalogue.instantiate(id,arguments);
         if (TransactionProtocolCatalogue.IDS.contains(id)) return TransactionProtocolCatalogue.instantiate(id,arguments);
+        return withRevision(instantiateRecipe(id, recipeRevision(id, revision), arguments), revision);
+    }
+
+    /** Enforcing revision to the recipe revision it builds on; the recipe is unchanged, the revision adds the readback obligation (#455). */
+    private static final Map<String,Map<String,String>> ENFORCED = Map.of(
+            PRODUCE, Map.of("5","1","6","2","7","3","8","4"),
+            TRANSACTION, Map.of("3","1","4","2"),
+            LEADER, Map.of("2","1"),
+            ROUNDTRIP, Map.of("2","1"),
+            APPLIED_TIMEOUT, Map.of("2","1"));
+    private static String recipeRevision(String id, String revision) { return ENFORCED.getOrDefault(id, Map.of()).getOrDefault(revision, revision); }
+    private static Entry withRevision(Entry e, String revision) {
+        return e.revision().equals(revision) ? e : new Entry(e.id(), revision, e.description(), e.definition(), e.parameters(), e.arguments(),
+                e.topic(), e.group(), e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
+    }
+    private static Entry instantiateRecipe(String id, String revision, Map<String,String> arguments) {
         var params = (DISCOVERY.equals(id) || PARTIAL_COMMIT.equals(id)) ? DISCOVERY_PARAMETERS : METADATA_ISOLATION.equals(id) ? ISOLATION_PARAMETERS :
                 BASELINES.contains(id) ? RECORD_PARAMETERS : OFFSET.equals(id) ? OFFSET_PARAMETERS : (PRODUCE.equals(id) && List.of("3","4").contains(revision)
                 || TRANSACTION.equals(id) && "2".equals(revision) || LEADER.equals(id)) ? RECORD_PARAMETERS : List.<Fragment.Parameter>of();
@@ -412,6 +430,26 @@ public final class Catalogue {
         if (LEADER.equals(id)) return leader(params,bound,topic,prefix);
         return offset(revision,params,bound,topic);
     }
+    /** Every phase that declares a readback becomes a verdict-bearing obligation: the workload must report what it read (#455). */
+    private static List<Assertion> withReadback(List<Assertion> assertions, List<Phase> phases) {
+        var expected = new ArrayList<ReadbackOracle.Expected>();
+        for (int i = 0; i < phases.size(); i++) {
+            int index = i;
+            phases.get(i).readback().ifPresent(r -> expected.add(new ReadbackOracle.Expected(index, r.isolation(),
+                    r.records().stream().map(x -> new ReadbackOracle.ExpectedRecord(x.partition(), x.offset(), x.key(), x.value())).toList())));
+        }
+        if (expected.isEmpty()) return assertions;
+        var all = new ArrayList<>(assertions);
+        all.add(new ReadbackOracle(expected));
+        return List.copyOf(all);
+    }
+    private static List<String> withReadbackInstruction(List<String> instructions, List<Phase> phases) {
+        if (phases.stream().noneMatch(p -> p.readback().isPresent())) return instructions;
+        var all = new ArrayList<>(instructions);
+        all.add("Readback is judged: for each phase that declares one (its zero-based position in the phase list), report the records you actually read through the SUT, "
+                + "with partition, offset, key, value and isolation. Completing without that report, or with differing records, is never a pass.");
+        return List.copyOf(all);
+    }
     private static Entry entry(String id,String revision,String description,List<Fragment.Parameter> params,
             Map<String,String> args,String topic,String group,int partitions,List<Step> steps,List<Assertion> assertions,
             List<Phase> phases,List<String> instructions) {
@@ -421,8 +459,8 @@ public final class Catalogue {
             Map<String,String> args,String topic,String group,int brokers,int partitions,List<Step> steps,List<Assertion> assertions,
             List<Phase> phases,List<String> instructions) {
         var scenario = new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
-                Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Entry(id,revision,description,scenario,params,args,topic,group,phases,instructions,false,Optional.empty());
+                Set.of(),steps,withReadback(assertions,phases),Duration.ofMinutes(3));
+        return new Entry(id,revision,description,scenario,params,args,topic,group,phases,withReadbackInstruction(instructions,phases),false,Optional.empty());
     }
     private static RecordInput record(int p,String value) { return new RecordInput(p,value,value); }
     private static Phase phase(Operation operation,String checkpoint,RecordInput... records) {
@@ -574,8 +612,8 @@ public final class Catalogue {
             default -> throw new IllegalArgumentException("unknown baseline " + id);
         }
         var scenario = new Scenario(id,new ClusterSpecification(brokers,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),
-                Set.of(),steps,assertions,Duration.ofMinutes(3));
-        return new Entry(id,"1",description,scenario,params,args,topic,group,phases,List.of(description),nonIdempotent, PARTIAL_COMMIT.equals(id) ? Optional.of(KafkaTarget.of(3,8)) : Optional.empty());
+                Set.of(),steps,withReadback(assertions,phases),Duration.ofMinutes(3));
+        return new Entry(id,"1",description,scenario,params,args,topic,group,phases,withReadbackInstruction(List.of(description),phases),nonIdempotent, PARTIAL_COMMIT.equals(id) ? Optional.of(KafkaTarget.of(3,8)) : Optional.empty());
     }
     private static Entry produce(String rev,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
         var p = new TopicPartition(topic,0);

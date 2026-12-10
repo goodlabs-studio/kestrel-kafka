@@ -36,7 +36,7 @@ The table is **illustrative**: four of the available definitions, chosen to show
 
 | Goal | Catalogue ID | Important distinction |
 |---|---|---|
-| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Later revisions add exact log witnesses; revision 4 checks intermediate and final record truth |
+| Idempotent retry after applied Produce response loss | `produce.after-apply-response-loss-retry` | Revisions 5 to 8 judge the readback the workload reports; revision 8 also checks intermediate and final record truth |
 | Committed vs aborted record visibility | `transaction.commit-abort-record-visibility` | Final visibility, not concurrent transaction atomicity |
 | Retry an ambiguous offset commit | `consumer.offset-commit-after-apply-timeout` | Explicit timeout and retry; revision 2 adds a quiescent coordinator move, not a group rebalance |
 | Recover after leader movement | `produce.leader-move-retry` | Quiescent movement and subsequent traffic, not an in-flight broker roll |
@@ -65,23 +65,25 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 4 declares ordered checkpoints, and the harness protocol is:
+The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered checkpoints, and the harness protocol is:
 
 | Phase of the definition | What your harness does |
 |---|---|
 | `ready` | Start the client and arrive at `ready` **before** the first Produce; wait for the resume. |
 | `baseline` | Send the first record, wait for its acknowledgement, arrive at `baseline`; wait for the resume. |
 | `retried` | Send the second record (the fault applies to this Produce and the idempotent producer retries it), wait for its acknowledgement, arrive at `retried`; wait for the resume. |
-| final | Send the third record, read the records back through your client, then complete the run (`ExternalRun.Bare` for a definition with no reported observations). |
+| final | Send the third record, read all three records back through your client, then complete the run with the readbacks you observed (`ExternalRun.Legacy.readback(...)`). Use `ExternalRun.Bare` only for a definition that declares no readback. |
 
 ```java title="PackagedCatalogueTest.java (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-external-run"
 ```
 
-!!! warning "Known limitation: the engine does not enforce the readback"
-    A definition's required readback through the system under test is **not enforced by KESTREL today**: a run completed without reporting the readback can still return `Passed` ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455), a first-release blocker). Until that is fixed, the readback is entirely your harness's duty. Perform it, compare it with what the definition expects, and fail your own test on any difference, whatever the engine says. A `Passed` from a run whose readback you did not check does not establish the experiment.
+!!! note "The readback is judged"
+    A definition that declares a readback (a phase with a `readback`, its expected records at their actual offsets) is judged on what you report. Report, for each such phase by its zero-based position in the phase list, the records your client actually read (partition, offset, key, value) and the isolation you read under. KESTREL checks that they begin with the declared records, per topic-partition: exact offsets, keys (a null key is not an empty key) and values, under the declared isolation. A record after the declared prefix does not fail the check, and the check does not prove absence after the prefix; that is the job of an exact-state assertion. A run completed without the readback is `Invalid` and never `Passed`; a differing readback is `Failed`. Report what you read, never what you expect: a report built from the expected records proves nothing about your client.
 
-The example above does exactly that: it reads the records back through its own consumer and fails the outer test on any difference. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
+    Revisions that declared a readback without judging it (`produce.after-apply-response-loss-retry` revisions 1 to 4, `transaction.commit-abort-record-visibility` revisions 1 and 2, `produce.leader-move-retry` revision 1, `metadata.produce-fetch-roundtrip` revision 1 and `produce.after-apply-timeout-retry` revision 1) are retired ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455)); each has a replacement revision with the same workload. Requesting a retired revision fails as an unknown revision and never selects another.
+
+The example above reads the records back through its own consumer after the second and third sends and reports both. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
 ??? example "Complete file: PackagedCatalogueTest.java"
 
@@ -91,7 +93,7 @@ The example above does exactly that: it reads the records back through its own c
 
 ## Bind a definition with generated RPCs
 
-The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 4. This is executable discovery and binding, not scenario execution.
+The second test in `imperative_test.go` (complete file in [external integration](external-harness.md)) binds a non-default topic and prefix to revision 8. This is executable discovery and binding, not scenario execution.
 
 ```go
 --8<-- "kestrel-tests/remote-go/quickstart/imperative_test.go:catalogue-bind"

@@ -450,6 +450,14 @@ final class RemoteCatalogue {
             var x=ExactLogAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
             for(var record:log.records()) { var r=ExpectedLogRecord.newBuilder().setOffset(record.offset()); if(record.key()!=null) r.setKey(ByteString.copyFrom(record.key())); if(record.value()!=null) r.setValue(ByteString.copyFrom(record.value())); x.addRecords(r); }
             b.setExactLog(x);
+        } else if(a instanceof ReadbackOracle readback) {
+            var x=ReadbackAssertion.newBuilder();
+            for(var phase:readback.phases()) {
+                var e=ReadbackExpectation.newBuilder().setPhase(phase.phase()).setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+phase.isolation().name()));
+                for(var r:phase.records()) { var record=CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value()); if(r.key()!=null) record.setKey(r.key()); e.addRecords(record); }
+                x.addPhases(e);
+            }
+            b.setReadback(x);
         } else if(a instanceof TransactionVisibilityOracle v) {
             b.setTransactionVisibility(TransactionVisibilityAssertion.newBuilder().setDuring(v.during()).setAfter(v.after()).setPartition(partition(v.partition())));
         } else throw new IllegalStateException("unsupported catalogue assertion "+a);

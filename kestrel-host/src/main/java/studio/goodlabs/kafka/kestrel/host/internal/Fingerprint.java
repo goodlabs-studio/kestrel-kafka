@@ -537,6 +537,9 @@ final class Fingerprint {
                     }
                     assertions.add(log.toString());
                     break;
+                case READBACK:
+                    assertions.add("readback:" + framed(assertion.getReadback().toString()));
+                    break;
                 case NO_LOSS:
                     assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));
                     break;

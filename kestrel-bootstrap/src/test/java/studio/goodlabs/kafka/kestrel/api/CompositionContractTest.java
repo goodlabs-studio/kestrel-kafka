@@ -134,7 +134,7 @@ class CompositionContractTest {
             assertEquals(List.of("baseline"), composed.actorWorkload().orElseThrow().interventionCheckpoints());
             assertEquals(base.actorWorkload().orElseThrow().actions(), composed.actorWorkload().orElseThrow().actions());
             // A legacy (untyped) workload has no intervention vocabulary to extend.
-            var legacy = Catalogue.instantiate(Catalogue.PRODUCE, "3", Map.of("topic", "orders")).definition();
+            var legacy = Catalogue.instantiate(Catalogue.PRODUCE, "7", Map.of("topic", "orders")).definition();
             var onLegacy = new ScenarioExtension("legacy", List.of(new ScenarioExtension.Checkpoint("baseline",
                     List.of(extraWitness("consumer-check")), true)), List.of());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(legacy, onLegacy));

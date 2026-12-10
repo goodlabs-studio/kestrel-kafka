@@ -26,4 +26,4 @@ For portable definitions, `validate` checks semantic structure, `validateBinding
 and `validateManaged` (or `validateActors` for a directly supplied executor) checks a managed executor and target. None of these checks establishes that an actual backend
 session will support or pass the experiment. The runner negotiates backend capabilities and judges retained evidence.
 
-Do not hide a missing capability or unsupported definition in a helper. A run that fails validation is not a test of the application. A run that passes checks only its declared assertions: additional business/readback obligations remain with your harness. See [outcomes](../concepts/outcomes.md) and [catalogue consumption](catalogue.md).
+Do not hide a missing capability or unsupported definition in a helper. A run that fails validation is not a test of the application. A run that passes checks only its declared assertions: business obligations that no assertion declares remain with your harness (a readback a catalogue definition declares is judged). See [outcomes](../concepts/outcomes.md) and [catalogue consumption](catalogue.md).

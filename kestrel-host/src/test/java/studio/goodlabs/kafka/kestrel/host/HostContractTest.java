@@ -4580,14 +4580,12 @@ class HostContractTest {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
                 .addRequiredFeatures("scenario.catalogue.v1").build());
         assertThat(list.getScenariosList()).hasSize(16);
-        var historical = List.of(studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describe(),
-                studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeExact(),
-                studio.goodlabs.kafka.kestrel.host.internal.LegacyCatalogueDefinitions.describeTransaction());
-        for (int i = 0; i < historical.size(); i++) {
-            var recipe = list.getScenarios(i);
-            assertThat(recipe.getDefinition()).isEqualTo(historical.get(i).getDefinition());
-            assertThat(recipe.getDescription()).isEqualTo(historical.get(i).getDescription());
-            assertThat(recipe.getWorkloadInstructionsList()).isEqualTo(historical.get(i).getWorkloadInstructionsList());
+        // Revisions whose Passed did not establish a declared client readback are retired (#455): not listed, and refused by exact request.
+        for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
+                Map.entry("transaction.commit-abort-record-visibility", "1"))) {
+            assertThat(list.getScenariosList()).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
+            assertThat(refusedWith(() -> principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+                    .setId(retired.getKey()).setRevision(retired.getValue()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         }
         for (var recipe : list.getScenariosList()) {
             var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).build());
@@ -4857,7 +4855,7 @@ class HostContractTest {
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
-                .setId("produce.after-apply-response-loss-retry").setRevision("3")
+                .setId("produce.after-apply-response-loss-retry").setRevision("7")
                 .addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getWorkload().getTopic()).isEqualTo("orders");
@@ -4876,7 +4874,7 @@ class HostContractTest {
 
     @Test
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
-        for (var spec : List.of(Map.entry("produce.leader-move-retry", "1"),
+        for (var spec : List.of(Map.entry("produce.leader-move-retry", "2"),
                 Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(spec.getKey()).setRevision(spec.getValue())
                     .addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
@@ -4887,7 +4885,7 @@ class HostContractTest {
                     .findFirst().orElseThrow();
             var recovery = assertion.getTopologyRecovery();
             assertThat(recovery.getPartition().getTopic()).isEqualTo("moving-topic");
-            assertThat(recovery.hasGroup()).isEqualTo(spec.getValue().equals("2"));
+            assertThat(recovery.hasGroup()).isEqualTo(spec.getKey().startsWith("consumer."));
             var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                     .setDefinition(definition).build());
             assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
@@ -4903,7 +4901,7 @@ class HostContractTest {
     @Test
     void catalogueWorkloadV2DeclaresPhysicalReadbackAndNullKeyPresence() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
-                .setId("produce.after-apply-response-loss-retry").setRevision("4")
+                .setId("produce.after-apply-response-loss-retry").setRevision("8")
                 .addRequiredFeatures("scenario.catalogue.workload.v2").putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
@@ -6370,6 +6368,69 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(log)).isFalse();
         assertThat(backend.sessions).as("preflight refused both before a cluster existed").isEmpty();
         assertThat(backend.mutationsApplied).isEmpty();
+    }
+
+    private static RemoteProto.WorkloadReport readbackReport(RemoteProto.ReadIsolation isolation, String... values) {
+        var observation = RemoteProto.ReadbackObservation.newBuilder().setPhase(0).setIsolation(isolation);
+        for (int i = 0; i < values.length; i++) {
+            observation.addRecords(RemoteProto.ObservedRecord.newBuilder().setPartition(0).setOffset(i).setValue(values[i]));
+        }
+        return RemoteProto.WorkloadReport.newBuilder().addReadbacks(observation).build();
+    }
+
+    /**
+     * #455: a definition that declares a client readback judges what the workload reports it read. The same run passes with a
+     * matching readback, fails with a differing one, and is never a pass when no readback is reported.
+     */
+    @Test
+    void c219_aDeclaredReadbackIsJudgedFromTheReportAndAnOmittedOneIsNeverAPass() {
+        backend.faultsAdvertised = true;
+        var expected = RemoteProto.ReadbackExpectation.newBuilder().setPhase(0)
+                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
+                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
+                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(1).setValue("b"));
+        RemoteProto.ScenarioDefinition declared = definition("c455").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setReadback(RemoteProto.ReadbackAssertion.newBuilder().addPhases(expected)))
+                .build();
+        var uncommitted = RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
+
+        String omitted = runIdOf(createRun("c455-omitted", declared));
+        awaitPublished(omitted);
+        backend.last().request();
+        signal(omitted);
+        var invalid = awaitTerminal(omitted);
+        assertThat(invalid.getOutcome().getKind()).as("a bare completion cannot establish the readback").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(RUNS.isRunPass(invalid)).isFalse();
+
+        String matching = runIdOf(createRun("c455-matching", declared));
+        awaitPublished(matching);
+        backend.last().request();
+        signalWith(matching, readbackReport(uncommitted, "a", "b", "later"));
+        assertThat(RUNS.isRunPass(awaitTerminal(matching))).as("a matching readback, with a record beyond the prefix, passes").isTrue();
+
+        String differing = runIdOf(createRun("c455-differing", declared));
+        awaitPublished(differing);
+        backend.last().request();
+        signalWith(differing, readbackReport(uncommitted, "a", "x"));
+        assertThat(awaitTerminal(differing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+
+        String wrongIsolation = runIdOf(createRun("c455-isolation", declared));
+        awaitPublished(wrongIsolation);
+        backend.last().request();
+        signalWith(wrongIsolation, readbackReport(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED, "a", "b"));
+        assertThat(awaitTerminal(wrongIsolation).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+
+        // A readback that states no isolation, or a report that claims nothing, is refused and changes nothing.
+        String refused = runIdOf(createRun("c455-refused", declared));
+        awaitPublished(refused);
+        backend.last().request();
+        assertThat(refusedWith(() -> signalWith(refused, readbackReport(RemoteProto.ReadIsolation.READ_ISOLATION_UNSPECIFIED, "a", "b"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> signalWith(refused, RemoteProto.WorkloadReport.getDefaultInstance())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(refused).getState()).isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        signalWith(refused, readbackReport(uncommitted, "a", "b"));
+        assertThat(RUNS.isRunPass(awaitTerminal(refused))).isTrue();
     }
 
     @Test
