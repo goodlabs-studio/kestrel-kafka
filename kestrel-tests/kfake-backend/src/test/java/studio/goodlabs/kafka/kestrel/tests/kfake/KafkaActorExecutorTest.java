@@ -38,9 +38,6 @@ class KafkaActorExecutorTest {
 
     @AfterAll static void stopSidecar() { if (sidecar != null) sidecar.close(); }
 
-    private static void run(String id) throws Exception {
-        run(id, Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow().definition());
-    }
     private static void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
@@ -58,10 +55,8 @@ class KafkaActorExecutorTest {
     @TestFactory Stream<DynamicTest> everyAdmittedPlanPasses() {
         var executor = new KafkaActorExecutor();
         var target = ExecutionTarget.of("kfake");
-        return Catalogue.list().stream()
-                .filter(e -> e.actorWorkload().isPresent())
-                .filter(e -> executor.unsupported(e.definition(), target).isEmpty())
-                .map(e -> DynamicTest.dynamicTest(e.id() + "@" + e.revision(), () -> run(e.id(), e.definition())));
+        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream()
+                .map(plan -> DynamicTest.dynamicTest(plan.label(), () -> run(plan.reference().id(), plan.definition())));
     }
 
     /**
