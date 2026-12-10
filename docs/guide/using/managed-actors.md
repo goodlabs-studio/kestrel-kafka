@@ -49,6 +49,21 @@ actions and target configurations, including unsupported security configurations
 wire exchanges or inventing receipts. Managed runs with external barriers or interventions are refused by
 the runner before provisioning; use external control instead. A backend must separately advertise the capabilities required by the experiment.
 
+### What is qualified, and how it is established
+
+Three statements are kept apart, and none is listed in this documentation:
+
+- **Preflight-admitted:** `validateManaged` found no refusal for that exact catalogue revision. Admission is not a run.
+- **Source-verified:** the repository runs a generated inventory (`ManagedQualificationTest`) over every registered catalogue revision that declares an actor
+  plan. The inventory is derived from the catalogue and from the provider's own preflight, so a new revision is judged without editing a list. A
+  revision the provider admits is run end to end against the kfake sidecar through `startManaged` and must be `Passed` on judged evidence. A revision
+  it refuses must be refused at preflight as `Unsupported` with the blocker named; that is reported as not qualified and is never counted as a pass.
+  Any other result, including an admitted revision with a bad outcome, fails the inventory.
+- **Artifact-qualified:** the same inventory is run from the pinned consumer (`PackagedManagedQualificationTest` in `kestrel-consumer-acceptance`),
+  which resolves only the staged artifacts, with the distributed provider and the packaged sidecar, as part of `:kestrel-dist:acceptPinnedConsumption`.
+
+To see what a given provider admits, ask it: `validateManaged` for each revision of `kestrel.catalogue().listDescriptors()`.
+
 The [native acceptance fixture](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/KafkaActorExecutorTest.java)
 shows the managed execution API with real Kafka Java clients against the kfake sidecar, including held Produce
 responses, before-apply disconnect recovery and compaction offset gaps. It is a repository integration fixture,

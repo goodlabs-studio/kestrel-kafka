@@ -8,12 +8,9 @@ package studio.goodlabs.kafka.kestrel.tests.kfake;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
@@ -25,10 +22,9 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * End-to-end BDD acceptance, not a simulated client or report injection. The gate for executor admission: every plan
- * the Java native executor admits is run here against the real kfake sidecar and must pass on independent evidence, so
- * a plan cannot be advertised as executable without a real run. Refused plans are not run; their reasons are pinned by
- * the pure admission tests.
+ * End-to-end BDD acceptance, not a simulated client or report injection. Admission of the Java native executor; the gate that
+ * every plan it admits is run against the real kfake sidecar and must pass on independent evidence is ManagedQualificationTest. Refused
+ * plans are not run; their reasons are pinned by the pure admission tests.
  */
 class KafkaActorExecutorTest {
     /** One sidecar serves every run in this class; each run opens its own session on it, so plans stay isolated without a process start apiece. */
@@ -51,16 +47,10 @@ class KafkaActorExecutorTest {
             assertThat(result.report()).isPresent();
         }
     }
-    /** Every admitted plan, judged by the backend's independent witnesses and oracles. */
-    @TestFactory Stream<DynamicTest> everyAdmittedPlanPasses() {
-        var executor = new KafkaActorExecutor();
-        var target = ExecutionTarget.of("kfake");
-        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream()
-                .map(plan -> DynamicTest.dynamicTest(plan.label(), () -> run(plan.reference().id(), plan.definition())));
-    }
+    /** Every admitted plan is run and judged in ManagedQualificationTest, which does so through the managed provider this executor is distributed with; running them here as well would only repeat that. */
 
     /**
-     * Capabilities named so that losing admission of any is visible by name. Their real runs are in everyAdmittedPlanPasses, which runs
+     * Capabilities named so that losing admission of any is visible by name. Their real runs are in ManagedQualificationTest, which runs
      * every admitted plan once; running them again here would only repeat that.*/
     @Test void heldHeadPipelineIsAdmitted() { assertAdmitted("produce.held-head-pipeline"); }
     @Test void exactWireCoordinatorDirectoryBatchesIsAdmitted() { assertAdmitted("coordinator.ordered-directory-batches"); }
