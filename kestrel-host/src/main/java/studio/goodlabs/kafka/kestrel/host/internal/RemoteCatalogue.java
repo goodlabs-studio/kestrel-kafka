@@ -460,6 +460,8 @@ final class RemoteCatalogue {
             b.setReadback(x);
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle reads) {
             b.setActorRead(ActorReadReports.assertion(reads));
+        } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle wire) {
+            b.setActorWire(ActorWireReports.assertion(wire));
         } else if(a instanceof TransactionVisibilityOracle v) {
             b.setTransactionVisibility(TransactionVisibilityAssertion.newBuilder().setDuring(v.during()).setAfter(v.after()).setPartition(partition(v.partition())));
         } else throw new IllegalStateException("unsupported catalogue assertion "+a);

@@ -44,6 +44,7 @@ final class ScenarioFeatureRequirements {
         if (actorWorkload.isPresent()) features.add("scenario.actor-workload.v1");
         if (!scenario.requirements().isEmpty()) features.add(HostCore.FEATURE_STATED_REQUIREMENTS);
         if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ActorReadReports.FEATURE);
+        if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ActorWireReports.FEATURE);
         if(actorWorkload.map(w->w.actions().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ActorReports.FEATURE);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");

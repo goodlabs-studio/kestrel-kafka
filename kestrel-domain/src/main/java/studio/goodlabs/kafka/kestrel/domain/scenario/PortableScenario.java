@@ -8,6 +8,7 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
@@ -59,7 +60,7 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
                 || assertion instanceof ShareCoordinatorOracle || assertion instanceof OverlappingInitOracle
                 || assertion instanceof DepartedCommitOracle || assertion instanceof TopicIdFetchOracle
                 || assertion instanceof KeyedLogOracle || assertion instanceof MetadataTopologyOracle
-                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle;
+                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle;
     }
 
     private static void validateActor(Scenario scenario, ActorWorkload actorWorkload) {
@@ -75,6 +76,7 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
         }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
+        for(var assertion:assertions) if(assertion instanceof ActorWireOracle w && !ActorWireAdmission.oracle(actorWorkload).equals(java.util.Optional.of(w)))throw new IllegalArgumentException("actor wire assertion differs from the exact-wire responses the plan declares");
         for(var assertion:assertions) if(assertion instanceof ActorReadOracle r && !ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
         for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
         for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}

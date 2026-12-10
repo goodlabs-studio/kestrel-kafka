@@ -203,8 +203,30 @@ public final class Catalogue {
             "transaction.rejected-end-reuse", "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets",
             "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit",
             "transaction.wire-wrong-epoch-recovery");
+    /**
+     * Typed plans that declare an exact-wire request (WireProduce, WireListOffset, WirePartitionRead below Fetch v13, GroupExchange,
+     * TransactionExchange, EstablishRouting) are registered only as the revision that judges the response the client reports it
+     * received (#455): one revision after the one that judged the reads (or after the recipe's own where the entry declares no data
+     * read). The recipe is unchanged; the earlier revision, whose Passed did not establish the response, is retired. A test holds this
+     * set equal to the typed entries that declare such a request.
+     */
+    private static final Set<String> ACTOR_WIRE_IDS = Set.of(
+            "consumer.applied-commit-timeout-retained", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-leave", "consumer.coordinator-move-sync", "consumer.coordinator-unavailable-rediscovery",
+            "consumer.departed-offset-commit", "consumer.group-authorization-retained", "consumer.group-capacity-retained",
+            "consumer.late-join-after-removal", "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch",
+            "consumer.retired-generation-late-heartbeat", "consumer.transactional-offset-stability", "fetch.fenced-epoch-relay",
+            "fetch.future-epoch-relay", "fetch.live-fenced-epoch", "fetch.retention-mid-read", "fetch.retention-reset-policy",
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "produce.non-transactional-init",
+            "produce.replica-shortfall-before-apply", "transaction.overlapping-init-fencing", "transaction.wire-commit-abort-continuity",
+            "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    private static int enforcements(String id) {
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0);
+    }
     private static String enforcedRevision(String id, String recipeRevision) {
-        return ACTOR_READ_IDS.contains(id) ? Integer.toString(Integer.parseInt(recipeRevision) + 1) : recipeRevision;
+        return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
     }
     /** The single registration source: every exact (id, revision) the catalogue holds, in catalogue order. Discovery,
      * lookup and instantiation all derive from it; there is no second index. */
@@ -376,17 +398,24 @@ public final class Catalogue {
      * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
-        if (!ACTOR_READ_IDS.contains(id)) return instantiateRegistered(id, revision, arguments);
-        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - 1), arguments);
+        if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
+        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
         var plan = built.actorWorkload().orElseThrow();
-        var reads = ActorReadAdmission.oracle(plan).orElseThrow();
         var assertions = new ArrayList<>(built.scenario().assertions());
-        assertions.add(reads);
+        var instructions = new ArrayList<>(built.instructions());
+        if (ACTOR_READ_IDS.contains(id)) {
+            assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
+            instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
+                    + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
+        }
+        if (ACTOR_WIRE_IDS.contains(id)) {
+            assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
+            instructions.add("Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
+                    + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
+                    + "Completing without that report, or with a differing response, is never a pass.");
+        }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
-        var instructions = new ArrayList<>(built.instructions());
-        instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
-                + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
         return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, true, built.actorWorkload()), built.parameters(), built.arguments(),
                 built.topic(), built.group(), built.phases(), instructions, built.nonIdempotentProducer(), built.maxClientTarget());
     }

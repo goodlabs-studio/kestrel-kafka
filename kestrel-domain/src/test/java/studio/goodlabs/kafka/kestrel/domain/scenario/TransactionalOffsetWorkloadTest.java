@@ -12,7 +12,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Transa
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.WireOutcome.*;
 class TransactionalOffsetWorkloadTest {
     @Test void stageRequiresTheActualInitializedAndJoinedActors(){
-        var plan=Catalogue.instantiate("consumer.transactional-offset-stability","1",Map.of()).actorWorkload().orElseThrow();
+        var plan=Catalogue.instantiate("consumer.transactional-offset-stability","2",Map.of()).actorWorkload().orElseThrow();
         assertTrue(plan.actions().stream().anyMatch(StageTransactionalOffset.class::isInstance));
         var withoutInit=plan.actions().stream().filter(a->!(a instanceof TransactionExchange t && t.operation()==INIT)).toList();
         assertThrows(IllegalArgumentException.class,()->new ActorWorkload(plan.topic(),plan.actors(),withoutInit));

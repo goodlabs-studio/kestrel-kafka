@@ -22,7 +22,7 @@ class RemoteActorWorkloadsTest {
     }
     @Test void controllerAndCapacityDefinitionsRoundTripWithoutLosingStimuli(){
         for(String id:java.util.List.of("consumer.group-capacity-retained","metadata.controller-advertisement-follow","metadata.broker-directory-omission")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             var plan=RemoteScenarios.toPlan(d,true);assertEquals(entry.scenario().cluster().target(),plan.scenario().cluster().target());
             if(id.startsWith("consumer")){
@@ -50,7 +50,7 @@ class RemoteActorWorkloadsTest {
     }
     @Test void liveTopologyDefinitionsRoundTripAndBindProfiles(){
         for(String id:java.util.List.of("client.broker-incarnation-recovery","client.broker-retirement-recovery","client.new-broker-discovery","metadata.partition-growth-live-clients")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var w=d.getActorWorkload().toBuilder();boolean found=false;
@@ -64,7 +64,7 @@ class RemoteActorWorkloadsTest {
 
     @Test void outageWireDefinitionsRoundTripAndBindNewContracts(){
         for(String id:java.util.List.of("produce.crash-after-apply-election","produce.leader-outage-bootstrap-up","produce.mixed-topic-outcomes","client.throttle-response-and-recovery","fetch.abandoned-native-poll")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var w=d.getActorWorkload().toBuilder();boolean found=false;
@@ -84,7 +84,7 @@ class RemoteActorWorkloadsTest {
     }
     @Test void nativeRecoveryDefinitionsRoundTripAndBindNewFields(){
         for(String id:java.util.List.of("consumer.isolated-coordinator-move","consumer.duplicate-static-fencing","consumer.coordinator-outage-expiry","client.native-version-broker-roll","fetch.truncation-reset-policy","produce.first-init-loss-unknown-id")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var w=d.getActorWorkload().toBuilder();boolean found=false;
@@ -102,7 +102,7 @@ class RemoteActorWorkloadsTest {
     }
     @Test void continuityDefinitionsRoundTripAndBindNewAssertionsAndActions(){
         for(String id:java.util.List.of("fetch.session-pause-resume","fetch.session-partition-move","metadata.deleted-subscription-topic","metadata.leader-epoch-history")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var w=d.getActorWorkload().toBuilder();boolean found=false;
@@ -119,7 +119,7 @@ class RemoteActorWorkloadsTest {
 
     @Test void topicLifecycleRoundTripsAndBindsItsNewFieldsToDigest(){
         for(String id:java.util.List.of("metadata.concurrent-auto-create","metadata.create-after-discovery","metadata.auto-create-transient","metadata.missing-topic-bounded")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(d.toBuilder().setActorWorkload(d.getActorWorkload().toBuilder().setInitiallyAbsentPartitions(2)).build()));
@@ -133,7 +133,7 @@ class RemoteActorWorkloadsTest {
 
     @Test void batchOffsetAndTransactionPlacementRoundTripAndAreDigestBound(){
         for(String id:java.util.List.of("consumer.mixed-offset-fetch","coordinator.ordered-directory-batches")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var definition=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var definition=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
             var assertions=definition.toBuilder();boolean found=false;
@@ -156,7 +156,7 @@ class RemoteActorWorkloadsTest {
     }
 
     @Test void mixedCoordinatorBindingRoundTripAndDigest(){
-        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","1",Map.of());
+        var entry=Catalogue.instantiate("consumer.mixed-coordinator-discovery","2",Map.of());
         var d=RemoteCatalogue.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
@@ -239,7 +239,7 @@ class RemoteActorWorkloadsTest {
         for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setActionOrdinal(1);
         assertNotEquals(Fingerprint.ofDefinition(n),Fingerprint.ofDefinition(wrong.build()));
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(wrong.build(),true));
-        var s=RemoteCatalogue.definition(Catalogue.instantiate("consumer.transactional-offset-stability","1",Map.of()));
+        var s=RemoteCatalogue.definition(Catalogue.instantiate("consumer.transactional-offset-stability","2",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(s,true));
         var w=s.getActorWorkload().toBuilder();
         for(int i=0;i<w.getActionsCount();i++) if(w.getActions(i).hasTransactionExchange() && w.getActions(i).getTransactionExchange().hasTransactionTimeoutMillis()) {
@@ -408,7 +408,7 @@ class RemoteActorWorkloadsTest {
         }
     }
     @Test void exactWireErrorExpectationIsMandatoryAndFingerprintBound() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","2",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","3",Map.of()));
         var actor=d.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasWireProduce()) {
             actor.getActionsBuilder(i).getWireProduceBuilder().setExpectedError(0);
@@ -426,7 +426,7 @@ class RemoteActorWorkloadsTest {
         assertThrows(RuntimeException.class,()->RemoteScenarios.toPlan(definition.toBuilder().setActorWorkload(actor).build(),true));
     }
     @Test void groupWireErrorExpectationAndDiscoveryWitnessAreRequired() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.coordinator-move-join","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("consumer.coordinator-move-join","2",Map.of()));
         var actor=d.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasGroupExchange()) {
             var a=actor.getActionsBuilder(i).getGroupExchangeBuilder();
@@ -438,7 +438,7 @@ class RemoteActorWorkloadsTest {
         fail("missing group exchange");
     }
     @Test void partitionReadVersionAndCodecAreDigestBoundAndTopicConfigSurvivesEncoding() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","2",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","3",Map.of()));
         var a=d.getActorWorkload().toBuilder();
         boolean seen=false;
         for(int i=0;i<a.getActionsCount();i++) if(a.getActions(i).hasWirePartitionRead()) {
@@ -471,7 +471,7 @@ class RemoteActorWorkloadsTest {
         fail("missing static actor");
     }
     @Test void directConsumerOffsetsResetAndErrorsAreDigestBound() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-reset-policy","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-reset-policy","2",Map.of()));
         var a=d.getActorWorkload().toBuilder();
         boolean opened=false, polled=false, listed=false;
         for(int i=0;i<a.getActionsCount();i++) {
@@ -504,7 +504,7 @@ class RemoteActorWorkloadsTest {
         assertTrue(opened && polled && listed);
     }
     @Test void retentionMutationAndHoldSurviveEncoding() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-mid-read","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.retention-mid-read","2",Map.of()));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasMutateDuringWorkload() && s.getMutateDuringWorkload().getAdvanceLogStart().getOffset()==15));
         assertTrue(d.getStepsList().stream().anyMatch(s->s.hasArm() && s.getArm().getRule().getAction().hasHoldRequest() && s.getArm().getRule().getSelector().getOccurrence()==6));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));

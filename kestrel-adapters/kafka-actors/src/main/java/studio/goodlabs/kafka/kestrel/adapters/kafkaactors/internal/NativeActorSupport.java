@@ -47,6 +47,22 @@ public final class NativeActorSupport {
         return List.copyOf(reasons);
     }
 
+    /** The exact-wire response receipts {@link KafkaActorSession} reports from what its socket actually read. */
+    private static final Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind> PRODUCIBLE_WIRE =
+            java.util.EnumSet.allOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.class);
+
+    /** One reason per exact-wire response kind the plan declares that the executor cannot report (#455). */
+    static List<String> unproducibleResponses(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
+            Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind> producible) {
+        var reasons = new LinkedHashSet<String>();
+        for (var action : plan.actions()) {
+            var kind = studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(action);
+            if (kind != null && !producible.contains(kind))
+                reasons.add("[not implemented] the executor does not report the " + kind + " response, which the plan's wire obligation is judged from");
+        }
+        return List.copyOf(reasons);
+    }
+
     /** First reason, or empty when this executor can run the plan on the target. */
     public static Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
         var all = blockers(definition, target);
@@ -106,6 +122,7 @@ public final class NativeActorSupport {
             else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
         reasons.addAll(unproducibleReads(plan, PRODUCIBLE_READS));
+        reasons.addAll(unproducibleResponses(plan, PRODUCIBLE_WIRE));
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
         if (kfake) manualGroupFirstFetch(plan.actors(), plan.actions(), reasons);
         metadataReadiness(plan.actions(), roles, reasons);

@@ -42,7 +42,7 @@ public class ControllerContractTest {
   reject(()->follow.evaluate(new Evidence(correct,Map.of("before",state(0),"after",state(3)),Optional.empty())));
   check(!follow.evaluate(evidence(List.of(request(1,1,false),delegate(2,1,1,0),response(3,1,"topic-2",0,false),request(4,1,false),delegate(5,4,1,0),response(6,4,"topic-2",0,false)),1,"topic-2",2)).passed());
   check(!direct.evaluate(evidence(List.of(request(1,0,false),response(2,1,"topic-1",0,false),request(3,0,false),response(4,3,"different",0,false)),0,"topic-1",1)).passed());
-  var capacity=Catalogue.instantiate("consumer.group-capacity-retained","1",Map.of());check(capacity.scenario().cluster().target().brokerSettings().equals(Map.of("group.max.size","1")));
+  var capacity=Catalogue.instantiate("consumer.group-capacity-retained","2",Map.of());check(capacity.scenario().cluster().target().brokerSettings().equals(Map.of("group.max.size","1")));
   check(capacity.actorWorkload().orElseThrow().actions().stream().filter(BindGroupCoordinator.class::isInstance).count()==2);check(capacity.actorWorkload().orElseThrow().actions().stream().filter(LookupCoordinator.class::isInstance).count()==1);
   System.out.println(count+" controller and group-capacity contract checks passed");
  }

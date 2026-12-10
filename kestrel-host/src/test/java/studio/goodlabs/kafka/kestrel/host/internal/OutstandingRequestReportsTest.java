@@ -39,7 +39,7 @@ class OutstandingRequestReportsTest {
     }
     @Test void everyNewDefinitionRoundTripsAndBindsNewFields(){
         for(var id:java.util.List.of("consumer.late-join-after-removal","consumer.retired-generation-late-heartbeat","produce.inflight-backend-disconnect")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var changed=d.toBuilder();boolean found=false;

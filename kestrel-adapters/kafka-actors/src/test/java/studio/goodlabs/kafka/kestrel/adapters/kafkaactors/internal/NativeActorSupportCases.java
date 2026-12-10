@@ -38,6 +38,16 @@ final class NativeActorSupportCases {
         if (NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.noneOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class)).size() != 2)
             throw new AssertionError("each unproduced kind is refused once");
     }
+    /** #455: a plan whose exact-wire response needs a receipt the executor cannot report is refused before provisioning. */
+    static void wireResponsesTheExecutorCannotProduceAreRefused() {
+        var plan = Catalogue.instantiate("transaction.wire-repeated-abort", "3", java.util.Map.of()).actorWorkload().orElseThrow();
+        var kinds = studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind.class;
+        if (!NativeActorSupport.unproducibleResponses(plan, java.util.EnumSet.allOf(kinds)).isEmpty())
+            throw new AssertionError("every declared response kind is reported by the executor");
+        var refused = NativeActorSupport.unproducibleResponses(plan, java.util.EnumSet.noneOf(kinds));
+        if (refused.isEmpty() || !refused.get(0).startsWith("[not implemented] the executor does not report the "))
+            throw new AssertionError("unproduced response kind: " + refused);
+    }
     /** Capability rejection: behaviour the Java client cannot express is refused with its reason, never substituted. */
     static void refusalsAreExplicit() {
         var target = ExecutionTarget.of("kfake");

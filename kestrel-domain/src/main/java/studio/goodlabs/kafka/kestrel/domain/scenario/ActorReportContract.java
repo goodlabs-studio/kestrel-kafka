@@ -68,18 +68,17 @@ public final class ActorReportContract {
                 || a instanceof MemberRequest || a instanceof AwaitMemberRequest || a instanceof OpenRawProducer
                 || a instanceof StartRawProduce || a instanceof AwaitRawProduce || a instanceof CheckRawConnection
                 || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
-                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ordinalOnly(a);
+                || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ordinalOnly(a);
     }
     /** Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
-     * independent scenario oracles are not replaced by a completion ordinal. Data reads and named read witnesses have their own receipts (#455). */
+     * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
     private static boolean ordinalOnly(Action a) {
-        return a instanceof GroupExchange || a instanceof TransactionExchange || a instanceof WireProduce || a instanceof WireListOffset
-                || a instanceof Produce || a instanceof Metadata || a instanceof SeedRecord || a instanceof BeginTransaction
-                || a instanceof EndTransaction || a instanceof EstablishRouting
+        return a instanceof Produce || a instanceof Metadata || a instanceof SeedRecord || a instanceof BeginTransaction
+                || a instanceof EndTransaction
                 || a instanceof WaitInterval || a instanceof AbandonTransaction;
     }
     private static boolean additionalReport(WorkloadObservations report) {
-        return report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
+        return report instanceof ControlLaneReport || report instanceof NamedLogReadReport || report instanceof ActorReadReport || report instanceof ActorWireReport || report instanceof TopicIdFetchReport || report instanceof ProducerOutcomeReport || report instanceof NativeProducerIdentityReport || report instanceof ProtocolExchangeReport || report instanceof NativeConsumerReport || report instanceof BatchOffsetFetchReport || report instanceof OffsetDepartureReport || report instanceof OverlappingInitReport
                 || report instanceof KeyedBatchReport || report instanceof CoordinatorDiscoveryReport || report instanceof ExternalNativeReport
                 || report instanceof ApiVersionReport || report instanceof LeaderEpochReport || report instanceof OutstandingRequestReport || report instanceof TransactionResolutionReport;
     }
@@ -108,6 +107,7 @@ public final class ActorReportContract {
         ActorReceiptFamilies.transactionResolution(actions,values(completion,TransactionResolutionReport.class,TransactionResolutionReport::resolutions),values(completion,TransactionResolutionReport.class,TransactionResolutionReport::recoveries));
         NamedLogReadAdmission.validate(plan.topic(),actions,values(completion,NamedLogReadReport.class,NamedLogReadReport::reads));
         ActorReadAdmission.validate(plan.topic(),actions,values(completion,ActorReadReport.class,ActorReadReport::reads));
+        ActorWireAdmission.validate(actions,values(completion,ActorWireReport.class,ActorWireReport::responses));
         // Reject an empty report that otherwise has no action to bind it to.
         for(var report:completion.reports()) {
             if(report instanceof OverlappingInitReport r && r.inits().isEmpty() && r.probes().isEmpty()

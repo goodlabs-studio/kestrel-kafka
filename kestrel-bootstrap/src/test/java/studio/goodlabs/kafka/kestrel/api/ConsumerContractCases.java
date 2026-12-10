@@ -70,7 +70,7 @@ final class ConsumerContractCases {
         check(bound.cluster().equals(target) && d.scenario().cluster().security().isNone(), "binding changed portable definition");
         rejected(() -> d.bindTarget(target.withBrokers(2)));
         rejected(() -> new PortableScenario(bound, true, d.actorWorkload()));
-        var departed = Catalogue.instantiate("consumer.departed-offset-commit", "1", Map.of());
+        var departed = Catalogue.instantiate("consumer.departed-offset-commit", "2", Map.of());
         var original = (DepartedCommitOracle) departed.scenario().assertions().get(0);
         var mismatched = new DepartedCommitOracle(original.heldRule(), original.rejectRule(), original.oldActor(),
                 original.departedOrdinal(), original.freshActor(), original.fetchAOrdinal(), original.fetchBOrdinal(),
