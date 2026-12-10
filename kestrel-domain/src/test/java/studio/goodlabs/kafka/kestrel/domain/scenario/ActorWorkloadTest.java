@@ -29,7 +29,7 @@ class ActorWorkloadTest {
     }
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(163,entries.size());
+        assertEquals(162,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());

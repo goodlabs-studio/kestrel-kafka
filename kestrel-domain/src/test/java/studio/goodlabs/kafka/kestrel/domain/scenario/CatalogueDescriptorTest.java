@@ -56,15 +56,16 @@ class CatalogueDescriptorTest {
 
     /** A retired revision is removed from the registration, not filtered from discovery: it is an unknown revision like any other, and never resolves to its replacement. */
     @Test void aRetiredRevisionIsUnregisteredAndNeverResolvesToItsReplacement() {
-        var id = "produce.acknowledgment-modes";
-        var retired = new Catalogue.Reference(id, "1");
-        assertTrue(!Catalogue.contains(id, "1"));
-        assertTrue(Catalogue.contains(id, "2"));
-        assertThrows(NoSuchElementException.class, () -> Catalogue.describe(retired));
-        assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", java.util.Map.of()));
-        assertTrue(Catalogue.descriptors().stream().noneMatch(d -> d.reference().equals(retired)));
-        assertTrue(Catalogue.list().stream().noneMatch(e -> e.id().equals(id) && e.revision().equals("1")));
-        assertTrue(Catalogue.list().stream().filter(e -> e.id().equals(id)).map(Catalogue.Entry::revision).toList().equals(List.of("2")));
+        for (var id : List.of("produce.acknowledgment-modes", "consumer.live-unknown-member")) {
+            var retired = new Catalogue.Reference(id, "1");
+            assertTrue(!Catalogue.contains(id, "1"), id);
+            assertTrue(Catalogue.contains(id, "2"), id);
+            assertThrows(NoSuchElementException.class, () -> Catalogue.describe(retired), id);
+            assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", java.util.Map.of()), id);
+            assertTrue(Catalogue.descriptors().stream().noneMatch(d -> d.reference().equals(retired)), id);
+            assertTrue(Catalogue.list().stream().noneMatch(e -> e.id().equals(id) && e.revision().equals("1")), id);
+            assertTrue(Catalogue.list().stream().filter(e -> e.id().equals(id)).map(Catalogue.Entry::revision).toList().equals(List.of("2")), id);
+        }
     }
 
     @Test void containsIsDerivedFromTheSameRegistrationAsDiscovery() {

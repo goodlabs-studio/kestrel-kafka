@@ -238,8 +238,8 @@ public final class Catalogue {
         FetchLeaderCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         FetchSessionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         ProducerRoutingContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
-        LiveGroupCatalogue.IDS.forEach(id -> add(refs, id, "1"));
-        add(refs, LiveGroupCatalogue.MEMBER, LiveGroupCatalogue.MEMBER_TIMED_REVISION);
+        // consumer.live-unknown-member is registered at revision 2 only: revision 1 is retired, so a request for it is an unknown revision.
+        LiveGroupCatalogue.IDS.forEach(id -> add(refs, id, id.equals(LiveGroupCatalogue.MEMBER) ? LiveGroupCatalogue.MEMBER_REVISION : "1"));
         MetadataContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         RecoveryContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         NativeProducerCatalogue.IDS.forEach(id -> add(refs, id, "1"));

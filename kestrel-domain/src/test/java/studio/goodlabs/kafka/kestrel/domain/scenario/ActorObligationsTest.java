@@ -33,7 +33,7 @@ class ActorObligationsTest {
             if (ActorObligations.mixed(kinds)) mixed++;
             kinds.forEach(kind -> counts.merge(kind, 1, Integer::sum));
         }
-        assertEquals(163, plans);
+        assertEquals(162, plans);
         assertTrue(plans >= mixed);
         final int total = plans;
         assertTrue(counts.values().stream().allMatch(c -> c > 0 && c <= total), counts.toString());

@@ -51,7 +51,7 @@ final class ConsumerContractCases {
             check(ScenarioValidation.validate(definition).isEmpty(), "invalid catalogue entry: " + entry.id() + ": " + ScenarioValidation.validate(definition));
             if (definition.actorWorkload().isPresent()) actors++;
         }
-        check(entries.size() == 179 && actors == 163, "unexpected catalogue counts");
+        check(entries.size() == 178 && actors == 162, "unexpected catalogue counts");
     }
     static void typedContractsAndTarget() {
         var scoped = Catalogue.instantiate("authorization.scoped-topic-batch", "1", Map.of());
@@ -197,7 +197,7 @@ final class ConsumerContractCases {
         }
     }
     public static void main(String[] args) throws Exception {
-        allDefinitions(); System.out.println("PASS all 179 definitions / 163 actor plans");
+        allDefinitions(); System.out.println("PASS all 178 definitions / 162 actor plans");
         typedContractsAndTarget(); System.out.println("PASS typed actor/oracle and security target refusal");
         validationBeforeProvider(); System.out.println("PASS Java portable/native admission parity before provider creation");
         retentionAndCancellation(); System.out.println("PASS explicit evidence retention and cancellation cleanup");

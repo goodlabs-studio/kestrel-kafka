@@ -20,11 +20,14 @@ final class LiveGroupCatalogue {
     static final List<String> IDS=List.of(REBALANCE,GENERATION,MEMBER);
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private static final Fragment.Parameter GROUP=Fragment.Parameter.string("group","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders-group"));
-    /** Revision 2 of the unknown-member recipe: its member states a 10 s session timeout and 3 s heartbeat instead of the client's 45 s default. */
-    static final String MEMBER_TIMED_REVISION="2";
+    /**
+     * Revision 2 of the unknown-member recipe: its member states a 10 s session timeout and 3 s heartbeat instead of the client's 45 s default.
+     * Revision 1 is retired (see the catalogue revision lifecycle in remote-catalogue.md); the other recipes here stay at revision 1.
+     */
+    static final String MEMBER_REVISION="2";
     static final int MEMBER_SESSION_MILLIS=10_000, MEMBER_HEARTBEAT_MILLIS=3_000;
     static Catalogue.Entry instantiate(String id,String revision,Map<String,String> arguments) {
-        boolean timed=revision.equals(MEMBER_TIMED_REVISION);
+        boolean timed=id.equals(MEMBER);
         var params=List.of(TOPIC,GROUP); var binding=Fragment.binding(params,arguments);
         var bound=new TreeMap<String,String>(); params.forEach(p->bound.put(p.name(),binding.apply("${"+p.name()+"}")));
         String topic=bound.get("topic"), group=bound.get("group");

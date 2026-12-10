@@ -158,6 +158,10 @@ Not every improvement waits on the hardest design.
 
 Report two numbers separately throughout: the time currently spent in observation, and the time that proves realizable once windows are migrated. This document claims no saving beyond the measurements stated above.
 
+## Follow-up work
+
+The implemented increment (#494) is the migrations and timing change described above. The open questions are tracked separately: scoped causal-completion evidence (#495), batch-independent matching semantics for positive observation (#496), classifying and migrating the remaining observation waits, including bounded-state observation and any named-receipt capability (#497), and consolidating the pinned catalogue counts (#498).
+
 ## Not decided here
 
 Whether and how a named-receipt eventual-satisfaction capability is added, the matching semantics' migration, the scoped completion evidence and its backend contract, and any wider client timing representation. No wire field changes with this document.
