@@ -17185,7 +17185,9 @@ type WorkloadActor struct {
 	TransactionalId string                 `protobuf:"bytes,6,opt,name=transactional_id,json=transactionalId,proto3" json:"transactional_id,omitempty"`
 	InputTopic      string                 `protobuf:"bytes,7,opt,name=input_topic,json=inputTopic,proto3" json:"input_topic,omitempty"` // group transaction actor only
 	Compression     uint32                 `protobuf:"varint,8,opt,name=compression,proto3" json:"compression,omitempty"`                // 0 default, 1 gzip, 2 snappy, 3 lz4, 4 zstd
-	// Explicit static member profile (scenario.external-intervention.v1). All three fields or none.
+	// Static membership (instance_id) and consumer timing (session_timeout_millis, heartbeat_millis) are independent
+	// (scenario.external-intervention.v1). Session and heartbeat are stated together or not at all; a dynamic group member may state them
+	// without an instance_id; an instance_id requires them. The executor applies them as session.timeout.ms and heartbeat.interval.ms.
 	InstanceId               string           `protobuf:"bytes,9,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	SessionTimeoutMillis     uint32           `protobuf:"varint,10,opt,name=session_timeout_millis,json=sessionTimeoutMillis,proto3" json:"session_timeout_millis,omitempty"`
 	HeartbeatMillis          uint32           `protobuf:"varint,11,opt,name=heartbeat_millis,json=heartbeatMillis,proto3" json:"heartbeat_millis,omitempty"`

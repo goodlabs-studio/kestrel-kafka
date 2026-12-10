@@ -116,11 +116,15 @@ No option changes an existing definition by default: a recipe changes only when 
 
 ## Incidental client timing
 
-Not every wait is observation. One 44 s wait in the exhaustive run is a native consumer rejoining after an `UNKNOWN_MEMBER_ID` Heartbeat error. The wait tracks the Java consumer's default `session.timeout.ms` of 45 s; the likely mechanism is that the broker still holds the old member and the new member's join completes when the old one expires, but that mechanism was inferred, not traced. With the member's session timeout at 6 s and heartbeat at 2 s the same plan ran in 9.7 s instead of 48.8 s and still passed (one run, a temporary experiment on the executor, since reverted).
+Not every wait is observation. One 44 s wait in the exhaustive run is a native consumer rejoining after an `UNKNOWN_MEMBER_ID` Heartbeat error (`consumer.live-unknown-member`).
 
-`Actor` already carries `sessionTimeoutMillis` and `heartbeatMillis`, and the executor already applies them independently of `group.instance.id`. The restriction is only in `Actor`'s validation, which accepts them only for a static consumer (an `instanceId` is required). The smallest change is to **decouple consumer timing from static membership**: membership identity (dynamic or static, with instance id) and consumer timing (session, heartbeat) are separate concepts. Whether to go further, with a typed consumer timing configuration or a wider profile for producer delivery, request and retry settings and transaction timing, is deferred: `Actor` already has many components, and the representation has to respect canonical definition digests, remote encoding and provider capability contracts. The objective (a dynamic consumer can state its timing) is approved; the representation is not.
+**Mechanism, from the run's trace and kfake's source.** After the injected error the client sends JoinGroup, which is answered at once with `MEMBER_ID_REQUIRED`; it sends JoinGroup again with the issued id, and that second JoinGroup gets no response for 44 s (revision 1) or 10 s (revision 2), then SyncGroup, Fetch and LeaveGroup follow with no FindCoordinator, which is the recovery the plan asserts. kfake's `rebalance()` completes at once only when every existing member has rejoined, and otherwise waits; the stale member leaves only when its session timer fires (`atSessionTimeout`, `expireSession`), and the 300 s rebalance deadline is never reached. So the hold tracks the member's session timeout, which is the Java consumer's default 45 s unless the plan states one.
 
-A shortened timeout must not change the behaviour under test: a scenario that verifies session expiry, delivery timeout or transaction expiry keeps its real timeouts, and a scenario whose recovery order depends on the timeout (the unknown-member recovery) must still prove the intended error and recovery.
+**Contract.** `Actor` already carried `sessionTimeoutMillis` and `heartbeatMillis`, the executor already applied them independently of `group.instance.id`, and the host already requires `scenario.external-intervention.v1` for any actor that declares them. The restriction was only `Actor`'s validation. Membership identity and consumer timing are now independent: a dynamic member may state its timing without an instance id (`Actor.timedConsumer`), session and heartbeat are stated together, and a static member still has to state its timing. The remote field comments say the same. No new field, feature or wire message was added; a remote consumer that implements the feature applies the timing as declared, which is a clarification of that Experimental feature rather than a new capability.
+
+**Result.** `consumer.live-unknown-member` revision 2 states a 10 s session timeout and 3 s heartbeat (the usual one-third ratio, with room for a stalled runner) and ran in about 14 s instead of about 49 s on kfake, passing through the Java executor and the remote host, with the same injected error, the same recovery and the same traffic bounds. One run each; provisional. Whether the revision 1 registration is retired is the catalogue lifecycle decision for that recipe.
+
+A shortened timeout must not change the behaviour under test: a scenario that verifies session expiry, delivery timeout or transaction expiry keeps its real timeouts, and a scenario whose recovery order depends on the timeout must still prove the intended error and recovery. A wider typed timing configuration, with producer delivery, request and retry settings, is not proposed: the existing fields suffice, `Actor` already has many components, and any further representation must respect canonical definition digests, remote encoding and provider capability contracts.
 
 ## Adversarial acceptance scenarios
 
@@ -147,7 +151,7 @@ Not every improvement waits on the hardest design.
 
 1. **Existing-primitive review**: `Readback` and `ReadTopics` against every window of the acknowledgment-modes recipe. Done for the three unnamed windows (above); the fourth, which supplies a named log-read receipt, is separate and stays a window until a receipt-capable primitive exists.
 2. **Migrations that existing contracts already allow**, each with its complete obligation preserved and a mutation, individually approved. Done: the three unnamed windows of `produce.acknowledgment-modes` (revision 2).
-3. **Dynamic consumer timing** decoupled from static membership, with the unknown-member recovery verified.
+3. **Dynamic consumer timing** decoupled from static membership, with the unknown-member recovery verified. Done (revision 2 of `consumer.live-unknown-member`).
 4. **The missing eventual-satisfaction capability** (optional values and named receipt), only if the existing actions cannot be extended compatibly.
 5. **Scoped causal completion evidence**, as its own architectural investigation.
 6. **Wider classification and migration**, measured, with Java and remote qualification both enforced.
@@ -156,4 +160,4 @@ Report two numbers separately throughout: the time currently spent in observatio
 
 ## Not decided here
 
-Whether and how a named-receipt eventual-satisfaction capability is added, the matching semantics' migration, the scoped completion evidence and its backend contract, and the consumer timing representation. No wire field changes with this document.
+Whether and how a named-receipt eventual-satisfaction capability is added, the matching semantics' migration, the scoped completion evidence and its backend contract, and any wider client timing representation. No wire field changes with this document.

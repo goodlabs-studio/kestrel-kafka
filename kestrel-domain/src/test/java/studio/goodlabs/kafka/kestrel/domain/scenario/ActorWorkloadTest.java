@@ -13,9 +13,23 @@ class ActorWorkloadTest {
     private static final Actor WRITER=Actor.producer("writer",5);
     private static final Actor MEMBER=Actor.consumer("member","group",true);
     private static final QueueProduce QUEUE=new QueueProduce("writer",List.of(new ActorWorkload.Record(new Fixed(0),"v")));
+    /** Consumer timing and static membership are independent: timing alone is a dynamic member's profile; an instance id still needs its timing. */
+    @Test void consumerTimingIsIndependentOfStaticMembership() {
+        var dynamic=Actor.timedConsumer("member","group",10000,3000);
+        assertEquals("",dynamic.instanceId());assertEquals(10000,dynamic.sessionTimeoutMillis());assertEquals(3000,dynamic.heartbeatMillis());
+        var fixed=Actor.staticConsumer("member","group","instance",10000,3000);
+        assertEquals("instance",fixed.instanceId());
+        assertThrows(IllegalArgumentException.class,()->Actor.timedConsumer("member","group",10000,0));      // stated together
+        assertThrows(IllegalArgumentException.class,()->Actor.timedConsumer("member","group",10000,10000));  // heartbeat below session
+        assertThrows(IllegalArgumentException.class,()->Actor.timedConsumer("member","group",500,100));      // session below the minimum
+        assertThrows(IllegalArgumentException.class,()->Actor.timedConsumer("member","group",120001,3000));  // session above the maximum
+        assertThrows(IllegalArgumentException.class,()->Actor.staticConsumer("member","group","instance",0,0)); // a static member states its timing
+        assertThrows(IllegalArgumentException.class,()->new Actor("member",Role.CONSUMER,"group",false,0,"","",0," ",10000,3000)); // a blank instance id
+        assertThrows(IllegalArgumentException.class,()->new Actor("writer",Role.PRODUCER,"",false,1,"","",0,"",10000,3000)); // only a consumer has them
+    }
     @Test void allCatalogueActorPlansValidateAgainstTheirScenario() {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
-        assertEquals(162,entries.size());
+        assertEquals(163,entries.size());
         for(var e:entries) {
             assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
@@ -100,7 +114,7 @@ class ActorWorkloadTest {
     }
     @Test void liveArmingRequiresAnExplicitScopedFutureBoundary() {
         var plan=new ActorWorkload("t",List.of(MEMBER),List.of(new Open("member"),new Checkpoint("ready"),new Close("member")));
-        var fault=LiveGroupCatalogue.instantiate(LiveGroupCatalogue.REBALANCE,java.util.Map.of()).scenario().steps().stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).findFirst().orElseThrow();
+        var fault=LiveGroupCatalogue.instantiate(LiveGroupCatalogue.REBALANCE,"1",java.util.Map.of()).scenario().steps().stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).findFirst().orElseThrow();
         assertThrows(IllegalArgumentException.class,()->plan.validateAgainst(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready"),fault,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload()),1));
         assertDoesNotThrow(()->plan.validateAgainst(List.of(new Step.StartWorkload(),new Step.AwaitWorkloadCheckpoint("ready",Step.CheckpointMode.LIVE_CONTROL_LANE),fault,new Step.ResumeWorkload("ready"),new Step.AwaitWorkload()),1));
         var wait=new Step.AwaitFaultApplied(fault.rule().id(),java.time.Duration.ofSeconds(30));

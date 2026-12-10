@@ -239,6 +239,7 @@ public final class Catalogue {
         FetchSessionCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         ProducerRoutingContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         LiveGroupCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        add(refs, LiveGroupCatalogue.MEMBER, LiveGroupCatalogue.MEMBER_TIMED_REVISION);
         MetadataContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         RecoveryContinuationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         NativeProducerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
@@ -383,7 +384,7 @@ public final class Catalogue {
         if (FetchLeaderCatalogue.IDS.contains(id)) return FetchLeaderCatalogue.instantiate(id,arguments);
         if (FetchSessionCatalogue.IDS.contains(id)) return FetchSessionCatalogue.instantiate(id,arguments);
         if (ProducerRoutingContinuationCatalogue.IDS.contains(id)) return ProducerRoutingContinuationCatalogue.instantiate(id,arguments);
-        if (LiveGroupCatalogue.IDS.contains(id)) return LiveGroupCatalogue.instantiate(id,arguments);
+        if (LiveGroupCatalogue.IDS.contains(id)) return LiveGroupCatalogue.instantiate(id,revision,arguments);
         if (MetadataContinuationCatalogue.IDS.contains(id)) return MetadataContinuationCatalogue.instantiate(id,arguments);
         if (RecoveryContinuationCatalogue.IDS.contains(id)) return RecoveryContinuationCatalogue.instantiate(id,arguments);
         if (NativeProducerCatalogue.IDS.contains(id)) return NativeProducerCatalogue.instantiate(id,arguments);
