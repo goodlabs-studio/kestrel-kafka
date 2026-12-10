@@ -264,7 +264,11 @@ class WorkflowSecurityTest {
         assertThat(new Yaml().dump(jobs.get("deploy").get("concurrency"))).as("only verified runs are serialized, never cancelled half-way")
                 .contains("group: docs-pages").contains("cancel-in-progress: false");
         assertThat(jobs.get("verify")).as("ineligible runs never queue").doesNotContainKey("concurrency");
-        assertThat(jobs.get("build")).doesNotContainKey("concurrency");
+        assertThat(new Yaml().dump(jobs.get("build").get("concurrency")))
+                .as("a newer verified publication supersedes a build still in progress, so a burst of merges builds the site once")
+                .contains("group: docs-pages-build").contains("cancel-in-progress: true");
+        assertThat(String.valueOf(jobs.get("build").get("if"))).as("only a run that passed verification reaches the build, and can cancel another")
+                .contains("needs.verify.outputs.publish == 'true'");
     }
 
     /** What is built is the verified commit, so a moving main cannot change the site between verification and build. */

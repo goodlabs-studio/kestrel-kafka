@@ -18,8 +18,8 @@ on:
 permissions: {}
 
 # There is no workflow-level concurrency: a run that is skipped or fails verification (any build of a fork's pull request reaches
-# this workflow) must not displace a legitimate pending publication. Only the deployment is serialized, and only runs that were
-# verified reach it; see the deploy job.
+# this workflow) must not displace a legitimate pending publication. Only verified runs are queued: the build supersedes an older
+# build still in progress, and the deployment is serialized and replaced while it waits; see the build and deploy jobs.
 
 jobs:
   verify:
@@ -55,6 +55,14 @@ jobs:
   build:
     needs: verify
     if: ${{ needs.verify.outputs.publish == 'true' }}
+    # A newer verified publication supersedes one that is still building: merging many small pull requests in a row builds the
+    # site once for the tip, not once per merge. Only runs that passed verification and were the tip of main when they did reach
+    # this job, so an ineligible run never cancels a legitimate one. Nothing is deployed from this job; a deployment is never
+    # cancelled (see the deploy job). In the rare case that an older run reaches this job after a newer one has started, it finds
+    # that main has moved and publishes nothing: the next merge, or a manual run, publishes the tip.
+    concurrency:
+      group: docs-pages-build
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       contents: read
