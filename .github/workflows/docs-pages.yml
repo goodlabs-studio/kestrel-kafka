@@ -63,33 +63,47 @@ jobs:
     outputs:
       publish: ${{ steps.current.outputs.publish }}
     steps:
+      # The default checkout (main), never a ref chosen by an output: it is built only if it is exactly the verified commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The verified commit, never the moving tip of main.
-          ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      - id: pinned
+        env:
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          if [ "$head" = "$SOURCE_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved to $head since $SOURCE_SHA was verified; not published, the newer commit publishes its own site."
+          fi
+      - if: ${{ steps.pinned.outputs.publish == 'true' }}
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
-      # This job builds a commit selected by an output and runs in the default branch's context, so it neither reads nor writes a
-      # build cache: nothing it builds can poison what the ordinary builds of main restore.
-      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+      # This job runs in the default branch's context and publishes what it builds, so it neither reads nor writes a build cache:
+      # nothing it builds can poison what the ordinary builds of main restore.
+      - if: ${{ steps.pinned.outputs.publish == 'true' }}
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           cache-disabled: true
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - if: ${{ steps.pinned.outputs.publish == 'true' }}
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: kestrel-docs/tools/go.mod
           cache: false
       # Ubuntu provides Python 3; docs selects a compatible interpreter and installs hash-pinned wheels.
-      - name: Build and verify the hosted site
+      - if: ${{ steps.pinned.outputs.publish == 'true' }}
+        name: Build and verify the hosted site
         env:
           SITE_URL: ${{ vars.KESTREL_DOCS_SITE_URL || 'https://goodlabs-studio.github.io/kestrel-kafka/' }}
           SOURCE_SHA: ${{ needs.verify.outputs.sha }}
         run: bash .github/scripts/gradle-retry.sh docs "-Pkestrel.docs.siteUrl=$SITE_URL" "-Pkestrel.docs.revision=$SOURCE_SHA"
       # The build takes minutes: confirm the commit is still the tip of main right before the site is handed over.
       - id: current
+        if: ${{ steps.pinned.outputs.publish == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}

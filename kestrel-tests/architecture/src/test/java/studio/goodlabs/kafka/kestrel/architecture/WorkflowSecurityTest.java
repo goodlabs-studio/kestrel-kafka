@@ -273,8 +273,9 @@ class WorkflowSecurityTest {
 
         assertThat(verify).as("the commit comes from the triggering run, or from the manual run's own commit")
                 .contains("github.event.workflow_run.head_sha || github.sha");
-        assertThat(steps(jobs.get("build"), "actions/checkout").get("ref")).as("the build checks out the verified commit")
-                .isEqualTo("${{ needs.verify.outputs.sha }}");
+        assertThat(steps(jobs.get("build"), "actions/checkout")).as("no ref chosen by an output is ever checked out").doesNotContainKey("ref");
+        assertThat(build).as("what is checked out is built only if it is exactly the verified commit")
+                .contains("git rev-parse HEAD").contains("steps.pinned.outputs.publish == 'true'");
         assertThat(steps(jobs.get("build"), "gradle/actions/setup-gradle")).as("it uses no build cache a build of main could restore")
                 .containsEntry("cache-disabled", true);
         assertThat(steps(jobs.get("build"), "actions/setup-go")).containsEntry("cache", false);
