@@ -14,7 +14,6 @@ import org.junit.jupiter.api.extension.ParameterContext;
 import org.junit.jupiter.api.extension.ParameterResolutionException;
 import org.junit.jupiter.api.extension.ParameterResolver;
 import org.junit.platform.commons.support.AnnotationSupport;
-import org.junit.platform.commons.support.SearchOption;
 import studio.goodlabs.kafka.kestrel.application.port.in.ClusterHandle;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 
@@ -42,7 +41,7 @@ public final class KestrelExtension implements ParameterResolver, BeforeEachCall
                         "Scenarios needs @Kestrel(backend = \"...\") on the test class or method"));
         BackendRegistry registry = extension.getRoot()
                 .getStore(NAMESPACE)
-                .getOrComputeIfAbsent(REGISTRY, key -> new OwnedRegistry(BackendRegistry.discover()), OwnedRegistry.class)
+                .computeIfAbsent(REGISTRY, key -> new OwnedRegistry(BackendRegistry.discover()), OwnedRegistry.class)
                 .registry();
         if (parameter.getParameter().getType() == ClusterHandle.class) {
             // Opened in beforeEach, where an unsupported or failed opening can end the test as the mapping says: the
@@ -75,7 +74,7 @@ public final class KestrelExtension implements ParameterResolver, BeforeEachCall
                         "a ClusterHandle needs @Kestrel(backend = \"...\") on the test class or method"));
         BackendRegistry registry = extension.getRoot()
                 .getStore(NAMESPACE)
-                .getOrComputeIfAbsent(REGISTRY, key -> new OwnedRegistry(BackendRegistry.discover()), OwnedRegistry.class)
+                .computeIfAbsent(REGISTRY, key -> new OwnedRegistry(BackendRegistry.discover()), OwnedRegistry.class)
                 .registry();
         ClusterHandle handle = new ClusterRuns(registry, configuration.backend(), options(configuration), configuration).open();
         extension.getStore(NAMESPACE).put(CLUSTER, new OwnedCluster(handle));
@@ -87,7 +86,7 @@ public final class KestrelExtension implements ParameterResolver, BeforeEachCall
             return onMethod;
         }
         return extension.getTestClass()
-                .flatMap(c -> AnnotationSupport.findAnnotation(c, Kestrel.class, SearchOption.INCLUDE_ENCLOSING_CLASSES));
+                .flatMap(c -> AnnotationSupport.findAnnotation(c, Kestrel.class, extension.getEnclosingTestClasses()));
     }
 
     private static Map<String, String> options(Kestrel configuration) {
@@ -107,7 +106,7 @@ public final class KestrelExtension implements ParameterResolver, BeforeEachCall
     }
 
     /** A cluster opened for one test, released with that test's context. */
-    private static final class OwnedCluster implements ExtensionContext.Store.CloseableResource {
+    private static final class OwnedCluster implements AutoCloseable {
 
         private final ClusterHandle handle;
 
@@ -122,7 +121,7 @@ public final class KestrelExtension implements ParameterResolver, BeforeEachCall
     }
 
     /** The registry as a resource of the root context, so the engine closes it once the run is over. */
-    private static final class OwnedRegistry implements ExtensionContext.Store.CloseableResource {
+    private static final class OwnedRegistry implements AutoCloseable {
 
         private final BackendRegistry registry;
 
