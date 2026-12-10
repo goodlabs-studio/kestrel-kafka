@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-labelledby="t d" font-family="'Helvetica Neue', Arial, sans-serif">
   <title id="t">A lost Produce acknowledgement and idempotent recovery</title>
-  <desc id="d">An idempotent producer sends a record. KESTREL lets the broker apply the Produce and closes the connection before the response is written. The producer retries the same batch and succeeds. KESTREL then checks the recorded fault, the retry identity and the partition log, which holds the record exactly once.</desc>
+  <desc id="d">An order-publishing application uses an idempotent producer to send a record. KESTREL lets the broker apply the Produce and closes the connection before the response is written. The producer retries the same batch and succeeds. KESTREL then checks the recorded fault, the retry identity and the partition log, which holds the record exactly once.</desc>
   <style>
     :root { --ink: #062046; --muted: #4a5d78; --bg: #ffffff; --card: #f3f6fa; --line: #b9c6d8; --accent: #FD6805; --good: #1a7f4b; }
     @media (prefers-color-scheme: dark) {
@@ -26,11 +26,11 @@
 
   <rect class="bg" x="0.5" y="0.5" width="959" height="299" rx="12"/>
   <rect class="card" x="12" y="40" width="210" height="150" rx="10"/>
-  <text class="step" x="28" y="66">1 · WORKLOAD</text>
-  <text class="h" x="28" y="94">Idempotent producer</text>
-  <text class="t" x="28" y="122">acks=all, one partition,</text>
-  <text class="t" x="28" y="142">sends record "order-1"</text>
-  <text class="m" x="28" y="170">an unmodified Kafka client</text>
+  <text class="step" x="28" y="66">1 · SYSTEM UNDER TEST</text>
+  <text class="h" x="28" y="94">OrderPublisher</text>
+  <text class="t" x="28" y="122">publish("order-1")</text>
+  <text class="t" x="28" y="142">idempotent, acks=all</text>
+  <text class="m" x="28" y="170">ordinary application code</text>
 
   <rect class="fault" x="262" y="40" width="210" height="150" rx="10"/>
   <text class="step" x="278" y="66">2 · FAULT</text>

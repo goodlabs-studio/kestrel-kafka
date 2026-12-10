@@ -36,8 +36,10 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(transactionTimeoutMillis<0 || transactionTimeoutMillis>120000 || transactionTimeoutMillis!=0 && role!=Role.TRANSACTIONAL_PRODUCER) throw new IllegalArgumentException("invalid native transaction timeout");
             if(metadataMinAgeMillis<0 || metadataMinAgeMillis>120000 || metadataMinAgeMillis!=0 && role!=Role.PRODUCER && role!=Role.IDEMPOTENT_PRODUCER) throw new IllegalArgumentException("invalid producer metadata minimum age");
             if(producerProfile.isPresent() && role!=Role.PRODUCER) throw new IllegalArgumentException("delivery profile requires non-idempotent producer");
+            // Consumer timing (session, heartbeat) and static membership (instance id) are independent: timing alone is a dynamic member's
+            // profile, while a static member must still state its timing. Session and heartbeat are stated together.
             if(!instanceId.isEmpty() || sessionTimeoutMillis!=0 || heartbeatMillis!=0) {
-                if(role!=Role.CONSUMER || instanceId.isBlank() || sessionTimeoutMillis<1000 || sessionTimeoutMillis>120000 || heartbeatMillis<1 || heartbeatMillis>=sessionTimeoutMillis) throw new IllegalArgumentException("invalid static consumer profile");
+                if(role!=Role.CONSUMER || !instanceId.isEmpty() && instanceId.isBlank() || sessionTimeoutMillis<1000 || sessionTimeoutMillis>120000 || heartbeatMillis<1 || heartbeatMillis>=sessionTimeoutMillis) throw new IllegalArgumentException("invalid consumer timing or static member profile");
             }
             boolean valid = switch(role) {
                 case PRODUCER, IDEMPOTENT_PRODUCER -> group.isEmpty() && !cooperative && maxInflight >= 1 && maxInflight <= 5 && transactionalId.isEmpty();
@@ -75,6 +77,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public static Actor subscribedConsumer(String id) { return new Actor(id,Role.SUBSCRIBED_CONSUMER,"",false,0); }
         public static Actor external(String id) { return new Actor(id,Role.EXTERNAL_NATIVE,"",false,0); }
         public static Actor wire(String id) { return new Actor(id,Role.WIRE,"",false,0); }
+        /** A dynamic group member that states its own session and heartbeat timing (no instance id). */
+        public static Actor timedConsumer(String id,String group,int sessionTimeoutMillis,int heartbeatMillis) { return new Actor(id,Role.CONSUMER,group,false,0,"","",0,"",sessionTimeoutMillis,heartbeatMillis); }
         public static Actor staticConsumer(String id,String group,String instanceId,int sessionTimeoutMillis,int heartbeatMillis) { return new Actor(id,Role.CONSUMER,group,false,0,"","",0,instanceId,sessionTimeoutMillis,heartbeatMillis); }
         public static Actor consumer(String id, String group, boolean cooperative) { return new Actor(id,Role.CONSUMER,group,cooperative,0); }
     }
