@@ -64,11 +64,13 @@ class ActorWireCatalogueTest {
     }
 
     /**
-     * The actions that remain completion ordinals (a native Produce, SeedRecord, Begin/End/AbandonTransaction) claim no response of their
-     * own: their effect is a backend state. A typed entry that contains one is judged on at least one assertion over evidence the harness
-     * took independently of the client (the backend trace or a state witness), never on client claims alone.
+     * A coarse regression guard, not a proof of independent verification. The actions that remain completion ordinals (a native Produce,
+     * SeedRecord, Begin/End/AbandonTransaction; also Metadata and WaitInterval) claim no response of their own. This test shows only that
+     * a typed entry containing one of the first five has at least one assertion over evidence the harness took independently of the client
+     * (the backend trace or a state witness). It does not show that each such action's own effect is independently verified; that is
+     * scheduled to #526, not #455.
      */
-    @Test void everyEntryWithAnOrdinalOnlyEffectIsJudgedOnIndependentBackendEvidence() {
+    @Test void everyEntryWithAnOrdinalOnlyEffectHasAtLeastOneIndependentAssertion() {
         var offenders = new java.util.ArrayList<String>();
         for (var entry : Catalogue.list()) {
             var plan = entry.actorWorkload();

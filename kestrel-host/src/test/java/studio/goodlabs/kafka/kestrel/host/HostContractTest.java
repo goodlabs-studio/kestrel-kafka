@@ -6467,6 +6467,56 @@ class HostContractTest {
      * read. The same run passes with matching reads, fails with a differing one, is never a pass when a read is not reported, and a
      * receipt that is malformed or not for exactly a declared read is refused and changes nothing.
      */
+    /**
+     * #455: the canonical portable-definition contract requires the assertion that judges an observation a typed plan declares. A
+     * submitted definition that declares reads or exact-wire responses but omits the actor read or actor wire assertion cannot
+     * obtain a verdict without the observation: it is refused invalid-argument at validation and at run creation, before any run exists.
+     */
+    @Test
+    void c222_aSubmittedDefinitionThatDeclaresReadsOrWireResponsesWithoutTheAssertionThatJudgesThemIsRefused() {
+        var uncommitted = RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
+        var writer = RemoteProto.ActorRef.newBuilder().setActor("writer");
+        var reads = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(writer))
+                .addActions(RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(uncommitted)
+                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(writer)).build();
+        var wire = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireListOffset(RemoteProto.ActorWireListOffset.newBuilder().setActor("wire").setPartition(0).setVersion(7)
+                        .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
+        var readAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(2).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
+                        .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
+                                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))).build();
+        var wireAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder()
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(3).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
+                        .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4))).build();
+        var features = java.util.List.of("scenario.actor-workload.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.actor-wire-response.v1",
+                "scenario.direct-consumer.v1", "scenario.protocol-actors.v1", "scenario.transaction-actors.v1");
+        // Each definition keeps a different, ordinary assertion, so only the omitted judgment distinguishes it from the accepted one.
+        var omittingReads = definition("c222-reads").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(reads).build();
+        var omittingWire = definition("c222-wire").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(wire).build();
+        var statingReads = omittingReads.toBuilder().addAssertions(readAssertion).build();
+        var statingWire = omittingWire.toBuilder().addAssertions(wireAssertion).build();
+        for (var omitted : java.util.List.of(omittingReads, omittingWire)) {
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(omitted).addAllRequiredFeatures(features).build();
+            assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as("validating " + omitted.getName())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            var create = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(omitted.getName()).setDefinition(omitted).setTarget(target("scripted"))
+                    .addAllRequiredFeatures(features).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+            assertThat(refusedWith(() -> principal.scenarios.createRun(create))).as("creating " + omitted.getName())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        for (var stated : java.util.List.of(statingReads, statingWire)) {
+            principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addAllRequiredFeatures(features).build());
+        }
+    }
+
     @Test
     void c220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedReadIsNeverAPass() {
         var uncommitted = RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;

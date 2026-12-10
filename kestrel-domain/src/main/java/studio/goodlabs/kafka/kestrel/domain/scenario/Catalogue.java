@@ -160,8 +160,21 @@ public final class Catalogue {
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
                      List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer,
                      Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
-            this(id, revision, description, new PortableScenario(scenario, true, actorWorkload), parameters,
+            this(id, revision, description, new PortableScenario(statingJudged(scenario, actorWorkload), true, actorWorkload), parameters,
                     arguments, topic, group, phases, instructions, nonIdempotentProducer, maxClientTarget);
+        }
+        /**
+         * Recipe construction states, explicitly and after the recipe's own assertions, the data-read and exact-wire obligations the plan
+         * declares, because {@link PortableScenario} refuses a definition that omits them (#455). It never adds one an author wrote.
+         */
+        private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
+            if (plan.isEmpty()) return scenario;
+            var assertions = new ArrayList<>(scenario.assertions());
+            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) ActorWireAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.size() == scenario.assertions().size()) return scenario;
+            return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
+                    scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom());
         }
         public Entry {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
@@ -170,6 +183,10 @@ public final class Catalogue {
             if (!definition.externalWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
             if (definition.actorWorkload().isPresent() && (!phases.isEmpty() || !definition.actorWorkload().orElseThrow().topic().equals(topic)))
                 throw new IllegalArgumentException("actor workload must match the recipe topic and replace linear phases");
+            // A legacy phase readback is a verdict-bearing obligation too (#455): the entry must state exactly the assertion that judges it.
+            var judgedReadbacks = definition.scenario().assertions().stream().filter(ReadbackOracle.class::isInstance).toList();
+            if (!judgedReadbacks.equals(readbackOracle(phases).stream().toList()))
+                throw new IllegalArgumentException("the phase readbacks and the readback assertions of the entry differ");
             if (nonIdempotentProducer && phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION))
                 throw new IllegalArgumentException("transactional producer must be idempotent");
         }
@@ -404,12 +421,12 @@ public final class Catalogue {
         var assertions = new ArrayList<>(built.scenario().assertions());
         var instructions = new ArrayList<>(built.instructions());
         if (ACTOR_READ_IDS.contains(id)) {
-            assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
+            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
             instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
                     + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
         }
         if (ACTOR_WIRE_IDS.contains(id)) {
-            assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
+            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
             instructions.add("Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
                     + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
                     + "Completing without that report, or with a differing response, is never a pass.");
@@ -503,16 +520,21 @@ public final class Catalogue {
     }
     /** Every phase that declares a readback becomes a verdict-bearing obligation: the workload must report what it read (#455). */
     private static List<Assertion> withReadback(List<Assertion> assertions, List<Phase> phases) {
+        var oracle = readbackOracle(phases);
+        if (oracle.isEmpty()) return assertions;
+        var all = new ArrayList<>(assertions);
+        all.add(oracle.get());
+        return List.copyOf(all);
+    }
+    /** The obligation every phase readback states, by zero-based phase position; empty when no phase declares one. */
+    static Optional<ReadbackOracle> readbackOracle(List<Phase> phases) {
         var expected = new ArrayList<ReadbackOracle.Expected>();
         for (int i = 0; i < phases.size(); i++) {
             int index = i;
             phases.get(i).readback().ifPresent(r -> expected.add(new ReadbackOracle.Expected(index, r.isolation(),
                     r.records().stream().map(x -> new ReadbackOracle.ExpectedRecord(x.partition(), x.offset(), x.key(), x.value())).toList())));
         }
-        if (expected.isEmpty()) return assertions;
-        var all = new ArrayList<>(assertions);
-        all.add(new ReadbackOracle(expected));
-        return List.copyOf(all);
+        return expected.isEmpty() ? Optional.empty() : Optional.of(new ReadbackOracle(expected));
     }
     private static List<String> withReadbackInstruction(List<String> instructions, List<Phase> phases) {
         if (phases.stream().noneMatch(p -> p.readback().isPresent())) return instructions;
