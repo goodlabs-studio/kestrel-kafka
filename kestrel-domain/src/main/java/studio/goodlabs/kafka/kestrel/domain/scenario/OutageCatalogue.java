@@ -24,8 +24,8 @@ final class OutageCatalogue {
     private static final Fragment.Parameter TOPIC=Fragment.Parameter.string("topic","[A-Za-z][A-Za-z0-9_-]{0,63}",Optional.of("orders"));
     private final String topic; private final TopicPartition p; private final List<Actor> actors=new ArrayList<>();private final List<Action> actions=new ArrayList<>();private final List<Step> steps=new ArrayList<>();private final List<Assertion> assertions=new ArrayList<>();
     private OutageCatalogue(String topic){this.topic=topic;p=new TopicPartition(topic,0);}
-    static Catalogue.Entry instantiate(String id,Map<String,String> args){return new OutageCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id);}
-    private Catalogue.Entry build(String id){
+    static Catalogue.Entry instantiate(String id,String revision,Map<String,String> args){return new OutageCatalogue(Fragment.binding(List.of(TOPIC),args).apply("${topic}")).build(id,revision);}
+    private Catalogue.Entry build(String id,String revision){
         if(id.equals(ACKS))return acks();
         if(id.equals(ABANDON))return abandoned();
         if(id.equals(THROTTLE))return throttle();
@@ -53,13 +53,16 @@ final class OutageCatalogue {
         String description="An actual applied idempotent Produce answer is held and lost on leader crash. While the old leader remains unavailable, a new connection is refused and the native operation remains outstanding. Election then allows the same producer to acknowledge and the same consumer to read the record; independent log and topology prove exact once.";
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
     }
+    /** Revision 2. Revision 1 waited for each written value with a fixed twenty-second window; it is retired (see the catalogue revision lifecycle in remote-catalogue.md). */
+    static final String ACKS_REVISION="2";
     private Catalogue.Entry acks(){
         actors.add(Actor.wire("wire"));actors.add(Actor.wire("fresh"));steps.add(new Step.Mutate(new ClusterMutation.MoveLeader(p,new BrokerId(0))));steps.add(new Step.StartWorkload());actions.add(new Open("wire"));actions.add(new WireConnect("wire",0,20000));at("initial",false,offset("initial"));
         var values=new ArrayList<String>();String prev="initial";int n=0;
         for(int acks:List.of(1,0,-1)){
             String value="acks-"+acks;values.add(value);actions.add(new WireAcksProduce("wire",0,7,acks,value,acks==0?AcksMode.SEND_ONLY:AcksMode.ACKED,20000));int ordinal=actions.size();String next="healthy-"+(++n);
             // Wait for actual data visibility before advancing, including the response-less write.
-            actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.copyOf(values),20000));at(next,false,offset(next));
+            var expected=new ArrayList<Catalogue.ExpectedRecord>();for(int i=0;i<values.size();i++)expected.add(new Catalogue.ExpectedRecord(0,i,null,values.get(i)));actions.add(new Readback(ReadIsolation.READ_UNCOMMITTED,expected));
+            at(next,false,offset(next));
             assertions.add(new WireAcksOracle("wire",ordinal,prev,next,p,0,7,acks,false));assertions.add(new StateInvariantOracle("extent "+next,List.of(new StateInvariant.EndOffset(next,p,Comparison.EXACTLY,n))));prev=next;
         }
         at("outage",false,new Step.Witness("prior-refusal",ConnectionRejectionEvidence.request(0),Step.WitnessTiming.WHEN_REACHED),offset("outage"),new Step.Mutate(new ClusterMutation.SetBrokerAvailability(new BrokerId(0),BrokerAvailability.UNAVAILABLE)));
@@ -68,8 +71,9 @@ final class OutageCatalogue {
         assertions.add(new ConnectionRejectionOracle("prior-refusal","refusal",0,1));assertions.add(new WireAcksOracle("wire",refused,"outage","down",p,0,7,1,true));assertions.add(new StateInvariantOracle("no append during outage",List.of(new StateInvariant.EndOffset("down",p,Comparison.EXACTLY,3))));
         actions.add(new Close("wire"));actions.add(new Open("fresh"));actions.add(new WireAcksProduce("fresh",0,7,1,"after-recovery",AcksMode.RECOVERED,45000));int recovered=actions.size();actions.add(new Close("fresh"));values.add("after-recovery");actions.add(new ReadValuesWindow(0,ReadIsolation.READ_UNCOMMITTED,List.copyOf(values),20000,Set.of(),"final-log"));at("final",false,offset("end"),new Step.Witness("final-log",StateRequest.unordered(new StateQuery.LogRead(p,8,ReadIsolation.READ_UNCOMMITTED)),Step.WitnessTiming.WHEN_REACHED));steps.add(new Step.AwaitWorkload());
         assertions.add(new WireAcksOracle("fresh",recovered,"down","end",p,0,7,1,false));assertions.add(new StateInvariantOracle("only four applied writes",List.of(new StateInvariant.EndOffset("end",p,Comparison.EXACTLY,4))));assertions.add(new LogValuesOracle("final-log",p,List.copyOf(values),Set.of()));
-        String description="Exact Produce v7 with acks 1, 0 and -1 on the same socket retains each mode and only acknowledged modes receive a response. A fresh unhandshaken attempt during actual leader refusal cannot acknowledge or append; recovery uses a fresh bootstrap connection and the durable log excludes the refused write.";
-        var scenario=new Scenario(ACKS,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));return new Catalogue.Entry(ACKS,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        String description="Exact Produce v7 with acks 1, 0 and -1 on the same socket retains each mode and only acknowledged modes receive a response. A fresh unhandshaken attempt during actual leader refusal cannot acknowledge or append; recovery uses a fresh bootstrap connection and the durable log excludes the refused write."
+                +" Revision 2 waits for each written value to become visible with an independent read that ends when the expected prefix has been read, instead of a fixed twenty-second window; every acknowledgment, extent and log obligation of revision 1 is unchanged.";
+        var scenario=new Scenario(ACKS,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));return new Catalogue.Entry(ACKS,ACKS_REVISION,description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
     }
     private Catalogue.Entry abandoned(){
         var parked=new RuleId("first-parked-fetch");

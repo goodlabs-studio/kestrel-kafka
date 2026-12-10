@@ -259,7 +259,8 @@ public final class Catalogue {
         MetadataPipelineCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         AtomicRecoveryCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         BrokerLifecycleCatalogue.IDS.forEach(id -> add(refs, id, "1"));
-        OutageCatalogue.IDS.forEach(id -> add(refs, id, "1"));
+        // produce.acknowledgment-modes is registered at revision 2 only: revision 1 is retired, so a request for it is an unknown revision.
+        OutageCatalogue.IDS.forEach(id -> add(refs, id, id.equals(OutageCatalogue.ACKS) ? OutageCatalogue.ACKS_REVISION : "1"));
         ClientRecoveryCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         GroupIsolationCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         FetchContinuityCatalogue.IDS.forEach(id -> add(refs, id, "1"));
@@ -359,7 +360,7 @@ public final class Catalogue {
         if (AtomicRecoveryCatalogue.IDS.contains(id)) return AtomicRecoveryCatalogue.instantiate(id,arguments);
         if (PartitionGrowthCatalogue.ID.equals(id)) return PartitionGrowthCatalogue.instantiate(id,arguments);
         if (BrokerLifecycleCatalogue.IDS.contains(id)) return BrokerLifecycleCatalogue.instantiate(id,arguments);
-        if (OutageCatalogue.IDS.contains(id)) return OutageCatalogue.instantiate(id,arguments);
+        if (OutageCatalogue.IDS.contains(id)) return OutageCatalogue.instantiate(id,revision,arguments);
         if (ClientRecoveryCatalogue.IDS.contains(id)) return ClientRecoveryCatalogue.instantiate(id,arguments);
         if (GroupIsolationCatalogue.IDS.contains(id)) return GroupIsolationCatalogue.instantiate(id,arguments);
         if (ActorCatalogue.contains(id,revision)) return ActorCatalogue.instantiate(id,arguments);
