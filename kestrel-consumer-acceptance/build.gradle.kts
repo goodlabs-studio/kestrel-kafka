@@ -60,10 +60,10 @@ dependencies {
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
     // The example application uses an ordinary Kafka client, unmodified.
-    implementation("org.apache.kafka:kafka-clients:3.9.0")
+    implementation("org.apache.kafka:kafka-clients:3.9.2")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
 
-    testImplementation(platform("org.junit:junit-bom:5.11.3"))
+    testImplementation(platform("org.junit:junit-bom:5.14.5"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testImplementation("org.assertj:assertj-core:3.27.7")
