@@ -73,11 +73,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      # This job builds a commit selected by an output and runs in the default branch's context, so it neither reads nor writes a
+      # build cache: nothing it builds can poison what the ordinary builds of main restore.
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          cache-disabled: true
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: kestrel-docs/tools/go.mod
-          cache-dependency-path: kestrel-docs/tools/go.sum
+          cache: false
       # Ubuntu provides Python 3; docs selects a compatible interpreter and installs hash-pinned wheels.
       - name: Build and verify the hosted site
         env:

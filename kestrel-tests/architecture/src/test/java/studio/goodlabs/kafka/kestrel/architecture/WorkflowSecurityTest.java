@@ -275,6 +275,9 @@ class WorkflowSecurityTest {
                 .contains("github.event.workflow_run.head_sha || github.sha");
         assertThat(steps(jobs.get("build"), "actions/checkout").get("ref")).as("the build checks out the verified commit")
                 .isEqualTo("${{ needs.verify.outputs.sha }}");
+        assertThat(steps(jobs.get("build"), "gradle/actions/setup-gradle")).as("it uses no build cache a build of main could restore")
+                .containsEntry("cache-disabled", true);
+        assertThat(steps(jobs.get("build"), "actions/setup-go")).containsEntry("cache", false);
         assertThat(build).as("it builds the hosted site naming that commit").contains("kestrel.docs.siteUrl").contains("kestrel.docs.revision");
         assertThat(build.indexOf("docs-publish-verify.sh current")).as("the tip of main is checked after the build, before the upload")
                 .isGreaterThan(build.indexOf("gradle-retry.sh docs")).isLessThan(build.indexOf("upload-pages-artifact"));
