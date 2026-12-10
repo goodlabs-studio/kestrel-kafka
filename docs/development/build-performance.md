@@ -310,7 +310,7 @@ ones and says so in the PR (the table is also in the [runbook](runbook.md)).
 | `test-release-flow.sh` | the release scripts against a fake `gh` | the release scripts |
 | `test-check-pr-title.sh` | the PR title validator | `check-pr-title.sh` |
 | `test-gradle-retry.sh` | the dependency-resolution retry | `gradle-retry.sh` |
-| `test-docs-publish-verify.sh` | the documentation publication's authorization and freshness checks against a fake `gh` | `docs-publish-verify.sh` |
+| `test-docs-publish-verify.sh` | the documentation publication's authorization and freshness checks against a fake `gh`; run by `DocsPublishVerifyScriptTest`, so the `jvm` job covers it | `docs-publish-verify.sh` |
 | `docs-venv-recovery.sh`, `docs-reproducibility.sh` | the Python environment recovers when deleted; two clean builds produce the same site | the documentation toolchain: tool versions, the environment handling, anything that could make the site differ between builds |
 
 What CI keeps for each area is the check of the real artifact: the actual `releaseAssets` packaging, the PR title of

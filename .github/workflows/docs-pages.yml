@@ -17,11 +17,9 @@ on:
 
 permissions: {}
 
-# One publication at a time, never cancelled half-way. A run that waits is replaced by a newer one, and a run for a commit that
-# is no longer the tip of main publishes nothing, so a retry or a late run cannot overwrite a newer site.
-concurrency:
-  group: docs-pages
-  cancel-in-progress: false
+# There is no workflow-level concurrency: a run that is skipped or fails verification (any build of a fork's pull request reaches
+# this workflow) must not displace a legitimate pending publication. Only the deployment is serialized, and only runs that were
+# verified reach it; see the deploy job.
 
 jobs:
   verify:
@@ -114,15 +112,36 @@ jobs:
         with:
           path: kestrel-docs/build/docs/site
   deploy:
-    needs: build
+    needs: [verify, build]
     if: ${{ needs.build.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
+    # One deployment at a time, never cancelled half-way. A deployment that waits is replaced by a newer verified one, which is
+    # the intent: the older commit is no longer the tip.
+    concurrency:
+      group: docs-pages
+      cancel-in-progress: false
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+      # The build's own check can be stale here: a job can be re-run on its own and keeps its needs' earlier outputs, and a
+      # deployment can wait behind another. So the tip of main is checked again, right before deploying, by this job.
+      - id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          tip="$(gh api "repos/$REPOSITORY/commits/main" --jq .sha)"
+          if [ "$tip" = "$SOURCE_SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$SOURCE_SHA is not the tip of main ($tip); not deployed, the newer commit publishes its own site."
+          fi
+      - if: ${{ steps.current.outputs.publish == 'true' }}
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
         id: deployment

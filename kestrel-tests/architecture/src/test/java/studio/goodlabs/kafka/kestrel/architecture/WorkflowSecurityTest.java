@@ -246,8 +246,8 @@ class WorkflowSecurityTest {
                 .isEqualTo(Map.of("workflows", List.of("build"), "branches", List.of("main"), "types", List.of("completed")));
         assertThat(workflow.get("permissions")).as("the default token has no permission").isEqualTo(Map.of());
         assertThat(secretsIn(workflow)).as("no secret is needed").isEmpty();
-        assertThat(new Yaml().dump(workflow.get("concurrency"))).as("publications are serialized and never cancelled half-way")
-                .contains("group: docs-pages").contains("cancel-in-progress: false");
+        assertThat(workflow).as("no workflow-level concurrency: a skipped or ineligible run must not displace a pending publication")
+                .doesNotContainKey("concurrency");
 
         Map<String, Map<String, Object>> jobs = jobs(workflow);
         String gate = String.valueOf(jobs.get("verify").get("if"));
@@ -257,10 +257,14 @@ class WorkflowSecurityTest {
         assertThat(jobs.get("verify").get("permissions")).as("the verification reads the repository and the build's runs")
                 .isEqualTo(Map.of("contents", "read", "actions", "read"));
         assertThat(jobs.get("build").get("permissions")).as("the build reads the repository and nothing else").isEqualTo(Map.of("contents", "read"));
-        assertThat(jobs.get("deploy").get("permissions")).as("only the deployment may publish")
-                .isEqualTo(Map.of("pages", "write", "id-token", "write"));
+        assertThat(jobs.get("deploy").get("permissions")).as("only the deployment may publish; it reads the tip of main")
+                .isEqualTo(Map.of("contents", "read", "pages", "write", "id-token", "write"));
         assertThat(jobs.get("build").get("needs")).as("the build follows the verification").isEqualTo("verify");
-        assertThat(jobs.get("deploy").get("needs")).as("the deployment follows the build").isEqualTo("build");
+        assertThat(jobs.get("deploy").get("needs")).as("the deployment follows both, and reads the verified commit").isEqualTo(List.of("verify", "build"));
+        assertThat(new Yaml().dump(jobs.get("deploy").get("concurrency"))).as("only verified runs are serialized, never cancelled half-way")
+                .contains("group: docs-pages").contains("cancel-in-progress: false");
+        assertThat(jobs.get("verify")).as("ineligible runs never queue").doesNotContainKey("concurrency");
+        assertThat(jobs.get("build")).doesNotContainKey("concurrency");
     }
 
     /** What is built is the verified commit, so a moving main cannot change the site between verification and build. */
@@ -282,8 +286,18 @@ class WorkflowSecurityTest {
         assertThat(build).as("it builds the hosted site naming that commit").contains("kestrel.docs.siteUrl").contains("kestrel.docs.revision");
         assertThat(build.indexOf("docs-publish-verify.sh current")).as("the tip of main is checked after the build, before the upload")
                 .isGreaterThan(build.indexOf("gradle-retry.sh docs")).isLessThan(build.indexOf("upload-pages-artifact"));
-        assertThat(String.valueOf(jobs.get("deploy").get("if"))).as("the deployment needs that last check")
+        assertThat(String.valueOf(jobs.get("deploy").get("if"))).as("the deployment needs the build's check")
                 .contains("needs.build.outputs.publish == 'true'");
+        // A job re-run on its own keeps the outputs of the jobs it needs, so the deployment checks the tip of main itself.
+        String deploy = new Yaml().dump(jobs.get("deploy"));
+        assertThat(deploy.indexOf("commits/main")).as("the tip of main is read by the deployment job, before it deploys")
+                .isPositive().isLessThan(deploy.indexOf("deploy-pages"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> deploySteps = (List<Map<String, Object>>) jobs.get("deploy").get("steps");
+        assertThat(deploySteps.get(0).get("env")).as("the check compares the verified commit")
+                .isInstanceOfSatisfying(Map.class, env -> assertThat(env.get("SOURCE_SHA")).isEqualTo("${{ needs.verify.outputs.sha }}"));
+        assertThat(deploySteps.get(deploySteps.size() - 1).get("if")).as("deploy-pages runs only when that check passed")
+                .isEqualTo("${{ steps.current.outputs.publish == 'true' }}");
         assertThat(script).as("the build run must be a successful push of this repository to main, with the examples gate passed")
                 .contains(".event != \"push\"").contains(".head_branch != \"main\"").contains(".head_repository.full_name != $repo")
                 .contains("docs-examples-gate").contains(".head_sha != $sha");
