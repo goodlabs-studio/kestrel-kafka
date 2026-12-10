@@ -59,7 +59,7 @@ dependencies {
     implementation("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake:$kestrelVersion")
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
-    // The system under test: an ordinary Kafka client, unmodified.
+    // The example application uses an ordinary Kafka client, unmodified.
     implementation("org.apache.kafka:kafka-clients:3.9.0")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.16")
 

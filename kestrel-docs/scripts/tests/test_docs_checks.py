@@ -68,6 +68,13 @@ class SnippetChecks(unittest.TestCase):
         result = self.check(tree)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_consumer_application_source_can_be_included(self):
+        path = "kestrel-consumer-acceptance/src/main/java/Example.java"
+        tree = self.tree(path=path)
+        tree.write("guide/page.md", page(path))
+        result = self.check(tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_missing_region_fails_the_check(self):
         tree = self.tree()
         tree.write("guide/page.md", page(f"{SOURCE}:no-such-region"))
