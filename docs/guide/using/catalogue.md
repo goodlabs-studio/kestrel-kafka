@@ -83,6 +83,8 @@ The second runs the revision with a workload the test drives. A legacy-phase def
 
     Revisions that declared a readback without judging it (`produce.after-apply-response-loss-retry` revisions 1 to 4, `transaction.commit-abort-record-visibility` revisions 1 and 2, `produce.leader-move-retry` revision 1, `metadata.produce-fetch-roundtrip` revision 1 and `produce.after-apply-timeout-retry` revision 1) are retired ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455)); each has a replacement revision with the same workload. Requesting a retired revision fails as an unknown revision and never selects another.
 
+    **Still open:** this covers definitions with legacy phases. A definition with a typed actor plan whose `Readback`, `ReadTopics`, `ReadValuesWindow` or `NoCommittedRecords` action is backed only by the completion ordinal is not yet judged on the records you read; until [#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455) is closed, check those reads in your own harness.
+
 The example above reads the records back through its own consumer after the second and third sends and reports both. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
 ??? example "Complete file: PackagedCatalogueTest.java"
