@@ -1,0 +1,5 @@
+Licence: Apache-2.0.
+Copyright retained: Copyright 2012 Google Inc. (the notice in the Apache-2.0 header of every source file of the artifact).
+Established: com.google.j2objc:j2objc-annotations 3.1. The POM on Maven Central declares Apache License, Version 2.0, and every source file of the -sources jar carries the Apache-2.0 header ("Copyright 2012 Google Inc."). Upstream: https://github.com/google/j2objc at tag 3.1, which has no NOTICE file.
+LICENSE is the Apache License 2.0 text, identical to https://www.apache.org/licenses/LICENSE-2.0.txt (the same text as this project's LICENSE). It is deliberately not the repository-wide LICENSE of google/j2objc, which also holds the terms of other components bundled in that repository; none of them is in this artifact (annotations only). The dependency's jar carries no licence text of its own.
+Reviewed for #471 when the gRPC upgrade began to bring this dependency into the host jar.
