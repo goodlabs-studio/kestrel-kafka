@@ -167,6 +167,22 @@ Go: every `time.Sleep` in the kfake tests was audited. All but eleven run inside
 
 No automated scanner rejects `Thread.sleep` or `time.Sleep` wholesale: virtual sleeps inside a bubble, integration timing measurements and watchdogs are all correct. Review catches the rest, and the mutation rule in section 7 is the check that a negative assertion means something.
 
+## 9a. Efficient scenario execution
+
+A catalogue scenario is executed by KESTREL's own qualification and by every consumer of the catalogue, so its elapsed time is a quality attribute alongside correctness, determinism, portability and evidence integrity. A scenario must not wait where explicit synchronization or sufficient evidence can establish completion; extended execution time needs a behavioural or technical justification.
+
+State which of three obligations a wait serves, because each ends differently and none may stand in for another:
+
+| Obligation | Ends when | Must not |
+|---|---|---|
+| Eventual satisfaction: required values become observable before a deadline | promptly once the obligation is satisfied | keep a fixed interval running after it is satisfied; finishing the batch in hand, admitting the evidence and cleanup are not a violation |
+| Complete observation of bounded state | the specified state has been completely observed | treat the current end offset or last stable offset as proof that effects **within the assertion's scope** have finished: outstanding requests, retries and transactions of that scope can still land (activity outside the scope may legitimately continue) |
+| Sustained temporal observation: no forbidden effect throughout an interval | the interval expires, or at once on a violation | succeed early because nothing has appeared yet |
+
+An observed rejection or explicit error verdict is a positive observation, not an absence: wait for it, and end when it arrives. Choose the earliest completion the assertion justifies, without weakening a behavioural obligation, exact cardinality, duplicate detection, an independent witness or a negative observation. Separately, configure incidental client timeout, retry, backoff, session and heartbeat intervals for a lightweight simulation, as one coherent set (they constrain one another), unless the absolute duration is part of the behaviour under test (a delivery-timeout, expiry or session-expiry scenario).
+
+Today `ReadValuesWindow` always reads for its whole declared interval (see `docs/design/observation-window-semantics.md`), so a long window must state which obligation it serves; do not use one as a visibility wait. Where the records are a predictable prefix, `Readback` already completes when they are read. Measure before and after: per-action elapsed time, not whole-test time, shows which wait is responsible.
+
 ## 10. Future extension (accelerated scenario execution, #296)
 
 Issue #296 records accelerated consumer scenario execution as a **candidate, not an accepted design**; nothing here implements it, declares a capability for it or commits to it. What this work leaves in place, and what it does not:

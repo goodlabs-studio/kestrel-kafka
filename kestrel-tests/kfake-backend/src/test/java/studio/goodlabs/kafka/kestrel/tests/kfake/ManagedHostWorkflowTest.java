@@ -90,9 +90,14 @@ class ManagedHostWorkflowTest {
         throw new AssertionError("expected a refusal");
     }
 
-    private static RemoteProto.ScenarioDefinition definition(Wire wire, String id) {
-        return wire.catalogue().instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().setId(id).setRevision("1")
-                .addAllRequiredFeatures(wire.features()).build()).getDefinition();
+    /** The catalogue scenario at exactly this (id, revision); there is no default revision. */
+    private static RemoteProto.CatalogueScenario instantiate(Wire wire, String id, String revision) {
+        return wire.catalogue().instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().setId(id).setRevision(revision)
+                .addAllRequiredFeatures(wire.features()).build());
+    }
+
+    private static RemoteProto.ScenarioDefinition definition(Wire wire, String id, String revision) {
+        return instantiate(wire, id, revision).getDefinition();
     }
 
     private static RemoteProto.ExecutionTarget target() {
@@ -131,7 +136,7 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getReference()).isEqualTo(reference());
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
-            var definition = definition(wire, LOST_RESPONSE);
+            var definition = definition(wire, LOST_RESPONSE, "1");
             var ready = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             assertThat(ready.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.READY);
@@ -166,7 +171,7 @@ class ManagedHostWorkflowTest {
 
     @Test void theSameKeyWithAnotherModeOrProviderConflictsAndAnUnknownProviderCreatesNothing() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, LOST_RESPONSE);
+            var definition = definition(wire, LOST_RESPONSE, "1");
             var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build();
             var created = wire.scenarios().createManagedRun(managed);
@@ -189,7 +194,7 @@ class ManagedHostWorkflowTest {
 
     @Test void aPlanTheProviderCannotExecuteIsUnsupportedAtPreflightAndATerminalUnsupportedRunNeverAPass() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, "consumer.concurrent-produce-poll");
+            var definition = definition(wire, "consumer.concurrent-produce-poll", "1");
             var preflight = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             assertThat(preflight.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.UNSUPPORTED);
@@ -244,7 +249,7 @@ class ManagedHostWorkflowTest {
     @Test void cancellingAManagedRunStopsItsProviderCleansUpAndRetainsNoCompletion() throws Exception {
         var blocking = new BlockingProvider();
         withHost(List.of(blocking), wire -> {
-            var definition = definition(wire, LOST_RESPONSE);
+            var definition = definition(wire, LOST_RESPONSE, "1");
             var ref = RemoteProto.ManagedExecutorReference.newBuilder().setId("blocking-test").setRevision("1").build();
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("cancel-1")
                     .setDefinition(definition).setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());
@@ -280,9 +285,10 @@ class ManagedHostWorkflowTest {
             var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(wire.features()).build());
             int refused = 0, admitted = 0;
             for (var entry : listed.getScenariosList()) {
-                var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream().filter(e -> e.id().equals(entry.getId())).findFirst().orElseThrow();
+                var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
+                        .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
                 if (known.actorWorkload().isEmpty()) continue;
-                var request = RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, entry.getId()))
+                var request = RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision()))
                         .setTarget(target()).setExecutor(executor).addAllRequiredFeatures(wire.features()).build();
                 var canonical = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(known.definition(),
                         new studio.goodlabs.kafka.kestrel.api.RunOptions(new ExecutionTarget("kfake", java.util.Map.of()),
@@ -296,7 +302,7 @@ class ManagedHostWorkflowTest {
                     assertThat(response.getUnsupported().getDetail()).contains("cannot export");
                     // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
                     var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
-                            .setIdempotencyKey("refused-" + entry.getId()).setDefinition(request.getDefinition()).setTarget(target())
+                            .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).setTarget(target())
                             .setExecutor(executor).addAllRequiredFeatures(wire.features()).build());
                     var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
                     assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
@@ -309,13 +315,11 @@ class ManagedHostWorkflowTest {
         });
     }
 
-    /** The plans the shipped provider admits, from the executor itself, so this can never lag its admission. */
-    private static List<String> admittedByTheProvider() {
+    /** The exact (id, revision) of every plan the shipped provider admits, from the executor itself, so this can never lag its admission. */
+    private static List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference> admittedByTheProvider() {
         var executor = new KafkaActorExecutor();
         var target = new ExecutionTarget("kfake", java.util.Map.of());
-        return studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
-                .filter(e -> e.actorWorkload().isPresent()).filter(e -> executor.unsupported(e.definition(), target).isEmpty())
-                .map(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Entry::id).toList();
+        return AdmittedPlans.of(e -> executor.unsupported(e.definition(), target).isEmpty()).stream().map(AdmittedPlans.Plan::reference).toList();
     }
 
     /**
@@ -326,9 +330,38 @@ class ManagedHostWorkflowTest {
      */
     private static final java.util.Set<String> REFUSED_BY_THE_HOST = java.util.Set.<String>of();
 
-    private static RemoteProto.ValidateManagedRunResponse preflight(Wire wire, String id) {
-        return wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, id))
+    private static String label(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) { return ref.id() + "@" + ref.revision(); }
+
+    private static RemoteProto.ValidateManagedRunResponse preflight(Wire wire, studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) {
+        return wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, ref.id(), ref.revision()))
                 .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+    }
+
+    /**
+     * The remote sweep resolves each plan at its exact revision. A definition fetched at a fixed revision, or at the first revision of
+     * its id, would make every revision of an id look alike; the revisions of one id are different definitions and must come back so.
+     */
+    @Test void aDefinitionIsInstantiatedAtItsExactRevisionNotAtTheFirstOfItsId() throws Exception {
+        withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
+            var id = "produce.after-apply-response-loss-retry";
+            var revisions = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors().stream()
+                    .filter(d -> d.reference().id().equals(id)).map(d -> d.reference().revision()).toList();
+            assertThat(revisions).as("an id with several registered revisions").hasSizeGreaterThan(1);
+            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(wire.features()).build())
+                    .getScenariosList().stream().filter(s -> s.getId().equals(id))
+                    .collect(java.util.stream.Collectors.toMap(RemoteProto.CatalogueScenario::getRevision, RemoteProto.CatalogueScenario::getDefinitionDigest));
+            var definitions = new java.util.ArrayList<RemoteProto.ScenarioDefinition>();
+            for (var revision : revisions) {
+                var scenario = instantiate(wire, id, revision);
+                assertThat(scenario.getId()).isEqualTo(id);
+                assertThat(scenario.getRevision()).as("the instantiated revision is the requested one").isEqualTo(revision);
+                assertThat(scenario.getDefinitionDigest()).as("the digest the catalogue lists for " + id + "@" + revision)
+                        .isNotEmpty().isEqualTo(listed.get(revision));
+                definitions.add(scenario.getDefinition());
+            }
+            assertThat(new java.util.HashSet<>(definitions)).as("one distinct definition per revision of " + id).hasSameSizeAs(definitions);
+            assertThat(new java.util.HashSet<>(listed.values())).as("one distinct digest per revision of " + id).hasSameSizeAs(revisions);
+        });
     }
 
     @Test void everyPlanTheShippedProviderExecutesIsAdmittedByTheHostExceptTheTrackedExportGap() throws Exception {
@@ -336,8 +369,9 @@ class ManagedHostWorkflowTest {
             var admitted = admittedByTheProvider();
             assertThat(admitted).as("the provider admits plans").isNotEmpty();
             var refused = new java.util.TreeSet<String>();
-            for (var id : admitted) {
-                var result = preflight(wire, id);
+            for (var ref : admitted) {
+                var id = label(ref);
+                var result = preflight(wire, ref);
                 if (result.getResultCase() == RemoteProto.ValidateManagedRunResponse.ResultCase.READY) continue;
                 assertThat(result.getUnsupported().getStage()).as(id).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
                 assertThat(result.getUnsupported().getDetail()).as(id).contains("cannot export the completion receipts");
@@ -354,15 +388,16 @@ class ManagedHostWorkflowTest {
      */
     @Test void everyPlanTheShippedProviderExecutesAndTheHostServesPassesThroughTheRemoteHost() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            for (var id : admittedByTheProvider()) {
+            for (var ref : admittedByTheProvider()) {
+                var id = label(ref);
                 if (REFUSED_BY_THE_HOST.contains(id)) {
                     var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("refused-" + id)
-                            .setDefinition(definition(wire, id)).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+                            .setDefinition(definition(wire, ref.id(), ref.revision())).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
                     var refused = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
                     assertThat(refused.getOutcome().getKind()).as(id).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
                     continue;
                 }
-                var definition = definition(wire, id);
+                var definition = definition(wire, ref.id(), ref.revision());
                 var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("parity-" + id)
                         .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
                         .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build());

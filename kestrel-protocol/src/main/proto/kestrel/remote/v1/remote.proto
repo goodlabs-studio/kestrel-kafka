@@ -2567,7 +2567,9 @@ message WorkloadActor {
   string transactional_id = 6;
   string input_topic = 7; // group transaction actor only
   uint32 compression = 8; // 0 default, 1 gzip, 2 snappy, 3 lz4, 4 zstd
-  // Explicit static member profile (scenario.external-intervention.v1). All three fields or none.
+  // Static membership (instance_id) and consumer timing (session_timeout_millis, heartbeat_millis) are independent
+  // (scenario.external-intervention.v1). Session and heartbeat are stated together or not at all; a dynamic group member may state them
+  // without an instance_id; an instance_id requires them. The executor applies them as session.timeout.ms and heartbeat.interval.ms.
   string instance_id = 9;
   uint32 session_timeout_millis = 10;
   uint32 heartbeat_millis = 11;
