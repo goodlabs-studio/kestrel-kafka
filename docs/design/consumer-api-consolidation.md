@@ -1,6 +1,6 @@
 # Consumer API consolidation: whole-surface design (#525)
 
-**Status:** Proposed for Gate 2 (one approval, jointly with the [operation and evidence algebra](operation-evidence-algebra.md), #526). This is a design record, not an accepted specification: [ADR-0022](../adr/0022-consumer-api-authoring.md) stays the governing boundary until the amendment in section 16.3 is accepted. Nothing here is implemented. Sketches use real current type names and mark every new name as **new**. It answers the nine artifacts of [API_DESIGN.md](../policy/API_DESIGN.md) (map in section 16.1).
+**Status:** Proposed for Gate 2 (one approval, jointly with the [operation and evidence algebra](operation-evidence-algebra.md), #526). This is a design record, not an accepted specification: [ADR-0022](../adr/0022-consumer-api-authoring.md) stays the governing boundary until the amendment in section 16.3 is accepted. Nothing here is implemented. **Gate 2 amendment:** the owner decisions recorded in section 0.4 correct this document (O5 is rejected and replaced by the host-driven remote binding of 8.5 to 8.9; the insertion rule of 5.5, the identity rules of 5.2 to 5.5 and the schedule of section 15 are rewritten). Sketches use real current type names and mark every new name as **new**. It answers the nine artifacts of [API_DESIGN.md](../policy/API_DESIGN.md) (map in section 16.1).
 
 **Method.** Every statement about current behaviour was read from the code at commit `8c83b0ea` (`kestrel-bootstrap` `api/*`, `kestrel-application` ports, `kestrel-domain` scenario and assertion packages, `kestrel-protocol` `remote.proto`, `kestrel-host`, `adapters/junit5`, `kestrel-dist/package-classification.txt`). Counts were generated from the sealed hierarchies, not estimated. Ergonomics baselines (section 14.2) are measured from the named test files on that commit; "after" figures are targets, not measurements.
 
@@ -11,15 +11,16 @@
 | # | Decision | Section |
 |---|---|---|
 | D1 | `Kestrel` stays the entry point. Execution becomes one value, **`ExecutionRequest`** = Definition x Target x Binding x Policy, with canonical **`Preflight`** and two typed starts: `start(Hosted)` returns a `RunHandle`, `startExternal(External)` returns an `ExternalRun`. The 23 start/validate/run overloads of `ScenarioAccess` (26 public methods in all) collapse into that model; no builder wrapping of the old overloads. | 3 |
-| D2 | Bindings are a sealed family: **None, Managed(executor ref), Operations(consumer-supplied `ActorExecutor` or `PhaseExecutor`), Native(`Workload`)** for hosted runs, and **External** (consumer drives the control lane) as the advanced mode. Managed and Operations share one SPI and one engine driver. | 3, 8 |
+| D2 | Bindings are a sealed family: **None, Managed(executor ref), Operations(consumer-supplied `ActorExecutor` or `PhaseExecutor`, in process or, remotely, attached through `OpenBindingSession`), Native(`Workload`)** for hosted runs, and **External** (consumer drives the control lane) as the advanced escape hatch. Managed and Operations share one SPI and one engine driver; a remote operations binding is the same `OperationBinding` seen through a host-side adapter. | 3, 8 |
 | D3 | Preflight returns a structured report (definition, binding, executor, target; each ESTABLISHED / REFUSED / UNDETERMINABLE) and maps onto the existing outcomes: invalid -> `Invalid`, unsupported -> `Unsupported(PREFLIGHT)`. It is never a token and never proof of execution. | 3.3 |
-| D4 | Remote keeps **two creation RPCs** (`CreateRun`, `CreateManagedRun`) so an old host can never ignore a mode field. `ValidateManagedRun` is replaced by one read-only **`PreflightRun`**. `SignalWorkload` is replaced by **`SignalRun`** with a discriminated `oneof` (a new RPC name for the same reason). `ListScenarios` and `DescribeScenario` are removed (superseded by descriptors + instantiate). 39 RPCs become 37. | 2.2, 11 |
+| D4 | Remote keeps **one creation RPC per lane** (`CreateRun` external, `CreateManagedRun` host-installed executor, and, amended at Gate 2, `CreateBoundRun` for a consumer-attached remote binding) so an old host can never ignore a mode field. `ValidateManagedRun` is replaced by one read-only **`PreflightRun`**. `SignalWorkload` is replaced by **`SignalRun`** with a discriminated `oneof` (a new RPC name for the same reason). `ListScenarios` and `DescribeScenario` are removed (superseded by descriptors + instantiate). 39 RPCs become 39: four are removed or replaced one for one (`ListScenarios`, `DescribeScenario` removed; `SignalWorkload` and `ValidateManagedRun` replaced) and two are added (`CreateBoundRun`, `OpenBindingSession`). | 2.2, 11 |
 | D5 | Three API levels (consumer / authoring / SPI) added to `package-classification.txt` as a level column plus a `@Spi` marker for mixed legacy packages; an ArchUnit rule forbids consumer-level signatures exposing SPI types. Only two new packages (`api.authoring`, `api.spi`). | 4 |
 | D6 | Stable **symbolic action ids** (`ActionId`, referenced by `ActionRef`) replace action ordinals in the portable model. Legacy catalogue revisions keep their exact digests through a derived `#<n>` id form; new and consumer-authored definitions use names. | 5 |
 | D7 | `cluster.faults()` is the **tracked** lifecycle; the raw `FaultInjectionPort` moves behind an explicit SPI accessor. Selector and fault factories name the phase explicitly. | 6 |
 | D8 | Run synchronization is built on existing streams: a typed `RunEvent` cursor, `awaitEndpoints`, `arriveAndAwaitResume`, bounded `await(RunCondition, bound)`. **No new wait RPC**; one new run event (`endpoints_published`) and an optional `await_resume_millis` on checkpoint arrival close the only races. | 7 |
 | D9 | `@Kestrel` (JUnit) is renamed **`@KestrelTest`**; the extension injects the real `Kestrel` facade; `Scenarios` becomes a thin outcome-mapping helper. `WorkloadDriver` (a port) leaves the consumer surface. | 9 |
 | D10 | Provenance becomes complete: definition digest and backend implementation version are populated in Java (both are always empty today); the canonical codec and digest move to a shared module. | 10 |
+| D11 (Gate 2) | **Host-driven remote operation binding** (`OpenBindingSession`): for remote consumers KESTREL owns sequence, synchronization, faults and verdicts; the consumer registers the operations it supports, receives invocations and returns actual observations as typed receipts. The external lane stays as the advanced escape hatch. Amends the earlier deferral (O5 as proposed). | 8.5-8.9, 11.5 |
 
 ### 0.2 Owner decisions (short list; each has a recommendation)
 
@@ -29,11 +30,27 @@
 | O2 | Cut over to symbolic action ids in one tranche, keeping `#<n>` ids only to preserve digests of retired and current immutable catalogue revisions? | **Yes.** Ordinals make inserting an action impossible without silently re-pointing references (46 ordinal fields today: 14 in actions, 32 in oracles). |
 | O3 | Move the canonical definition codec and `definition/v1` digest out of `kestrel-host` into a shared module that `kestrel-core` depends on (protobuf-java becomes a core runtime dependency; it is already on every consumer classpath through the kfake backend)? | **Yes**, so Java and remote report the same digest. The alternative (digest only on the remote path) leaves Java provenance permanently incomplete. |
 | O4 | Distribute (as artifacts of the pinned archive first, public release later and separately authorised): a runnable host distribution, the optional Kafka actor executor, and a generated Go bindings module? | **Yes to all three.** Without the executor and runnable host, "managed reuse" and "remote" workflows cannot be accepted on pinned artifacts (today the packaged consumer test says "the packaged distribution has no managed workload executor"). |
-| O5 | Remote operation bindings in this tranche: external lane only (consumer drives, typed signals), no host-to-consumer callback stream? | **Yes, defer the callback stream.** It is a second remote executor protocol, which the accepted SDK design explicitly excluded; trigger to revisit in section 8.6. |
+| O5 | **REJECTED at Gate 2 as written** (deferring the host-to-consumer stream and leaving non-JVM consumers on the external lane). Replaced by the minimal host-driven remote binding of 8.5 to 8.9. | Decided; see 0.4. |
 
 ### 0.3 What contradicted the issue text or the ADRs (details in section 16.4)
 
 `ClusterHandle.faults()` is the **raw** untracked port, not the tracked lifecycle the ADR text and the proposal assume; `RunProvenance.definitionDigest` and `implementationVersion` are hard-coded empty in Java and `ExecutionProvenance.implementation_version` is never set by the host; the catalogue has two parallel vocabularies in Java and two redundant RPCs remotely; the accepted SDK decision "preserve `start`, `startActors`" conflicts with D1 (capabilities are preserved, entry shapes are not); several RPC comments still say PROPOSED for implemented, accepted RPCs.
+
+### 0.4 Owner decisions at Gate 2
+
+Recorded verdicts on the questions of 0.2 and of the [algebra document](operation-evidence-algebra.md) (its P1 to P4 are repeated in its own section 0.3). Approved decisions are settled and are not reopened by this amendment; each correction below is already applied in the cited section.
+
+| # | Decision | Verdict | Correction applied |
+|---|---|---|---|
+| O1 | `SignalRun` replaces `SignalWorkload` (breaking, no shim) | **Approved** | none; section 11.1 |
+| O2 | Symbolic action ids in one tranche; `#<n>` only to preserve digests | **Approved with correction** | 5.2, 5.4 and 5.5 were inconsistent about legacy identities, mixed plans and remote rejection. They are rewritten as one rule set (5.2 to 5.5), the canonical encoding of a composed legacy definition with inserted symbolic actions is specified, legacy digest representation is separated from legacy wire compatibility, and a **fixed golden baseline** of existing definition digests, captured from the current encoder before S5, is required (15, S5). |
+| O3 | Shared canonical codec; protobuf runtime allowed, domain and application stay protobuf-free | **Approved** | none; section 10.3 and S2 |
+| O4 | Runnable host, optional `kestrel-kafka-actors` executor, generated Go bindings through the pin; no publication | **Approved with correction** | the artifact name is `kestrel-kafka-actors` everywhere (13.3 said `kestrel-actors-kafka`; verified with `git grep`); the generated managed-qualification inventory is a scheduled, mandatory slice (S15, 13.4). |
+| O5 | Remote operation bindings: external lane only, host-to-consumer stream deferred | **Rejected as written** | Replaced by a minimal host-driven binding contract (`OpenBindingSession`, `CreateBoundRun`): 8.5 to 8.9, 11.5, divergence rows in 12, W2 in 14, slices S7 and S7b in 15. This explicitly **amends the earlier decision deferring host-driven bindings** (8.6 as first proposed, and the accepted SDK design's "hybrid managed execution in the owning JVM"). The external lane is retained as an advanced escape hatch. |
+| P1 | Ordinal-only completion of effect-bearing actions is a defect closed by receipt families | **Approved with correction** | no longer only "scheduled": the outstanding receipts, multi-topic addressing, generic invariants, exact-wire version validation, oracle consolidation and request/actual/expectation migration are explicit slices with done-criteria (15, S13 to S21); the algebra work is not complete merely because the inventory and rules were approved. |
+| P2 | Admission rules R1 to R9 | **Approved with correction** | the safe-insertion statement is rewritten: `READ_ONLY` or `NONE` does not imply experiment-neutral (5.5; algebra 3.7 and R10). |
+| P3 | Deferrals with triggers | **Approved** | none (algebra section 6) |
+| P4 | `compose`/`generalize` merges conditional on equivalence fixtures | **Approved** | scheduled as S19 with the fixture as its entry criterion (15). |
 
 ---
 
@@ -257,7 +274,7 @@ Meaning, precisely:
 |---|---|---|
 | `Hosted(NONE)` | `CreateRun`, definition with no workload | none |
 | `Hosted(Managed)` | `CreateManagedRun` (`executor`) | none |
-| `Hosted(Operations)` | no counterpart over the wire. A provider installed in the host (`HostMain --managed-executor`, same SPI) is selected by reference with `CreateManagedRun`. | Intentional: the host never calls consumer code. |
+| `Hosted(Operations)` | `CreateBoundRun` + `OpenBindingSession` (Gate 2, 8.5 to 8.9): the host invokes the consumer's registered operations; a provider installed in the host (`HostMain --managed-executor`, same SPI) is still selected by reference with `CreateManagedRun`. | Transport only: session loss, redelivery and fencing exist remotely; no code is serialized. |
 | `Hosted(Native)` | none | Intentional: Java callbacks are never serialized. |
 | `External` | `CreateRun` + `actor_binding` / definition `client` | none |
 | `preflight(any)` | `PreflightRun` | Java adds `Depth.TARGET` choice; remote always uses target depth because the host owns the registry. |
@@ -271,7 +288,7 @@ Replacement table for the removed Java overloads: `start(Scenario[,target|option
 
 The accepted property: **an old host must never be able to ignore an execution-mode field and start a run in another lane**. It is preserved by construction:
 
-1. There is no `execution_mode`, `executor` or `lane` field on `CreateRun`. The managed lane is a different RPC (`CreateManagedRun`). An old host answers `UNIMPLEMENTED`; it cannot degrade the request.
+1. There is no `execution_mode`, `executor` or `lane` field on `CreateRun`. The managed lane is a different RPC (`CreateManagedRun`) and so is the remote-binding lane (`CreateBoundRun`). An old host answers `UNIMPLEMENTED`; it cannot degrade the request.
 2. `PreflightRun` and every other read-only RPC may carry a mode `oneof` because it has no effect.
 3. Every mutating RPC whose shape changes in this design is renamed (`SignalRun`), not extended, for the same reason (section 11).
 4. `required_features` stays on every request; a feature the host lacks is refused `UNSUPPORTED` before any change. New definition-derived requirements (`scenario.action-ids.v1`, `scenario.workload-contract.v1`) are computed by the host from the definition (`ScenarioFeatureRequirements`), so a client that forgets to list them is refused too.
@@ -377,7 +394,7 @@ public final class PlanBuilder {                                // api.authoring
 }
 ```
 
-Rules: ids are unique within a plan; `#<n>` ids may only be created by `PlanBuilder.addLegacy` and by decoding a legacy definition, and a plan mixing `#` ids with named ids is allowed only after **freezing** (composition, below). References resolve at construction: unknown id, forward reference where the semantics require a prior action, and wrong action kind (for example `AwaitRawProduce.start` pointing at a non-`StartRawProduce`) are `IllegalArgumentException` in Java and `INVALID_ARGUMENT` remotely, with the same message. Receipts, completion and oracles key by `ActionId`. `ActorReportContract.Completion.completedActions` becomes `List<ActionId>` and must equal the plan order (the order check moves from "equals 1..N" to "equals the plan's ids in order").
+Rules (one set, shared by 5.4 and 5.5): ids are unique within a plan. The **legacy grammar** `#<n>` is reserved: `#<n>` ids are created only by `PlanBuilder.addLegacy`, by decoding the legacy-ordinal wire form, and by **freezing** (5.5); an author can never write one with `PlanBuilder.add`. A plan mixing `#<n>` ids with named ids can be produced only by freezing a legacy base and inserting named actions (a *frozen composite*); `PlanBuilder` refuses to author such a mix directly. In a frozen composite a `#<n>` id is an **opaque literal**: it no longer says anything about position, which is exactly why it keeps resolving after an insertion. References resolve at construction: unknown id, forward reference where the semantics require a prior action, and wrong action kind (for example `AwaitRawProduce.start` pointing at a non-`StartRawProduce`) are `IllegalArgumentException` in Java and `INVALID_ARGUMENT` remotely, with the same message. Receipts, completion and oracles key by `ActionId`. `ActorReportContract.Completion.completedActions` becomes `List<ActionId>` and must equal the plan order (the order check moves from "equals 1..N" to "equals the plan's ids in order").
 
 Why this and not alternatives: positional ordinals cannot survive insertion (fixture 5 of the algebra document is unauthorable); fragment-scoped ordinals still shift within a fragment; content hashes make ids unreadable and change on any parameter edit. Symbolic ids are the form the existing typed refs (`RuleId`, `RunId`) already use.
 
@@ -398,23 +415,38 @@ Wire: all are strings. Typedness is a property of the Java types and of the vali
 
 ### 5.4 Remote and digest handling
 
+Two things are kept apart, because only one of them is preserved:
+
+- **Legacy digest representation** (preserved): the bytes hashed for a plan whose ids are exactly `#1..#N` in plan order and which contains no named id. Every immutable catalogue revision keeps its exact `definition_digest`.
+- **Legacy wire compatibility** (not preserved): an unchanged pre-S5 client is not supported. The ordinal reference fields are replaced by `ActionRef` (old numbers reserved), so the schema changes for everyone, behind `scenario.action-ids.v1`, as a reviewed pre-1.0 break (13.1). The legacy *form* survives only as one of the two shapes of the new schema.
+
 ```proto
 message ActionRef { oneof ref {
-  string id = 1;        // symbolic (scenario.action-ids.v1)
-  uint32 ordinal = 2;   // legacy form: valid only when every action of the plan lacks an id
+  string id = 1;        // id form (scenario.action-ids.v1)
+  uint32 ordinal = 2;   // legacy-ordinal form
 }}
 message ActorAction {
   /* existing oneof kind = 1..108 unchanged */
-  string id = 200;      // new; absent => derived "#<ordinal>"
+  string id = 200;      // id form only
 }
 // Every existing uint32 *_ordinal / start_ordinal / prior_ordinal field becomes ActionRef (old numbers reserved).
 ```
 
-- A plan is either **legacy-shaped** (no action has `id`; every reference is an `ordinal`) or **symbolic** (every action has `id`; every reference is an `id`). Mixed is `INVALID_ARGUMENT`.
-- Decoding a legacy-shaped plan assigns `#<n>` ids, so the domain only ever sees `ActionRef`. Encoding a plan whose ids are exactly `#1..#N` in order emits the legacy form.
-- **Digest stability**: `Fingerprint.definitionBody` hashes the legacy shape for legacy-shaped plans, so every existing catalogue revision keeps its exact `definition_digest` (the SDK design requires old revisions to keep their obligations and digests). Symbolic plans hash under the same `definition/v1` domain with ids included; a symbolic plan can never collide with a legacy one because the field sets differ.
-- The host derives `scenario.action-ids.v1` for any symbolic plan; a host without the feature refuses it before any change.
-- Receipts: `ActorControlReceipt.action_ordinal` and the other receipt `ordinal` fields become `ActionRef` the same way; the completion `completed_actions` becomes `repeated ActionRef`.
+A plan has exactly one **wire form**; there is one canonical encoding per definition, so every plan has one digest:
+
+| Form | When it is the canonical encoding | Shape |
+|---|---|---|
+| **Legacy-ordinal** | the ids are exactly `#1..#N` in plan order and no id is named | no action has `id`; every reference is `ordinal` |
+| **Id form** | every other plan, including every frozen composite | every action has `id`; every reference is `id`; `#<n>` ids appear as literal strings |
+
+- **Mixed wire forms are `INVALID_ARGUMENT`**: some actions with `id` and others without, or an `id` reference to an action without one, or an `ordinal` reference in an id-form plan. This is a statement about the *form*, not about the id grammar: an id-form plan may contain literal `#<n>` ids.
+- **Non-canonical encodings are `INVALID_ARGUMENT`** (a second digest for the same definition must be impossible): an id-form plan whose ids are exactly `#1..#N` in order with no named id, and a legacy-ordinal plan that also carries an `id`. An id-form plan containing a `#<n>` id must also contain at least one named id.
+- **Decoding** a legacy-ordinal plan assigns `#<n>` ids by position, so the domain only ever sees `ActionRef`. Encoding emits the legacy-ordinal form exactly when the canonical table says so.
+- **Composed legacy definition with inserted symbolic actions** (the frozen composite): encoded in id form. Every action carries `id`: base actions keep their literal `#<n>` (so `#3` may sit at plan position 4), inserted actions carry their names; every reference (base and inserted, in actions, receipts, oracles and the completion list) is an `id` reference. The decoder rebuilds the identical plan; the execution index is the position and is never part of the digest in this form.
+- **Digest**: `Fingerprint.definitionBody` hashes the legacy-ordinal form exactly as the encoder does today, and the id form under the same `definition/v1` domain with ids included. A legacy-ordinal plan cannot collide with an id-form plan because the field sets differ. A frozen composite never equals its base's digest (it has its own name, ids and actions), which also means it is never presented as the original revision.
+- **Fixed regression baseline (required).** Before any S5 code is written, a **golden file** of definition digests is produced by the *current* encoder (the encoder that exists on the base commit) over every registered catalogue revision, every immutable contract definition used by the host contract tests, and a set of fixed hand-built legacy definitions, and is checked in as its own commit whose message records the base commit. S5's digest test compares the changed encoder against that file. It must not compare two encoders that were both changed in the same slice, and the golden values are never regenerated in a slice that touches the encoder; a legitimately different experiment is a new revision with its own digest (R8). The test carries a deliberate negative control (a one-byte change in the encoder fails it).
+- The host derives `scenario.action-ids.v1` for any id-form plan and for any receipt keyed by `id`; a host without the feature refuses it before any change. A legacy-ordinal plan also requires the feature (the schema fields changed) so an old host can never misread an `ActionRef`.
+- Receipts: `ActorControlReceipt.action_ordinal` and the other receipt `ordinal` fields become `ActionRef` in the plan's own form; the completion `completed_actions` becomes `repeated ActionRef` in the plan's own form.
 
 ### 5.5 Composition and insertion
 
@@ -422,9 +454,9 @@ Three kinds are kept distinct because they make different promises about base ob
 
 | Kind | What it may change | Promise | Mechanism |
 |---|---|---|---|
-| **Additive extension** | Adds steps at named top-level pauses, appends assertions, **inserts effect-neutral actions** | Every base action, step order, assertion and requirement is preserved; the extension cannot weaken the base; the base verdict is still judged | `ScenarioValidation.compose` (retained) + `ScenarioExtension.actions` (new) |
+| **Additive extension** | Adds steps at named top-level pauses, appends assertions, and inserts actions **only where experiment-neutrality is established conservatively** (below) | The original **obligations** (every base action, step order, assertion, requirement) **and the original execution contract** (what the experiment does to the cluster and to its clients, and when) are preserved; the extension cannot weaken the base; the base verdict is still judged | `ScenarioValidation.compose` (retained) + `ScenarioExtension.actions` (new) |
 | **Fragment** | A reusable parameterised step sequence expanded at decode time | Expanded steps are plain steps; no hidden semantics | `Fragment` (retained). Action-level fragments are deferred (algebra doc, section 6) |
-| **Derived definition** | Anything, including effectful actions and rule edits | **No inherited promise.** It is a new experiment with recorded lineage; base assertions are not inherited unless restated | `Derivation` (new): `Derivation.from(base).renamed(name)....build()`; provenance records `derivedFrom` base digest; never labelled as the original exact definition |
+| **Derived definition** | Anything, including effectful or non-neutral actions and rule edits | **No inherited promise.** It is a new experiment with recorded lineage; base assertions are not inherited unless restated | `Derivation` (new): `Derivation.from(base).renamed(name)....build()`; provenance records `derivedFrom` base digest; never labelled as the original exact definition |
 
 ```java
 public record ScenarioExtension(String name, List<Checkpoint> checkpoints, List<ActionInsertion> actions, List<Assertion> assertions) {
@@ -434,9 +466,18 @@ public record ScenarioExtension(String name, List<Checkpoint> checkpoints, List<
 }
 ```
 
-Rules for `ActionInsertion` (refused atomically, never a partial definition): the anchor must exist exactly once; new ids must be unique and symbolic; every inserted action must be **effect-neutral** (`Effect.READ_ONLY` or `Effect.NONE`, a new `ActorWorkload.Action#effects()` classification: reads, probes, waits, observations) because an effectful insertion changes what base oracles measure (an extra Produce changes offsets and would silently fail or re-define the base `ExactLogOracle`); inserted actions may reference base actions by id but base actions never reference inserted ones; a legacy-shaped base is **frozen** first (every `#<n>` becomes a literal opaque id, so every reference keeps resolving) and the output is symbolic; the output has a new name and no inherited catalogue revision (retained rule). An experiment that needs an effectful change is a derived definition.
+**Why `Effect` is not enough.** `Effect.READ_ONLY` and `Effect.NONE` say an action does not change the log, offsets, membership or topology (algebra 3.7). They do **not** say the action leaves the experiment unchanged. A read can consume a one-shot fault (`Occurrence` counts matching requests, so an extra Fetch or Metadata request can be "the second request"); it changes request counts and request ordering that `CountOracle`, `ObservedOrderOracle`, `RetryIdentityOracle` and the fault windows measure; it advances client state (metadata cache, fetch position, session ids, connection reuse); it affects bounded recovery and absence windows (the time a read takes and the requests it issues sit inside those windows); and it can interfere with connection attribution (a new or reused connection is attributed to an actor). `WaitInterval` is classified `NONE` yet changes timing, which is the very thing absence evidence measures.
 
-Insertion is testable as: base `ExactLogOracle` and `RetryIdentityOracle` unchanged and still judged; an inserted `Readback`; `completedActions` order equals the output plan order; references into later actions still resolve.
+**Insertion rule (replaces the effect-neutral rule).** An `ActionInsertion` is accepted only if **both** hold, and is otherwise refused atomically with `Invalid("action '<id>' cannot be established as experiment-neutral for this definition; use a derived definition")`:
+
+1. *Structural*: the anchor exists exactly once; new ids are unique and named; inserted actions may reference base actions by id but base actions never reference inserted ones; no inserted action has an effect other than `NONE` or `READ_ONLY`, and an unclassified action is refused (fails closed). This is necessary, never sufficient.
+2. *Neutrality, established conservatively from data, never by a semantic interference analyser*: every inserted action's declared **interference footprint** (new: the closed set of broker API keys it may send, topics and partitions it touches, whether it uses an existing actor's client, whether it opens a connection, whether it consumes time) is covered by an **insertion slot** that the *base definition declares* for that anchor. A slot is a fixed, reviewed statement by the base's author ("at this anchor, requests of these API keys against these topics from a new actor identity cannot match any fault selector, count, window or attribution rule of this definition"); it is data in the definition (it changes the digest, so it exists only in a new or authored revision) and is proven by a committed neutrality fixture with a positive case and a deliberate negative case (a covered footprint passes; an uncovered one is refused). A definition with no slot at an anchor accepts only actions whose footprint is empty (no broker request, no client, no connection, no time), which today is the `BindPartition` family and nothing else. `WaitInterval`, any read, any probe and anything that opens a client or connection are **never** inserted by extension without a slot, and a slot never covers `WaitInterval` inside a bounded window.
+
+Consequences: the retained `ExactLogOracle` and `RetryIdentityOracle` of a base keep their meaning; an extra `Readback` into an existing response-loss plan is an additive extension **only** if the base declared a slot for it, and otherwise a derived definition. No catalogue revision declares slots today; the first revision that does is an explicit authoring act with its fixture. Where it is unclear, the answer is "derived definition", never a heuristic.
+
+**Freezing and the output.** A legacy-shaped base is **frozen** first: every `#<n>` becomes a literal opaque id (5.2), every reference keeps resolving, and the output is a frozen composite in id form (5.4). The output has a new name, its own digest and no inherited catalogue revision (retained rule); its lineage records the base digest.
+
+Insertion is testable as: base `ExactLogOracle` and `RetryIdentityOracle` unchanged and still judged; a covered insertion at a declared slot accepted and an uncovered one refused with the derived-definition message; a footprint-intersecting insertion refused even though its `Effect` is `READ_ONLY` (the negative control for the rule above); `completedActions` order equals the output plan order; references into later actions still resolve; the frozen composite round-trips in id form with a stable digest.
 
 ---
 
@@ -578,7 +619,7 @@ The baseline passes readback positions by hand. `ExternalRun.readbackObligations
 
 ### 8.1 Problem and relation to the issues
 
-A consumer wants KESTREL to run a recipe while the **consumer's implementation performs the client operations**, with KESTREL coordinating, injecting the fault, witnessing and judging. Today there are two partial answers: `startExternal` (the consumer writes the whole lane loop) and managed execution (KESTREL's own Kafka client; interventions refused). Issues **#345** (test an implementation), **#360** (`EXTERNAL_NATIVE` runtime plans need consumer-provided bindings; 4 plans) and **#361** (plans with external interventions or barriers; 10 plans) ask for one documented binding contract plus a reference binding. The managed executor is the same contract with a KESTREL-provided implementation.
+A consumer wants KESTREL to run a recipe while the **consumer's implementation performs the client operations**, with KESTREL coordinating, injecting the fault, witnessing and judging. Today there are two partial answers: `startExternal` (the consumer writes the whole lane loop) and managed execution (KESTREL's own Kafka client; interventions refused). Issues **#345** (test an implementation), **#360** (`EXTERNAL_NATIVE` runtime plans need consumer-provided bindings; 4 plans) and **#361** (plans with external interventions or barriers; 10 plans) ask for one documented binding contract plus a reference binding. The managed executor is the same contract with a KESTREL-provided implementation. For a remote consumer the same contract is reached through a host-driven binding session (8.5 to 8.9): KESTREL still owns sequence, synchronization, faults and verdicts, and the consumer only performs the operations it registered.
 
 ### 8.2 The binding contract
 
@@ -631,20 +672,79 @@ Managed and Operations differ only in who constructs the `OperationBinding`: `Ma
 
 `LEGACY_PHASES` and untyped `EXTERNAL` recipes are not actor plans (retained rule), but they are exactly what the packaged consumer runs today (`produce.after-apply-response-loss-retry` revision 8). `PhaseExecutor` lets the consumer supply only the two things it must own, the produce and the readback through its system under test; the engine walks `Catalogue.Entry.phases()`, calls the executor, arrives at each declared checkpoint, waits for resume, builds the `ReadbackReport` keyed by `ReadbackRef` from what the executor actually returned, and completes. This removes the endpoint loop, the checkpoint loop and the positional readback construction from consumer code. A phase operation the executor does not implement is `Unsupported(PREFLIGHT)`.
 
-### 8.5 Remote
+### 8.5 Remote operation binding (amends O5 and the earlier deferral)
 
-The host never calls consumer code (premise). The remote forms of the same workflows are:
+**Amendment.** The first version of this document (O5) deferred a host-to-consumer stream and left non-JVM consumers on the external lane. The owner rejected that at Gate 2. This section **amends the earlier decision deferring host-driven bindings** (section 8.6 as first proposed, and the "hybrid managed execution, in the owning JVM" and "consumer callbacks remain local" lines of the [SDK proposal](consumer-sdk-contract-proposal.md)). The premise "the host never calls consumer code" is narrowed, not dropped: no code is serialized and nothing is executed on the host on the consumer's behalf; the host sends typed, closed `ActorAction` invocations over a stream the consumer opened, to operations the consumer registered. A second engine and a second recipe walker are still excluded: the host runs the one canonical engine.
+
+**Ownership.** For a remote consumer using a remote binding:
+
+| Owned by KESTREL (the host engine) | Owned by the consumer |
+|---|---|
+| The sequence of actions, the engine-owned checkpoints and resumes, synchronization and barriers it declared | Registering which operations it supports (and interventions and barriers) |
+| Fault injection, mutations, witnesses and the trace | Performing each invoked operation with its own client against the published endpoints |
+| Receipt admission, completion, cleanup order, judging and the verdict | Returning the **actual** observation of each operation as a typed receipt |
+| Deadlines, cancellation and the terminal outcome | Idempotent handling of a redelivered invocation |
+
+The consumer **never** sees the recipe: no catalogue id, no list of checkpoints, no next action, no expectation. It cannot reproduce a recipe's sequence because it is never told it; it receives one invocation at a time.
+
+Remote paths for the common goals:
 
 | Goal | Remote path |
 |---|---|
 | Run a recipe with KESTREL's client | `CreateManagedRun` with an installed provider |
-| Run a recipe with **my** implementation, my process drives | `CreateRun` + `StreamRunEvents` for `endpoints_published` / `checkpoint` events + `SignalRun(checkpoint_arrival{receipt, await_resume_millis})` + a completion variant. The intervention receipt rides the arrival. |
-| Have the **host** invoke **my** JVM code | Run your own host with your provider installed (`--managed-executor <class>`): same SPI, selected by `CreateManagedRun`. |
-| Intervene on my product | external lane: perform the intervention before arrival, send the receipt with the arrival |
+| **Run a recipe with my implementation (the ordinary path)** | `PreflightRun` with a declared remote binding, `CreateBoundRun`, then serve one `OpenBindingSession` stream (8.6 to 8.8); read the verdict with `StreamRunEvents` / `GetRun` |
+| Have the host run my JVM code | Run your own host with your provider installed (`--managed-executor <class>`): same SPI, selected by `CreateManagedRun` |
+| **Advanced escape hatch:** my process owns the whole control lane | `CreateRun` + `StreamRunEvents` + `SignalRun` (typed signals, receipt rides the arrival). Retained unchanged; used only when the consumer must own sequence (a product loop KESTREL cannot invoke operation by operation, or an authoring experiment that drives the lane by hand). Documentation positions it as advanced, not as the way to bind an implementation. |
 
-### 8.6 Deferred: host-to-consumer callback stream (O5)
+### 8.6 Mechanism: creation, attachment and invocation
 
-A bidirectional `OpenBindingSession` stream (host sends `Perform(action_id)`, consumer replies with receipts) would keep orchestration host-owned while letting non-JVM consumers be invoked. It is a second remote executor protocol and was excluded by the accepted SDK design. **Trigger to revisit:** the Go acceptance suite for "bind my implementation" still needs a consumer-written checkpoint loop after `arriveAndAwaitResume`, or a second non-JVM consumer asks for it. Until then it is not designed further.
+Three lanes, three creation RPCs (D4). Each is a distinct RPC name so that an old host answers `UNIMPLEMENTED` and can never read a new request as another lane:
+
+| Lane | Creation | Who executes operations |
+|---|---|---|
+| External | `CreateRun` | the consumer drives the control lane |
+| Managed | `CreateManagedRun` | a host-installed provider |
+| Remote operations binding (new) | `CreateBoundRun` | the consumer, invoked by the host through `OpenBindingSession` |
+
+The run-creation idempotency-key namespace is shared by all three (ADR-0016): one key cannot create two runs through two RPCs, and a wrong-lane replay is a conflict. `CreateBoundRun` carries the definition, the target, a `BindingDeclaration` (the registered operations, intervention and barrier support, runtime profiles, the client profile) and `required_features` including `scenario.binding-session.v1`. The declared operations are named by `ActorAction` kind and are checked by the same pure admission as an in-process `OperationBinding` (`unsupported(...)` and `capabilities()`, 8.3 step 1): an action the declaration lacks is `Unsupported(PREFLIGHT)` naming the action ids, with nothing provisioned; `PreflightRun` accepts the same declaration (11.2) so a consumer learns this before creating anything.
+
+Lifecycle: `CreateBoundRun` admits the run in `AWAITING_BINDING` and provisions nothing. The consumer opens `OpenBindingSession` and sends `Attach` (run id, host instance id, features, the declaration digest, the session epoch it expects). The host verifies the declaration equals the admitted one, provisions, and sends `Open` with the endpoints and the per-run client id prefix (8.8); the consumer opens its clients and answers `Opened`. The engine then sends one `Invoke` per non-checkpoint action, **strictly serially and in plan order** (one outstanding invocation per run), waits for the matching `Receipt`, admits it, and continues. Engine-owned checkpoints, fault steps, witnesses and resumes never reach the consumer. After the last action the host sends `Finish`; the consumer releases its clients and answers `Closed` within the cleanup bound; the host publishes completion, closes the cluster session, drains the trace and judges. A run whose binding does not attach within the host's attach bound ends `InfrastructureError("binding never attached")` with nothing provisioned.
+
+Interventions: at an intervention checkpoint the host sends `Intervene` (checkpoint ref, bound choice, run identity, bound) at most once, and the consumer answers with an `InterventionReceipt` that must equal the bound choice, exactly the Java rules of 8.3 step 3. Declared external barriers are signalled by the consumer with `BarrierReached`; an undeclared barrier is refused.
+
+The verdict is never carried by the session. The host sends the terminal outcome kind in `Closed`'s acknowledgement for the consumer's convenience; the authoritative result is `Run.outcome` (`GetRun`, `StreamRunEvents`), exactly as for every other lane.
+
+### 8.7 Messages (schema in 11.5)
+
+Client to host: `Attach`, `Opened`, `Receipt` (typed), `Failure` (binding failure only), `InterventionReceipt`, `BarrierReached`, `Pong`, `Resume` (on reattach), `Closed`, `Detach`. Host to client: `Attached`, `Open`, `Invoke`, `Intervene`, `Ping`, `Cancel`, `Finish`, `Fence`. Every message after `Attach` carries the **session epoch**; every `Invoke`/`Receipt` pair is identified by the **invocation id** `<run id>/<action id>`, which is stable across redelivery. A receipt for an action whose result is an *error response the action describes* (for example a Produce answered with `NOT_ENOUGH_REPLICAS`) is an ordinary typed receipt: it is an actual. `Failure` is only for the binding itself failing (an operation it declared but cannot perform, an internal fault, an unknown outcome) and always ends the run `InfrastructureError`.
+
+### 8.8 Idempotency, reconnect, loss, cancellation, deadlines, admission, attribution
+
+**Idempotency.** KESTREL does not claim exactly-once external effects. It guarantees: one outstanding invocation; an invocation id that never changes across redelivery; a `delivery` counter (1 for first delivery); and that it never re-issues a *different* invocation for the same action. The consumer must treat a redelivered invocation id as "report what you did", not "do it again": if it already performed the operation it returns the stored receipt. A consumer that cannot know whether it performed the operation answers `UNKNOWN_OUTCOME`, and the run ends `InfrastructureError` (a possibly performed effect is never retried and a receipt is never fabricated).
+
+**Reconnect.** Runs are not durable (ADR-0017), so only the *session* is recoverable, not a host loss. If the stream drops, the engine pauses at the outstanding invocation and waits for a reattach for the host's `reattach_bound` (the run deadline keeps running). The consumer reconnects with `Attach` and a bumped epoch and sends `Resume` listing the state of the invocation it was handling: `COMPLETED` with the receipt, `RUNNING` (it continues, deadline unchanged) or `UNKNOWN`. The host replies with `Attached` and redelivers the invocation (`delivery` 2) only when it was never acknowledged as received; an invocation reported `COMPLETED` is admitted from the resumed receipt. A reattach with a higher epoch **fences** the previous session: its later messages are refused with `FAILED_PRECONDITION` and ignored, and the old stream is closed with `Fence`. A second concurrent `Attach` at the same epoch is `ALREADY_EXISTS`. Expiry of `reattach_bound` ends the run `InfrastructureError("binding lost")`. A host restart is handled as for every run: the instance id changes and the consumer is told the run is gone (existing rule); no new recovery path is designed.
+
+**Duplicates and conflicts.** An identical repeated `Receipt` is acknowledged without effect; a *different* receipt for an admitted invocation is refused `ALREADY_EXISTS` and ends the run `InfrastructureError("conflicting receipt")`; a receipt for an invocation that is not outstanding is refused and recorded.
+
+**Heartbeat.** The host sends `Ping` every heartbeat interval and counts missed `Pong`s; the allowed misses are a host constant. A miss budget exhausted is treated as a drop. Tests inject the clock (test-determinism); no test sleeps.
+
+**Cancellation and deadlines.** `CancelRun` (existing) sends `Cancel` to the session; the consumer aborts its in-flight operation, releases clients and answers `Closed` within the cleanup bound; the run ends `Cancelled` unless a terminal outcome is already recorded (terminal results are never rewritten). Each `Invoke` carries `deadline_millis` = min(action bound, remaining run deadline) as a relative duration (no shared clock is assumed). The consumer's enforcement is advisory; the host enforces: on overrun it sends `Cancel` for the invocation and ends the run `InfrastructureError("binding exceeded bound")`, never advancing the lane (the intervention rule of 8.3 step 3).
+
+**Receipt admission reuse.** A `Receipt` body is the existing typed receipt family of the action (the same `ActorObservation` pieces, keyed by `ActionRef`), admitted by the **same** `ActorReportContract` rules as Java and as the external completion, through one incremental entry point `admit(action, receipt)` added in S7b (shape, ids, ordering, receipt family required by the action). The final completion is assembled by the host from admitted receipts and passes the whole-plan validation that exists today; a consumer never sends a completion in this lane. An action whose receipt family does not exist yet (ordinal-only today, algebra F1) returns `Done{action}`, and the plan is admitted only for actions whose receipt rules the contract can enforce; slices S13, S14, S16 and S21 retire those gaps for the effect-bearing actions. A missing required observation ends the run `Invalid`; receipts are claims, never substitute independent evidence (8.3 step 4).
+
+**Evidence and attribution.** New run events (11.5) record `binding_attached`, `binding_lost`, `binding_reattached`, `invocation_sent`, `receipt_admitted` with epoch and invocation id, and the trace carries the same facts, so a result shows which session performed which operation. Broker-side attribution of the consumer's own client traffic uses the host-issued per-run, per-actor **client id** (`<prefix>.<actor>`) from `Open`, plus the declared `ClientProfile`; this is the same attribution input a managed executor uses. A consumer that does not use the issued client id leaves attribution-dependent oracles without their evidence: the run ends `Invalid`, never `Passed`. `ExecutionProvenance` gains `binding_kind` (`REMOTE_SESSION`), `binding_digest` and the consumer's self-reported implementation name and version, labelled as self-reported.
+
+### 8.9 Java and remote equivalence, reference consumer, workflow and ergonomics
+
+**One engine.** `OperationBinding` (8.2) is the only binding contract. In Java the consumer passes it inline (`Operations`); on the host a `RemoteOperationBinding` adapter implements the same `OperationBinding.Session`: `execute` sends `Invoke` and awaits the admitted receipt; `intervene` sends `Intervene`. The engine, `ManagedActorExecution.driver`, admission, cleanup order and judging are shared; there is no remote-specific runner. **Equivalence test (a contract row, not a workflow):** the same typed plan with the same stub operations through a Java local binding and through the Go reference binding must produce the same definition digest, the same admitted receipts after normalising transport facts, the same assertion verdicts and the same outcome; a defective implementation (one that never retries) must fail identically in both; the only differences allowed are `binding_kind` and the session events.
+
+**Reference consumer.** `kestrel-tests/remote-go/reference-binding/`, using only the generated Go bindings (`remotev1`) and a Go Kafka client for the operations. It is **not a Go SDK**: no published API, no reusable library; it is a test-owned session loop (attach, serve invocations by dispatching on the action kind, dedupe by invocation id, reconnect with `Resume`, answer `Closed`) plus one handler per registered operation. Its size is bounded by the targets in 14.2 and measured with the counting rule there.
+
+**Acceptance workflow** (W2r in 14.1): Given a recipe and a consumer registering a subset of operations; When the consumer attaches and serves invocations; Then the run is `Passed` for a correct implementation and `Failed` on KESTREL's witnesses for a defective one; an unsupported registration is `Unsupported(PREFLIGHT)` before provisioning; a dropped stream mid-invocation resumes without a second effect; a cancel and a deadline overrun end the run as specified; an old host refuses `CreateBoundRun`; the consumer code contains no recipe constants, no checkpoint loop and no final signal.
+
+**Before and after.** Baseline (14.2, Go external quickstart): 44 control lines, 12 definition-load lines and 25 verdict lines, five lifecycle duties, a hand-written poll loop, a final signal and three assertion names. Target for a remote binding: the consumer writes handlers only (its own client code, not counted) plus a session loop of at most 30 lines in the reference, zero checkpoint, lane or final-signal lines, zero recipe constants and zero verdict lines beyond reading `Run.outcome`.
+
+**Escape hatch.** The external lane and its `SignalRun` variants are unchanged and remain the advanced path; they are not deprecated. A recipe is runnable through either, and the same definition and digest are used.
 
 ---
 
@@ -787,7 +887,7 @@ rpc PreflightRun(PreflightRunRequest) returns (PreflightRunResponse);   // read-
 message PreflightRunRequest {
   ScenarioDefinition definition = 1;
   ExecutionTarget target = 2;                 // optional: absent = definition/binding/executor checks only
-  oneof binding { google.protobuf.Empty none = 3; ManagedExecutorReference managed_executor = 4; ActorBinding external = 5; }
+  oneof binding { google.protobuf.Empty none = 3; ManagedExecutorReference managed_executor = 4; ActorBinding external = 5; BindingDeclaration remote_binding = 8; }   // 8: Gate 2, host-driven remote binding (11.5)
   repeated string required_features = 6;
   string host_instance_id = 7;
 }
@@ -819,6 +919,52 @@ Absence of `target` means no capability question is asked (the Java `Depth.STRUC
 
 Streaming is the primary observation path (`StreamRunEvents`: gap-free sequence, bounded replay window with typed `OBSERVATION_LOST`, terminal event last and immutable, a cursor at the terminal event completes immediately, a stream that ends any other way is not a result). Polling is the authoritative fallback (`GetRun`). Terminal result: `Run.outcome` (immutable). Evidence: `ExportRunReport` (deterministic summary; unavailable until terminal: `BUSY`) and `ReadRunEvidence` (opt-in, paged, frozen). A client never infers success from stream end, from `workload_signalled`, or from lost events.
 
+### 11.5 Host-driven remote binding (Gate 2, amends O5)
+
+Feature `scenario.binding-session.v1` (also requires `scenario.action-ids.v1` and `scenario.preflight.v1`). Two new RPC names, so an old host answers `UNIMPLEMENTED`:
+
+```proto
+rpc CreateBoundRun(CreateBoundRunRequest) returns (CreateRunResponse);                 // idempotency key shared with CreateRun and CreateManagedRun
+rpc OpenBindingSession(stream BindingClientMessage) returns (stream BindingHostMessage);
+
+message BindingDeclaration {
+  repeated string operations = 1;                // ActorAction kinds the consumer can perform (closed vocabulary, validated)
+  bool interventions = 2;  repeated string barriers = 3;  repeated string external_runtime_profiles = 4;
+  ClientProfile client_profile = 5;
+  string implementation_name = 6;  string implementation_version = 7;   // self-reported, recorded as such
+}
+message CreateBoundRunRequest {
+  ScenarioDefinition definition = 1;  ExecutionTarget target = 2;  BindingDeclaration binding = 3;
+  string idempotency_key = 4;  repeated string required_features = 5;  string host_instance_id = 6;
+}
+
+message BindingClientMessage {
+  uint64 epoch = 1;                              // 0 only on Attach
+  oneof body {
+    Attach attach = 10;   Opened opened = 11;   Receipt receipt = 12;   Failure failure = 13;
+    InterventionReceipt intervention_receipt = 14;   BarrierReached barrier = 15;
+    Pong pong = 16;   Resume resume = 17;   Closed closed = 18;   Detach detach = 19;
+  }
+}
+message BindingHostMessage {
+  uint64 epoch = 1;
+  oneof body {
+    Attached attached = 10;   Open open = 11;   Invoke invoke = 12;   Intervene intervene = 13;
+    Ping ping = 14;   Cancel cancel = 15;   Finish finish = 16;   Fence fence = 17;
+  }
+}
+message Attach  { string run_id = 1; string host_instance_id = 2; repeated string required_features = 3; string declaration_digest = 4; }
+message Attached{ Run run = 1; uint32 heartbeat_interval_millis = 2; uint32 reattach_bound_millis = 3; }
+message Open    { BootstrapEndpoints endpoints = 1; string client_id_prefix = 2; uint32 open_bound_millis = 3; }
+message Invoke  { string invocation_id = 1; ActionRef action = 2; ActorAction request = 3; uint32 deadline_millis = 4; uint32 delivery = 5; }
+message Receipt { string invocation_id = 1; oneof body { Done done = 2; ActorObservation observation = 3; } }   // observation: the action's existing typed receipt family
+message Failure { string invocation_id = 1; FailureKind kind = 2; string detail = 3; }                         // UNSUPPORTED | UNKNOWN_OUTCOME | INTERNAL; never an observed Kafka error
+message Resume  { string invocation_id = 1; ResumeState state = 2; Receipt receipt = 3; }                         // COMPLETED | RUNNING | UNKNOWN
+message Intervene{ string checkpoint = 1; ActorBinding.Intervention choice = 2; string run_id = 3; uint32 bound_millis = 4; }
+```
+
+Rules: exactly one `body` is set (none is `INVALID_ARGUMENT`); the first client message must be `Attach`; an unknown body or enum value is never success; `Invoke.request` is the closed typed `ActorAction`, never a map or a script; every message is bounded by `Limits`. `RunEvent` gains `binding_attached = 10`, `binding_lost = 11`, `binding_reattached = 12`, `invocation_sent = 13`, `receipt_admitted = 14` (the tier-1 unknown-body rule keeps old readers safe). `ExecutionProvenance` adds `binding_kind`, `binding_digest` and the self-reported name and version.
+
 ---
 
 ## 12. Java and remote divergences
@@ -826,7 +972,8 @@ Streaming is the primary observation path (`StreamRunEvents`: gap-free sequence,
 | Capability | Java | Remote | Class | Reason |
 |---|---|---|---|---|
 | Native (`Workload<R>` / `NativeAssertion`) execution | yes | no | intentional | Callbacks are never serialized; remote has closed schema and standard oracles. |
-| Operations binding invoked by KESTREL | yes (in-process) | no (host-installed provider only) | intentional | The host never calls consumer code; non-JVM consumers use the external lane. Revisit trigger in 8.6. |
+| Operations binding invoked by KESTREL | yes (in-process `OperationBinding`) | yes, through `OpenBindingSession` (same engine, same admission) | incomplete until S7b | Gate 2 rejected the earlier deferral (O5). Same canonical engine; the remote form is a host-side adapter (8.9). The external lane stays as the advanced escape hatch. |
+| Binding transport faults (session loss, redelivery, fencing) | n/a (in process) | yes (8.8) | intentional | A stream can drop; a JVM call cannot. Equivalence is asserted on evidence and verdicts, not on transport events. |
 | Synchronous `run(request, bound)` | yes | no | intentional | Remote runs are resources with a stream. |
 | `Preflight.Depth.STRUCTURAL` vs `TARGET` | both | target depth when a target is sent | intentional | Host owns the registry. |
 | `RunPolicy.cleanupBound` | settable | host constant | intentional | Remote cleanup is host policy. |
@@ -860,9 +1007,10 @@ Pre-1.0 (`0.1.0-alpha.*`): reviewed breaking changes are allowed, listed in the 
 | Java: action ordinals in constructors and `ActorReportContract.Completion` | `ActionId`/`ActionRef`, `PlanBuilder`, completion by ids |
 | Java JUnit: `@Kestrel`, `Scenarios.run(Scenario[, WorkloadDriver])` | `@KestrelTest`, facade injection, `Scenarios.require/run(request)` |
 | Remote: `SignalWorkload`, `ValidateManagedRun`, `ListScenarios`, `DescribeScenario` | `SignalRun`, `PreflightRun`, descriptors + `InstantiateScenario` |
+| Remote (additive, not a break): host-driven binding | `CreateBoundRun`, `OpenBindingSession` (`scenario.binding-session.v1`); the external lane is unchanged |
 | Remote: ordinal reference fields, `external_workload`/`actor_workload` fields | `ActionRef`, `WorkloadContract` (tags reserved) |
 
-Release-note text (to be placed in the release PR, not here): "KESTREL 0.1.0-alpha.N reshapes the consumer API. Execution is now one value, `ExecutionRequest`, with a structured `Preflight`; the per-mode start methods, `RunOptions`, and the duplicated catalogue accessors are removed. The remote API replaces `SignalWorkload` with `SignalRun` (typed signal variants; an empty signal no longer means 'finished'), `ValidateManagedRun` with `PreflightRun`, and removes `ListScenarios`/`DescribeScenario`. Portable definitions identify actions by stable symbolic ids; existing catalogue revisions keep their digests. `@Kestrel` (JUnit) is renamed `@KestrelTest`. Hosts and clients negotiate the new features `scenario.preflight.v1`, `scenario.signals.v1`, `scenario.run-sync.v1`, `scenario.action-ids.v1`, `scenario.workload-contract.v1`; an older host refuses them explicitly. Migration table and before/after examples: docs/guide/using/consumer-workflows.md."
+Release-note text (to be placed in the release PR, not here): "KESTREL 0.1.0-alpha.N reshapes the consumer API. Execution is now one value, `ExecutionRequest`, with a structured `Preflight`; the per-mode start methods, `RunOptions`, and the duplicated catalogue accessors are removed. The remote API replaces `SignalWorkload` with `SignalRun` (typed signal variants; an empty signal no longer means 'finished'), `ValidateManagedRun` with `PreflightRun`, and removes `ListScenarios`/`DescribeScenario`. Portable definitions identify actions by stable symbolic ids; existing catalogue revisions keep their digests. `@Kestrel` (JUnit) is renamed `@KestrelTest`. Hosts and clients negotiate the new features `scenario.preflight.v1`, `scenario.signals.v1`, `scenario.run-sync.v1`, `scenario.action-ids.v1`, `scenario.workload-contract.v1`, `scenario.binding-session.v1`; an older host refuses them explicitly. Migration table and before/after examples: docs/guide/using/consumer-workflows.md."
 
 ### 13.3 Distribution and installation (O4)
 
@@ -871,9 +1019,22 @@ Today a pinned consumer gets the four Maven artifacts plus per-platform sidecars
 Proposal (all inside the existing pinned-archive route; publication stays a separate authorised step per ADR-0008 F, and nothing here publishes or tags):
 
 1. **Runnable host distribution**: `kestrel-host-<version>.zip` containing `lib/*.jar`, a `bin/kestrel-host` launcher (`HostMain`), a manifest entry in the pin archive and a check in `:kestrel-dist:verifyDistribution` that the launcher starts, prints `kestrel-host-ready`, and exits cleanly on stdin close. Flags unchanged (`--managed-executor`, `--no-scenarios`, limits).
-2. **Optional executor artifact** `kestrel-actors-kafka` (the existing `adapters/kafka-actors` module), added to the pin archive and the host distribution as an opt-in `--managed-executor` class, with Kafka client dependencies still absent from domain, application and base SDK. Requires the owner to withdraw "not a newly approved published artifact" in ADR-0022 (amendment text in 16.3).
+2. **Optional executor artifact** `kestrel-kafka-actors` (the existing `kestrel-adapters/kafka-actors` module; the name is the approved one and is the name used by ADR-0008, `docs/RELEASING.md` and `THIRD_PARTY.md`), added to the pin archive and the host distribution as an opt-in `--managed-executor` class, with Kafka client dependencies still absent from domain, application and base SDK. The owner approved this at Gate 2 (O4); the "not a newly approved published artifact" wording of ADR-0022 is withdrawn by the amendment text in 16.3. Publication stays separate and unauthorised here.
 3. **Go bindings module**: a generated, versioned module (`remotev1`, tracked by `generateRemoteBindings`) published from the release, with `protocol_minor` recorded in its docs; the repository's own acceptance consumer imports it exactly as an outside consumer would.
-4. **Acceptance on the pin**: `:kestrel-dist:acceptPinnedConsumption` runs the Java and Go workflow suites (section 14) against only these artifacts, in a clean consumer without Go toolchain for the Java side and without KESTREL source on either side.
+4. **Generated managed-qualification inventory** (13.4) runs against the distributed provider and is part of the acceptance.
+5. **Acceptance on the pin**: `:kestrel-dist:acceptPinnedConsumption` runs the Java and Go workflow suites (section 14) against only these artifacts, in a clean consumer without Go toolchain for the Java side and without KESTREL source on either side.
+
+### 13.4 Generated managed-qualification inventory (mandatory, scheduled as S15)
+
+The set of recipes the distributed `kestrel-kafka-actors` provider can run is **never listed by hand** (AGENTS.md: no redundant support matrices). Instead a **generated test factory** enumerates **every registered catalogue revision** from the registry at build time and, for each, produces a test that asks the distributed provider (the artifact on the pin, not the source tree) three separate questions and reports each as its own status:
+
+| Status | Meaning | Established by |
+|---|---|---|
+| **preflight-admitted** | the provider's pure admission accepts the revision's plan (`unsupported(...)` is empty) | `PreflightRun`/`preflight` against the distributed provider |
+| **source-verified** | the executor code path for every operation of the plan has a contract test over a recorded or fake client, so the operation is implemented, not merely admitted | the adapter's contract tests, mapped to the plan's actions by the factory |
+| **artifact-qualified** | the revision actually ran through the distributed provider against a backend and ended with a recorded outcome judged on independent evidence | a real run through the pin, outcome and backend recorded per run |
+
+The three are never collapsed: admission is not source verification, and source verification is not qualification. A revision registered later gets its tests automatically; a revision whose admission changes, or an admitted revision that cannot be run, fails the build by name. Version-specific conformance claims are derived from these runs only. Nothing in the repository lists the results; a report is produced from the run.
 
 ---
 
@@ -886,11 +1047,13 @@ Java tests live in `kestrel-consumer-acceptance/src/test/java/example/consumer/w
 | # | Workflow | Java test (class.method) | Remote (Go) test | Given / When / Then |
 |---|---|---|---|---|
 | W1 | Reuse | `ReuseWorkflowTest.aCatalogueScenarioRunsManagedAndIsJudgedOnIndependentEvidence` | `workflow_reuse_test.go: TestWorkflowReuse_ManagedRunPasses` | An exact revision with a typed plan and an installed provider / bind, preflight, start / `Passed`, judged evidence present, provenance carries digest, revision, backend version and provider. Negative: `consumer.concurrent-produce-poll` is `Unsupported(PREFLIGHT)` with no provisioning. |
-| W2 | Bind my implementation (typed plan) | `BindOwnImplementationWorkflowTest.aConsumerBindingIsInvokedByKestrelAndADefectiveOneFails` | `workflow_bind_test.go: TestWorkflowBind_ExternalLaneWithTypedSignals` | A consumer client / KESTREL invokes it (Java) or the consumer drives the lane (Go) / correct client `Passed`, a client that never retries `Failed` on KESTREL's witnesses. |
+| W2 | Bind my implementation (typed plan, Java) | `BindOwnImplementationWorkflowTest.aConsumerBindingIsInvokedByKestrelAndADefectiveOneFails` | n/a (see W2r) | A consumer client / KESTREL invokes it in process / correct client `Passed`, a client that never retries `Failed` on KESTREL's witnesses. |
+| W2r | Bind my implementation (remote, host-driven) | `RemoteBindingEquivalenceTest.aJavaLocalAndAGoRemoteBindingAreJudgedIdentically` | `workflow_bind_test.go: TestWorkflowBind_HostDrivenSession`, `...ReconnectDoesNotRepeatTheEffect`, `...UnsupportedRegistrationIsRefusedBeforeProvisioning`, `...CancelAndDeadlineEndTheRun`, `...OldHostRefusesCreateBoundRun` | Reference Go consumer (generated bindings only) registering a subset of operations / `PreflightRun`, `CreateBoundRun`, serve `OpenBindingSession` / a correct implementation `Passed`; a defective one `Failed` on KESTREL's witnesses; a dropped stream resumes with the same invocation id and no second effect; an unknown outcome ends `InfrastructureError`; an unsupported registration is `Unsupported(PREFLIGHT)` with nothing provisioned; the consumer holds no recipe constants, checkpoint loop or final signal; the Java local binding yields the same digest, receipts and verdicts. |
+| W2x | External lane (advanced escape hatch) | `ExternalLaneWorkflowTest` (existing external-run suite, re-keyed) | `workflow_bind_test.go: TestWorkflowBind_ExternalLaneWithTypedSignals` | The consumer owns the lane / typed signals and `SignalRun` / same verdicts as before; documented as the advanced path. |
 | W2b | Bind (legacy phases) | `BindOwnImplementationWorkflowTest.aPhaseExecutorDrivesAPhaseRecipeWithoutHardCodedPositions` | `workflow_bind_test.go: TestWorkflowBind_LegacyPhaseRecipe` | `produce.after-apply-response-loss-retry` r8 / `PhaseExecutor` / `Passed`; readback positions come from `readbackObligations`. |
 | W3 | Author | `AuthorWorkflowTest.aNewExperimentIsAuthoredValidatedAndRun` | `workflow_author_test.go: TestWorkflowAuthor_DefinitionRoundTripsAndRuns` | Builder-authored definition with fault factory and symbolic action ids / inspect, preflight, run / `Passed`; a stopped-short implementation `Failed`; the same definition decoded remotely has the same digest. |
 | W4 | Intervene | `InterveneWorkflowTest.aProductInterventionRunsOnceAtADeclaredCheckpoint`, `...aFailedInterventionNeverResumesOrPasses` | `workflow_intervene_test.go: TestWorkflowIntervene_ReceiptRidesTheArrival` | Plan with an intervention checkpoint, reference product binding / run / invoked exactly once with a stable run identity, receipt equals the bound choice, effect asserted independently; failure ends `InfrastructureError`, no resume. |
-| W5 | Compose | `ComposeWorkflowTest.anExtensionAddsObligationsWithoutWeakeningTheBase`, `...aReadActionInsertionKeepsEveryReferenceValid`, `...anEffectfulChangeIsADerivedDefinitionWithLineage` | `workflow_compose_test.go: TestWorkflowCompose_*` | Base + extension / compose, run / both verdicts judged; added failure and preserved base failure are failures; an effectful insertion is refused as an extension and accepted as a derivation with `derived_from_digest`. |
+| W5 | Compose | `ComposeWorkflowTest.anExtensionAddsObligationsWithoutWeakeningTheBase`, `...anInsertionAtADeclaredSlotKeepsEveryReferenceValid`, `...aReadInsertionWithoutASlotIsRefusedEvenThoughItIsReadOnly`, `...aNonNeutralOrEffectfulChangeIsADerivedDefinitionWithLineage`, `...aFrozenLegacyCompositeRoundTripsInIdForm` | `workflow_compose_test.go: TestWorkflowCompose_*` | Base + extension / compose, run / both verdicts judged; added failure and preserved base failure are failures; an insertion not covered by a declared slot is refused as an extension (even when `READ_ONLY`) and accepted as a derivation with `derived_from_digest`; a legacy base with an inserted named action encodes in id form with a stable digest. |
 | W6 | Async | `AsyncRunWorkflowTest.endpointsAndCheckpointsAreAwaitedWithoutPolling` | `workflow_async_test.go: TestWorkflowAsync_EndpointsEventThenArriveAndResume` | External run / `awaitEndpoints`, `arriveAndAwaitResume` / no poll loop, terminal-first returns the result. |
 | W7 | Cancel | `CancelWorkflowTest.cancelNeverRewritesATerminalResultAndCleansUp` | `workflow_cancel_test.go: TestWorkflowCancel_*` | Running run, cancel racing terminal / `Cancelled` or the recorded terminal, cleanup complete, no residual sidecar. |
 | W8 | Preflight refusal | `PreflightWorkflowTest.refusalsAreStructuredAndNothingIsProvisioned` | `workflow_preflight_test.go: TestWorkflowPreflight_*` | Invalid definition, unsupported capability, unknown executor, incompatible combination / `preflight` / per-part diagnostics, `Invalid` or `Unsupported(PREFLIGHT)`, backend never launched at structural depth. |
@@ -898,7 +1061,7 @@ Java tests live in `kestrel-consumer-acceptance/src/test/java/example/consumer/w
 | W10 | Imperative control | `ImperativeClusterWorkflowTest.aTrackedFaultIsArmedAwaitedAndCleanedUp` | `workflow_imperative_test.go: TestWorkflowImperative_*` | `Kestrel.clusters().open`, `cluster.faults().arm`, await, `disarmAll(scope)` clean / residual reported, finish evidence. |
 | W11 | Remote reconciliation | n/a | `workflow_reconcile_test.go: TestWorkflowReconcile_LostResponsesReplayEveryMutation` | Replay `CreateRun`/`CreateManagedRun`/`SignalRun` after a dropped response / same operation or `REPLAYED`, same run id, no second run; wrong-lane replay conflicts. |
 | W12 | JUnit | `JUnitWorkflowTest` (`@KestrelTest`) | n/a | Test method with `Kestrel` + `Scenarios` / only `Passed` passes; each non-pass maps per ADR-0008; skip only under explicit policy. |
-| W13 | Pinned distributions | extension of `PinnedConsumptionTest` runs W1-W12 | `acceptPinnedConsumption` Go step | Clean consumer on the pin archive, runnable host + executor + Go bindings / all rows above / pass with no KESTREL source. |
+| W13 | Pinned distributions | extension of `PinnedConsumptionTest` runs W1-W12 and the generated managed-qualification inventory (13.4) | `acceptPinnedConsumption` Go step (includes W2r) | Clean consumer on the pin archive, runnable host + executor + Go bindings / all rows above / pass with no KESTREL source; the inventory reports preflight-admitted, source-verified and artifact-qualified separately for every registered revision. |
 
 Lane-safety conformance (3.6) and parity (Java digest equals remote digest for every catalogue entry) are contract rows in `HostContractTest`, not workflows.
 
@@ -926,29 +1089,60 @@ Targets after the redesign (stated before building, to be measured in the same w
 | W3' Author native + JUnit | <= 25 for the scenario via factories and `Selectors`/`Faults`; 0 `ApplicationAssertion` classes for these two checks | <= 25 KESTREL imports, <= 6 packages | 1 | 0 (typed `NativeAssertion<R>` or independent evidence) | 0 |
 | W1 Reuse, Java | <= 6 | <= 6 | 2 | 0 | 1 |
 | W1 Reuse, Go | <= 25 (create, await terminal over the stream, read verdict) | <= 6 messages | 2 | 0 (the verdict helper is the client's single `outcome.kind == PASSED && all assertions passed` check) | 1 |
-| Go external | <= 25 control lines (stream endpoints, `arrive` with `await_resume_millis`, completion) | <= 6 | 3 | 0 | 0 |
+| Go external (advanced escape hatch) | <= 25 control lines (stream endpoints, `arrive` with `await_resume_millis`, completion) | <= 6 | 3 | 0 | 0 |
+| Go remote binding (W2r, replaces the external quickstart as the ordinary path) | session loop <= 30 lines in the reference; 0 checkpoint, lane or final-signal lines; handlers are the consumer's own client code | <= 8 generated messages (`CreateBoundRunRequest`, `BindingDeclaration`, the session messages, `Run`) | 2 (create the bound run, serve the session) | 0 (the verdict is read from `Run.outcome`) | 0 recipe constants |
 | W10 Imperative | 2 (`kestrel.clusters().open(request)`, close) | 2 | 2 | n/a | n/a |
 
 ---
 
 ## 15. Ordered implementation plan (cohesive BDD slices)
 
-Each slice is a vertical, test-first capability that migrates consumers/docs/examples in the same change and removes what it supersedes; none merges, tags or publishes without authorization. Dependencies are strict unless marked parallel.
+Each slice is a vertical, test-first capability that migrates consumers/docs/examples in the same change and removes what it supersedes; none merges, tags or publishes without authorization. Dependencies are strict unless marked parallel. **The operation and evidence work (S13 to S21) is part of this programme and is not complete merely because the inventory and the admission rules of the algebra document were approved**: each of those slices has done-criteria that are executable.
 
 | Slice | Delivers (acceptance = the named suite rows, written first) | Depends on | Migrates / removes |
 |---|---|---|---|
 | **S1 Execution request and preflight (Java)** | `ExecutionRequest`, drafts, `RunPolicy`, `Preflight`, `ScenarioAccess` reduced to the new set; W8 | none | Removes the 23 old start/validate/run overloads and `RunOptions`; migrates `ConsumerWorkflowsTest`, `ManagedReuseWorkflowTest`, `PackagedCatalogueTest`, JUnit and docs to the new calls |
-| **S2 Provenance and codec** (parallel with S1) | Shared definition codec + digest module (O3); `RunProvenance` complete; `ClusterBackend.implementationVersion()`; parity test | none | Removes the empty-provenance gap; moves `Fingerprint.ofDefinition` and `RemoteCatalogue` encoding out of the host |
+| **S2 Provenance and codec** (parallel with S1) | Shared definition codec + digest module (O3; protobuf runtime allowed, domain and application stay protobuf-free, ArchUnit-checked); `RunProvenance` complete; `ClusterBackend.implementationVersion()`; parity test. **First deliverable, before any S5 code: the golden digest baseline of 5.4**, captured from the current encoder and committed on its own | none | Removes the empty-provenance gap; moves `Fingerprint.ofDefinition` and `RemoteCatalogue` encoding out of the host |
 | **S3 Run synchronization** | `Run`, `RunEvent`, `RunCondition`, `awaitEndpoints`, `arriveAndAwaitResume`; remote events and `await_resume_millis`; W6, W7 | S1 | Removes consumer-owned wait loops (`awaitState`, `arriveAndAwaitResume` helpers) |
 | **S4 Remote signals and preflight** | `SignalRun` and `PreflightRun`, lane-safety rows, reconciliation W11 | S1, S3 | Removes `SignalWorkload`, `ValidateManagedRun`; regenerates Go bindings; migrates `quickstart_test.go`, `consumer_workflow_test.go`, `managed_test.go` |
-| **S5 Portable model revision** | `WorkloadContract` union, `ActionId`/`ActionRef`/`PlanBuilder`, typed refs, `Arguments`; digest-stable legacy form; re-keyed receipts and completion | S2 | Removes ordinal fields (Java and remote) and the `externalWorkload`/`actorWorkload` pair; catalogue code switches to `PlanBuilder.addLegacy` with a parity test that every existing digest is unchanged |
-| **S6 Composition** | `ActionInsertion`, `Effect`, `Derivation` with lineage; W5 | S5 | Extends `ScenarioValidation.compose`, `ComposeScenario` |
-| **S7 Operation bindings** | `OperationBinding`, `Capabilities`, intervention lifecycle, `PhaseExecutor`, reference product binding, #360/#361 closure criteria; W2, W2b, W4, W9 | S1, S5 | Removes `startActors`/`startManaged` paths (done by S1) and moves the managed executor onto the contract; closes the "managed refuses interventions" gap for consumer bindings |
+| **S5 Portable model revision** | `WorkloadContract` union, `ActionId`/`ActionRef`/`PlanBuilder`, typed refs, `Arguments`; the two wire forms of 5.4 (legacy-ordinal and id form, canonical encoding, mixed and non-canonical refusal); re-keyed receipts and completion. **Done when the digest test passes against the checked-in golden baseline from S2** (not against a second changed encoder) | S2 | Removes ordinal fields (Java and remote) and the `externalWorkload`/`actorWorkload` pair; catalogue code switches to `PlanBuilder.addLegacy` |
+| **S6 Composition** | `ActionInsertion` with the footprint and insertion-slot rule of 5.5, `Effect`, freezing and the frozen composite, `Derivation` with lineage; W5 (including the negative control that a `READ_ONLY` insertion without a slot is refused) | S5 | Extends `ScenarioValidation.compose`, `ComposeScenario` |
+| **S7 Operation bindings (Java)** | `OperationBinding`, `Capabilities`, intervention lifecycle, `PhaseExecutor`, reference product binding, #360/#361 closure criteria; W2, W2b, W4, W9 | S1, S5 | Removes `startActors`/`startManaged` paths (done by S1) and moves the managed executor onto the contract; closes the "managed refuses interventions" gap for consumer bindings |
+| **S7b Remote operation binding** | `CreateBoundRun`, `OpenBindingSession`, `BindingDeclaration`, `RemoteOperationBinding` adapter, incremental `ActorReportContract.admit(action, receipt)`, session events, `PreflightRun.remote_binding`, `scenario.binding-session.v1`; the Go reference binding on generated bindings; W2r, W2x, the Java/Go equivalence test, the old-host refusal row | S3, S4, S5, S7 | Retires the "external lane only" guidance for binding an implementation (the lane stays as the advanced path); regenerates Go bindings |
 | **S8 Fault lifecycle and factories** (parallel) | tracked `cluster.faults()`, `spi()`, connection-rule and hold handles, `Selectors`, `Faults`; W10 | none | Removes the raw-by-default `faults()` and `faultLifecycle()`; migrates `PackagedClusterTest`, examples |
 | **S9 API levels and JUnit** | classification grammar, `@Spi`/`@Consumer`, boundary ArchUnit rule, `api.authoring`/`api.spi` moves, `@KestrelTest`, reshaped `Scenarios`; W12 | S1, S8 | Removes `WorkloadDriver` from consumer signatures; renames the annotation |
 | **S10 Remote catalogue consolidation** | Remove `ListScenarios`/`DescribeScenario`; Java `list/get/bind` removed (if not already by S1) | S1 | Migrates docs |
-| **S11 Distribution and acceptance** | Runnable host, executor artifact, Go bindings module, pinned-consumption run of W1-W13, ergonomics measurement recorded | S3-S10 | Rewrites `docs/guide/using/consumer-workflows.md` with measured before/after |
+| **S11 Distribution and acceptance** | Runnable host, `kestrel-kafka-actors` in the pin and host distribution, Go bindings module, pinned-consumption run of W1-W13, ergonomics measurement recorded | S3-S10, S7b | Rewrites `docs/guide/using/consumer-workflows.md` with measured before/after |
 | **S12 ADR and documentation** (alongside every slice) | ADR-0022 amendment text (16.3), ADR-0017/0016/0008 touch points, `java-remote-mapping.md` | each slice | Updates implementation statuses with each slice, never ahead of it |
+
+Operation and evidence slices (the algebra document, [section 10](operation-evidence-algebra.md#10-completion-scheduled-slices-and-done-criteria)). Receipts follow R3 (typed receipt before effect) and R2 (request, actual, expectation); every slice that changes an action's wire shape reserves tags and derives a feature id (R6) and ships a deliberate-negative control.
+
+| Slice | Delivers | Done when (executable) | Depends on |
+|---|---|---|---|
+| **S13 Client-operation receipts** | Typed receipts for `Produce`, `SeedRecord`; `Metadata` inspected for verdict-bearing observations | `Produce` and `SeedRecord` report ack, offset or error and identity, and a plan that skips one is `Invalid`; every catalogue use of `Metadata` is audited: where a verdict reads its response (topic, partition, leader, broker set) it gains a metadata receipt family, otherwise it is recorded ordinal-only-by-design with the reason in the inventory test. `ActorReportContract.ordinalOnly` no longer contains these | S5 |
+| **S14 Transaction lifecycle receipts** | Typed receipts for `BeginTransaction`, `EndTransaction`, `AbandonTransaction` | each reports the actual state transition (identity, epoch, commit or abort outcome); a skipped or reordered transaction action is `Invalid`; negative control with a stub that does not perform it | S5 |
+| **S15 Generated managed-qualification inventory** | The generated test factory of 13.4 | enumerates every registered revision with no manual matrix; reports preflight-admitted, source-verified and artifact-qualified separately; a newly registered revision is picked up with no edit; adding a revision the provider admits but cannot run fails by name; runs against the distributed provider on the pin | S11 |
+| **S16 `WaitInterval` elapsed-time enforcement** | The engine measures the wait and the receipt reports requested and elapsed time | with an injected clock, a completion before the declared interval has elapsed is refused (`Invalid`); the same applies to `NoAcks`, `NoCommittedRecords` and `ReadValuesWindow` observation intervals; no test sleeps | S5 |
+| **S17 Multi-topic action addressing** | Optional `TopicRef` on every data-addressing action (algebra F4, fixture 2) | `Produce`, `QueueProduce`, `ProduceKeyed`, `WireProduce`, `WireBatchProduce`, `WireAcksProduce`, `WireListOffset`, `WirePartitionRead`, `CommitRecord` and the others address a named topic; absent means the primary topic and legacy digests are unchanged (golden baseline); fixture 2 is an executable test with a negative control; feature `scenario.topic-addressing.v1` | S5 |
+| **S18 Generic state-invariant improvements** | Coordinator, transaction-state and group-state invariant kinds (algebra F8) | each fact carried by `CoordinatorMovedOracle`, `CoordinatorPlacementOracle`, `TransactionPlacementOracle`, `TransactionClosedOracle` and `GroupMembershipOracle` is expressible as a `StateInvariant`, with an equivalence fixture per oracle (positive and negative) | S5 |
+| **S19 Conditional oracle consolidation** | The `compose`/`generalize` merges of the algebra inventory, one merge at a time | each merge is gated by its equivalence fixture (P4, R8): every existing consumer obligation preserved, no weakened assertion, catalogue digests unchanged against the golden baseline; a merge without its fixture does not land; the oracle count has no target | S18 |
+| **S20 Exact-wire version validation** | Version legality moves from constructor literals (`WireProduce` 3..8 or 10, and the other exact-wire ranges) to preflight against the verified compatibility registry (algebra F6) | no action constructor holds a version literal; an unsupported version is `Inapplicable` or `Unsupported(PREFLIGHT)` per the existing outcome table, never silently another version; fixture 6 is an executable test | S5 |
+| **S21 Request, actual and expectation separation** | Removes executor-judged expectations: `WireProduce`, `WireListOffset`, `GroupExchange`, `TransactionExchange`, `EstablishRouting` and the other embedded `expected*` fields (algebra F1, F2) | **Migration policy:** existing immutable revisions keep their obligations and digests, so an embedded expectation stays in the old revision but the engine now re-checks the executor's **actual** receipt against it (a receipt family is added) and no longer trusts an executor verdict; each recipe moves to a **new immutable revision** whose expectation lives in an oracle; no old revision is reinterpreted; an architecture test forbids new `expected*` fields (R2); the old revision is retired only when its replacement is qualified | S13, S14, S20 |
+
+Dependency graph (an arrow means "must be done first"):
+
+```text
+S2 (golden baseline first) -> S5 -> S6
+S1 -> S3 -> S4 -> S7b
+S1, S5 -> S7 -> S7b
+S5 -> S13, S14, S16, S17, S18, S20
+S18 -> S19
+S13, S14, S20 -> S21
+S1, S8 -> S9
+S1 -> S10
+S3-S10, S7b -> S11 -> S15
+S12 runs alongside every slice
+```
 
 ---
 
@@ -965,18 +1159,18 @@ Each slice is a vertical, test-first capability that migrates consumers/docs/exa
 | 5 | Mapping between them | 3.5, 7.3, 8.5, 12 |
 | 6 | Capability, error, evidence and concurrency semantics | 3.3, 3.4, 10.1-10.4, 11.1 |
 | 7 | Compatibility and evolution policy | 4.3 (sealed caveat), 13 |
-| 8 | Explicit out-of-scope | 1, 8.6, algebra document section 7 |
+| 8 | Explicit out-of-scope | 1, 16.2, algebra document section 7 |
 | 9 | ADR conflicts, unresolved choices, validation plan | 0.2, 16.2-16.4, 14, 15 |
 
 ### 16.2 Out of scope (explicit)
 
-The Go SDK and the YAML adapter (P2; design implications: the typed signal variants and `PreflightRun` are the stable contract a Go helper wraps, and the portable definition with symbolic ids is the form a YAML adapter would emit); a CLI; a host-to-consumer callback stream (8.6); real-Kafka qualification claims; new Kafka operations; changes to the backend SPI beyond `implementationVersion()` and the boundary classification; durable run storage; admission of more than the existing managed plans.
+The Go SDK and the YAML adapter (P2; design implications: the typed signal variants and `PreflightRun` are the stable contract a Go helper wraps, and the portable definition with symbolic ids is the form a YAML adapter would emit); a CLI; a published Go SDK (the reference binding of 8.9 is test-owned, not a library); real-Kafka qualification claims; new Kafka operations; changes to the backend SPI beyond `implementationVersion()` and the boundary classification; durable run storage; admission of more than the existing managed plans.
 
 ### 16.3 ADR touch points and the ADR-0022 amendment
 
-- **ADR-0022 amendment (proposed text):** "*Execution request and bindings.* The consumer entry point remains `Kestrel`. Execution is one value, Definition x Target x Binding x Policy, with a canonical structured preflight; hosted runs return `RunHandle`, consumer-driven runs return `ExternalRun`. Bindings are None, Managed, Operations and Native; Managed and Operations share one SPI and one driver, and an Operations binding may declare interventions and barriers, which the engine invokes at most once at a declared checkpoint. The statement 'preserve `start`, `startActors`' in the consumer SDK amendment is superseded for entry-point shapes only; the capabilities they provided are retained. *Identity.* Portable actions carry stable symbolic ids; ordinals survive only as the derived execution index and in legacy-shaped definitions whose digests are immutable. *Remote.* `CreateRun` and `CreateManagedRun` remain separate RPCs so an old host cannot start another lane; `SignalWorkload` is replaced by `SignalRun` with a discriminated signal; `ValidateManagedRun` by `PreflightRun`. The optional Kafka executor and a runnable host may be distributed through the pinned archive; publication remains a separate authorised act."
-- **ADR-0016:** identity table gains action id, checkpoint ref, witness ref, readback ref; the run-creation key namespace is stated to be shared by `CreateRun` and `CreateManagedRun`.
-- **ADR-0017:** the changes in section 11 (new RPCs, removed RPCs, new events, new features, reserved tags); the tiered unknown-item rule is unchanged and covers the new event bodies.
+- **ADR-0022 amendment (proposed text):** "*Execution request and bindings.* The consumer entry point remains `Kestrel`. Execution is one value, Definition x Target x Binding x Policy, with a canonical structured preflight; hosted runs return `RunHandle`, consumer-driven runs return `ExternalRun`. Bindings are None, Managed, Operations and Native; Managed and Operations share one SPI and one driver, and an Operations binding may declare interventions and barriers, which the engine invokes at most once at a declared checkpoint. *Remote binding.* A remote consumer may register the operations it supports and be invoked by the host over a consumer-opened bidirectional session (`CreateBoundRun`, `OpenBindingSession`); the host engine owns sequence, synchronization, faults and verdicts, the consumer returns actual observations as typed receipts, and no code is serialized. This supersedes the earlier statements that consumer callbacks remain local and that the host never invokes consumer operations; the external lane remains as the advanced escape hatch. The statement 'preserve `start`, `startActors`' in the consumer SDK amendment is superseded for entry-point shapes only; the capabilities they provided are retained. *Identity.* Portable actions carry stable symbolic ids; ordinals survive only as the derived execution index and in legacy-shaped definitions whose digests are immutable. *Remote.* `CreateRun`, `CreateManagedRun` and `CreateBoundRun` are separate RPCs, one per lane, so an old host cannot start another lane; `SignalWorkload` is replaced by `SignalRun` with a discriminated signal; `ValidateManagedRun` by `PreflightRun`. The optional Kafka executor (`kestrel-kafka-actors`) and a runnable host may be distributed through the pinned archive; publication remains a separate authorised act."
+- **ADR-0016:** identity table gains action id, checkpoint ref, witness ref, readback ref; the run-creation key namespace is stated to be shared by `CreateRun`, `CreateManagedRun` and `CreateBoundRun`.
+- **ADR-0017:** the changes in section 11 (new RPCs including the bidirectional `OpenBindingSession` and its session, reconnect and fencing rules, removed RPCs, new events, new features, reserved tags); the tiered unknown-item rule is unchanged and covers the new event bodies.
 - **ADR-0008:** consumer/authoring/spi levels in the public-boundary section; JUnit annotation rename; runnable host and executor distribution; Go bindings module. The Inapplicable default and the outcome table are untouched.
 - **ADR-0014:** `faults()` is the tracked lifecycle; raw port behind `spi()`.
 - Implementation statuses in `docs/adr/README.md` change only as each slice lands.
@@ -990,8 +1184,9 @@ The Go SDK and the YAML adapter (P2; design implications: the typed signal varia
 5. **Stale RPC comments.** `ComposeScenario`, `ListManagedExecutors`, `ValidateManagedRun`, `CreateManagedRun` and `ExecutionProvenance.managed_executor` are commented PROPOSED although implemented and accepted ("Implemented" in the SDK status table); `RunProvenance` is still described as "Proposed".
 6. **Two ways to open a cluster.** `PackagedClusterTest` uses `KestrelBootstrap.openCluster`; `Kestrel.clusters().open` is the facade path. Both public.
 7. **`WorkloadDriver` is a port in a consumer signature**: the JUnit `Scenarios.run(Scenario, WorkloadDriver)` and the packaged example lambda expose an engine port; #445.3 observes the same.
-8. **Packaged managed workflow.** `PackagedCatalogueTest`'s own javadoc says the packaged distribution has no managed executor, so the managed reuse workflow cannot be accepted on pinned artifacts today (O4).
+8. **Artifact name and approval.** Section 13.3 of the first version said `kestrel-actors-kafka` and that the executor was not an approved artifact; ADR-0008, `docs/RELEASING.md` and `THIRD_PARTY.md` already name `kestrel-kafka-actors` as an optional artifact of the pin. The approved name is used everywhere.
+9. **Packaged managed workflow.** `PackagedCatalogueTest`'s own javadoc says the packaged distribution has no managed executor, so the managed reuse workflow cannot be accepted on pinned artifacts today (O4).
 
 ### 16.5 Validation plan
 
-Executable: the suite in 14.1 on the pin archive; lane-safety and parity rows in `HostContractTest`; `PublicApiBoundary` with the new level rule; `ReceiptAdmissionTest`/`ControlLaneAdmission` tests re-keyed to ids; a digest-stability test over every catalogue revision; the existing `ConsumerContractTest`, `ExternalRunTest`, `HostContractTest` and Go `conformance` suites unchanged in meaning. Process: `./gradlew build -Pkestrel.verify.fresh` and `:kestrel-dist:verifyDistribution` before review readiness (AGENTS.md); generated Go bindings regenerated and committed with each schema slice. Measurement: the ergonomics table is recomputed from the migrated suite with the same counting rule and recorded in the consumer workflows guide, not in a progress file.
+Executable: the suite in 14.1 on the pin archive (including the Java/Go binding equivalence test); the digest test against the checked-in golden baseline; the generated managed-qualification inventory (13.4); lane-safety and parity rows in `HostContractTest`; `PublicApiBoundary` with the new level rule; `ReceiptAdmissionTest`/`ControlLaneAdmission` tests re-keyed to ids; a digest-stability test over every catalogue revision; the existing `ConsumerContractTest`, `ExternalRunTest`, `HostContractTest` and Go `conformance` suites unchanged in meaning. Process: `./gradlew build -Pkestrel.verify.fresh` and `:kestrel-dist:verifyDistribution` before review readiness (AGENTS.md); generated Go bindings regenerated and committed with each schema slice. Measurement: the ergonomics table is recomputed from the migrated suite with the same counting rule and recorded in the consumer workflows guide, not in a progress file.
