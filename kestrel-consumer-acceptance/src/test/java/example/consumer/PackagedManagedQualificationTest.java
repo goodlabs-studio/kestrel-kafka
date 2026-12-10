@@ -7,18 +7,15 @@ package example.consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.TestFactory;
-import org.junit.jupiter.api.io.TempDir;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
@@ -39,20 +36,14 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 @Timeout(1800)
 class PackagedManagedQualificationTest {
     private static final Duration RUN = Duration.ofMinutes(4);
-    private static Kestrel kestrel;
 
     private record Established(Catalogue.Reference reference, Optional<String> blocker) {}
-
-    @AfterAll
-    static void close() {
-        if (kestrel != null) kestrel.close();
-    }
 
     private static String label(Catalogue.Reference r) {
         return r.id() + "@" + r.revision();
     }
 
-    private static Established establish(Catalogue.Reference reference, RunOptions options) throws Exception {
+    private static Established establish(Kestrel kestrel, Catalogue.Reference reference, RunOptions options) throws Exception {
         var entry = kestrel.catalogue().instantiate(reference, Map.of());
         var refusal = kestrel.scenarios().validateManaged(entry.definition(), options, KafkaActorExecutorProvider.REFERENCE);
         if (refusal.isPresent()) {
@@ -75,29 +66,35 @@ class PackagedManagedQualificationTest {
         return new Established(reference, Optional.empty());
     }
 
-    /** One Kestrel for the whole inventory; the packaged sidecar is extracted once into the shared cache and started per run. */
+    /**
+     * One Kestrel for the whole inventory; the packaged sidecar is extracted once into the cache of this run (the default location, which the
+     * build checks) and started per run. The last generated test accounts for the inventory and closes the Kestrel.
+     */
     @TestFactory
-    Stream<DynamicTest> everyRegisteredRevisionIsPassedOrRefusedAtPreflightWithItsBlocker(@TempDir Path cache) {
-        kestrel = Kestrel.builder()
-                .defaultTarget(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())))
+    Stream<DynamicTest> everyRegisteredRevisionIsPassedOrRefusedAtPreflightWithItsBlocker() {
+        var kestrel = Kestrel.builder()
+                .defaultTarget(ExecutionTarget.of("kfake"))
                 // The executor is optional and never discovered: the consumer registers it.
                 .actorExecutor(new KafkaActorExecutorProvider())
                 .build();
-        var options = new RunOptions(
-                new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var options = new RunOptions(ExecutionTarget.of("kfake"), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         List<Catalogue.Reference> candidates = kestrel.catalogue().listDescriptors().stream()
                 .filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN)
                 .map(Catalogue.Descriptor::reference)
                 .toList();
         var seen = new ConcurrentLinkedQueue<Established>();
         var tests = candidates.stream().map(reference -> DynamicTest.dynamicTest(label(reference), () -> {
-            var established = establish(reference, options);
+            var established = establish(kestrel, reference, options);
             seen.add(established);
             established.blocker().ifPresent(b -> System.out.println("managed inventory: " + label(reference) + " NOT QUALIFIED, refused at PREFLIGHT: " + b));
         }));
         var accounting = DynamicTest.dynamicTest("the inventory accounts for every candidate", () -> {
-            assertThat(seen).extracting(Established::reference).containsExactlyInAnyOrderElementsOf(candidates);
-            assertThat(seen.stream().filter(e -> e.blocker().isEmpty())).as("at least one admitted revision was run").isNotEmpty();
+            try {
+                assertThat(seen).extracting(Established::reference).containsExactlyInAnyOrderElementsOf(candidates);
+                assertThat(seen.stream().filter(e -> e.blocker().isEmpty())).as("at least one admitted revision was run").isNotEmpty();
+            } finally {
+                kestrel.close();
+            }
         });
         return Stream.concat(tests, Stream.of(accounting));
     }
