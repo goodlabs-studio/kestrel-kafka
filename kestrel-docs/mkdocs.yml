@@ -14,6 +14,9 @@ copyright: Copyright &copy; 2026 GoodLabs Studio
 extra_css:
   - assets/stylesheets/kestrel.css
 extra:
+  # What the page describes: the development version and, in a published build, the commit (overrides/main.html).
+  kestrel_version: !ENV [KESTREL_DOCS_VERSION, ""]
+  kestrel_revision: !ENV [KESTREL_DOCS_REVISION, ""]
   social:
     - icon: fontawesome/solid/globe
       link: https://goodlabs.studio

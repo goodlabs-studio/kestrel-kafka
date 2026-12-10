@@ -1,0 +1,17 @@
+{#- -- LICENSE HEADER -------------------------------------------
+    SPDX-FileCopyrightText: 2026 GoodLabs Studio
+    SPDX-License-Identifier: Apache-2.0
+    -- END LICENSE HEADER --------------------------------------- -#}
+{% extends "base.html" %}
+
+{#- Every page says what it describes: the hosted site is a snapshot of main, not a release manual. -#}
+{% block announce %}
+  {%- set version = config.extra.kestrel_version -%}
+  {%- set revision = config.extra.kestrel_revision -%}
+  {%- if version %}
+    Development documentation for KESTREL {{ version }}
+    {%- if revision %}, built from
+      <a href="{{ config.repo_url }}/commit/{{ revision }}"><code>{{ revision[:7] }}</code></a>
+    {%- endif %}. It may describe features that are not in a released distribution.
+  {%- endif %}
+{% endblock %}
