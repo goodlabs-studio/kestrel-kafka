@@ -4,19 +4,19 @@ description: Test that an idempotent Kafka producer recovers from a Produce resp
 
 # Recover from an applied Produce with a lost acknowledgement
 
-![An idempotent producer sends a record, KESTREL applies the Produce and loses the response, the producer retries, and KESTREL judges recovery from recorded events and an independent read of the log.](../../assets/lost-acknowledgement-experiment.svg)
+![An order-publishing application sends a record, KESTREL injects a lost Produce response, the producer retries, and KESTREL judges recovery from recorded events and an independent read of the log.](../../assets/lost-acknowledgement-experiment.svg)
 
 ## Behavior
 
 A producer may see a closed connection after the broker has already stored its record. It cannot know whether the write happened. If it resends the record naively, the log holds it twice. An idempotent producer must instead retry the same batch identity, so the broker recognises the retry and stores the record once.
 
-* **Given** an isolated, empty partition and an unmodified idempotent producer with `acks=all`,
+* **Given** an isolated, empty partition and an order-publishing application using an idempotent producer with `acks=all`,
 * **when** the first Produce to the partition is applied and its connection is then closed before the response is written,
-* **then** the producer must still report success, **and** KESTREL must find that the fault was applied exactly once, that the producer retried the same batch identity, and that the partition holds the record exactly once.
+* **then** the application must report success and acknowledge offset zero, **and** KESTREL must find that the fault was applied exactly once, that the producer retried the same batch identity and received a successful response, and that the partition holds exactly the expected record at offset zero.
 
 ## Example
 
-All of the following is excerpted from one executable test, [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the published artifacts, so it is also the file to copy into your own project: the complete file, with its imports, is below. Set up the project as described in [Install KESTREL](../getting-started/install.md) and the [Java quickstart](../getting-started/java.md).
+The executable test is [`PackagedLostAcknowledgementTest.java`](../../../kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java). It consumes only the published artifacts. Copy the test and the example application below into your own project, or substitute your own application with the same behavioral contract. Set up the project as described in [Install KESTREL](../getting-started/install.md) and the [Java quickstart](../getting-started/java.md).
 
 ??? example "Complete file: PackagedLostAcknowledgementTest.java"
 
@@ -26,17 +26,21 @@ All of the following is excerpted from one executable test, [`PackagedLostAcknow
 
 Note that `TopicPartition` here is KESTREL's `studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition`, not the Kafka client's class of the same name.
 
-The workload is an ordinary producer. It knows nothing about KESTREL:
+The system under test is [`OrderPublisher.java`](../../../kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java), a separate application component using an ordinary Kafka producer. It knows nothing about KESTREL; its caller provides the bootstrap servers and invokes `publish`.
 
-```java title="The workload (excerpt)"
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java:lost-ack-workload"
-```
+??? example "Complete file: OrderPublisher.java"
 
-The scenario injects the fault, lets the workload run to completion, and then reads the partition itself:
+    ```java title="OrderPublisher.java (complete file)"
+    --8<-- "kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java"
+    ```
+
+The scenario injects the fault, lets the application workload run to completion, and then reads the partition itself:
 
 ```java title="The scenario (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java:lost-ack-scenario"
 ```
+
+The test binds the application to KESTREL’s advertised broker endpoints, invokes its normal publishing operation and reports the observed result. It does not implement the retry itself. `Scenarios.run()` enforces the scenario verdict; no additional result assertion is needed.
 
 ```java title="The test (excerpt)"
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java:lost-ack-passes"
@@ -44,15 +48,16 @@ The scenario injects the fault, lets the workload run to completion, and then re
 
 ## Evidence
 
-The verdict is `Passed` only when all five assertions hold. The first four are KESTREL's own evidence; the last is a client claim, kept apart from it.
+The verdict is `Passed` only when every declared obligation holds. The protocol and state checks are independent of the application’s report; the latter establishes what its caller observed. The number of assertions is not part of the consumer contract.
 
 | Assertion | What justifies it |
 |---|---|
 | Fault applied once | The recorded `FaultApplied` event for the rule: the Produce was applied, then the connection was closed. A client that merely finished proves nothing about this. |
-| Retry with the same identity | The recorded Produce requests: one batch, the same producer identity and sequence, sent again after the fault. |
+| Retry with the same identity | The recorded Produce requests: one batch, the same producer identity and sequence, sent again after the fault, with no response written for the original request and a clean response to a retry. |
 | One record in the partition | The end offset, read through a witness no fault rule can see. |
-| Exact log contents | The partition log, read independently: one record, with the expected value. |
-| The producer reported success | The workload's own report. It does not replace the evidence above. |
+| Exact log contents | The partition log, read independently: exact log boundaries `[0, 1)`, one record at offset zero, with a null key and the expected value. |
+| The application reported success | The normal `publish` call returned successfully; a failure or timeout is not success. |
+| The application acknowledged offset zero | The returned offset agrees with the expected independently verified record location. |
 
 ## A negative control
 
@@ -66,7 +71,7 @@ A framework that only passes correct clients is not much of a test. The second t
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java:lost-ack-fails"
 ```
 
-The application was told its resend succeeded, and that claim is the one assertion that passes. The experiment still fails because the independent evidence shows two records: the end offset and the log contents differ, and the retry-identity check reports that the resend did not preserve the original batch identity. This is why a client's own report is never taken as the verdict.
+The negative control requires evidence that the fault occurred and that the application reported success. The experiment still fails: the resend did not preserve the original batch identity, the independent witnesses show two records, and the application acknowledges the second offset instead of the original one. This is why a client's own report is never taken as the verdict.
 
 Disabling idempotence is not a valid negative control for this experiment. A non-idempotent producer is outside the premises of an applied-then-lost Produce: KESTREL's retry-identity oracle does not accept that combination when you construct it, so such a scenario cannot be authored, let alone failed.
 

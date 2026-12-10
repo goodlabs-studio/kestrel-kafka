@@ -22,6 +22,18 @@ The existing host contract suite checks discovery/description, exact revision re
 
 See [terminal run evidence](terminal-run-evidence.md). Catalogue IDs/revisions are fixed; generated remote bindings are sufficient.
 
+## Catalogue revision lifecycle
+
+A revision is an immutable behavioural specification: a change to an executable definition or to its behavioural obligations is a new revision identity, never an edit of an existing one. Immutability is not indefinite availability.
+
+- **Pre-1.0 retirement.** While KESTREL is pre-1.0 (alpha releases), a superseded revision may be retired once its replacement has been qualified and known consumer references have been addressed. Retaining a superseded revision needs a justified compatibility, reproducibility or distinct behavioural requirement.
+- **Retirement removes the registration.** A retired revision is no longer registered, so it is not listed, described or instantiable, and no qualification run includes it. Discovery is not filtered and no exclusion list exists. An exact request for a retired revision fails as an unknown revision (`NOT_FOUND` over the remote API), never silently redirected to its replacement: there is no latest or nearest revision.
+- **Everything registered is qualified.** Every registered, admitted revision remains subject to the applicable qualification requirements; retirement is how a superseded revision stops costing qualification time.
+- **Record the removal.** An incompatible removal is documented in the release notes (a `BREAKING CHANGE` footer in the commit that removes it). The retired definition is preserved in the versioned source and in pinned distributions.
+- **Before 1.0** the retention and deprecation guarantees of the catalogue are revisited, before any stable compatibility commitment is made.
+
+No lifecycle API, retirement registry or deprecation framework exists or is needed at this stage: the registration is the single source, so retiring a revision is removing its registration.
+
 
 ## Shared Java catalogue and instantiation
 

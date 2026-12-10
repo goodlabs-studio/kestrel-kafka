@@ -39,7 +39,7 @@ class RemoteActorWorkloadsTest {
     }
     @Test void resolutionAndAckDefinitionsRoundTripAndBindContracts(){
         for(String id:java.util.List.of("transaction.leader-crash-atomicity","transaction.coordinator-restart-atomicity","transaction.coordinator-restart-abort","transaction.unknown-producer-recovery","transaction.group-coordinator-move-atomicity","produce.acknowledgment-modes","metadata.broker-directory-omission")){
-            var entry=Catalogue.instantiate(id,"1",Map.of());var d=RemoteCatalogue.definition(entry);
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
             assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var w=d.getActorWorkload().toBuilder();boolean found=false;
             for(int i=0;i<w.getActionsCount();i++){var a=w.getActionsBuilder(i);if(a.hasResolveTransaction()){a.getResolveTransactionBuilder().setCommitMillis(11000);found=true;break;}if(a.hasWireAcksProduce()){a.getWireAcksProduceBuilder().setTimeoutMillis(21000);found=true;break;}}

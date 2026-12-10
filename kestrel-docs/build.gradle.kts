@@ -33,6 +33,10 @@ val stageDir = docsBuild.map { it.dir("stage") }
 val siteDir = docsBuild.map { it.dir("site") }
 // Empty for the downloadable/local site; set the absolute public URL only for a hosted build.
 val docsSiteUrl = providers.gradleProperty("kestrel.docs.siteUrl").orElse("")
+// The coordinated version is always shown; the source revision only when the publication names the commit it builds, so a
+// local or CI build of the same tree stays reproducible.
+val docsVersion = providers.fileContents(rootProject.layout.projectDirectory.file("version.txt")).asText.map { it.trim() }
+val docsRevision = providers.gradleProperty("kestrel.docs.revision").orElse("")
 val repoRoot = rootProject.layout.projectDirectory
 val protocolDir = repoRoot.dir("kestrel-protocol")
 val protoRoot = protocolDir.dir("src/main/proto")
@@ -545,6 +549,8 @@ val docsSite by tasks.registering(Exec::class) {
     inputs.dir(layout.projectDirectory.dir("hooks"))
     inputs.dir(layout.projectDirectory.dir("overrides"))
     inputs.property("siteUrl", docsSiteUrl)
+    inputs.property("version", docsVersion)
+    inputs.property("revision", docsRevision)
     outputs.dir(siteDir)
     workingDir = layout.projectDirectory.asFile
     // The hook reads the repository to resolve links to source files. No build date is displayed in the UI.
@@ -560,7 +566,13 @@ val docsSite by tasks.registering(Exec::class) {
                 "kestrel.docs.siteUrl must be an absolute HTTPS site URL ending in /"
             }
         }
+        val revision = docsRevision.get()
+        require(revision.isEmpty() || Regex("[0-9a-f]{40}").matches(revision)) {
+            "kestrel.docs.revision must be a full lowercase commit SHA"
+        }
         environment("KESTREL_DOCS_SITE_URL", url)
+        environment("KESTREL_DOCS_VERSION", docsVersion.get())
+        environment("KESTREL_DOCS_REVISION", revision)
         environment("KESTREL_DOCS_OFFLINE", url.isEmpty().toString())
         siteDir.get().asFile.deleteRecursively()
         commandLine(venvExecutable("mkdocs"), "build", "--strict", "--quiet", "--config-file", "mkdocs.yml")

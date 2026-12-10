@@ -18,23 +18,30 @@ Mocks replace the Kafka protocol, and integration tests against a real cluster c
 
 ## An experiment
 
-An idempotent producer's write is applied, but the response is lost. The producer must retry without storing the record twice. Reproducing this reliably means controlling exactly where the failure occurs and checking both sides of the connection.
+Suppose your application publishes orders to Kafka using an idempotent producer. A write is applied, but its response is lost. Can the application still report success without publishing the order twice? KESTREL lets you exercise the application’s normal `publish` method against a controlled cluster and verify what actually happened.
 
 <p align="center">
-  <img src="docs/assets/lost-acknowledgement-experiment.svg" alt="An idempotent producer sends a record, KESTREL applies the Produce and loses the response, the producer retries, and KESTREL judges recovery from recorded events and an independent read of the log." width="900" />
+  <img src="docs/assets/lost-acknowledgement-experiment.svg" alt="An order-publishing application sends a record, KESTREL injects a lost Produce response, the producer retries, and KESTREL judges recovery from recorded events and an independent read of the log." width="900" />
 </p>
 
 ```java
 @Test
-void anIdempotentProducerRecoversFromALostAcknowledgementWithoutDuplicatingTheRecord(Scenarios scenarios) {
-    ScenarioResult result = scenarios.run(lostAcknowledgement(), idempotentProducer());
-
-    assertThat(result.outcome()).isInstanceOfSatisfying(ScenarioOutcome.Passed.class, passed ->
-            assertThat(passed.assertions()).hasSize(5).allMatch(AssertionResult::passed));
+void orderPublisherRecoversFromALostAcknowledgementWithoutDuplicatingTheOrder(Scenarios scenarios) {
+    scenarios.run(lostAcknowledgement(), endpoints -> {
+        try (var publisher = new OrderPublisher(endpoints.asBootstrapServers(), TOPIC)) {
+            return new Outcome(Optional.of(publisher.publish(VALUE)), Optional.empty());
+        } catch (ExecutionException e) {
+            return new Outcome(Optional.empty(), Optional.of(e.getCause().getClass().getSimpleName()));
+        } catch (TimeoutException e) {
+            return new Outcome(Optional.empty(), Optional.of(e.getClass().getSimpleName()));
+        }
+    });
 }
 ```
 
-`idempotentProducer()` is an ordinary `KafkaProducer`. `lostAcknowledgement()` is the fault and the evidence to require: that the fault was applied, that the producer retried the same batch identity, and that the partition log holds the record exactly once. The same test file also runs a defective application that resends from a new producer, and shows KESTREL failing it. The complete source, which consumes only published artifacts, is [`PackagedLostAcknowledgementTest.java`](kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java); the [recipe](docs/guide/recipes/lost-acknowledgement.md) explains it.
+[`OrderPublisher`](kestrel-consumer-acceptance/src/main/java/example/consumer/OrderPublisher.java) is the example system under test: ordinary application code that accepts Kafka bootstrap servers and exposes a `publish` method. It has no KESTREL dependency. The test supplies the cluster address and reports the application's actual outcome; `lostAcknowledgement()` defines the behavioral contract: the fault must occur, the producer must retry the original batch successfully, the log must contain exactly the expected order at offset zero, and the application must report success with that offset. `Scenarios.run()` enforces these obligations automatically; the test does not need to inspect or count assertion results.
+
+The [complete executable test](kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedLostAcknowledgementTest.java) consumes only published KESTREL artifacts. It also shows a defective application that resends from a new producer and reports success despite storing the order twice; KESTREL fails it. See the [recipe](docs/guide/recipes/lost-acknowledgement.md) for the scenario and its evidence, or the [catalogue guide](docs/guide/using/catalogue.md) to reuse predefined experiments with your own workload.
 
 ## What KESTREL gives you
 
