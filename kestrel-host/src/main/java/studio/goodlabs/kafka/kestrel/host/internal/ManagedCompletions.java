@@ -57,9 +57,11 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
                 || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
                 || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
-                || action instanceof ActorWorkload.NoCommittedRecords || action instanceof ActorWorkload.EstablishRouting
-                || action instanceof ActorWorkload.WaitInterval || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.ReadTopics
-                || action instanceof ActorWorkload.ReadValuesWindow || action instanceof ActorWorkload.AbandonTransaction
+                || action instanceof ActorWorkload.EstablishRouting
+                || action instanceof ActorWorkload.WaitInterval
+                || action instanceof ActorWorkload.AbandonTransaction
+                // data reads carry a receipt of what the client read
+                || studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.supports(action)
                 // receipts the encoder carries
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
@@ -244,6 +246,8 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof NamedLogReadReport reads) {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
+                for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
                 for (var init : coordinators.inits()) actor(actors, init.actor()).addCoordinatorInits(ActorCoordinatorInitObservation.newBuilder()
                         .setActionOrdinal(init.ordinal()).setLookupOrdinal(init.lookupOrdinal()).setKey(init.key()).setNode(init.node())

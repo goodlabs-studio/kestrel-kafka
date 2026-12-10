@@ -179,12 +179,39 @@ public final class Catalogue {
             return phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION);
         }
     }
+    /**
+     * Typed plans that declare a data read (Readback, ReadTopics, ReadValuesWindow, NoCommittedRecords) are registered only as the
+     * revision that judges the client's report of it (#455): the revision after the recipe's own. The recipe is unchanged; the
+     * earlier revision, whose Passed did not establish the read, is retired and no longer registered. A test holds this set equal to
+     * the typed entries that declare such a read.
+     */
+    private static final Set<String> ACTOR_READ_IDS = Set.of(
+            "fetch.fenced-epoch-relay", "fetch.future-epoch-relay", "metadata.absent-leader-recovery",
+            "produce.acknowledgment-modes", "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent",
+            "produce.before-apply-disconnect-plain", "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4",
+            "produce.compressed-leader-roll-snappy", "produce.compressed-leader-roll-zstd", "produce.existing-client-leader-move",
+            "produce.held-head-pipeline", "produce.leader-recovery-intervention", "produce.oversized-terminal",
+            "produce.sequence-error-route-stability", "produce.stale-leader-answer", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality", "transaction.broker-timeout-recovery",
+            "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity", "transaction.classic-protocol-order",
+            "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry", "transaction.coordinator-restart-abort",
+            "transaction.end-abort-response-loss", "transaction.end-commit-response-loss", "transaction.enrol-response-loss",
+            "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order", "transaction.init-response-loss",
+            "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol", "transaction.invalid-state-end",
+            "transaction.invalid-state-enrol", "transaction.multi-partition-leader-move", "transaction.native-produce-identity",
+            "transaction.overlapping-init-fencing", "transaction.producer-fenced-end", "transaction.producer-fenced-enrol",
+            "transaction.rejected-end-reuse", "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets",
+            "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit",
+            "transaction.wire-wrong-epoch-recovery");
+    private static String enforcedRevision(String id, String recipeRevision) {
+        return ACTOR_READ_IDS.contains(id) ? Integer.toString(Integer.parseInt(recipeRevision) + 1) : recipeRevision;
+    }
     /** The single registration source: every exact (id, revision) the catalogue holds, in catalogue order. Discovery,
      * lookup and instantiation all derive from it; there is no second index. */
     private static final List<Reference> REFERENCES = registered();
     private static final Set<Reference> REGISTERED = Set.copyOf(REFERENCES);
 
-    private static void add(List<Reference> refs, String id, String revision) { refs.add(new Reference(id, revision)); }
+    private static void add(List<Reference> refs, String id, String revision) { refs.add(new Reference(id, enforcedRevision(id, revision))); }
 
     private static List<Reference> registered() {
         var refs = new ArrayList<Reference>();
@@ -349,6 +376,21 @@ public final class Catalogue {
      * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
+        if (!ACTOR_READ_IDS.contains(id)) return instantiateRegistered(id, revision, arguments);
+        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - 1), arguments);
+        var plan = built.actorWorkload().orElseThrow();
+        var reads = ActorReadAdmission.oracle(plan).orElseThrow();
+        var assertions = new ArrayList<>(built.scenario().assertions());
+        assertions.add(reads);
+        var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
+                assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
+        var instructions = new ArrayList<>(built.instructions());
+        instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
+                + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
+        return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, true, built.actorWorkload()), built.parameters(), built.arguments(),
+                built.topic(), built.group(), built.phases(), instructions, built.nonIdempotentProducer(), built.maxClientTarget());
+    }
+    private static Entry instantiateRegistered(String id, String revision, Map<String,String> arguments) {
         if (ControllerCatalogue.ID.equals(id)) return ControllerCatalogue.instantiate(id,arguments);
         if (ScopedAuthorizationCatalogue.ID.equals(id)) return ScopedAuthorizationCatalogue.instantiate(arguments);
         if (TaggedProtocolCatalogue.ID.equals(id)) return TaggedProtocolCatalogue.instantiate(arguments);

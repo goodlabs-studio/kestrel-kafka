@@ -33,10 +33,10 @@ func managedHost(t *testing.T) (*fixture, []string) {
 	return f, caps.GetSupportedFeatures()
 }
 
-func (f *fixture) catalogueDefinition(t *testing.T, id string, features []string) *remotev1.ScenarioDefinition {
+func (f *fixture) catalogueDefinition(t *testing.T, id, revision string, features []string) *remotev1.ScenarioDefinition {
 	t.Helper()
 	entry, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(),
-		&remotev1.InstantiateScenarioRequest{Id: id, Revision: "1", RequiredFeatures: features})
+		&remotev1.InstantiateScenarioRequest{Id: id, Revision: revision, RequiredFeatures: features})
 	if err != nil {
 		t.Fatalf("instantiating %s: %v", id, err)
 	}
@@ -61,7 +61,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 		t.Fatalf("the installed provider is listed by exact reference: %v %v", listed, err)
 	}
 
-	definition := f.catalogueDefinition(t, lostResponseRecipe, features)
+	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
 	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
 		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
 	if err != nil || preflight.GetReady() == nil {
@@ -103,7 +103,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 
 func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", features)
+	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", "1", features)
 	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
 		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
 	if err != nil || preflight.GetUnsupported() == nil || preflight.GetUnsupported().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
@@ -124,7 +124,7 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 // and its verdict rests on the host's independent witnesses, not on anything the Go caller or the provider reports.
 func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", features)
+	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "2", features)
 	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
 		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
 	if err != nil || preflight.GetReady() == nil {

@@ -40,7 +40,7 @@ negative callback interval is an experimental obligation, not a readiness wait.
   partial revocation, disjoint assignment, consumption before/during/after churn.
 * `consumer.explicit-member-leave@1`: explicit leave, surviving member and stable
   assignment, observed leave/join/sync, no rediscovery, successful consumption.
-* `produce.held-head-pipeline@1`: a held applied head, no early callback, ordered
+* `produce.held-head-pipeline@2`: a held applied head, no early callback, ordered
   completion, high-watermark and exact-log witnesses, bounded Produce count.
 
 The group oracle uses ordered group/topology witnesses and complete typed request

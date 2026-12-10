@@ -65,6 +65,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
     private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
     private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
+    private final List<ActorReadReport.Read> actorReads = new ArrayList<>();
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
@@ -1388,32 +1389,66 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         polls.add(receipt);
     }
 
-    private void readback(Readback a) throws Exception { readExpected(plan.topic(), a.isolation(), a.records(), 30_000); }
-    /** A fresh native subscriber reads the exact per-partition prefix of every declared topic, in the declared isolation. */
-    private void readTopics(ReadTopics a) throws Exception {
+    /**
+     * The read actions report what the Kafka consumer actually polled, never the expectation (#455): a prefix read polls until every
+     * declared partition has yielded at least its declared count or the budget is spent, and reports every record received. Matching
+     * is the engine's judgment of that report, not this session's, so a wrong or missing record is a failed read and not an executor fault.
+     */
+    private void readback(int ordinal, Readback a) throws Exception {
+        var seen = readPrefix(Map.of(plan.topic(), a.records()), a.isolation(), new Deadline(30_000));
+        actorReads.add(new ActorReadReport.Read(ordinal, ActorReadReport.Kind.READBACK, a.isolation(), 0, seen));
+    }
+    /** A fresh native subscriber reads the declared per-partition prefix of every declared topic, in the declared isolation. */
+    private void readTopics(int ordinal, ReadTopics a) throws Exception {
         var deadline = new Deadline(a.timeoutMillis()); // one budget for the action, however many topics it reads
-        for (var topic : a.topics()) readExpected(topic.topic(), a.isolation(), topic.records(), deadline);
+        var seen = new ArrayList<ActorReadReport.ObservedRecord>();
+        for (var topic : a.topics()) seen.addAll(readPrefix(Map.of(topic.topic(), topic.records()), a.isolation(), deadline));
+        actorReads.add(new ActorReadReport.Read(ordinal, ActorReadReport.Kind.READ_TOPICS, a.isolation(), 0, seen));
     }
-    private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, int timeoutMillis) throws Exception {
-        readExpected(topic, isolation, records, new Deadline(timeoutMillis));
-    }
-    private void readExpected(String topic, ReadIsolation isolation, List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord> records, Deadline deadline) throws Exception {
-        var expected = new LinkedHashMap<TopicPartition,Deque<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>>();
-        for (var record : records) expected.computeIfAbsent(tp(topic,record.partition()),ignored -> new ArrayDeque<>()).add(record);
+    private List<ActorReadReport.ObservedRecord> readPrefix(Map<String,List<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.ExpectedRecord>> declared,
+            ReadIsolation isolation, Deadline deadline) throws Exception {
+        var wanted = new LinkedHashMap<TopicPartition,Integer>();
+        for (var topic : declared.entrySet()) for (var record : topic.getValue()) wanted.merge(tp(topic.getKey(),record.partition()),1,Integer::sum);
+        var got = new LinkedHashMap<TopicPartition,Integer>();
+        var seen = new ArrayList<ActorReadReport.ObservedRecord>();
         var client = consumer("readback",isolation,ResetPolicy.EARLIEST,0,0);
         try {
-            client.assign(expected.keySet()); for (var p : expected.keySet()) client.seek(p,0);
-            while (expected.values().stream().anyMatch(q -> !q.isEmpty())) {
-                for (ConsumerRecord<byte[],byte[]> got : client.poll(deadline.remaining())) {
-                    var queue = expected.get(tp(got.topic(),got.partition()));
-                    require(queue != null && !queue.isEmpty(), "unexpected readback record");
-                    var want = queue.remove();
-                    require(want.offset() == got.offset() && Arrays.equals(bytes(want.key()),got.key())
-                            && Arrays.equals(bytes(want.value()),got.value()), "readback record differs");
-                }
+            client.assign(wanted.keySet()); for (var p : wanted.keySet()) client.seek(p,0);
+            while (wanted.entrySet().stream().anyMatch(w -> got.getOrDefault(w.getKey(),0) < w.getValue()) && deadline.left() > 0) {
                 interrupted();
+                for (ConsumerRecord<byte[],byte[]> record : client.poll(Duration.ofNanos(Math.max(1,deadline.left())))) {
+                    require(seen.size() < MAX_RECORDS, "excessive readback records");
+                    got.merge(tp(record.topic(),record.partition()),1,Integer::sum);
+                    seen.add(observed(record));
+                }
             }
+            interrupted();
         } finally { closeConsumer(client,CLOSE); }
+        return seen;
+    }
+    private static ActorReadReport.ObservedRecord observed(ConsumerRecord<byte[],byte[]> record) {
+        return new ActorReadReport.ObservedRecord(record.topic(),record.partition(),record.offset(),
+                record.key() == null ? null : text(record.key()),record.value() == null ? null : text(record.value()));
+    }
+    /** A window is read for its whole declared interval and reports every record it received; a plain window and NoCommittedRecords share this. */
+    private void readWindow(int ordinal, ActorReadReport.Kind kind, String topic, int partition, ReadIsolation isolation, int durationMillis) throws Exception {
+        var entity = tp(topic,partition);
+        var seen = new ArrayList<ActorReadReport.ObservedRecord>();
+        long started = System.nanoTime();
+        var client = consumer("read-window",isolation,ResetPolicy.EARLIEST,0,0);
+        try {
+            client.assign(List.of(entity)); client.seek(entity,0);
+            var deadline = new Deadline(durationMillis);
+            while (deadline.left() > 0) {
+                interrupted();
+                for (var record : client.poll(Duration.ofNanos(Math.max(1,deadline.left())))) {
+                    require(seen.size() < MAX_RECORDS, "excessive window records");
+                    seen.add(observed(record));
+                }
+            }
+            interrupted();
+        } finally { closeConsumer(client,CLOSE); }
+        actorReads.add(new ActorReadReport.Read(ordinal,kind,isolation,TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),seen));
     }
     private void window(ReadValuesWindow a) throws Exception {
         String topic = a.topic().isEmpty() ? plan.topic() : a.topic();
@@ -1519,10 +1554,11 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             var client = reader(a.actor()); var partitions = a.partitions().stream().map(p -> tp(plan.topic(),p)).toList();
             require(client.assignment().containsAll(partitions),"cannot pause or resume unassigned partitions");
             if (a.paused()) client.pause(partitions); else client.resume(partitions);
-        } else if (action instanceof Readback a) readback(a);
-        else if (action instanceof ReadTopics a) readTopics(a);
-        else if (action instanceof ReadValuesWindow a) window(a);
-        else if (action instanceof NoCommittedRecords a) window(new ReadValuesWindow(a.partition(),ReadIsolation.READ_COMMITTED,List.of(),a.durationMillis()));
+        } else if (action instanceof Readback a) readback(ordinal, a);
+        else if (action instanceof ReadTopics a) readTopics(ordinal, a);
+        else if (action instanceof ReadValuesWindow a && !a.logWitness().isEmpty()) window(a);
+        else if (action instanceof ReadValuesWindow a) readWindow(ordinal, ActorReadReport.Kind.READ_WINDOW, a.topic().isEmpty() ? plan.topic() : a.topic(), a.partition(), a.isolation(), a.durationMillis());
+        else if (action instanceof NoCommittedRecords a) readWindow(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS, plan.topic(), a.partition(), ReadIsolation.READ_COMMITTED, a.durationMillis());
         else if (action instanceof WaitInterval a) interval(a.durationMillis());
         else throw new IllegalArgumentException("unsupported native action " + action.getClass().getSimpleName());
         interrupted();
@@ -1534,6 +1570,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
+        if (!actorReads.isEmpty()) result.add(new ActorReadReport(actorReads));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         require(operations.isEmpty(), "an outstanding operation was never awaited");

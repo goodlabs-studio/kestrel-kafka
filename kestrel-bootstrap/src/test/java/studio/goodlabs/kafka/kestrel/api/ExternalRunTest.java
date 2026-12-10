@@ -10,5 +10,6 @@ import org.junit.jupiter.api.Test;
 class ExternalRunTest {
     @Test void receipts(){ExternalRunCases.receipts();}
     @Test void managedExecution() throws Exception {ExternalRunCases.managedExecution();}
+    @Test void readsAreJudgedFromTheReport() throws Exception {ExternalRunCases.readsAreJudgedFromTheReport();}
     @Test void execution() throws Exception {ExternalRunCases.execution();}
 }

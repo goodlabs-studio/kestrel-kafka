@@ -42,7 +42,7 @@ class CompositionContractTest {
     }
 
     private static PortableScenario base() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "1", Map.of("topic", "orders")).definition();
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders")).definition();
     }
 
     private static Step.Witness extraWitness(String name) {
@@ -96,7 +96,7 @@ class CompositionContractTest {
             var steps = new ArrayList<>(base.scenario().steps());
             steps.addAll(List.of(new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline")));
             var duplicated = new PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("dup", base.scenario().cluster(),
-                    base.scenario().requirements(), steps, base.scenario().assertions(), base.scenario().deadline(), base.scenario().compatibility(),
+                    base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
                     List.of()), base.externalWorkload(), Optional.empty());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(duplicated, extension("baseline", false)));
             assertEquals(base().scenario().steps(), base.scenario().steps(), "nothing partial leaked into the base");

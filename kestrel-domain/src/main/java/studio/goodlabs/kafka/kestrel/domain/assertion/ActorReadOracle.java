@@ -1,0 +1,126 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.domain.assertion;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+
+/**
+ * The reads a typed actor plan declares, judged from what the client reports it read (#455). A prefix read
+ * (Readback, ReadTopics) applies the same positional-prefix rule as {@link ReadbackOracle} to each declared topic. A
+ * window read (ReadValuesWindow, NoCommittedRecords) is exact: the values read from the one declared partition are the
+ * declared values in order and nothing else was read, so an empty window means nothing was visible. An action the
+ * client did not report is never judged as read: the evidence is missing, not matching. Receipt shape, attribution and
+ * window duration are checked at admission, not here.
+ */
+public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion {
+
+    /** One declared read, by the 1-based ordinal of its action. */
+    public sealed interface Expected permits Prefix, Window {
+        int ordinal();
+        ActorReadReport.Kind kind();
+        ReadIsolation isolation();
+    }
+
+    /** The records one topic must begin with. */
+    public record TopicPrefix(String topic, List<ReadbackOracle.ExpectedRecord> records) {
+        public TopicPrefix {
+            Objects.requireNonNull(topic, "topic");
+            records = List.copyOf(records);
+            if (topic.isEmpty() || records.isEmpty()) {
+                throw new IllegalArgumentException("a topic readback needs a topic and records");
+            }
+        }
+    }
+
+    public record Prefix(int ordinal, ActorReadReport.Kind kind, ReadIsolation isolation, List<TopicPrefix> topics) implements Expected {
+        public Prefix {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(isolation, "isolation");
+            topics = List.copyOf(topics);
+            if (ordinal < 1 || topics.isEmpty() || topics.stream().map(TopicPrefix::topic).distinct().count() != topics.size()
+                    || kind != ActorReadReport.Kind.READBACK && kind != ActorReadReport.Kind.READ_TOPICS) {
+                throw new IllegalArgumentException("invalid prefix read");
+            }
+        }
+    }
+
+    public record Window(int ordinal, ActorReadReport.Kind kind, ReadIsolation isolation, String topic, int partition, List<String> values)
+            implements Expected {
+        public Window {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(isolation, "isolation");
+            Objects.requireNonNull(topic, "topic");
+            values = List.copyOf(values);
+            if (ordinal < 1 || topic.isEmpty() || partition < 0
+                    || kind != ActorReadReport.Kind.READ_WINDOW && kind != ActorReadReport.Kind.NO_COMMITTED_RECORDS
+                    || kind == ActorReadReport.Kind.NO_COMMITTED_RECORDS && !values.isEmpty()) {
+                throw new IllegalArgumentException("invalid window read");
+            }
+        }
+    }
+
+    public ActorReadOracle {
+        reads = List.copyOf(reads);
+        if (reads.isEmpty() || reads.stream().map(Expected::ordinal).distinct().count() != reads.size()) {
+            throw new IllegalArgumentException("invalid read obligations");
+        }
+    }
+
+    @Override
+    public String name() {
+        return "required actor reads";
+    }
+
+    @Override
+    public boolean requiresWorkload() {
+        return true;
+    }
+
+    @Override
+    public List<WitnessRequirement> witnesses() {
+        return List.of();
+    }
+
+    @Override
+    public AssertionResult evaluate(Evidence evidence) {
+        ActorReadReport report = evidence.workload(ActorReadReport.class);
+        for (Expected expected : reads) {
+            ActorReadReport.Read seen = report.find(expected.ordinal()).filter(r -> r.kind() == expected.kind()).orElseThrow(() ->
+                    new AssertionEvidenceException("the workload did not report the " + expected.kind() + " read of action " + expected.ordinal()));
+            String label = "action " + expected.ordinal();
+            if (seen.isolation() != expected.isolation()) {
+                return AssertionResult.fail(name(), label + " was read as " + seen.isolation() + ", not as the declared " + expected.isolation());
+            }
+            if (expected instanceof Prefix prefix) {
+                for (TopicPrefix topic : prefix.topics()) {
+                    var observed = seen.records().stream().filter(r -> r.topic().equals(topic.topic()))
+                            .map(r -> new ReadbackReport.ObservedRecord(r.partition(), r.offset(), r.key(), r.value())).toList();
+                    var mismatch = ReadbackMatching.prefixMismatch(label + " topic " + topic.topic(), topic.records(), observed);
+                    if (mismatch.isPresent()) {
+                        return AssertionResult.fail(name(), mismatch.get());
+                    }
+                }
+            } else if (expected instanceof Window window) {
+                var values = new ArrayList<String>();
+                for (var record : seen.records()) {
+                    if (!record.topic().equals(window.topic()) || record.partition() != window.partition()) {
+                        return AssertionResult.fail(name(), label + " read a record of " + record.topic() + "-" + record.partition()
+                                + ", outside the declared window of " + window.topic() + "-" + window.partition());
+                    }
+                    values.add(record.value());
+                }
+                if (!values.equals(window.values())) {
+                    return AssertionResult.fail(name(), label + " read " + values.size() + " values that differ from the declared "
+                            + window.values().size() + (window.kind() == ActorReadReport.Kind.NO_COMMITTED_RECORDS ? " (none must be visible)" : ""));
+                }
+            }
+        }
+        return AssertionResult.pass(name());
+    }
+}

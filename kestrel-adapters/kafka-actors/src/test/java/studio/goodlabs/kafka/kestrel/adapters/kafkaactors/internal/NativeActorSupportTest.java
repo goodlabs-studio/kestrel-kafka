@@ -11,5 +11,6 @@ class NativeActorSupportTest {
     @Test void actualVocabularyIsExplicit() { NativeActorSupportCases.catalogue(); }
     @Test void unsupportedBehaviourIsRefusedWithItsReason() { NativeActorSupportCases.refusalsAreExplicit(); }
     @Test void identityBesideQueuedWorkReachesExactlyOnePlan() { NativeActorSupportCases.identityIsEstablishedBesideQueuedWorkForExactlyOnePlan(); }
+    @Test void aRequiredReadReceiptTheExecutorCannotProduceIsRefused() { NativeActorSupportCases.readReceiptsTheExecutorCannotProduceAreRefused(); }
     @Test void kfakeRestrictionsApplyOnlyToKfake() { NativeActorSupportCases.kfakeRestrictionsAreScopedToKfake(); }
 }

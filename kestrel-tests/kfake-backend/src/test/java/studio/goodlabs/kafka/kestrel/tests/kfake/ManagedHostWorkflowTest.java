@@ -136,7 +136,7 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getReference()).isEqualTo(reference());
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
-            var definition = definition(wire, LOST_RESPONSE, "1");
+            var definition = definition(wire, LOST_RESPONSE, "2");
             var ready = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             assertThat(ready.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.READY);
@@ -171,7 +171,7 @@ class ManagedHostWorkflowTest {
 
     @Test void theSameKeyWithAnotherModeOrProviderConflictsAndAnUnknownProviderCreatesNothing() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "1");
+            var definition = definition(wire, LOST_RESPONSE, "2");
             var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build();
             var created = wire.scenarios().createManagedRun(managed);
@@ -249,7 +249,7 @@ class ManagedHostWorkflowTest {
     @Test void cancellingAManagedRunStopsItsProviderCleansUpAndRetainsNoCompletion() throws Exception {
         var blocking = new BlockingProvider();
         withHost(List.of(blocking), wire -> {
-            var definition = definition(wire, LOST_RESPONSE, "1");
+            var definition = definition(wire, LOST_RESPONSE, "2");
             var ref = RemoteProto.ManagedExecutorReference.newBuilder().setId("blocking-test").setRevision("1").build();
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("cancel-1")
                     .setDefinition(definition).setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());

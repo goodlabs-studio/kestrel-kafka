@@ -5,10 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
@@ -78,24 +75,9 @@ public record ReadbackOracle(List<Expected> phases) implements EvidenceAssertion
                 return AssertionResult.fail(name(), "phase " + expected.phase() + " was read as " + seen.isolation()
                         + ", not as the declared " + expected.isolation());
             }
-            Map<Integer, List<ReadbackReport.ObservedRecord>> byPartition = new LinkedHashMap<>();
-            for (ReadbackReport.ObservedRecord record : seen.records()) {
-                byPartition.computeIfAbsent(record.partition(), p -> new ArrayList<>()).add(record);
-            }
-            Map<Integer, Integer> position = new LinkedHashMap<>();
-            for (ExpectedRecord want : expected.records()) {
-                int index = position.merge(want.partition(), 1, Integer::sum) - 1;
-                List<ReadbackReport.ObservedRecord> got = byPartition.getOrDefault(want.partition(), List.of());
-                if (index >= got.size()) {
-                    return AssertionResult.fail(name(), "phase " + expected.phase() + " partition " + want.partition()
-                            + " read back only " + got.size() + " of the declared records");
-                }
-                ReadbackReport.ObservedRecord record = got.get(index);
-                if (record.offset() != want.offset() || !Objects.equals(record.key(), want.key())
-                        || !want.value().equals(record.value())) {
-                    return AssertionResult.fail(name(), "phase " + expected.phase() + " partition " + want.partition()
-                            + " record " + index + " differs from the declared record at offset " + want.offset());
-                }
+            var mismatch = ReadbackMatching.prefixMismatch("phase " + expected.phase(), expected.records(), seen.records());
+            if (mismatch.isPresent()) {
+                return AssertionResult.fail(name(), mismatch.get());
             }
         }
         return AssertionResult.pass(name());

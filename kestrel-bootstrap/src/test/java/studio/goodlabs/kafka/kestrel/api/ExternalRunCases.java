@@ -209,5 +209,54 @@ final class ExternalRunCases {
             check(provider.closed.get()==5,"managed backend cleanup count differs");
         }
     }
-    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
+    /** #455: a typed plan's declared reads are judged from the client's report on the same oracle the remote host uses. */
+    static PortableScenario readsDefinition(){
+        var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",2)),KafkaTarget.of(4,1));
+        var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitWorkload());
+        var plan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),
+                new Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED,List.of(new Catalogue.ExpectedRecord(0,0,null,"a"),new Catalogue.ExpectedRecord(1,0,"",""))),
+                new NoCommittedRecords(1,50),new Close("wire")));
+        var scenario=new Scenario("external-reads",spec,Set.of(),steps,List.of(ActorReadAdmission.oracle(plan).orElseThrow()),Duration.ofSeconds(20));
+        return new PortableScenario(scenario,true,Optional.of(plan));
+    }
+    private static ExternalRun.Actors reads(ActorReadReport.Read... reads){
+        return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),reads.length==0?List.of():List.of(new ActorReadReport(List.of(reads)))));
+    }
+    private static ActorReadReport.ObservedRecord seen(int p,long o,String k,String v){return new ActorReadReport.ObservedRecord("plain",p,o,k,v);}
+    private static final studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation COMMITTED=studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
+    private static ActorReadReport.Read readback(ActorReadReport.ObservedRecord... records){return new ActorReadReport.Read(2,ActorReadReport.Kind.READBACK,COMMITTED,0,List.of(records));}
+    private static ActorReadReport.Read none(long elapsed,ActorReadReport.ObservedRecord... records){return new ActorReadReport.Read(3,ActorReadReport.Kind.NO_COMMITTED_RECORDS,COMMITTED,elapsed,List.of(records));}
+    static void readsAreJudgedFromTheReport() throws Exception {
+        var provider=new Provider();
+        var options=new RunOptions(ExecutionTarget.of(provider.name()),RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
+        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
+            record Case(String name,ExternalRun.Actors report,boolean admitted,Class<?> verdict){}
+            var good=List.of(seen(0,0,null,"a"),seen(1,0,"",""));
+            var cases=List.of(
+                new Case("matching, with a record beyond the prefix",reads(readback(seen(0,0,null,"a"),seen(0,1,null,"late"),seen(1,0,"","")),none(50)),true,ScenarioOutcome.Passed.class),
+                new Case("omitted reads",reads(),true,ScenarioOutcome.Invalid.class),
+                new Case("one read omitted",reads(readback(good.toArray(new ActorReadReport.ObservedRecord[0]))),true,ScenarioOutcome.Invalid.class),
+                new Case("wrong value",reads(readback(seen(0,0,null,"x"),seen(1,0,"","")),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("null key reported as empty",reads(readback(seen(0,0,"","a"),seen(1,0,"","")),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("empty key reported as null",reads(readback(seen(0,0,null,"a"),seen(1,0,null,"")),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("partial readback",reads(readback(seen(0,0,null,"a")),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("offset gap",reads(readback(seen(0,0,null,"a"),seen(1,1,"","")),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("a committed record where none must be visible",reads(readback(seen(0,0,null,"a"),seen(1,0,"","")),none(50,seen(1,0,null,"leak"))),true,ScenarioOutcome.Failed.class),
+                new Case("wrong isolation",reads(new ActorReadReport.Read(2,ActorReadReport.Kind.READBACK,studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,0,good),none(50)),true,ScenarioOutcome.Failed.class),
+                new Case("receipt for the wrong ordinal",reads(new ActorReadReport.Read(1,ActorReadReport.Kind.READBACK,COMMITTED,0,good),none(50)),false,null),
+                new Case("receipt of the wrong kind",reads(new ActorReadReport.Read(2,ActorReadReport.Kind.NO_COMMITTED_RECORDS,COMMITTED,50,good),none(50)),false,null),
+                new Case("window read for too short a time",reads(readback(good.toArray(new ActorReadReport.ObservedRecord[0])),none(49)),false,null));
+            for(var c:cases){
+                try(var run=kestrel.scenarios().startExternal(readsDefinition(),options,binding)){
+                    await(run,s->!s.bootstrapServers().isEmpty());
+                    if(!c.admitted()){reject(()->run.complete(c.report()));check(!run.state().completed(),c.name()+": a refused report mutated completion");run.cancel();continue;}
+                    run.complete(c.report());
+                    var outcome=run.await(BOUND).scenario().outcome();
+                    check(c.verdict().isInstance(outcome),c.name()+": unexpected verdict "+outcome);
+                }
+            }
+        }
+    }
+    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");readsAreJudgedFromTheReport();System.out.println("PASS actor reads judged from the report");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
 }

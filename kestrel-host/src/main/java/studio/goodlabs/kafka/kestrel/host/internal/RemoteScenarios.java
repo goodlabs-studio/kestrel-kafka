@@ -822,6 +822,8 @@ final class RemoteScenarios {
                     }
                     return new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle(phases);
                 }
+                case ACTOR_READ:
+                    return ActorReadReports.oracle(wire.getActorRead());
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));
                 case NO_UNJUSTIFIED_DUPLICATES:
