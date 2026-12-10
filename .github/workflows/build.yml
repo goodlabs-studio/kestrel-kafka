@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes its earlier runs, so those are cancelled. Pushes to main are
+# never cancelled: each merge keeps its own verified result.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   jvm:
     runs-on: ubuntu-latest
