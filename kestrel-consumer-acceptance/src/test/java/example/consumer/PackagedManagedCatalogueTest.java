@@ -72,7 +72,7 @@ class PackagedManagedCatalogueTest {
                 // The verdict rests on evidence the engine witnessed, and the provenance says exactly what ran.
                 assertThat(result.judgedEvidence()).isPresent();
                 assertThat(run.provenance().definitionName()).isEqualTo(entry.id());
-                assertThat(run.provenance().revision()).isEqualTo(entry.revision());
+                assertThat(run.provenance().revision()).contains(entry.revision());
                 assertThat(run.provenance().managedExecutor().orElseThrow().reference())
                         .isEqualTo(KafkaActorExecutorProvider.REFERENCE);
             }
