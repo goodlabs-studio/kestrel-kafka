@@ -57,6 +57,8 @@ dependencies {
     implementation("studio.goodlabs.kafka.kestrel:kestrel-core:$kestrelVersion")
     testImplementation("studio.goodlabs.kafka.kestrel:kestrel-junit5:$kestrelVersion")
     implementation("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake:$kestrelVersion")
+    // To run a catalogue scenario without writing its workload, the optional managed executor; the Kafka client below is its runtime.
+    implementation("studio.goodlabs.kafka.kestrel:kestrel-kafka-actors:$kestrelVersion")
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
     // The example application uses an ordinary Kafka client, unmodified.

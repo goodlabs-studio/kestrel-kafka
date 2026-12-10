@@ -12,6 +12,7 @@ How a consumer's CI obtains KESTREL by a **version and a SHA-256**, with the sam
     - `kestrel-junit5`
     - `kestrel-backend-kafka`
     - `kestrel-backend-kafka-managed`
+    - `kestrel-kafka-actors`
 - The archive also carries the **packaged remote host**, a self-contained jar. It is part of the distribution but is **not a Maven artifact**: it is staged beside the Maven publications, not published as one, and it is not independently published to Maven Central (see [Starting the remote host](#starting-the-remote-host)).
 - The manifest records the version, the **source revision** the artifacts were built from, the Java minimum, the platforms packaged, the platforms KESTREL's CI exercises (`linux-amd64` only), and the number of files. `PIN-FILES.sha256` holds the SHA-256 of every file.
 - A **development pin** can be produced independently of a release (see [Producing a development pin](#producing-a-development-pin)). Producing one creates no tag and no GitHub Release, and it is not signed. **Official GitHub Releases include the pinned archive as a release asset**, in the same format. A consumer can pin either a development distribution or a released distribution by recording its version and SHA-256. Do not describe a development pin as a release.

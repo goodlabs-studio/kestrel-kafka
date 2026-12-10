@@ -771,7 +771,7 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
         commandLine(
             wrapper + listOf(
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
-                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest",
+                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest",
                 "-Pkestrel.version=$releaseVersion",
                 "-Pkestrel.staging=${pinDir.get().dir("consumed/repo").asFile.invariantSeparatorsPath}",
                 "-Pkestrel.pin.script=${pinScript.invariantSeparatorsPath}",
@@ -791,7 +791,7 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
  * every directory that holds `go` taken off the child's PATH and the temporary directory [tmp] (emptied here) that nobody has used,
  * so the sidecar can only come from the pinned artifact.
  */
-fun Exec.pinnedHostEnvironment(tmp: File) {
+fun Exec.pinnedHostEnvironment(tmp: File, withManagedExecutor: Boolean = false) {
     val repo = pinDir.get().dir("consumed/repo").asFile
     val base = File(repo, mavenGroup.replace('.', '/'))
     // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
@@ -810,7 +810,14 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
             if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
         },
         jar(core), jar(backend), jar(sidecar, platform),
-    )
+    ) + if (withManagedExecutor) {
+        // The documented installation of the optional managed executor (#344): its jar from the pin and the Kafka client with its own
+        // dependencies, which the executor declares and the consumer resolves from their repository. The host loads the provider the
+        // operator names with --managed-executor from this classpath, and nothing else is added.
+        listOf(jar(kafkaActors)) + pinnedKafkaClient.files
+    } else {
+        emptyList()
+    }
     tmp.deleteRecursively()
     tmp.mkdirs()
     val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
@@ -823,6 +830,13 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
     environment("KESTREL_HOST_TMPDIR", tmp.absolutePath)
     environment.remove("KESTREL_SIDECAR_EXECUTABLE")
 }
+
+/** The Kafka client the managed executor declares and a remote consumer resolves from their own repository (never from this build). */
+val pinnedKafkaClient by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies { pinnedKafkaClient(libs.kafka.clients) }
 
 /** The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used. */
 fun requireSidecarFromPin(tmp: File) {
@@ -846,6 +860,21 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
         // is correct. -Pkestrel.goParallel raises it, as it does for :kestrel-tests:remote-go:goTest.
         val parallel = providers.gradleProperty("kestrel.goParallel").orElse("2").get()
         commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...")
+    }
+    doLast { requireSidecarFromPin(scratch.get().asFile) }
+}
+
+// #344: the managed workload from a remote consumer's side, against a host that installs the optional executor from the pin (its jar and
+// the Kafka client on the host classpath, the provider named with --managed-executor): a catalogue scenario runs with no Go workload.
+val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
+    description = "Runs the Go managed-execution test against a host that installs the executor from the verified pin."
+    group = "verification"
+    dependsOn(consumePin)
+    workingDir = rootProject.file("kestrel-tests/remote-go")
+    val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
+    doFirst {
+        pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
+        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
@@ -892,7 +921,7 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
+    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------
