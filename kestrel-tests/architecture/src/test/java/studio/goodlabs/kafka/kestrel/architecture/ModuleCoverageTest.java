@@ -43,7 +43,10 @@ class ModuleCoverageTest {
             // The conformance model, catalogue and reference fixture (#26): test infrastructure for the same reason.
             "kestrel-tests/simulator-conformance",
             // Deterministic time and execution for tests of KESTREL itself (#295): test infrastructure, published by nothing.
-            "kestrel-tests/determinism");
+            "kestrel-tests/determinism",
+            // A standalone consumer project with its own settings: it resolves only published KESTREL artifacts and
+            // holds the example system under test the documentation shows. It is not in the production module graph.
+            "kestrel-consumer-acceptance");
 
     private static final Set<String> SKIPPED_DIRECTORIES = Set.of("build", ".gradle", ".git", "node_modules");
 
