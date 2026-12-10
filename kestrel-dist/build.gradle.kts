@@ -30,12 +30,14 @@ val core = "kestrel-core"
 val backend = "kestrel-backend-kfake"
 val sidecar = "kestrel-backend-kfake-sidecar"
 val junit = "kestrel-junit5"
+// The optional managed workload executor (ADR-0008, #344): the Kafka client adapter that runs a catalogue scenario's workload.
+val kafkaActors = "kestrel-kafka-actors"
 // The real Kafka backend (ADR-0021): the backend needs no Docker; the managed provisioner is the artifact that adds a container library.
 val kafkaBackend = "kestrel-backend-kafka"
 val kafkaManaged = "kestrel-backend-kafka-managed"
-val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged)
+val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged, kafkaActors)
 val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
-val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-real", "kafka-real-managed")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-actors", "kafka-real", "kafka-real-managed")
 
 val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
 
@@ -195,6 +197,13 @@ val verifyStagedRepository by tasks.registering {
         val managedDeps = (1..50).map { i -> xpath(pom(kafkaManaged), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (kafkaBackend !in managedDeps) problems += "$kafkaManaged must depend on $kafkaBackend, its dependencies are $managedDeps"
         if (managedDeps.none { it == "testcontainers" }) problems += "$kafkaManaged must depend on testcontainers, its dependencies are $managedDeps"
+        // The managed executor needs the core and the Kafka client, declared and not bundled, and chooses no backend or transport.
+        val actorDeps = (1..50).map { i -> xpath(pom(kafkaActors), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in actorDeps) problems += "$kafkaActors must depend on $core, its dependencies are $actorDeps"
+        if (actorDeps.none { it == "kafka-clients" }) problems += "$kafkaActors must depend on kafka-clients, its dependencies are $actorDeps"
+        if (actorDeps.any { it == backend || it == sidecar || it == kafkaBackend || it == kafkaManaged || it == "testcontainers" || it.contains("grpc") }) {
+            problems += "$kafkaActors must choose no backend, container library or transport, its dependencies are $actorDeps"
+        }
         fail(problems, "the staged repository is not a valid distribution")
     }
 }
@@ -269,6 +278,14 @@ val verifyArtifactContents by tasks.registering {
         if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
         junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
 
+        // kestrel-kafka-actors: the executor's own package only, with its provider; neither the core, a transport nor the Kafka client inside it.
+        val actorEntries = entries(primaryJar(kafkaActors))
+        actorEntries.filter { it.endsWith(".class") && !it.startsWith(base + "adapters/kafkaactors/") }
+            .forEach { problems += "$kafkaActors contains a class outside the executor adapter: $it" }
+        if (actorEntries.none { it.endsWith("/KafkaActorExecutorProvider.class") }) problems += "$kafkaActors has no executor provider"
+        actorEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.startsWith("org/apache/kafka/") }
+            .forEach { problems += "$kafkaActors must neither bundle a transport nor the Kafka client, but contains $it" }
+
         // kestrel-backend-kafka: the real Kafka backend's own package, none of the core, none of the managed provisioner, no container library.
         val kafkaEntries = entries(primaryJar(kafkaBackend))
         kafkaEntries.filter { it.endsWith(".class") && (!it.startsWith(base + "backends/kafka/") || it.startsWith(base + "backends/kafka/managed/")) }
@@ -291,7 +308,7 @@ val verifyArtifactContents by tasks.registering {
 
         // The classes need no newer Java than the declared minimum (kestrel.javaRelease): a consumer on that Java loads them.
         val maxMajor = providers.gradleProperty("kestrel.javaRelease").get().toInt() + 44
-        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged)) {
+        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged, kafkaActors)) {
             val jar = primaryJar(id)
             java.util.zip.ZipFile(jar).use { z ->
                 z.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("META-INF/versions/") }.forEach { e ->

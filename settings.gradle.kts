@@ -20,6 +20,7 @@ include(
     ":kestrel-dist:kestrel-backend-kafka",
     ":kestrel-dist:kestrel-backend-kafka-managed",
     ":kestrel-dist:kestrel-junit5",
+    ":kestrel-dist:kestrel-kafka-actors",
     ":kestrel-dist:kestrel-backend-kfake-sidecar",
     ":kestrel-backends:inmemory-stub",
     ":kestrel-backends:kfake",
