@@ -29,6 +29,7 @@ from pathlib import Path
 # The places whose files CI compiles or runs: the Java consumer acceptance build and the Go conformance module.
 EXECUTED_ROOTS = (
     "kestrel-consumer-acceptance/src/test/",
+    "kestrel-consumer-acceptance/src/main/java/",
     "kestrel-consumer-acceptance/build.gradle.kts",
     "kestrel-consumer-acceptance/settings.gradle.kts",
     "kestrel-tests/remote-go/",

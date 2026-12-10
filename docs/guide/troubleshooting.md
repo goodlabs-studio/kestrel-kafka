@@ -21,7 +21,7 @@ Only `Passed` establishes that the scenario ran and met its contract. A skipped,
 
 ## A passing result
 
-This is the result of the [lost-acknowledgement experiment](recipes/lost-acknowledgement.md) with a correct idempotent producer, condensed from the actual run's assertion results and evidence summary. Five assertions, all held, on a complete trace:
+This is the result of the [lost-acknowledgement experiment](recipes/lost-acknowledgement.md) with a correct idempotent producer. The following illustrates the expected assertion results on a complete trace:
 
 ```text
 outcome=Passed
@@ -29,16 +29,17 @@ outcome=Passed
   idempotent retry identity for lose-the-first-acknowledgement   passed
   the partition holds one record                                 passed
   exact-log:log                                                  passed
-  the producer reported that its send succeeded                  passed
-evidence: trace complete, 27 events (FaultApplied=1, RuleMatched=1, ...),
+  the application reported that publishing succeeded            passed
+  the application acknowledged offset 0                         passed
+evidence: trace complete (FaultApplied=1, RuleMatched=1, ...),
           witnesses end-offset and log present
 ```
 
-Read it from the top: the fault really happened, the retry reused the original identity, and independent witnesses agree on the end state. The last line is only the client's claim.
+Read it from the top: the fault really happened, the retry reused the original identity, and independent witnesses agree on the end state. The last two assertions concern what the application reports, not independent proof of what the broker stored.
 
 ## A failing result
 
-This is the actual failure message (abridged at `[...]`) when an application resends the record from a *new* producer after the first send fails. The producer was told its resend succeeded:
+This illustrates the expected failure message (abridged at `[...]`) when an application resends the record from a *new* producer after the first send fails. The application reports success:
 
 ```text
 scenario 'produce-recovers-from-a-lost-acknowledgement' failed (ASSERTION_FAILED): assertions failed: [...]
@@ -47,7 +48,8 @@ assertions:
   FAILED: idempotent retry identity for lose-the-first-acknowledgement (retry did not preserve the original batch identity)
   FAILED: the partition holds one record (1 invariant(s) violated: [the end of orders-0 is 2, not exactly 1])
   FAILED: exact-log:log (ordered record contents or log boundaries differ from expectation)
-  held:   the producer reported that its send succeeded
+  held:   the application reported that publishing succeeded
+  FAILED: the application acknowledged offset 0 (expected acknowledged offset 0, got 1)
 ```
 
 The fault was applied, so the experiment was valid. The client's claim held, but the independent evidence shows two records, so the verdict is `Failed`. If the fault-applied assertion had also failed, or the run had been `Invalid`, the experiment itself would be in question: see [the fault never matches](#the-fault-never-matches).

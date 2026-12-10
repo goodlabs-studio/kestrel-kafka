@@ -63,6 +63,22 @@ class TransactionResolutionOracleTest {
  @org.junit.jupiter.api.Test void resolutionBranches(){branches();}
  @org.junit.jupiter.api.Test void scopedMoveEvidence(){groupMove();}
  @org.junit.jupiter.api.Test void actualAcknowledgmentModes(){acknowledgments();}
+ /**
+  * The absence of a response to an acks=0 write does not depend on how long a visibility wait lasted: the oracle searches the whole trace
+  * for an answer to the request, not only the window between its two witnesses. A response recorded after the later witness (a delayed
+  * illegal answer) still fails, and the same witnesses without it pass, so the test cannot pass vacuously. An acknowledged write whose
+  * answer lands after the later witness is not accepted as acknowledged inside the window.
+  */
+ @org.junit.jupiter.api.Test void aResponseToAnAcksZeroWriteIsRefusedWhereverItIsRecordedRelativeToTheWitnessWindow(){
+  var zero=new WireAcksOracle("wire",2,"before","after",P,0,7,0,false);var acked=new WireAcksOracle("wire",2,"before","after",P,0,7,1,false);
+  var witnesses=Map.<String,StateSnapshot>of("before",extent(0),"after",extent(1));
+  var noReply=new WireAcksReport(List.of(new WireAcksReport.Receipt("wire",2,true,OptionalInt.empty(),"")));
+  var okReply=new WireAcksReport(List.of(new WireAcksReport.Receipt("wire",2,true,OptionalInt.of(0),"")));
+  check(zero.evaluate(new Evidence(List.of(produce(0,0,7,false)),witnesses,Optional.of(noReply))).passed());
+  check(!zero.evaluate(new Evidence(List.of(produce(0,0,7,false),response(0)),witnesses,Optional.of(noReply))).passed());
+  check(acked.evaluate(new Evidence(List.of(produce(1,0,7,false),response(0)),Map.of("before",extent(0),"after",extent(2)),Optional.of(okReply))).passed());
+  check(!acked.evaluate(new Evidence(List.of(produce(1,0,7,false),response(0)),witnesses,Optional.of(okReply))).passed());
+ }
  @org.junit.jupiter.api.Test void lifecycleRefusals(){lifecycle();}
  @org.junit.jupiter.api.Test void independentAbortClosure(){closure();}
 }

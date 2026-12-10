@@ -42,6 +42,12 @@ class StaticMembershipConfigTest {
                 .containsEntry("session.timeout.ms", 6000).containsEntry("heartbeat.interval.ms", 300);
     }
 
+    @Test void aDynamicMemberCarriesTheTimingThePlanStatesAndNoInstanceId() throws Exception {
+        var config = configOf(Actor.timedConsumer("member", "orders-group", 10000, 3000));
+        assertThat(config).containsEntry("session.timeout.ms", 10000).containsEntry("heartbeat.interval.ms", 3000)
+                .doesNotContainKey("group.instance.id");
+    }
+
     @Test void aMemberThatStatesNoStaticMembershipGetsNoneAndKeepsTheClientDefaults() throws Exception {
         var config = configOf(Actor.consumer("member", "orders-group", false));
         assertThat(config).doesNotContainKeys("group.instance.id", "session.timeout.ms", "heartbeat.interval.ms");

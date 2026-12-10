@@ -79,6 +79,15 @@ tasks.test {
     inputs.dir(rootProject.layout.projectDirectory.dir(".github/workflows")).withPropertyName("workflows")
 }
 
+// DocsPublishVerifyScriptTest runs the publication's authorization script against its behavioural test (#503). A bash that is not on
+// the path (Windows) is named with -Pkestrel.pin.bash, as for the pin tasks.
+tasks.test {
+    val scripts = rootProject.layout.projectDirectory.dir(".github/scripts")
+    inputs.files(scripts.file("docs-publish-verify.sh"), scripts.file("test-docs-publish-verify.sh")).withPropertyName("docsPublishScripts")
+    val bash = providers.gradleProperty("kestrel.pin.bash").orElse("bash")
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dkestrel.bash=" + bash.get()) })
+}
+
 // ArchUnit imports every enrolled production module's classes at once; the default 512 MB test heap
 // was exhausted once the consumer lifecycle and external-run API classes were added.
 tasks.test {

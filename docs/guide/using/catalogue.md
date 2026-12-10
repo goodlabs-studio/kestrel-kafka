@@ -4,7 +4,7 @@ description: Discover, instantiate and execute reusable Kafka behavioral scenari
 
 # Use the scenario catalogue
 
-The catalogue provides reusable, immutable revisions of Kafka behavioral and resilience experiments, covering normal behavior as well as failures. Each versioned, executable behavioral specification is a *catalogue scenario* (or *catalogue definition*). The catalogue is a source of definitions and workload contracts, not a server-side registry for your own code or a separate runner. Use it to avoid reinventing standard fault selection and evidence assertions.
+The catalogue provides reusable, immutable revisions of Kafka behavioral and resilience experiments (a superseded revision can be retired before 1.0; a request for a retired revision fails as an unknown revision, see the [revision lifecycle](../../design/remote-catalogue.md#catalogue-revision-lifecycle)), covering normal behavior as well as failures. Each versioned, executable behavioral specification is a *catalogue scenario* (or *catalogue definition*). The catalogue is a source of definitions and workload contracts, not a server-side registry for your own code or a separate runner. Use it to avoid reinventing standard fault selection and evidence assertions.
 
 In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descriptors and instantiates exact revisions.
 
