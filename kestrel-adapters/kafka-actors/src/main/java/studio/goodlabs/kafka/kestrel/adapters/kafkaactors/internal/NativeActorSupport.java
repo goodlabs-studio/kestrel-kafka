@@ -84,7 +84,7 @@ public final class NativeActorSupport {
             else if (a instanceof TopicAdmin t && t.route() != AdminRoute.NATIVE)
                 reasons.add("[not implemented] exact controller administration route (" + t.route() + ") is not executed");
             else if (a instanceof FinalizedFeature f && f.feature().equals("transaction.version") && f.level() >= 2)
-                reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.0, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
+                reasons.add("[client limit] transaction version 2 implicit enrolment (KIP-890) needs a Java client newer than the pinned 3.9.2, which enrols with legacy AddPartitionsToTxn; independent protocol evidence rejected it on kfake");
             else if (a instanceof OpenDiscovery d && !supports(a)) discoveryReasons(d, reasons);
             else if (a instanceof ProtocolProbePair p && !supports(a)) reasons.add("[not implemented] " + ProtocolProbe.problem(p).orElseThrow());
             else if (!supports(a)) reasons.add(unsupportedAction(a));

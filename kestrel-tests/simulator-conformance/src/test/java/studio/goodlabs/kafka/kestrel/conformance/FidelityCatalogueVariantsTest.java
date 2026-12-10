@@ -65,17 +65,19 @@ class FidelityCatalogueVariantsTest {
         Map<String, String> config = FidelityCatalogue.clientConfig(row(catalogue(), "produce.lost-ack-retry")[14]);
 
         assertThat(row(catalogue(), "produce.lost-ack-retry")[5]).as("the claim is declared for the 3.9 series").isEqualTo("3.9");
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.0", "kafka-clients 3.9.0", config))
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.2", "kafka-clients 3.9.2", config))
                 .as("what the result ran with").isTrue();
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.1", "kafka-clients 3.9.0", config))
-                .as("another patch release of the declared series is not verified by a result for 3.9.0").isFalse();
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9", "kafka-clients 3.9.0", config))
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.1", "kafka-clients 3.9.2", config))
+                .as("another patch release of the declared series is not verified by a result for 3.9.2").isFalse();
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.0", "kafka-clients 3.9.0", config))
+                .as("the release qualified before 3.9.2 is no longer verified by the retained result").isFalse();
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9", "kafka-clients 3.9.2", config))
                 .as("the declared range is not itself a verified cell").isFalse();
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.0", "kafka-clients 3.8.0", config))
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.2", "kafka-clients 3.8.0", config))
                 .as("another client release").isFalse();
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.0", "kafka-clients 3.9.0",
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "withhold-before-send", "3.9.2", "kafka-clients 3.9.2",
                 Map.of("acks", "all"))).as("another configuration").isFalse();
-        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "another-variant", "3.9.0", "kafka-clients 3.9.0", config))
+        assertThat(FidelityCatalogue.isVerified(cells, "produce.lost-ack-retry", "another-variant", "3.9.2", "kafka-clients 3.9.2", config))
                 .as("another variant of the same scenario").isFalse();
     }
 
@@ -132,7 +134,7 @@ class FidelityCatalogueVariantsTest {
     }
 
     private static String syntheticRow(String scenario, String variant, String fidelity) {
-        List<String> cells = new ArrayList<>(List.of(scenario, "c", "fault", "kfake apache-kafka", "-", "3.9", "kafka-clients-3.9.0", "none",
+        List<String> cells = new ArrayList<>(List.of(scenario, "c", "fault", "kfake apache-kafka", "-", "3.9", "kafka-clients-3.9.2", "none",
                 "w", "i", fidelity, "-", "l", variant, "-", "-"));
         return String.join("\t", cells);
     }

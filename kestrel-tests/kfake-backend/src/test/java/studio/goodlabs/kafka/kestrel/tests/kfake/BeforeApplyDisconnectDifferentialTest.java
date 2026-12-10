@@ -62,7 +62,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
- * RK-07: {@code produce.before-apply-disconnect} against real Apache Kafka 3.9.0 through the interposer and against kfake
+ * RK-07: {@code produce.before-apply-disconnect} against real Apache Kafka 3.9.2 through the interposer and against kfake
  * (#299, ADR-0009, ADR-0021). A producer that does not retry is cut off before its Produce is applied: it is told the send
  * failed, the log read on a listener no rule can see still holds nothing, and the next send succeeds. Opt-in
  * ({@code real-kafka}); it fails, never skips, without Docker.
@@ -70,7 +70,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 @Tag("real-kafka")
 class BeforeApplyDisconnectDifferentialTest {
 
-    private static final String RELEASE = "3.9.0";
+    private static final String RELEASE = "3.9.2";
     private static final Duration BOUND = Duration.ofSeconds(30);
 
     private static SidecarProcess sidecar;

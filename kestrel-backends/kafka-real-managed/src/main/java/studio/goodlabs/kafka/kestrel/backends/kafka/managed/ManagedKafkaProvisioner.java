@@ -48,7 +48,7 @@ import studio.goodlabs.kafka.kestrel.backends.kafka.ProvisionedCluster;
 public final class ManagedKafkaProvisioner implements KafkaClusterProvisioner {
 
     /** The release under test. A new release is a new image and new cells, each "not run" until run. */
-    public static final String DEFAULT_IMAGE = "apache/kafka:3.9.0";
+    public static final String DEFAULT_IMAGE = "apache/kafka:3.9.2";
 
     private static final int START_ATTEMPTS = 3;
 

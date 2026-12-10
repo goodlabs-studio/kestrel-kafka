@@ -29,7 +29,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaRelease;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
- * The compatibility a real Apache Kafka 3.9.0 broker presents (ADR-0007, #299): the backend promises the release before it
+ * The compatibility a real Apache Kafka 3.9.2 broker presents (ADR-0007, #299): the backend promises the release before it
  * starts anything, and the running session reports what the broker itself states, cut to what the interposer can attribute.
  * The promise holds, and a requirement the promise could not state becomes decidable only on the effective profile. Opt-in
  * ({@code real-kafka}); it fails, never skips, without Docker.
@@ -58,7 +58,7 @@ class RealKafkaEffectiveProfileTest {
             CompatibilityProfile actual = effective.brokers().values().iterator().next();
             assertThat(actual.release()).isEqualTo(new KafkaRelease(3, 9));
             assertThat(actual.apis().get(KnownKafkaIds.PRODUCE))
-                    .as("what Apache Kafka 3.9.0 itself states for Produce (0 to 11: it still serves the old versions), cut to what the interposer can read")
+                    .as("what Apache Kafka 3.9.2 itself states for Produce (0 to 11: it still serves the old versions), cut to what the interposer can read")
                     .isEqualTo(new ApiVersionRange((short) 0, (short) 11));
 
             CompatibilityRequirement produceNine = new CompatibilityRequirement.ApiVersions(
@@ -69,7 +69,7 @@ class RealKafkaEffectiveProfileTest {
                     .as("decidable, and satisfied, on what the broker reports").isEqualTo(Verdict.SATISFIED);
             assertThat(CompatibilityEvaluator.evaluateBroker(new CompatibilityRequirement.ApiVersions(
                     KnownKafkaIds.PRODUCE, new ApiVersionRange((short) 12, (short) 12)), actual).verdict())
-                    .as("a version Kafka 3.9.0 does not state is not claimed").isEqualTo(Verdict.UNSATISFIED);
+                    .as("a version Kafka 3.9.2 does not state is not claimed").isEqualTo(Verdict.UNSATISFIED);
         }
     }
 }

@@ -64,7 +64,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
 /**
  * The differential comparison of {@code produce.lost-ack-retry}, variant {@code withhold-before-send} (#299, ADR-0009,
- * ADR-0021): the same workload, written once, against Apache Kafka 3.9.0 through the interposer of the real Kafka backend
+ * ADR-0021): the same workload, written once, against Apache Kafka 3.9.2 through the interposer of the real Kafka backend
  * and against the production kfake backend. The fault is armed and observed through the ports of the application on both
  * sides; what Kafka stored is read by a client of its own on a listener no rule can see, never from either backend.
  *
@@ -74,7 +74,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 @Tag("real-kafka")
 class LostAckRetryDifferentialTest {
 
-    private static final String RELEASE = "3.9.0";
+    private static final String RELEASE = "3.9.2";
     private static final Duration BOUND = Duration.ofSeconds(30);
 
     private static SidecarProcess sidecar;

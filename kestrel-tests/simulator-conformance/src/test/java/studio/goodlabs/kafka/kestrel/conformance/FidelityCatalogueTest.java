@@ -107,8 +107,8 @@ class FidelityCatalogueTest {
 
     @Test
     void aRetainedResultForAnotherKafkaReleaseClientOrBackendIsRefused() throws IOException {
-        assertThat(withRetained("\"kafkaRelease\": \"3.9.0\"", "\"kafkaRelease\": \"4.0.0\"")).anyMatch(p -> p.contains("is for Kafka 4.0.0"));
-        assertThat(withRetained("\"client\": \"kafka-clients 3.9.0\"", "\"client\": \"sarama 1.43.0\"")).anyMatch(p -> p.contains("used sarama 1.43.0"));
+        assertThat(withRetained("\"kafkaRelease\": \"3.9.2\"", "\"kafkaRelease\": \"4.0.0\"")).anyMatch(p -> p.contains("is for Kafka 4.0.0"));
+        assertThat(withRetained("\"client\": \"kafka-clients 3.9.2\"", "\"client\": \"sarama 1.43.0\"")).anyMatch(p -> p.contains("used sarama 1.43.0"));
         assertThat(withRetained("\"backend\": \"kfake\"", "\"backend\": \"another-simulator\"")).anyMatch(p -> p.contains("another-simulator"));
     }
 

@@ -59,7 +59,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 @Tag("real-kafka")
 class RealKafkaConformanceWitness {
 
-    private static final String IMAGE = "apache/kafka:3.9.0";
+    private static final String IMAGE = "apache/kafka:3.9.2";
     private static final String TOPIC = "conformance-topic";
 
     private static String container;
