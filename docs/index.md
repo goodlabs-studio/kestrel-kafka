@@ -64,7 +64,7 @@ When a result is not what you expect, see [troubleshooting and reading results](
 |---|---|
 | Reuse a standard Kafka experiment | [Scenario catalogue](guide/using/catalogue.md) |
 | Test your own client, proxy or application | [External workloads](guide/using/external-harness.md) |
-| Add application-specific interventions and checks | [Compose experiments](guide/using/consumer-workflows.md#compose-with-your-own-interventions-and-assertions) |
+| Add application-specific checks, or change an experiment deliberately | [Compose experiments](guide/using/consumer-workflows.md#compose-with-your-own-checks-and-change-an-experiment-deliberately) |
 | Write a reusable experiment | [Portable scenarios](guide/recipes/portable-scenarios.md) |
 | Control a cluster directly in your existing tests | [Imperative cluster control](guide/using/imperative.md) |
 
