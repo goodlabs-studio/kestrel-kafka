@@ -18,7 +18,8 @@ import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProv
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
@@ -37,18 +38,19 @@ class ManagedReuseWorkflowTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(provider).build()) {
-            var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())),
-                    RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+            var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             // --8<-- [start:reuse]
             // Discover, without binding or running anything.
             var descriptor = kestrel.catalogue().describe(LOST_RESPONSE);
             assertThat(descriptor.workloadForm()).isEqualTo(Catalogue.WorkloadForm.ACTOR_PLAN);
-            assertThat(kestrel.scenarios().managedExecutors()).extracting(ActorExecutorProvider.Descriptor::reference)
+            assertThat(kestrel.scenarios().executors()).extracting(ActorExecutorProvider.Descriptor::reference)
                     .containsExactly(KafkaActorExecutorProvider.REFERENCE);
             // Bind, then preflight the complete plan: ready means admitted, not qualified.
             var entry = kestrel.catalogue().instantiate(descriptor.reference(), Map.of("topic", "orders"));
-            assertThat(kestrel.scenarios().validateManaged(entry.definition(), options, KafkaActorExecutorProvider.REFERENCE)).isEmpty();
-            try (var run = kestrel.scenarios().startManaged(entry, options, KafkaActorExecutorProvider.REFERENCE)) {
+            var request = ExecutionRequest.of(entry).on(target)
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
+            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            try (var run = kestrel.scenarios().start(request)) {
                 var result = run.await(Duration.ofMinutes(5));
                 Kestrel.assertPassed(result.scenario());
                 // The verdict rests on evidence the engine witnessed independently of the client's own report.
@@ -70,12 +72,13 @@ class ManagedReuseWorkflowTest {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             // No sidecar is started and the address is unreachable: a refused plan must not try to connect.
-            var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1")));
+            var target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
             var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "1"), Map.of());
-            var refusal = kestrel.scenarios().validateManaged(unsupported.definition(), options, KafkaActorExecutorProvider.REFERENCE).orElseThrow();
+            var request = ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE);
+            var refusal = kestrel.scenarios().preflight(request).refusal().orElseThrow();
             assertThat(refusal).isInstanceOf(ScenarioOutcome.Unsupported.class);
             assertThat(((ScenarioOutcome.Unsupported) refusal).stage()).isEqualTo(UnsupportedStage.PREFLIGHT);
-            try (var run = kestrel.scenarios().startManaged(unsupported, options, KafkaActorExecutorProvider.REFERENCE)) {
+            try (var run = kestrel.scenarios().start(request)) {
                 assertThat(run.await(Duration.ofSeconds(30)).scenario().outcome()).isInstanceOf(ScenarioOutcome.Unsupported.class);
             }
         }
@@ -89,8 +92,8 @@ class ManagedReuseWorkflowTest {
             assertThatThrownBy(() -> kestrel.catalogue().describe(new Catalogue.Reference(LOST_RESPONSE.id(), "latest")))
                     .isInstanceOf(NoSuchElementException.class);
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of());
-            var options = new RunOptions(ExecutionTarget.of("kfake"));
-            assertThatThrownBy(() -> kestrel.scenarios().startManaged(entry, options, new ActorExecutorProvider.Reference("not-installed", "1")))
+            var notInstalled = ExecutionRequest.of(entry).on(ExecutionTarget.of("kfake")).managed(new ActorExecutorProvider.Reference("not-installed", "1"));
+            assertThatThrownBy(() -> kestrel.scenarios().start(notInstalled))
                     .isInstanceOf(NoSuchElementException.class);
         }
     }

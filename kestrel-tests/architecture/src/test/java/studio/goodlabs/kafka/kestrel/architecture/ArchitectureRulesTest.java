@@ -248,8 +248,7 @@ class ArchitectureRulesTest {
                     studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.class,
-                    studio.goodlabs.kafka.kestrel.api.ExecutionTarget.class,
-                    studio.goodlabs.kafka.kestrel.api.RunOptions.class)))
+                    studio.goodlabs.kafka.kestrel.api.ExecutionTarget.class)))
             .allowEmptyShould(true);
 
     /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */

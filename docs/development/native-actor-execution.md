@@ -18,10 +18,11 @@ var executor = new KafkaActorExecutor();
 var definition = Catalogue.list().stream()
     .filter(entry -> entry.id().equals("fetch.compaction-offset-gaps"))
     .findFirst().orElseThrow().definition();
-var options = new RunOptions(ExecutionTarget.of("kfake"),
-    RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+var request = ExecutionRequest.of(definition).on(ExecutionTarget.of("kfake"))
+    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE))
+    .operations(executor);
 try (var kestrel = Kestrel.builder().build();
-     var run = kestrel.scenarios().startActors(definition, options, executor)) {
+     var run = kestrel.scenarios().start(request)) {
     var result = run.await(Duration.ofMinutes(5));
     // Inspect result.scenario().outcome(); only Passed is success.
     // Client observations and independently judged evidence are distinct.

@@ -30,7 +30,8 @@ import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.ExternalRun;
 import studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -101,8 +102,9 @@ class RequiredReadbackTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var entry = kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", TOPIC));
             var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java", Set.of()));
-            var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            try (var run = kestrel.scenarios().startExternal(entry, options, binding)) {
+            var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+            try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target)
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).external(binding))) {
                 var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
                 var config = new Properties();
                 config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);

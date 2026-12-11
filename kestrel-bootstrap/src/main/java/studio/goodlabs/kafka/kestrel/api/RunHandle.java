@@ -50,7 +50,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
      * completed the trace, an evidence summary; the outcome alone decides pass or fail. {@code report} is the workload's
      * own claim, present only when a workload produced one, and is not evidence of client traffic: it can be present
      * on a run that did not pass. {@code judgedEvidence} is the evidence the verdict was judged on; it exists only if the
-     * run was started with {@link RunOptions.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
+     * run was started with {@link RunPolicy.EvidenceRetention#RETAIN_JUDGED_EVIDENCE} and the trace was actually
      * captured as complete.
      */
     public record Result<R>(ScenarioResult scenario, Optional<R> report, Optional<Evidence> judgedEvidence) {
@@ -60,7 +60,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
             Objects.requireNonNull(judgedEvidence);
         }
     }
-    static final Duration CLOSE_BOUND = Duration.ofSeconds(15);
+    private final Duration cleanupBound;
     private final RunProvenance provenance;
     private final Supplier<Optional<String>> backendVersion;
     private final StepProgress progress = StepProgress.create();
@@ -72,30 +72,31 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     private Result<R> terminal;
 
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report) {
-        this(provenance, execute, report, RunOptions.EvidenceRetention.SUMMARY_ONLY);
+        this(provenance, execute, report, RunPolicy.defaults());
     }
 
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
-            RunOptions.EvidenceRetention retention) {
-        this(provenance, execute, report, retention, () -> {}, () -> {});
+            RunPolicy policy) {
+        this(provenance, execute, report, policy, () -> {}, () -> {});
     }
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
-            RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
-        this(provenance, Optional::empty, execute, report, retention, onCancel, onTerminal);
+            RunPolicy policy, Runnable onCancel, Runnable onTerminal) {
+        this(provenance, Optional::empty, execute, report, policy, onCancel, onTerminal);
     }
     /** {@code backendVersion}: what the run has learned of its backend's implementation version (empty until it created its backend). */
     RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
-            Supplier<R> report, RunOptions.EvidenceRetention retention) {
-        this(provenance, backendVersion, execute, report, retention, () -> {}, () -> {});
+            Supplier<R> report, RunPolicy policy) {
+        this(provenance, backendVersion, execute, report, policy, () -> {}, () -> {});
     }
     RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
-            Supplier<R> report, RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
+            Supplier<R> report, RunPolicy policy, Runnable onCancel, Runnable onTerminal) {
         this.provenance = Objects.requireNonNull(provenance, "provenance");
         this.backendVersion = Objects.requireNonNull(backendVersion, "backendVersion");
         this.onCancel = Objects.requireNonNull(onCancel);
         this.onTerminal = Objects.requireNonNull(onTerminal);
         var evidence = new AtomicReference<Evidence>();
-        if (retention == RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE) progress.onJudgedEvidence(evidence::set);
+        this.cleanupBound = Objects.requireNonNull(policy, "policy").cleanupBound();
+        if (policy.evidence() == RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE) progress.onJudgedEvidence(evidence::set);
         worker = new Thread(() -> {
             synchronized (this) { state = State.RUNNING; }
             ScenarioResult result;
@@ -159,7 +160,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         return terminal;
     }
     /**
-     * Cancels the run, then waits up to 15 seconds for its thread to finish, so that when this returns the run has
+     * Cancels the run, then waits up to {@link RunPolicy#cleanupBound()} (15 seconds by default) for its thread to finish, so that when this returns the run has
      * completed its own cleanup (a cleanup that failed is reported as an {@code InfrastructureError} outcome). Safe on a
      * terminal run. An interrupt of the calling thread does not shorten the wait and is restored on return.
      *
@@ -174,7 +175,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
         long started = System.nanoTime();
         try {
             while (worker.isAlive()) {
-                long remaining = CLOSE_BOUND.toNanos() - (System.nanoTime() - started);
+                long remaining = cleanupBound.toNanos() - (System.nanoTime() - started);
                 if (remaining <= 0) throw new IllegalStateException("run cleanup did not finish");
                 try { TimeUnit.NANOSECONDS.timedJoin(worker, remaining); }
                 catch (InterruptedException e) { interrupted = true; }

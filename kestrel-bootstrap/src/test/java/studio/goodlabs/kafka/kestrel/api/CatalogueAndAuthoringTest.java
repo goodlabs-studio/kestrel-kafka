@@ -40,6 +40,12 @@ class CatalogueAndAuthoringTest {
         return Kestrel.builder().sharedRegistry(studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry.of(List.of())).build();
     }
 
+    /** The definition part of the preflight of a definition declaring an external workload: nothing about a binding or a backend. */
+    private static Preflight.Check definitionCheck(Kestrel k, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) {
+        return k.scenarios().preflight(ExecutionRequest.of(definition).on(ExecutionTarget.of("kfake"))
+                .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).definition();
+    }
+
     private static Fragment endOffsetProbe() {
         var topic = Fragment.Parameter.string("topic", "[a-z]+", Optional.empty());
         var witness = new Step.Witness("end-${topic}", new StateRequest(
@@ -123,11 +129,14 @@ class CatalogueAndAuthoringTest {
     @Test void inspectionRefusesAnInvalidDefinitionWithTheValidationDetail() throws Exception {
         try (var k = kestrel()) {
             var noWorkloadLifecycle = authored("orders").buildExternalPortable();
-            assertTrue(k.scenarios().validate(noWorkloadLifecycle).isEmpty());
+            assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, noWorkloadLifecycle).status());
             var bad = ScenarioBuilder.named("bad").cluster(new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7)))
                     .steps(new Step.AwaitWorkload()).assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(BOUND).buildExternalPortable();
-            var outcome = k.scenarios().validate(bad).orElseThrow();
+            var preflight = k.scenarios().preflight(ExecutionRequest.of(bad).on(ExecutionTarget.of("kfake"))
+                    .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared())));
+            var outcome = preflight.refusal().orElseThrow();
+            assertEquals(Preflight.Status.REFUSED, preflight.definition().status());
             var thrown = assertThrows(IllegalArgumentException.class, () -> k.scenarios().inspect(bad));
             assertEquals(((ScenarioOutcome.Invalid) outcome).detail(), thrown.getMessage());
         }
@@ -139,10 +148,10 @@ class CatalogueAndAuthoringTest {
             assertTrue(experiment.externalWorkload());
             assertTrue(experiment.actorWorkload().isEmpty());
             assertEquals("end-orders", ((Step.Witness) experiment.scenario().steps().get(2)).name());
-            assertTrue(k.scenarios().validate(experiment).isEmpty());
+            assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, experiment).status());
             assertFalse(k.scenarios().inspect(experiment).union().isEmpty());
-            assertTrue(k.scenarios().validateBinding(experiment, ExternalWorkloadBinding.untyped(
-                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared())).isEmpty());
+            assertTrue(k.scenarios().preflight(ExecutionRequest.of(experiment).on(ExecutionTarget.of("kfake")).external(ExternalWorkloadBinding.untyped(
+                    studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).refusal().isEmpty());
         }
     }
 

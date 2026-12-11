@@ -13,8 +13,8 @@ The engine still owns the independent backend witnesses and correctness verdict.
 
 | Need | Use |
 |---|---|
-| Execute a declared actor plan with a supporting Java client adapter | `kestrel.scenarios().startManaged` with a registered provider; `startActors` / `runActors` for a directly supplied executor |
-| Drive your own clients or bind application-specific interventions | `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
+| Execute a declared actor plan with a supporting Java client adapter | `ExecutionRequest.of(...).on(target).managed(ref)` with a registered provider, or `.operations(executor)` for a directly supplied one, started with `kestrel.scenarios().start` or `run` |
+| Drive your own clients or bind application-specific interventions | `.external(binding)` with `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
 | Execute a Java-authored scenario with application code | A native workload binding or the lower-level `WorkloadDriver` |
 | Own the cluster and all sequencing yourself | [Imperative control](imperative.md) |
 
@@ -25,11 +25,11 @@ all catalogue plans, and it does not replace external application lifecycle or p
 
 1. Bind the exact catalogue ID, revision and arguments with `kestrel.catalogue().instantiate`, or author a
    `PortableScenario`. Inspect its actor workload and independent evidence obligations.
-2. Choose an `ExecutionTarget` and `RunOptions`, including the evidence-retention policy. Choose an executor
+2. Choose an `ExecutionTarget` and a `RunPolicy`, including the evidence-retention policy. Choose an executor
    that supports the declared client profile, actions and target security configuration.
-3. Register a provider with `Kestrel.builder().actorExecutor(provider)` and call `validateManaged` with its exact reference (or use `validateActors` for a directly supplied executor). An empty result means preflight found no refusal; it is not proof of
+3. Register a provider with `Kestrel.builder().actorExecutor(provider)` and build the request with its exact reference (`managed`, or `operations` for a directly supplied executor) and call `scenarios().preflight(request)`. No refusal means preflight found none; it is not proof of
    backend support or native execution success. A managed run repeats admission before provisioning.
-4. Use `startManaged(entry, options, executorRef)` for a catalogue entry to retain its revision and parameters in provenance. For a directly supplied executor, use `startActors` or `runActors`. Await the result within a bound. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
+4. Start the request with `start` (or `run`, which also awaits and closes); a request built from a catalogue entry retains its revision and parameters in provenance. Await the result within a bound. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
    reports actual observations and performs bounded cleanup.
 5. Inspect `result.scenario().outcome()`, `result.report()` and, when requested, `result.judgedEvidence()`.
    Only `Passed` is success. Keep separate assertions for any application-specific obligations.
@@ -53,10 +53,10 @@ the runner before provisioning; use external control instead. A backend must sep
 
 Three statements are kept apart, and none is listed in this documentation:
 
-- **Preflight-admitted:** `validateManaged` found no refusal for that exact catalogue revision. Admission is not a run.
+- **Preflight-admitted:** `preflight` found no refusal for that exact catalogue revision. Admission is not a run.
 - **Source-verified:** the repository runs a generated inventory (`ManagedQualificationTest`) over every registered catalogue revision that declares an actor
   plan. The inventory is derived from the catalogue and from the provider's own preflight, so a new revision is judged without editing a list. A
-  revision the provider admits is run end to end against the kfake sidecar through `startManaged` and must be `Passed` on judged evidence. A revision
+  revision the provider admits is run end to end against the kfake sidecar through a `managed` request and must be `Passed` on judged evidence. A revision
   it refuses must be refused at preflight as `Unsupported` with the blocker named; that is reported as not qualified and is never counted as a pass.
   Any other result, including an admitted revision with a bad outcome, fails the inventory.
 - **Artifact-qualified:** the same inventory is run from the pinned consumer (`PackagedManagedQualificationTest` in `kestrel-consumer-acceptance`),
@@ -81,7 +81,7 @@ fails the gate unless a justification names that revision and says why, so reduc
 passes is reported as an improvement. How to run it, and how to supply a baseline and justifications, is in
 [pinned consumption](../../development/pinned-consumption.md#managed-qualification-report-and-regression-gate).
 
-To see what a given provider admits, ask it: `validateManaged` for each revision of `kestrel.catalogue().listDescriptors()`.
+To see what a given provider admits, ask it: `preflight` a `managed` request for each revision of `kestrel.catalogue().listDescriptors()`.
 
 The [native acceptance fixture](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/KafkaActorExecutorTest.java)
 shows the managed execution API with real Kafka Java clients against the kfake sidecar, including held Produce
@@ -110,4 +110,4 @@ experiment needs caller-managed interventions.
 
 ## Registered providers and the remote host
 
-`Kestrel.builder().actorExecutor(provider)` registers an exact `ActorExecutorProvider` (id and revision). `scenarios().managedExecutors()`, `validateManaged` and `startManaged` use it, and `startManaged(entry, ...)` records the exact catalogue revision and bound parameters in `run.provenance()`. The same registry is available to the host through `KestrelHost.start(options, providers)` or `HostMain --managed-executor CLASS`, which serves `ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [the four consumer workflows](consumer-workflows.md). `KafkaActorExecutorProvider` is the optional adapter's provider; it executes the plans it admits and refuses the rest, before provisioning, with every reason stated; validate a run to learn whether a plan can execute on the selected target.
+`Kestrel.builder().actorExecutor(provider)` registers an exact `ActorExecutorProvider` (id and revision). `scenarios().executors()` and a `managed` request use it, and a request built from a catalogue entry records the exact catalogue revision and bound parameters in `run.provenance()`. The same registry is available to the host through `KestrelHost.start(options, providers)` or `HostMain --managed-executor CLASS`, which serves `ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [the four consumer workflows](consumer-workflows.md). `KafkaActorExecutorProvider` is the optional adapter's provider; it executes the plans it admits and refuses the rest, before provisioning, with every reason stated; preflight a request to learn whether a plan can execute on the selected target.

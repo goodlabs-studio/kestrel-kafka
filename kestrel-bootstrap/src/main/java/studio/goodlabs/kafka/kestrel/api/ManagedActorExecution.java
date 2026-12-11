@@ -37,27 +37,51 @@ public final class ManagedActorExecution {
      * or one that needs an external intervention or barrier, is {@link ScenarioOutcome.Unsupported} at PREFLIGHT.
      * Empty means no known refusal: not a verdict and not backend qualification.
      */
-    public static Optional<ScenarioOutcome> validate(PortableScenario definition, RunOptions options, ActorExecutor executor) {
-        Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(executor);
+    public static Optional<ScenarioOutcome> validate(PortableScenario definition, ExecutionTarget target, ActorExecutor executor) {
+        return refusal(definition, target, executor).map(Finding::outcome);
+    }
+
+    /** The first refusal of the plan, with the part of the request it belongs to; {@code passed} are the parts already established. */
+    record Finding(Preflight.Part part, String code, ScenarioOutcome outcome, Set<Preflight.Part> passed) {}
+
+    private static Optional<Finding> found(Preflight.Part part, String code, ScenarioOutcome outcome, Preflight.Part... passed) {
+        return Optional.of(new Finding(part, code, outcome, Set.of(passed)));
+    }
+
+    /** The one admission of a managed run, in the order every caller sees: definition, typed plan, executor, target. */
+    static Optional<Finding> refusal(PortableScenario definition, ExecutionTarget target, ActorExecutor executor) {
+        Objects.requireNonNull(definition); Objects.requireNonNull(target); Objects.requireNonNull(executor);
         var invalid = ScenarioValidation.validate(definition);
-        if (invalid.isPresent()) return invalid;
+        if (invalid.isPresent()) return found(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow());
         if (definition.actorWorkload().isEmpty())
-            return Optional.of(new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"));
+            return found(Preflight.Part.BINDING, "binding.typed-plan-required",
+                    new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"), Preflight.Part.DEFINITION);
         var plan = definition.actorWorkload().orElseThrow();
+        var before = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING};
         if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
-            return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                    "managed actor execution requires a plan without external interventions or barriers (#361)"));
+            return found(Preflight.Part.EXECUTOR, "executor.external-interventions-unsupported",
+                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
+                            "managed actor execution requires a plan without external interventions or barriers (#361)"), before);
         if (!ActorReportContract.supportsJava(plan))
-            return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                    "Java typed receipt vocabulary does not cover this actor plan"));
-        var refusal = executor.unsupported(definition, options.target());
-        if (refusal.isPresent()) return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, refusal.orElseThrow()));
+            return found(Preflight.Part.EXECUTOR, "executor.receipt-vocabulary",
+                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
+                            "Java typed receipt vocabulary does not cover this actor plan"), before);
+        var refusal = executor.unsupported(definition, target);
+        if (refusal.isPresent())
+            return found(Preflight.Part.EXECUTOR, "executor.unsupported",
+                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, refusal.orElseThrow()), before);
+        var executed = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR};
         final Scenario bound;
-        try { bound = definition.bindTarget(options.target().bind(definition.scenario().cluster())); }
-        catch (IllegalArgumentException malformed) { return Optional.of(new ScenarioOutcome.Invalid(malformed.getMessage())); }
+        try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
+        catch (IllegalArgumentException malformed) {
+            return found(Preflight.Part.TARGET, "target.invalid", new ScenarioOutcome.Invalid(malformed.getMessage()), executed);
+        }
         var targetInvalid = ScenarioValidation.validateTarget(bound);
-        if (targetInvalid.isPresent()) return targetInvalid;
-        return ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver(plan, executor, completion -> {})));
+        if (targetInvalid.isPresent()) return found(Preflight.Part.TARGET, "target.invalid", targetInvalid.orElseThrow(), executed);
+        var whole = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver(plan, executor, completion -> {})));
+        return whole.isPresent()
+                ? found(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(), Preflight.Part.BINDING, Preflight.Part.EXECUTOR, Preflight.Part.TARGET)
+                : Optional.empty();
     }
 
     /**

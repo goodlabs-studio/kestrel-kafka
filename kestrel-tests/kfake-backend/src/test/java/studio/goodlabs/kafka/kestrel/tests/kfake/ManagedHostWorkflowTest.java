@@ -291,8 +291,7 @@ class ManagedHostWorkflowTest {
                 var request = RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision()))
                         .setTarget(target()).setExecutor(executor).addAllRequiredFeatures(wire.features()).build();
                 var canonical = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(known.definition(),
-                        new studio.goodlabs.kafka.kestrel.api.RunOptions(new ExecutionTarget("kfake", java.util.Map.of()),
-                                studio.goodlabs.kafka.kestrel.api.RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE),
+                        new ExecutionTarget("kfake", java.util.Map.of()),
                         permissive().create());
                 if (canonical.isPresent()) continue; // not admitted by the canonical Java contract either
                 var response = wire.scenarios().validateManagedRun(request);

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -44,11 +45,11 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
  * as remote execution.
  *
  * <p><b>Three ways to use it.</b> {@link #clusters()} opens a cluster for a test that orchestrates its own system
- * under test; {@link #scenarios()} runs a scenario on the runner, with a native {@link Workload}, a managed
- * {@link ActorExecutor} or a consumer-driven {@link ExternalRun}; {@link #catalogue()} discovers and binds the built-in
- * recipes. Which backend a run uses is an execution choice carried by an {@link ExecutionTarget}, never part of the
- * definition. A method without a target or {@link RunOptions} uses the builder's default target and throws
- * {@link NullPointerException} if none was configured.
+ * under test; {@link #scenarios()} judges and runs an {@link ExecutionRequest} (definition x target x binding x policy) on
+ * the runner, with a native {@link Workload}, a managed {@link ActorExecutor} or a consumer-driven {@link ExternalRun};
+ * {@link #catalogue()} discovers and binds the built-in recipes. Which backend a run uses is an execution choice carried by
+ * the request's {@link ExecutionTarget}, never part of the definition. The builder's default target is used by the cluster
+ * methods that take none and throws {@link NullPointerException} if none was configured.
  *
  * <p><b>Outcomes, not exceptions.</b> A scenario that cannot run, or does not hold, is reported as a
  * {@link ScenarioOutcome} on the run's result. Only {@link ScenarioOutcome.Passed} is a pass; {@code Unsupported},
@@ -84,8 +85,8 @@ public final class Kestrel implements AutoCloseable {
         private BackendRegistry registry;
         private ExecutionTarget target;
         private final List<ActorExecutorProvider> providers = new ArrayList<>();
-        /** The target used by the methods that take none. Optional: without it those methods throw
-         * {@link NullPointerException}; the overloads that take a target or {@link RunOptions} do not need it. */
+        /** The target used by the cluster methods that take none. Optional: without it those methods throw
+         * {@link NullPointerException}; an {@link ExecutionRequest} always names its own target. */
         public Builder defaultTarget(ExecutionTarget value) { target = Objects.requireNonNull(value); return this; }
         /** Explicit borrowed registry: closing this facade never closes the shared registry, which stays with its
          * owner. Without this call {@link #build()} discovers a registry that the facade owns and closes. */
@@ -206,17 +207,19 @@ public final class Kestrel implements AutoCloseable {
     }
 
     /**
-     * Validates and executes scenarios. Every {@code start} method returns at once with a {@link RunHandle} (or
-     * {@link ExternalRun}) that owns the execution on a thread of its own; its {@link RunHandle#await await} is bounded and
-     * is not cancellation. The {@code run} methods are the blocking conveniences: they start, await and close.
+     * Judges and executes {@link ExecutionRequest}s. {@link #start(ExecutionRequest.Hosted) start} returns at once with a
+     * {@link RunHandle}, and {@link #startExternal startExternal} with an {@link ExternalRun}, each owning the execution on a
+     * thread of its own; the handle's {@link RunHandle#await await} is bounded and is not cancellation. {@link #run} is the
+     * blocking convenience: it starts, awaits and closes.
      *
-     * <p>Admission is shared by all modes. A definition that is invalid, a target that cannot honour it, a capability the
-     * backend lacks or a Kafka target the scenario does not apply to ends the run with a terminal
-     * {@code Invalid}, {@code Unsupported}, {@code Inapplicable} or {@code InfrastructureError} outcome rather than an
-     * exception, before any cluster is provisioned where that is decidable. The {@code validate} methods are the pure
-     * subset: they provision nothing and an empty result means no known refusal, not a verdict or a qualification.
+     * <p>Admission is shared by all modes and is the one {@link #preflight} reports. A definition that is invalid, a binding that
+     * does not match it, a plan the executor cannot honour or a target that cannot carry it ends the run with a terminal
+     * {@code Invalid} or {@code Unsupported} outcome rather than an exception, before any cluster is provisioned. A backend
+     * capability or a Kafka target the scenario does not apply to is decided on the negotiated target and ends the run
+     * {@code Unsupported}, {@code Inapplicable} or {@code InfrastructureError}. Naming a managed executor nothing registered is
+     * {@link java.util.NoSuchElementException}, before any run exists.
      *
-     * <p>All {@code start} methods throw {@link IllegalStateException} once the facade is closed.
+     * <p>Both {@code start} methods throw {@link IllegalStateException} once the facade is closed.
      */
     public final class ScenarioAccess {
         /** Pure definition admission and requirement inspection. Invalid definitions throw {@link IllegalArgumentException};
@@ -228,73 +231,81 @@ public final class Kestrel implements AutoCloseable {
             return ScenarioValidation.compose(base, extension);
         }
         /** Snapshot of locally registered providers sorted by reference: not an assertion of per-plan support. */
-        public List<ActorExecutorProvider.Descriptor> managedExecutors() { return managed.descriptors(); }
-        /** Pure validation of the complete plan against an exact registered provider, using the shared managed admission.
-         * Empty means no known structural or binding refusal; it is not a verdict or backend qualification. An unknown
-         * provider is {@link java.util.NoSuchElementException}. No client or backend session is opened. */
-        public Optional<ScenarioOutcome> validateManaged(PortableScenario definition, RunOptions options,
-                ActorExecutorProvider.Reference executor) {
-            Objects.requireNonNull(definition); Objects.requireNonNull(options);
-            return ManagedActorExecution.validate(definition, options, managed.create(executor));
-        }
-        /** Execute through the registered provider on the same runner as startActors. A plan the provider cannot execute is a
-         * terminal Unsupported run created without provisioning. No external actor signals, implicit provider selection,
-         * fallback or second runner; an unknown provider is {@link java.util.NoSuchElementException} before any run exists. */
-        public RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
-                ActorExecutorProvider.Reference executor) {
-            return startManaged(definition, options, executor, provenanceOf(definition, options, Optional.empty(), Map.of(),
-                    Optional.of(managed.descriptor(executor))));
-        }
-        /** Preserve exact catalogue identity and bound parameters in run provenance. The entry is first checked against the
-         * catalogue's own registration of that exact revision. */
-        public RunHandle<WorkloadObservations> startManaged(Catalogue.Entry entry, RunOptions options,
-                ActorExecutorProvider.Reference executor) {
-            Catalogue.verify(entry);
-            return startManaged(entry.definition(), options, executor, provenanceOf(entry, options, Optional.of(managed.descriptor(executor))));
-        }
-        private RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
-                ActorExecutorProvider.Reference reference, RunProvenance provenance) {
-            Objects.requireNonNull(definition); Objects.requireNonNull(options);
-            var executor = managed.create(reference);
-            return startActors(definition, options, executor, provenance);
-        }
-        /** Preserve exact catalogue identity and bound parameters for the consumer-owned lane. */
-        public ExternalRun startExternal(Catalogue.Entry entry, RunOptions options, ExternalWorkloadBinding binding) {
-            Catalogue.verify(entry);
-            return startExternal(entry.definition(), options, binding, provenanceOf(entry, options, Optional.empty()));
-        }
-        /** Pure validation of every variant of a scenario against the runner's definition rules, with no workload.
-         * An empty result means no refusal was found; a present outcome is the terminal outcome the run would have. */
-        public Optional<ScenarioOutcome> validate(Scenario scenario) { return ScenarioValidation.validate(scenario, StepScenarioRunner.withoutWorkload()); }
-        /** Pure validation of a portable experiment, not proof that a consumer can execute its actors. */
-        public Optional<ScenarioOutcome> validate(PortableScenario definition) {
-            return ScenarioValidation.validate(definition);
-        }
-        /** Pure validation of the actual Java external binding against the definition: the binding must match whether the
-         * definition declares an actor plan, its intervention choices must be well formed, and the Java receipt vocabulary
-         * must cover the plan (otherwise {@code Unsupported} at {@code PREFLIGHT}). It opens no client and no backend. */
-        public Optional<ScenarioOutcome> validateBinding(PortableScenario definition, ExternalWorkloadBinding binding) {
-            var invalid = ScenarioValidation.validate(definition);
-            if (invalid.isPresent()) return invalid;
-            if (!definition.externalWorkload() || definition.actorWorkload().isPresent() != binding.actors().isPresent())
-                return Optional.of(new ScenarioOutcome.Invalid("external workload and actor binding must match the portable definition"));
-            if (definition.actorWorkload().isPresent()) {
-                var plan = definition.actorWorkload().orElseThrow();
-                try { binding.actors().orElseThrow().validate(plan.interventionCheckpoints()); }
-                catch (IllegalArgumentException malformed) { return Optional.of(new ScenarioOutcome.Invalid(malformed.getMessage())); }
-                if (!ActorReportContract.supportsJava(plan)) return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                        "Java typed receipt vocabulary does not cover this actor plan"));
+        public List<ActorExecutorProvider.Descriptor> executors() { return managed.descriptors(); }
+
+        /**
+         * What can be said about the request without provisioning anything: no backend is launched, no cluster opened and no
+         * client created. The report is per part (definition, binding, executor, target); {@link Preflight.Status#ESTABLISHED}
+         * means no known refusal, never that the run will pass. A present {@link Preflight#refusal()} is the terminal outcome
+         * a start would end with. A start repeats every check and trusts nothing a preflight said.
+         */
+        public Preflight preflight(ExecutionRequest request) {
+            Objects.requireNonNull(request, "request");
+            try { return RequestAdmission.judge(request, executorOf(request)); }
+            catch (NoSuchElementException unknown) {
+                return RequestAdmission.unknownExecutor(request, ((HostedBinding.Managed) ((ExecutionRequest.Hosted<?>) request).binding()).executor());
             }
-            var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), change -> {});
-            return ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withWorkload(control).withSignals(control));
         }
-        /** Runs a portable definition that declares no external workload. A definition that does, with or without an actor
-         * plan, needs a workload binding and throws {@link IllegalArgumentException} here: use
-         * {@link #startExternal(PortableScenario, RunOptions, ExternalWorkloadBinding)} or a managed executor. */
-        public RunHandle<WorkloadObservations> start(PortableScenario definition, RunOptions options) {
-            if (definition.externalWorkload()) throw new IllegalArgumentException("external portable definition requires an explicit external binding");
-            return start(definition.scenario(), options);
+
+        /**
+         * Starts a run whose lifecycle KESTREL drives to the end: native workload, managed or supplied executor, or none. Returns
+         * once the run is submitted. The report a workload returns is a claim, surfaced as {@link RunHandle.Result#report()};
+         * the verdict is decided on the backend's recorded evidence.
+         *
+         * @throws java.util.NoSuchElementException a managed executor reference nothing registered
+         * @throws IllegalStateException the facade is closed
+         */
+        @SuppressWarnings("unchecked")
+        public <R extends WorkloadObservations> RunHandle<R> start(ExecutionRequest.Hosted<R> request) {
+            Objects.requireNonNull(request, "request");
+            var executor = executorOf(request);
+            var provenance = provenanceOf(request, request.binding() instanceof HostedBinding.Managed reference
+                    ? Optional.of(managed.descriptor(reference.executor())) : Optional.empty());
+            var target = request.target();
+            var version = new BackendVersionObserver();
+            var policy = request.policy();
+            var binding = request.binding();
+            if (binding instanceof HostedBinding.NativeWorkload<R> workload && request.definition() instanceof DefinitionSource.Native<?> source) {
+                var report = new AtomicReference<R>();
+                var nativeDefinition = (NativeDefinition<R>) source.definition();
+                var driver = driver(nativeDefinition, workload.workload(), report);
+                return submit(new RunHandle<>(provenance, version, progress -> {
+                    var refusal = RequestAdmission.refusal(request, executor);
+                    if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
+                    var bound = nativeDefinition.scenario().withCluster(target.bind(nativeDefinition.scenario().cluster()));
+                    return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
+                }, report::get, policy));
+            }
+            if (binding instanceof HostedBinding.None && request.definition() instanceof DefinitionSource.Portable source) {
+                return (RunHandle<R>) submit(new RunHandle<WorkloadObservations>(provenance, version, progress -> {
+                    var refusal = RequestAdmission.refusal(request, executor);
+                    if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
+                    var scenario = source.definition().scenario();
+                    var bound = scenario.withCluster(target.bind(scenario.cluster()));
+                    return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), version).run(bound, progress);
+                }, () -> null, policy));
+            }
+            if ((binding instanceof HostedBinding.Managed || binding instanceof HostedBinding.Operations)
+                    && request.definition() instanceof DefinitionSource.Portable source)
+                return (RunHandle<R>) startActors(request, source.definition(), executor.orElseThrow(), provenance, version);
+            // A combination with no execution (a native definition with a portable binding, or the reverse): the run is refused, never executed.
+            var refusal = RequestAdmission.refusal(request, executor).orElseThrow();
+            return submit(new RunHandle<R>(provenance, version, progress -> new ScenarioResult(refusal, Optional.empty()), () -> null, policy));
         }
+        private RunHandle<WorkloadObservations> startActors(ExecutionRequest.Hosted<?> request, PortableScenario definition,
+                ActorExecutor executor, RunProvenance provenance, BackendVersionObserver version) {
+            var report = new AtomicReference<WorkloadObservations>();
+            var target = request.target();
+            return submit(new RunHandle<>(provenance, version, progress -> {
+                var refusal = RequestAdmission.refusal(request, Optional.of(executor));
+                if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
+                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
+                var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
+                        completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
+            }, report::get, request.policy()));
+        }
+
         /**
          * The Java caller drives the declared operations through native clients, using the same control lane as remote
          * execution. Returns once the run is submitted; the run then waits for the caller's checkpoint arrivals, barrier
@@ -303,154 +314,56 @@ public final class Kestrel implements AutoCloseable {
          * does not match the definition, or a malformed target binding, is a terminal {@code Invalid} on the run, not an
          * exception.
          */
-        public ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding) {
-            Objects.requireNonNull(definition); Objects.requireNonNull(options);
-            return startExternal(definition, options, binding, provenanceOf(definition, options, Optional.empty(), Map.of(), Optional.empty()));
-        }
-        private ExternalRun startExternal(PortableScenario definition, RunOptions options, ExternalWorkloadBinding binding,
-                RunProvenance provenance) {
-            Objects.requireNonNull(definition); Objects.requireNonNull(options); Objects.requireNonNull(binding);
-            var target = options.target();
+        public ExternalRun startExternal(ExecutionRequest.External request) {
+            Objects.requireNonNull(request, "request");
+            var definition = request.definition().definition();
+            var binding = request.binding();
+            var target = request.target();
             var monitor = new Object();
             var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), change -> {});
             var version = new BackendVersionObserver();
-            var run = new RunHandle<WorkloadObservations>(provenance, version, progress -> {
-                var invalid = validateBinding(definition, binding);
-                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
-                final Scenario bound;
-                try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
-                catch (IllegalArgumentException malformed) { return new ScenarioResult(new ScenarioOutcome.Invalid(malformed.getMessage()), Optional.empty()); }
+            var run = new RunHandle<WorkloadObservations>(provenanceOf(request, Optional.empty()), version, progress -> {
+                var refusal = RequestAdmission.refusal(request, Optional.empty());
+                if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
+                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, version).run(bound, progress);
-            }, () -> control.observations().orElse(null), options.evidenceRetention(), control::cancel, control::terminate);
+            }, () -> control.observations().orElse(null), request.policy(), control::cancel, control::terminate);
             submit(run);
             return new ExternalRun(monitor, control, run, definition, binding);
         }
-        /** Pure admission of a portable definition for a managed executor on the options' target, with no client or backend
-         * opened. A definition without a typed actor plan, or a malformed target binding, is {@code Invalid}; a plan the
-         * executor or the Java receipt vocabulary cannot execute, or one that needs an external intervention or barrier, is
-         * {@code Unsupported} at {@code PREFLIGHT}. Empty means no known refusal. External interventions and barriers
-         * require the explicit external control API. */
-        public Optional<ScenarioOutcome> validateActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
-            return ManagedActorExecution.validate(definition, options, executor);
+
+        /** Starts the request, awaits it for at most {@code awaitBound} and closes the run. If the await times out, the run is
+         * cancelled and closed before the {@link TimeoutException} propagates, so no run is left behind. Blocks the calling thread. */
+        public <R extends WorkloadObservations> RunHandle.Result<R> run(ExecutionRequest.Hosted<R> request, Duration awaitBound)
+                throws InterruptedException, TimeoutException {
+            try (var run = start(request)) { return run.await(awaitBound); }
         }
-        /** Execute a declared actor plan with native clients on the scenario runner's owned workload
-         * thread. No consumer-owned checkpoint loop or manual completion signal is required. */
-        public RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor) {
-            return startActors(definition, options, executor, provenanceOf(definition, options, Optional.empty(), Map.of(), Optional.empty()));
-        }
-        private RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor,
-                RunProvenance provenance) {
-            var report = new AtomicReference<WorkloadObservations>();
-            var version = new BackendVersionObserver();
-            return submit(new RunHandle<>(provenance, version, progress -> {
-                var invalid = validateActors(definition, options, executor);
-                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
-                var target = options.target();
-                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
-                        completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
-            }, report::get, options.evidenceRetention()));
-        }
-        /** Starts the plan, awaits it for at most {@code awaitBound} and closes the run. If the await times out, the run is
-         * cancelled and closed before the {@link TimeoutException} propagates. */
-        public RunHandle.Result<WorkloadObservations> runActors(PortableScenario definition, RunOptions options,
-                ActorExecutor executor, Duration awaitBound) throws InterruptedException, TimeoutException {
-            try (var run = startActors(definition, options, executor)) { return run.await(awaitBound); }
-        }
-        /** Pure validation of a native definition together with its workload's declared client profile. It does not invoke
-         * the workload. */
-        public <R extends WorkloadObservations> Optional<ScenarioOutcome> validateBinding(NativeDefinition<R> def, Workload<R> workload) {
-            return ScenarioValidation.validate(def.scenario(), StepScenarioRunner.withWorkload(driver(def, workload, new AtomicReference<>())));
-        }
-        /** Runs a workload-free scenario on the default target. */
-        public RunHandle<WorkloadObservations> start(Scenario scenario) { return start(scenario, target()); }
-        public RunHandle<WorkloadObservations> start(Scenario scenario, ExecutionTarget target) {
-            return start(scenario, new RunOptions(target));
-        }
-        /** Runs a scenario with no workload. The returned handle's report is always empty. Target-dependent preconditions
-         * are checked on the run's thread, so a refusal is the terminal outcome, not an exception. */
-        public RunHandle<WorkloadObservations> start(Scenario scenario, RunOptions options) {
-            var target = options.target();
-            var bound = bind(scenario, target);
-            var version = new BackendVersionObserver();
-            return submit(new RunHandle<>(provenanceOf(scenario, target), version, p -> {
-                var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withoutWorkload());
-                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
-                var targetInvalid = ScenarioValidation.validateTarget(bound);
-                if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), version).run(bound, p);
-            }, () -> null, options.evidenceRetention()));
-        }
-        /** {@link #start(NativeDefinition, RunOptions, Workload)} on the default target. */
-        public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, Workload<R> workload) { return start(definition, target(), workload); }
-        public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, ExecutionTarget target, Workload<R> workload) {
-            return start(definition, new RunOptions(target), workload);
-        }
-        /**
-         * Runs a scenario whose workload is the caller's {@link Workload}. The runner invokes the workload once, on a thread
-         * it owns, when the scenario's {@code StartWorkload} step is reached; it is Java-only and not a portable
-         * definition. The report it returns is a claim, surfaced as {@link RunHandle.Result#report()}; the verdict is
-         * decided on the backend's recorded evidence.
-         */
-        public <R extends WorkloadObservations> RunHandle<R> start(NativeDefinition<R> definition, RunOptions options, Workload<R> workload) {
-            var target = options.target();
-            var report = new AtomicReference<R>();
-            var bound = bind(definition.scenario(), target);
-            var driver = driver(definition, workload, report);
-            var version = new BackendVersionObserver();
-            return submit(new RunHandle<>(provenanceOf(definition.scenario(), target, false), version, p -> {
-                var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver));
-                if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
-                var targetInvalid = ScenarioValidation.validateTarget(bound);
-                if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, p);
-            }, report::get, options.evidenceRetention()));
-        }
-        /** Starts, awaits for at most {@code awaitBound}, and closes the run. A timeout cancels and closes the run before the
-         * {@link TimeoutException} propagates, so no run is left behind. Blocks the calling thread. */
-        public ScenarioResult run(Scenario scenario, ExecutionTarget target, Duration awaitBound) throws InterruptedException, TimeoutException {
-            try (var run = start(scenario, target)) { return run.await(awaitBound).scenario(); }
-        }
-        public <R extends WorkloadObservations> RunHandle.Result<R> run(NativeDefinition<R> def, ExecutionTarget target, Workload<R> workload, Duration awaitBound) throws InterruptedException, TimeoutException {
-            try (var run = start(def, target, workload)) { return run.await(awaitBound); }
-        }
-        public RunHandle.Result<WorkloadObservations> run(Scenario scenario, RunOptions options, Duration awaitBound) throws InterruptedException, TimeoutException {
-            try (var run = start(scenario, options)) { return run.await(awaitBound); }
-        }
-        public <R extends WorkloadObservations> RunHandle.Result<R> run(NativeDefinition<R> def, RunOptions options, Workload<R> workload, Duration awaitBound) throws InterruptedException, TimeoutException {
-            try (var run = start(def, options, workload)) { return run.await(awaitBound); }
+
+        /** The executor a managed or operations binding resolves to, empty for every other binding. A managed reference nothing
+         * registered is {@link NoSuchElementException}. */
+        private Optional<ActorExecutor> executorOf(ExecutionRequest request) {
+            if (!(request instanceof ExecutionRequest.Hosted<?> hosted)) return Optional.empty();
+            if (hosted.binding() instanceof HostedBinding.Managed binding) return Optional.of(managed.create(binding.executor()));
+            if (hosted.binding() instanceof HostedBinding.Operations binding) return Optional.of(binding.executor());
+            return Optional.empty();
         }
     }
-    /** Non-secret identity of what was admitted and where it runs; target options and credentials never appear. */
-    private static RunProvenance provenanceOf(PortableScenario definition, RunOptions options, Optional<String> revision,
-            Map<String, String> parameters, Optional<ActorExecutorProvider.Descriptor> executor) {
-        return new RunProvenance(definition.scenario().name(), revision, parameters, DefinitionDigest.of(definition),
-                options.target().backend(), Optional.empty(), executor);
+    /** Non-secret identity of what was admitted and where it runs; target options and credentials never appear. A catalogue entry's
+     * identity is the one the entry carries (revision, bound arguments, and the digest of the entry's own definition, the one the
+     * remote host reports for a run created from it); a definition built by hand claims no revision. A native definition's workload
+     * is a callback, which has no digest, so it says so. */
+    private static RunProvenance provenanceOf(ExecutionRequest request, Optional<ActorExecutorProvider.Descriptor> executor) {
+        var backend = request.target().backend();
+        if (request.definition() instanceof DefinitionSource.Native<?> source)
+            return new RunProvenance(source.definition().scenario().name(), Optional.empty(), Map.of(), Optional.empty(), backend, Optional.empty(), executor);
+        var source = (DefinitionSource.Portable) request.definition();
+        var name = source.definition().scenario().name();
+        if (source.origin().isEmpty())
+            return new RunProvenance(name, Optional.empty(), Map.of(), DefinitionDigest.of(source.definition()), backend, Optional.empty(), executor);
+        var entry = source.origin().orElseThrow();
+        return new RunProvenance(name, Optional.of(entry.revision()), entry.arguments(), DefinitionDigest.of(entry), backend, Optional.empty(), executor);
     }
-    /** A catalogue entry's identity: the digest is of the entry's own definition (its revision and bound arguments included), the one
-     * the remote host reports for a run created from it. */
-    private static RunProvenance provenanceOf(Catalogue.Entry entry, RunOptions options, Optional<ActorExecutorProvider.Descriptor> executor) {
-        return new RunProvenance(entry.definition().scenario().name(), Optional.of(entry.revision()), entry.arguments(), DefinitionDigest.of(entry),
-                options.target().backend(), Optional.empty(), executor);
-    }
-    /** A scenario with no workload is a portable definition without one and has a digest; a native definition's workload is a callback,
-     * which has none, so it says so. */
-    private static RunProvenance provenanceOf(Scenario scenario, ExecutionTarget target) {
-        return provenanceOf(scenario, target, true);
-    }
-    private static RunProvenance provenanceOf(Scenario scenario, ExecutionTarget target, boolean portable) {
-        Optional<String> digest = Optional.empty();
-        if (portable) {
-            try { digest = DefinitionDigest.of(new PortableScenario(scenario, false, Optional.empty())); }
-            catch (IllegalArgumentException notPortable) { /* not a portable definition (the run is refused as Invalid): it has no digest */ }
-        }
-        return new RunProvenance(scenario.name(), Optional.empty(), Map.of(), digest, target.backend(), Optional.empty(), Optional.empty());
-    }
-    private static Scenario bind(Scenario scenario, ExecutionTarget target) {
-        return scenario.withCluster(target.bind(scenario.cluster()));
-    }
-    private static <R extends WorkloadObservations> WorkloadDriver.Cooperative driver(NativeDefinition<R> def, Workload<R> workload, AtomicReference<R> report) {
+    static <R extends WorkloadObservations> WorkloadDriver.Cooperative driver(NativeDefinition<R> def, Workload<R> workload, AtomicReference<R> report) {
         Objects.requireNonNull(workload);
         return new WorkloadDriver.Cooperative() {
             @Override public ClientProfile clientProfile() { return workload.clientProfile(); }
@@ -499,7 +412,7 @@ public final class Kestrel implements AutoCloseable {
             long started = System.nanoTime();
             synchronized (this) {
                 while (openingClusters != 0) {
-                    long remaining = RunHandle.CLOSE_BOUND.toNanos() - (System.nanoTime() - started);
+                    long remaining = RunPolicy.DEFAULT_CLEANUP_BOUND.toNanos() - (System.nanoTime() - started);
                     if (remaining <= 0) {
                         failures.add(new IllegalStateException("cluster openings did not finish: " + openingClusters));
                         break;

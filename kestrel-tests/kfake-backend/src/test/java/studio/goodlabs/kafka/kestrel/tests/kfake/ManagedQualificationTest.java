@@ -29,7 +29,7 @@ import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -54,8 +54,12 @@ class ManagedQualificationTest {
     @BeforeAll static void startSidecar() { sidecar = new SidecarProcess(0); }
     @AfterAll static void stopSidecar() { if (sidecar != null) sidecar.close(); }
 
-    private static RunOptions options() {
-        return new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+    private static ExecutionTarget target() {
+        return new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
+    }
+
+    private static RunPolicy policy() {
+        return RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
     }
 
     private static Kestrel kestrel(BackendRegistry registry, ActorExecutorProvider provider) {
@@ -67,7 +71,7 @@ class ManagedQualificationTest {
         var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
         var kestrel = kestrel(registry, new KafkaActorExecutorProvider());
         var seen = new ConcurrentLinkedQueue<ManagedQualification.Established>();
-        var tests = ManagedQualification.inventory(kestrel, options(), KafkaActorExecutorProvider.REFERENCE, RUN, seen::add);
+        var tests = ManagedQualification.inventory(kestrel, target(), policy(), KafkaActorExecutorProvider.REFERENCE, RUN, seen::add);
         // The last generated test accounts for the inventory and tears the shared instance down.
         var accounting = DynamicTest.dynamicTest("the inventory accounts for every candidate", () -> {
             try {
@@ -113,7 +117,7 @@ class ManagedQualificationTest {
         var provider = providerOf(() -> wrapping(r -> r.stream().filter(x -> !(x instanceof ActorReadReport)).toList(),
                 (real, d) -> real.unsupported(d, ExecutionTarget.of("kfake"))));
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider())); var kestrel = kestrel(registry, provider)) {
-            assertThatThrownBy(() -> ManagedQualification.establish(kestrel, ONE, options(), provider.descriptor().reference(), RUN))
+            assertThatThrownBy(() -> ManagedQualification.establish(kestrel, ONE, target(), policy(), provider.descriptor().reference(), RUN))
                     .isInstanceOf(AssertionError.class).hasMessageContaining("admitted by the provider but did not pass");
         }
     }
@@ -121,7 +125,7 @@ class ManagedQualificationTest {
     @Test void aRevisionRefusedWithoutANamedBlockerFailsTheInventory() throws Exception {
         var provider = providerOf(() -> wrapping(r -> r, (real, d) -> Optional.of(" ")));
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider())); var kestrel = kestrel(registry, provider)) {
-            assertThatThrownBy(() -> ManagedQualification.establish(kestrel, ONE, options(), provider.descriptor().reference(), RUN))
+            assertThatThrownBy(() -> ManagedQualification.establish(kestrel, ONE, target(), policy(), provider.descriptor().reference(), RUN))
                     .isInstanceOf(AssertionError.class);
         }
     }
@@ -129,7 +133,7 @@ class ManagedQualificationTest {
     @Test void aRevisionRefusedAtPreflightWithItsBlockerIsNotQualifiedAndNeverAPass() throws Exception {
         var provider = providerOf(() -> wrapping(r -> r, (real, d) -> Optional.of("this test provider cannot execute the plan")));
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider())); var kestrel = kestrel(registry, provider)) {
-            var established = ManagedQualification.establish(kestrel, ONE, options(), provider.descriptor().reference(), RUN);
+            var established = ManagedQualification.establish(kestrel, ONE, target(), policy(), provider.descriptor().reference(), RUN);
             assertThat(established.qualified()).isFalse();
             assertThat(established.blocker()).hasValueSatisfying(b -> assertThat(b).contains("cannot execute the plan"));
         }
