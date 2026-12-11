@@ -1923,7 +1923,7 @@ public final class HostCore {
             default -> throw invalidSignal("unknown signal");
         }
         var signalled = runs.signal(request.getRunId(), barrier, checkpoint, report, actors, receipt, awaitMillis);
-        return RemoteProto.SignalRunResponse.newBuilder().setRun(signalled.run())
+        return RemoteProto.SignalRunResponse.newBuilder().setRun(signalled.run()).setResumeWait(signalled.resumeWait())
                 .setDisposition(signalled.admitted() ? RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED
                         : RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED).build();
     }

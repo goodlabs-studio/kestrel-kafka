@@ -372,3 +372,62 @@ func TestC234_everyMutationAfterALostResponseIsReconciledWithoutADuplicateEffect
 		t.Fatalf("a run reconciled after lost responses is judged once: %v", done)
 	}
 }
+
+func TestC235_identicalSignalsSentTogetherAdmitExactlyOneAndEveryOtherIsAReplayWithNoDuplicatedEffect(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c235")
+	d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), checkpointStep("cp"), resumeStep("cp"), awaitSignalStep("go"), awaitWorkloadStep()}
+	id := f.createRun(t, "k1", d)
+	published := f.awaitPublished(t, id)
+	produce(t, published.GetBootstrapServers()[0])
+	for _, signal := range []*remotev1.SignalRunRequest{arrivalSignal(id, "cp", nil, 0), barrierSignal(id, "go"), bareSignal(id)} {
+		const callers = 8
+		start := make(chan struct{}) // every caller is released together, on this explicit state and not after a pause
+		results := make(chan remotev1.SignalDisposition, callers)
+		for i := 0; i < callers; i++ {
+			go func() {
+				<-start
+				response, err := f.scenarios().SignalRun(f.h.principal(), signal)
+				if err != nil {
+					t.Error(err)
+				}
+				results <- response.GetDisposition()
+			}()
+		}
+		close(start)
+		admitted, replayed := 0, 0
+		for i := 0; i < callers; i++ {
+			switch <-results {
+			case remotev1.SignalDisposition_SIGNAL_DISPOSITION_ADMITTED:
+				admitted++
+			case remotev1.SignalDisposition_SIGNAL_DISPOSITION_REPLAYED:
+				replayed++
+			}
+		}
+		if admitted != 1 || replayed != callers-1 {
+			t.Fatalf("exactly one caller changed the run: %d admitted, %d replayed", admitted, replayed)
+		}
+		if signal.GetCheckpointArrival() != nil {
+			f.awaitRun(t, id, func(r *remotev1.Run) bool { return slices.Contains(r.GetResumedWorkloadCheckpoints(), "cp") })
+		}
+	}
+	if !isRunPass(f.awaitTerminal(t, id)) {
+		t.Fatalf("the run passes")
+	}
+	events, err := f.streamRun(t, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var barriers, completions int
+	for _, e := range events {
+		if e.GetBarrierSignalled() != nil {
+			barriers++
+		}
+		if e.GetCompletionAccepted() != nil {
+			completions++
+		}
+	}
+	if barriers != 1 || completions != 1 {
+		t.Fatalf("no effect was duplicated: %d barrier events, %d completion events", barriers, completions)
+	}
+}

@@ -4740,6 +4740,21 @@ message SignalRunResponse {
   Run run = 1;
   // TIER 2: an unspecified or unknown disposition is never read as admitted.
   SignalDisposition disposition = 2;
+  // What became of the wait a checkpoint arrival asked for (CheckpointArrival.await_resume_millis), decided by the host in the same moment
+  // it answers. A successful call is never by itself permission to resume: the workload may drive further traffic past the checkpoint only on
+  // RESUME_GRANTED (which agrees with the checkpoint being in Run.resumed_workload_checkpoints). Every other value is "not granted".
+  // TIER 2: an unspecified or unknown value is never read as a grant.
+  ResumeWaitOutcome resume_wait = 3;
+}
+
+enum ResumeWaitOutcome {
+  RESUME_WAIT_OUTCOME_UNSPECIFIED = 0;
+  RESUME_WAIT_OUTCOME_NOT_REQUESTED = 1;    // the signal was not an arrival that asked to wait: nothing was waited for, and nothing is granted by this answer
+  RESUME_WAIT_OUTCOME_RESUME_GRANTED = 2;   // the engine granted resume for the checkpoint: the only value that lets the workload continue
+  RESUME_WAIT_OUTCOME_WAIT_EXPIRED = 3;     // the time elapsed first: an ordinary answer, the arrival stands, resume is not granted (ask again or read the run)
+  RESUME_WAIT_OUTCOME_RUN_ENDED = 4;        // the run became TERMINAL first (its own deadline or outcome, not the wait's bound): resume is never granted now
+  RESUME_WAIT_OUTCOME_CANCELLED = 5;        // cancellation was admitted first: resume is never granted
+  RESUME_WAIT_OUTCOME_WAIT_INTERRUPTED = 6; // the host's wait was interrupted (the call was abandoned or the host is shutting down): not granted
 }
 
 enum SignalDisposition {

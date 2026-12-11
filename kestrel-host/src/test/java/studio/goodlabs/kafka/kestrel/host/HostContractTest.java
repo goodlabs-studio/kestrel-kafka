@@ -6588,11 +6588,11 @@ class HostContractTest {
         }
     }
 
-    private RemoteProto.Run arrivalAwaitingResume(String runId, String checkpoint, int awaitMillis, boolean listFeature) {
+    private RemoteProto.SignalRunResponse arrivalAwaitingResume(String runId, String checkpoint, int awaitMillis, boolean listFeature) {
         var request = RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).setCheckpointArrival(
                 RemoteProto.CheckpointArrival.newBuilder().setName(checkpoint).setAwaitResumeMillis(awaitMillis));
         if (listFeature) request.addRequiredFeatures(SIGNALS_FEATURE);
-        return principal.scenarios.signalRun(request.build()).getRun();
+        return principal.scenarios.signalRun(request.build());
     }
 
     @Test
@@ -6657,14 +6657,21 @@ class HostContractTest {
         assertThat(refusedWith(() -> arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis() + 1, true))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(getRun(id).getArrivedWorkloadCheckpointsList()).as("a refused request changed nothing").isEmpty();
         // The engine has not granted resume (the gate is closed): the answer is the run as it stands, never an error.
-        RemoteProto.Run waited = arrivalAwaitingResume(id, "first", 50, true);
+        var expired = arrivalAwaitingResume(id, "first", 50, true);
+        RemoteProto.Run waited = expired.getRun();
         assertThat(waited.getArrivedWorkloadCheckpointsList()).containsExactly("first");
         assertThat(waited.getResumedWorkloadCheckpointsList()).as("a timeout is an ordinary answer").isEmpty();
+        assertThat(expired.getResumeWait()).as("and says so: a successful call is not a grant").isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_EXPIRED);
+        assertThat(arrivalAwaitingResume(id, "first", 0, true).getResumeWait()).as("no wait asked for, none granted").isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_NOT_REQUESTED);
         // Granted resume ends the wait: the repeated arrival only waits again, and the answer already holds the resume.
         var again = java.util.concurrent.CompletableFuture.supplyAsync(() -> arrivalAwaitingResume(id, "first", 60_000, true));
         signalBarrier(id, "gate");
-        assertThat(again.get(60, TimeUnit.SECONDS).getResumedWorkloadCheckpointsList()).containsExactly("first");
-        assertThat(arrivalAwaitingResume(id, "first", 60_000, true).getResumedWorkloadCheckpointsList()).as("already resumed: answered at once").containsExactly("first");
+        var granted = again.get(60, TimeUnit.SECONDS);
+        assertThat(granted.getRun().getResumedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(granted.getResumeWait()).as("only a grant lets the workload continue").isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED);
+        var already = arrivalAwaitingResume(id, "first", 60_000, true);
+        assertThat(already.getRun().getResumedWorkloadCheckpointsList()).as("already resumed: answered at once").containsExactly("first");
+        assertThat(already.getResumeWait()).isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED);
         backend.last().request();
         signal(id);
         assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
@@ -6674,7 +6681,9 @@ class HostContractTest {
         var waiting = java.util.concurrent.CompletableFuture.supplyAsync(() -> arrivalAwaitingResume(cancelled, "first", 60_000, true));
         awaitEvent(cancelled, e -> e.hasWorkloadCheckpointChanged() && !e.getWorkloadCheckpointChanged().getResumed());
         cancel(cancelled);
-        RemoteProto.Run ended = waiting.get(60, TimeUnit.SECONDS);
+        var cancelledWait = waiting.get(60, TimeUnit.SECONDS);
+        assertThat(cancelledWait.getResumeWait()).as("cancellation is distinguishable and is not a grant").isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_CANCELLED);
+        RemoteProto.Run ended = cancelledWait.getRun();
         assertThat(ended.getArrivedWorkloadCheckpointsList()).containsExactly("first");
         assertThat(ended.getResumedWorkloadCheckpointsList()).isEmpty();
         assertThat(awaitTerminal(cancelled).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
@@ -6687,7 +6696,9 @@ class HostContractTest {
                 .addSteps(resumeStep("first")).addSteps(awaitWorkloadStep()).build();
         String id = runIdOf(createRun("k1", d));
         awaitPublished(id);
-        RemoteProto.Run ended = arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true);
+        var endedWait = arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true);
+        assertThat(endedWait.getResumeWait()).as("the run's own end is distinguishable from a grant and from the wait's bound").isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED);
+        RemoteProto.Run ended = endedWait.getRun();
         assertThat(ended.getState()).as("the wait ended because the run did").isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
         assertThat(ended.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         assertThat(ended.getArrivedWorkloadCheckpointsList()).as("the arrival stands").containsExactly("first");
@@ -6700,7 +6711,9 @@ class HostContractTest {
         List<RemoteProto.RunEvent> events = streamAll(id, null);
         assertThat(events.get(events.size() - 1).getTerminal().getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         // A wait on a run that is already over answers at once, with the same outcome.
-        assertThat(arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true).getOutcome()).isEqualTo(recorded.getOutcome());
+        var late = arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true);
+        assertThat(late.getRun().getOutcome()).isEqualTo(recorded.getOutcome());
+        assertThat(late.getResumeWait()).isEqualTo(RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED);
     }
 
     @Test
@@ -9249,5 +9262,46 @@ class HostContractTest {
         // A replay on the wrong lane is a conflict, never a second effect.
         assertThat(refusedWith(() -> principal.scenarios.createManagedRun(managed.toBuilder().setIdempotencyKey(external.getIdempotencyKey()).build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+    }
+
+    @Test
+    void c235_identicalSignalsSentTogetherAdmitExactlyOneAndEveryOtherIsAReplayWithNoDuplicatedEffect() throws Exception {
+        backend.faultsAdvertised = true;
+        var d = definition("c235").addSteps(startWorkloadStep()).addSteps(checkpointStep("cp")).addSteps(resumeStep("cp"))
+                .addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        backend.last().request();
+        var signals = List.of(
+                signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("cp")).build(),
+                signalOf(id).setBarrier(RemoteProto.BarrierSignal.newBuilder().setName("go")).build(),
+                signalOf(id).setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build());
+        for (var signal : signals) {
+            int callers = 8;
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var results = new java.util.concurrent.ConcurrentLinkedQueue<RemoteProto.SignalDisposition>();
+            var pool = Executors.newFixedThreadPool(callers);
+            try {
+                var futures = new ArrayList<java.util.concurrent.Future<?>>();
+                for (int i = 0; i < callers; i++) futures.add(pool.submit(() -> {
+                    start.await();
+                    results.add(principal.scenarios.signalRun(signal).getDisposition());
+                    return null;
+                }));
+                start.countDown(); // every caller is released together, on this explicit state and not after a pause
+                for (var future : futures) future.get(60, TimeUnit.SECONDS);
+            } finally { pool.shutdownNow(); }
+            assertThat(results).as(signal.getSignalCase().name()).hasSize(callers);
+            assertThat(results.stream().filter(r -> r == RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED).count())
+                    .as("exactly one caller changed the run: " + results).isEqualTo(1);
+            assertThat(results.stream().filter(r -> r == RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED).count()).isEqualTo(callers - 1);
+            if (signal.getSignalCase() == RemoteProto.SignalRunRequest.SignalCase.CHECKPOINT_ARRIVAL)
+                awaitRun(id, r -> r.getResumedWorkloadCheckpointsList().contains("cp")); // the engine's own grant, before the completion
+        }
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+        var events = streamAll(id, null);
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasBarrierSignalled)).as("one barrier event: no duplicated effect").hasSize(1);
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasCompletionAccepted)).hasSize(1);
+        assertThat(events.stream().filter(e -> e.hasWorkloadCheckpointChanged() && !e.getWorkloadCheckpointChanged().getResumed())).hasSize(1);
     }
 }
