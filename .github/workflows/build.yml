@@ -33,6 +33,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       # The kfake backend is a Go sidecar: Gradle builds it and runs the backend contract suite against it
       # through the gRPC adapter, so Go must be on the PATH. go.mod is the single source of truth.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -79,6 +83,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       - run: bash .github/scripts/gradle-retry.sh :kestrel-backends:kfake:generateGoWire
       # The module builds with plain Go once the bindings are generated, as AGENTS.md says a developer can. Vet and the race
       # tests (the kfake feasibility spike included, docs/spikes/kfake-feasibility.md) run once, in the jvm job, as
@@ -102,6 +110,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
@@ -142,6 +154,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: managed-qualification-source
@@ -180,6 +196,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: kestrel-backends/kfake/go.mod
@@ -200,6 +220,10 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        with:
+          # Pull request and feature-branch runs write the dependency cache too (the action's default is read-only off the default
+          # branch), so a rerun or the next push of the same branch does not download every dependency again.
+          cache-read-only: false
       # Buf and protoc-gen-doc are built from kestrel-docs/tools/go.mod.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
