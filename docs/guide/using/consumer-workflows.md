@@ -38,13 +38,10 @@ reference to an action of the wrong kind is refused when the plan is built, and 
 remote client (the id form of the wire carries the names).
 
 ```java
-var plan = new PlanBuilder();
-plan.add("open-probe", new ActorWorkload.Open("probe"));
-// a reusable sequence takes its own namespace, so it can be added again with other parameters
-ActionRef first = epochProbe(plan.scoped("first"), "probe", Optional.empty(), 0);
-ActionRef second = epochProbe(plan.scoped("second"), "probe", Optional.of(first), 1);
-var history = new LeaderEpochHistoryOracle("probe", partition, first, second, "old", "new", "final", 0, 4);
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java:author-ids"
 ```
+
+The `epochProbe` sequence is added twice with different parameters (`old` and `new`), each in its own scope, and the oracle holds the two references it returned. The line that adds `warm-up` shows the edit this is for: it moves every later action one place and leaves every reference where it was.
 
 Before this, the same plan identified an action by its position, an assertion held that number, and inserting one action silently pointed
 the assertion at another. The catalogue revisions that were authored that way keep their positions as frozen `#<n>` ids, so their digests do

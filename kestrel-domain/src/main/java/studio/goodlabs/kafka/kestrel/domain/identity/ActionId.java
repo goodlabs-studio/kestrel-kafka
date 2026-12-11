@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * actions were once identified by position.
  *
  * <p>The legacy form is reserved: {@link #named} refuses it, so an author can never write one. It is created by
- * {@link PlanBuilder#addLegacy}, by decoding the legacy-ordinal wire form and by freezing a legacy plan. In a plan that also has named
+ * {@link studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder#addLegacy}, by decoding the legacy-ordinal wire form and by freezing a legacy plan. In a plan that also has named
  * ids a {@code #<n>} id is an opaque literal: it no longer says anything about position, which is why a reference to it keeps resolving after
  * an action is inserted.
  */
