@@ -190,7 +190,7 @@ class RemoteActorWorkloadsTest {
     }
 
     @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
-        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","1",Map.of());
+        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","2",Map.of());
         var definition=RemoteCatalogue.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(definition.getActorWorkload()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
@@ -215,7 +215,7 @@ class RemoteActorWorkloadsTest {
     }
 
     @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.abortable-end-recovery","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.abortable-end-recovery","2",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var w=d.getActorWorkload().toBuilder();
         boolean found=false;
@@ -233,7 +233,7 @@ class RemoteActorWorkloadsTest {
         assertTrue(found); assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
     }
     @Test void nativeIdentityAndTransactionalOffsetObligationsAreDigestBound() {
-        var n=RemoteCatalogue.definition(Catalogue.instantiate("transaction.native-produce-identity","1",Map.of()));
+        var n=RemoteCatalogue.definition(Catalogue.instantiate("transaction.native-produce-identity","2",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));
         var wrong=n.toBuilder();
         for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setActionOrdinal(1);
@@ -251,7 +251,7 @@ class RemoteActorWorkloadsTest {
         fail("missing explicit transaction timeout");
     }
     @Test void transactionExpiryProfileAndWaitAreDigestBound() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","2",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var w=d.getActorWorkload().toBuilder();
         assertEquals(2000,w.getActors(0).getTransactionTimeoutMillis());
@@ -364,7 +364,7 @@ class RemoteActorWorkloadsTest {
     }
 
     @Test void changedClientObservationObligationChangesDefinitionDigest() {
-        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","2",Map.of()));
         var actor=definition.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasNoAcks()) {
             actor.getActionsBuilder(i).getNoAcksBuilder().setTimeoutMillis(3000);
@@ -372,7 +372,7 @@ class RemoteActorWorkloadsTest {
         assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setActorWorkload(actor).build()));
     }
     @Test void transactionalEndIntentMustBeExplicitAndDigestBound() {
-        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.end-abort-response-loss","1",Map.of()));
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.end-abort-response-loss","2",Map.of()));
         var actor=definition.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasEndTransaction()) {
             actor.getActionsBuilder(i).getEndTransactionBuilder().setCommit(true);
@@ -384,7 +384,7 @@ class RemoteActorWorkloadsTest {
         fail("missing transaction end action");
     }
     @Test void countedFaultLifetimeSurvivesCatalogueEncoding() {
-        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","1",Map.of()));
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","2",Map.of()));
         int armed=0;
         for(var step:definition.getStepsList()) if(step.hasArm()) {
             armed++;
@@ -408,7 +408,7 @@ class RemoteActorWorkloadsTest {
         }
     }
     @Test void exactWireErrorExpectationIsMandatoryAndFingerprintBound() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("produce.after-append-replica-shortfall","2",Map.of()));
         var actor=d.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasWireProduce()) {
             actor.getActionsBuilder(i).getWireProduceBuilder().setExpectedError(0);
@@ -419,7 +419,7 @@ class RemoteActorWorkloadsTest {
         fail("missing exact wire operation");
     }
     @Test void unknownActionAndWrongCheckpointFailClosed() {
-        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","1",Map.of()));
+        var definition=RemoteCatalogue.definition(Catalogue.instantiate("produce.held-head-pipeline","2",Map.of()));
         assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(definition.getActorWorkload().toBuilder().addActions(RemoteProto.ActorAction.getDefaultInstance()).build()));
         var actor=definition.getActorWorkload().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasCheckpoint()) {actor.getActionsBuilder(i).getCheckpointBuilder().setName("different");break;}
@@ -438,7 +438,7 @@ class RemoteActorWorkloadsTest {
         fail("missing group exchange");
     }
     @Test void partitionReadVersionAndCodecAreDigestBoundAndTopicConfigSurvivesEncoding() {
-        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","1",Map.of()));
+        var d=RemoteCatalogue.definition(Catalogue.instantiate("fetch.fenced-epoch-relay","2",Map.of()));
         var a=d.getActorWorkload().toBuilder();
         boolean seen=false;
         for(int i=0;i<a.getActionsCount();i++) if(a.getActions(i).hasWirePartitionRead()) {
@@ -448,10 +448,10 @@ class RemoteActorWorkloadsTest {
             assertThrows(IllegalArgumentException.class,()->RemoteActorWorkloads.decode(a.build()));break;
         }
         assertTrue(seen);
-        var c=RemoteCatalogue.definition(Catalogue.instantiate("produce.compressed-leader-roll-gzip","1",Map.of()));
+        var c=RemoteCatalogue.definition(Catalogue.instantiate("produce.compressed-leader-roll-gzip","2",Map.of()));
         var ca=c.getActorWorkload().toBuilder();ca.getActorsBuilder(0).setCompression(2);
         assertNotEquals(Fingerprint.ofDefinition(c),Fingerprint.ofDefinition(c.toBuilder().setActorWorkload(ca).build()));
-        var oversized=RemoteCatalogue.definition(Catalogue.instantiate("produce.oversized-terminal","1",Map.of()));
+        var oversized=RemoteCatalogue.definition(Catalogue.instantiate("produce.oversized-terminal","2",Map.of()));
         assertEquals("2000",oversized.getCluster().getTopics(0).getConfigsMap().get("max.message.bytes"));
     }
     @Test void externalSlotsAndStaticProfileAreFingerprintBound() {

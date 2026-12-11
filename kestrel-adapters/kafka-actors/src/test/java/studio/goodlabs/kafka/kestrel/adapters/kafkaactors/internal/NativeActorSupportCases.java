@@ -27,6 +27,17 @@ final class NativeActorSupportCases {
         }
         System.out.println("PASS pure native adapter preflight: " + admitted.size() + "/" + plans.size() + " default plans; other plans explicitly refused");
     }
+    /** #455: a plan whose read needs a receipt the executor cannot report is refused before provisioning, never run to a completion claim. */
+    static void readReceiptsTheExecutorCannotProduceAreRefused() {
+        var plan = Catalogue.instantiate("transaction.end-abort-response-loss", "2", java.util.Map.of()).actorWorkload().orElseThrow();
+        if (!NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.allOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class)).isEmpty())
+            throw new AssertionError("every declared read kind is reported by the executor");
+        var refused = NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.of(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.READBACK));
+        if (refused.size() != 1 || !refused.get(0).startsWith("[not implemented] the executor does not report the records of NO_COMMITTED_RECORDS"))
+            throw new AssertionError("unproduced read kind: " + refused);
+        if (NativeActorSupport.unproducibleReads(plan, java.util.EnumSet.noneOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class)).size() != 2)
+            throw new AssertionError("each unproduced kind is refused once");
+    }
     /** Capability rejection: behaviour the Java client cannot express is refused with its reason, never substituted. */
     static void refusalsAreExplicit() {
         var target = ExecutionTarget.of("kfake");

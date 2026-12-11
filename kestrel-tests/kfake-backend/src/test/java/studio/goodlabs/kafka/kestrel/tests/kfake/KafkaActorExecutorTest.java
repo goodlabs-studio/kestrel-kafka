@@ -105,9 +105,13 @@ class KafkaActorExecutorTest {
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
                 i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
+        var authoredPlan = new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload(workload.topic(), workload.actors(), actions);
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var assertion : base.scenario().assertions()) {
-            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
+            // the reads the authored plan declares are its own, not those of the plan it was derived from
+            if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) {
+                assertions.add(studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.oracle(authoredPlan).orElseThrow());
+            } else if (assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle log) {
                 // the three records, then the commit marker
                 assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle(log.witness(), partition, 0, values.size() + 1, expectedLog));
             } else assertions.add(assertion);
@@ -115,8 +119,50 @@ class KafkaActorExecutorTest {
         var scenario = base.scenario();
         var authored = new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(
                 "authored.deferred-identity-ordering", scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline()),
-                true, java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload(workload.topic(), workload.actors(), actions)));
+                true, java.util.Optional.of(authoredPlan));
         run("authored.deferred-identity-ordering", authored);
+    }
+
+    /**
+     * #455: the engine judges what the executor reports it read. The same plan, run for real against kfake, Fails when a managed executor
+     * would report a record the Kafka client did not receive, and is Invalid when it reports no read at all; the real executor Passes.
+     */
+    private static studio.goodlabs.kafka.kestrel.api.ActorExecutor altering(java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations>> change) {
+        var real = new KafkaActorExecutor();
+        return new studio.goodlabs.kafka.kestrel.api.ActorExecutor() {
+            @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return real.clientProfile(); }
+            @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario d, ExecutionTarget t) { return real.unsupported(d, t); }
+            @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
+                var session = real.open(plan, endpoints);
+                return new Session() {
+                    @Override public void execute(int ordinal, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
+                    @Override public List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations> reports() { return change.apply(session.reports()); }
+                    @Override public void close() { session.close(); }
+                };
+            }
+        };
+    }
+
+    private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) throws Exception {
+        var definition = Catalogue.instantiate("produce.held-head-pipeline", "2", Map.of()).definition();
+        try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
+                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+            return kestrel.scenarios().runActors(definition, options, executor, Duration.ofMinutes(5)).scenario().outcome();
+        }
+    }
+
+    @Test void anExecutorThatReportsARecordTheClientDidNotReceiveFailsAndOneThatReportsNoReadIsInvalid() throws Exception {
+        var tampered = altering(reports -> reports.stream().map(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads
+                ? (studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations) new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport(reads.reads().stream()
+                        .map(read -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Read(read.ordinal(), read.kind(), read.isolation(), read.elapsedMillis(),
+                                read.records().stream().map(x -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.ObservedRecord(x.topic(), x.partition(), x.offset(), x.key(), "tampered")).toList()))
+                        .toList())
+                : r).toList());
+        assertThat(outcomeWith(tampered)).as("a wrong record is a failed read").isInstanceOf(ScenarioOutcome.Failed.class);
+        var silent = altering(reports -> reports.stream().filter(r -> !(r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport)).toList());
+        assertThat(outcomeWith(silent)).as("an omitted read is missing evidence").isInstanceOf(ScenarioOutcome.Invalid.class);
+        assertThat(outcomeWith(new KafkaActorExecutor())).as("what the client actually read matches").isInstanceOf(ScenarioOutcome.Passed.class);
     }
 
     /** A second client with the same static instance ID fences the first, which surfaces a non-retriable FENCED_INSTANCE_ID error from its own poll thread. */

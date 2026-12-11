@@ -28,7 +28,7 @@ try (var kestrel = Kestrel.builder().build();
 }
 ```
 
-Use the source module `:kestrel-adapters:kafka-actors` in the Gradle project; it is not yet a published artifact. Native client classes remain outside the domain, application, core and public adapter signatures. The driving adapter depends only on public consumer/domain contracts and the Kafka Java client. Consumers can supply their own `ActorExecutor` for other action families, or use `startExternal` to control native clients and product interventions explicitly.
+The module `:kestrel-adapters:kafka-actors` is published as the optional artifact `kestrel-kafka-actors` (#344). Native client classes remain outside the domain, application, core and public adapter signatures. The driving adapter depends only on public consumer/domain contracts and the Kafka Java client. Consumers can supply their own `ActorExecutor` for other action families, or use `startExternal` to control native clients and product interventions explicitly.
 
 ## Actual source vocabulary
 

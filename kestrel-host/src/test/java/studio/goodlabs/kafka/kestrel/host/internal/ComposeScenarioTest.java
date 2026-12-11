@@ -48,7 +48,7 @@ class ComposeScenarioTest {
     }
 
     private RemoteProto.ScenarioDefinition baseWire() {
-        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "1", Map.of("topic", "orders"), core.features()).getDefinition();
+        return RemoteCatalogue.instantiate(core, "produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders"), core.features()).getDefinition();
     }
 
     private static Step.Witness witness(String name) {
@@ -85,7 +85,7 @@ class ComposeScenarioTest {
         assertThat(out.getAssertionsCount()).isEqualTo(base.getAssertionsCount() + 1);
 
         // The Java composition of the same inputs is the same domain definition: compare through the one inspection.
-        var javaBase = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "1", Map.of("topic", "orders")).definition();
+        var javaBase = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders")).definition();
         var javaComposed = ScenarioValidation.compose(javaBase, new ScenarioExtension("extended-lost-response",
                 List.of(new ScenarioExtension.Checkpoint("baseline", List.of(witness("consumer-check")), false)),
                 List.of(new StateInvariantOracle("consumer expects end offset 1",

@@ -38,7 +38,7 @@ class ExactLogOracleTest {
     }
     @Test void terminalSuccessCannotHideAnIncorrectIntermediateLog() {
         var recipe = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(
-                studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.PRODUCE, "4", Map.of());
+                studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.PRODUCE, "8", Map.of());
         var exact = recipe.scenario().assertions().stream().filter(ExactLogOracle.class::isInstance)
                 .map(ExactLogOracle.class::cast).toList();
         var terminal = exact.stream().filter(x -> x.witness().equals("records")).findFirst().orElseThrow();

@@ -104,18 +104,53 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 	f.arriveAt(t, id, "retried", nil, features)
 
 	completed := []uint32{1, 2, 3, 4, 5, 6, 7}
+	// Action 6 declares a read back of both records: report what this application's own consumer actually read (#455), never the
+	// expectation. The defective application read back one record, and says so.
+	read := &remotev1.ActorReadObservation{ActionOrdinal: 6, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK,
+		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, 2)}
 	if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features,
-		ActorReport: &remotev1.ActorCompletionReport{CompletedActions: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}}}); err != nil {
+		ActorReport: &remotev1.ActorCompletionReport{CompletedActions: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
+			Reads: []*remotev1.ActorReadObservation{read}}}); err != nil {
 		t.Fatalf("reporting completion: %v", err)
 	}
 	return f.awaitTerminal(t, id)
+}
+
+// readPartition reads one partition from its start with the application's own consumer until it holds want records or a bounded
+// wait ends, and reports every record it received as it saw it: the topic, partition and offset, an unset key for a null key.
+func readPartition(t *testing.T, bootstrap, topic string, partition int32, want int) []*remotev1.ActorObservedRecord {
+	t.Helper()
+	cl, err := kgo.NewClient(kgo.SeedBrokers(bootstrap), kgo.FetchIsolationLevel(kgo.ReadUncommitted()),
+		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: {partition: kgo.NewOffset().AtStart()}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var seen []*remotev1.ActorObservedRecord
+	for len(seen) < want && ctx.Err() == nil {
+		cl.PollFetches(ctx).EachRecord(func(r *kgo.Record) {
+			record := &remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
+			if r.Key != nil {
+				key := string(r.Key)
+				record.Key = &key
+			}
+			if r.Value != nil {
+				value := string(r.Value)
+				record.Value = &value
+			}
+			seen = append(seen, record)
+		})
+	}
+	return seen
 }
 
 func TestWorkflow_aGoConsumerComposesACatalogueScenarioWithItsOwnObligationAndTestsItsOwnClient(t *testing.T) {
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	base, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(), &remotev1.InstantiateScenarioRequest{
-		Id: lostResponseDefinition, Revision: "1", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
+		Id: lostResponseDefinition, Revision: "2", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
 	if err != nil {
 		t.Fatalf("instantiating the base: %v", err)
 	}

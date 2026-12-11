@@ -15,7 +15,7 @@ a list kept by hand goes stale, so the notices of a distribution are derived fro
 ## In the distributions
 
 - **Source and binary jars** (`kestrel-core`, `kestrel-backend-kfake`, `kestrel-junit5`, `kestrel-backend-kafka`,
-  `kestrel-backend-kafka-managed`, and the sidecar's main, sources and Javadoc jars) hold KESTREL's own code and carry `LICENSE` and
+  `kestrel-backend-kafka-managed`, `kestrel-kafka-actors`, and the sidecar's main, sources and Javadoc jars) hold KESTREL's own code and carry `LICENSE` and
   `NOTICE` in `META-INF`. They bundle no third-party Java library: their dependencies are declared in the POM and resolved by the
   consumer, with their own licences.
 - **Sidecar source jar.** It includes the vendored kfake source with its `LICENSE` and `PATCHES.md` (and its `go.mod` and `go.sum`).

@@ -63,7 +63,7 @@ class CatalogueAndAuthoringTest {
         try (var k = kestrel()) {
             var descriptors = k.catalogue().listDescriptors();
             assertEquals(Catalogue.list().size(), descriptors.size());
-            var lost = k.catalogue().describe(new Catalogue.Reference(Catalogue.PRODUCE, "3"));
+            var lost = k.catalogue().describe(new Catalogue.Reference(Catalogue.PRODUCE, "7"));
             assertEquals(Catalogue.WorkloadForm.LEGACY_PHASES, lost.workloadForm());
             assertEquals(List.of("topic", "prefix"), lost.parameters().stream().map(Fragment.Parameter::name).toList());
         }
@@ -71,11 +71,11 @@ class CatalogueAndAuthoringTest {
 
     @Test void instantiationRetainsCanonicalBoundArgumentsAndPinsTheExactRevision() throws Exception {
         try (var k = kestrel()) {
-            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "3");
+            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "7");
             var bound = k.catalogue().instantiate(ref, Map.of("topic", "orders"));
             assertEquals(Map.of("topic", "orders", "prefix", ""), bound.arguments());
-            assertEquals("3", bound.revision());
-            assertEquals("4", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "4"), Map.of()).revision());
+            assertEquals("7", bound.revision());
+            assertEquals("8", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Map.of()).revision());
         }
     }
 
@@ -84,7 +84,7 @@ class CatalogueAndAuthoringTest {
             var unknown = new Catalogue.Reference(Catalogue.PRODUCE, "latest");
             assertThrows(NoSuchElementException.class, () -> k.catalogue().describe(unknown));
             assertThrows(NoSuchElementException.class, () -> k.catalogue().instantiate(unknown, Map.of()));
-            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "3");
+            var ref = new Catalogue.Reference(Catalogue.PRODUCE, "7");
             assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("nope", "x")));
             assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("topic", "9 bad topic")));
             var offset = new Catalogue.Reference(Catalogue.OFFSET, "1");
@@ -94,13 +94,13 @@ class CatalogueAndAuthoringTest {
 
     @Test void inspectionReportsTheUnionAndEachVariantWithoutSelectingOne() throws Exception {
         try (var k = kestrel()) {
-            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "4"), Map.of()).definition();
+            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Map.of()).definition();
             var flat = k.scenarios().inspect(plain);
             assertTrue(flat.variants().isEmpty());
             assertEquals(plain.scenario().requiredCapabilities(), flat.union());
 
             var base = authored("orders").build();
-            var inject = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(Catalogue.PRODUCE, "4", Map.of())
+            var inject = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(Catalogue.PRODUCE, "8", Map.of())
                     .scenario().steps().stream().filter(Step.Inject.class::isInstance).toList();
             List<Step> plainSteps = List.of(new Step.StartWorkload(), new Step.AwaitWorkload());
             var withFault = new java.util.ArrayList<Step>(plainSteps);

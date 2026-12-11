@@ -18,7 +18,19 @@ The existing host contract suite checks discovery/description, exact revision re
 
 ## Record-level revisions and evidence
 
-`produce.after-apply-response-loss-retry` revision 2 preserves the original checkpoints and fault/identity assertions and adds `ExactLogAssertion` over a complete read-committed witness with explicit offsets, keys and values. The consumer still checks acknowledged sends and readback through its own endpoint. `transaction.commit-abort-record-visibility` revision 1 checks two partitions: one committed and one aborted record per partition, the two control-marker gaps, the complete read-committed and read-uncommitted views. These are final-state visibility assertions for this isolated workload, not a general proof of transaction atomicity during concurrent consumption. Both require uncompressed small logs. `state.read.log` is capability negotiated; unsupported backends do not run these recipes. A returned unavailable, partial, wrong-partition or malformed witness never passes exact-log.
+`produce.after-apply-response-loss-retry` revision 6 (originally revision 2) preserves the original checkpoints and fault/identity assertions and adds `ExactLogAssertion` over a complete read-committed witness with explicit offsets, keys and values. The consumer still checks acknowledged sends and readback through its own endpoint. `transaction.commit-abort-record-visibility` revision 3 (originally revision 1) checks two partitions: one committed and one aborted record per partition, the two control-marker gaps, the complete read-committed and read-uncommitted views. These are final-state visibility assertions for this isolated workload, not a general proof of transaction atomicity during concurrent consumption. Both require uncompressed small logs. `state.read.log` is capability negotiated; unsupported backends do not run these recipes. A returned unavailable, partial, wrong-partition or malformed witness never passes exact-log.
+
+## Required client readback (#455)
+
+A phase that declares a `readback` is a verdict-bearing obligation, not advice to the harness. Instantiation adds one `ReadbackAssertion` (feature `scenario.assert.readback.v1`) holding every declared phase by its zero-based position, and the workload reports what it actually read in `WorkloadReport.readbacks`. The contract is one: a positional prefix per topic-partition at the actual offsets, exact key (unset is not empty), value and declared isolation; records after the prefix do not fail it and nothing proves absence after the prefix. A run completed without the readback is `INVALID` and never `PASSED`; a differing one is `FAILED`; a report that states no isolation, or claims nothing, is refused as `INVALID_ARGUMENT` without changing the run. The same matching is applied to the Java `ExternalRun.Legacy.readback(...)` completion.
+
+Revisions that declared a readback without judging it were replaced under the lifecycle above, as new immutable revisions with the same workload, and the originals were retired: `produce.after-apply-response-loss-retry` 1 to 4 (now 5 to 8), `transaction.commit-abort-record-visibility` 1 and 2 (now 3 and 4), `produce.leader-move-retry` 1 (now 2), `metadata.produce-fetch-roundtrip` 1 (now 2) and `produce.after-apply-timeout-retry` 1 (now 2). The retired definitions remain in the versioned source and in earlier pinned distributions. Typed actor plans are covered by the next section.
+
+## Required reads of a typed actor plan (#455)
+
+A typed plan that declares a data read (`Readback`, `ReadTopics`, `ReadValuesWindow` without a log witness, `NoCommittedRecords`) is judged on what the client reports it read. Instantiation derives one `ActorReadAssertion` (feature `scenario.actor-read.v1`) from the plan, by action ordinal, and the client reports one `ActorReadObservation` per such action in `ActorCompletionReport.reads`: the records it received (topic, partition, offset, key, value) under the isolation it read with. A prefix read applies the same positional-prefix rule as the legacy readback, per declared topic; a window read is exact (the values read from its one partition are the declared values and nothing else, so an empty window means nothing was visible) and must have been read for at least its declared duration. A run completed without a declared read is `INVALID`, a differing one `FAILED`, and a receipt that is not for exactly a declared read (another ordinal or kind, an undeclared topic or partition, a short window, an unstated isolation, a read reported twice) is refused `INVALID_ARGUMENT` without changing the run. A window that names a log witness is answered by its named read, as before. A managed executor reports what its Kafka client polled and never builds a receipt from the expected records of its own action; a plan whose read kind an executor cannot report is refused `Unsupported` at preflight.
+
+Every typed entry that declares such a read was replaced under the lifecycle above by the next revision with the same recipe, and the earlier revision was retired (`produce.acknowledgment-modes` 2 is now 3, every other affected entry 1 is now 2); a request for a retired revision is an unknown revision. The domain test `ActorReadCatalogueTest` holds that every registered typed entry carries exactly the reads its plan declares.
 
 See [terminal run evidence](terminal-run-evidence.md). Catalogue IDs/revisions are fixed; generated remote bindings are sufficient.
 
@@ -43,10 +55,10 @@ The input syntax is the existing typed parameter syntax: full-match string const
 
 | Recipe | Revision | Parameters (default) |
 | --- | --- | --- |
-| `produce.after-apply-response-loss-retry` | 1, 2 | none; historical definitions and human instructions retained |
-| `produce.after-apply-response-loss-retry` | 3, 4 | topic (`t`), record prefix (empty) |
-| `transaction.commit-abort-record-visibility` | 1 | none; historical definition and human instructions retained |
-| `transaction.commit-abort-record-visibility` | 2 | topic (`t`), record prefix (empty) |
+| `produce.after-apply-response-loss-retry` | 5, 6 | none; the readback-enforcing successors of revisions 1 and 2 |
+| `produce.after-apply-response-loss-retry` | 7, 8 | topic (`t`), record prefix (empty); the successors of revisions 3 and 4 |
+| `transaction.commit-abort-record-visibility` | 3 | none; the successor of revision 1 |
+| `transaction.commit-abort-record-visibility` | 4 | topic (`t`), record prefix (empty); the successor of revision 2 |
 | `consumer.offset-commit-after-apply-timeout` | 1, 2 | topic (`t`), group (`catalogue-group`), next offset (`2`, 1–8) |
 | `produce.leader-move-retry` | 1 | topic (`t`), record prefix (empty) |
 

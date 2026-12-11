@@ -1,0 +1,997 @@
+# Consumer API consolidation: whole-surface design (#525)
+
+**Status:** Proposed for Gate 2 (one approval, jointly with the [operation and evidence algebra](operation-evidence-algebra.md), #526). This is a design record, not an accepted specification: [ADR-0022](../adr/0022-consumer-api-authoring.md) stays the governing boundary until the amendment in section 16.3 is accepted. Nothing here is implemented. Sketches use real current type names and mark every new name as **new**. It answers the nine artifacts of [API_DESIGN.md](../policy/API_DESIGN.md) (map in section 16.1).
+
+**Method.** Every statement about current behaviour was read from the code at commit `8c83b0ea` (`kestrel-bootstrap` `api/*`, `kestrel-application` ports, `kestrel-domain` scenario and assertion packages, `kestrel-protocol` `remote.proto`, `kestrel-host`, `adapters/junit5`, `kestrel-dist/package-classification.txt`). Counts were generated from the sealed hierarchies, not estimated. Ergonomics baselines (section 14.2) are measured from the named test files on that commit; "after" figures are targets, not measurements.
+
+## 0. One-screen summary
+
+### 0.1 Decisions this document asks you to accept
+
+| # | Decision | Section |
+|---|---|---|
+| D1 | `Kestrel` stays the entry point. Execution becomes one value, **`ExecutionRequest`** = Definition x Target x Binding x Policy, with canonical **`Preflight`** and two typed starts: `start(Hosted)` returns a `RunHandle`, `startExternal(External)` returns an `ExternalRun`. The 23 start/validate/run overloads of `ScenarioAccess` (26 public methods in all) collapse into that model; no builder wrapping of the old overloads. | 3 |
+| D2 | Bindings are a sealed family: **None, Managed(executor ref), Operations(consumer-supplied `ActorExecutor` or `PhaseExecutor`), Native(`Workload`)** for hosted runs, and **External** (consumer drives the control lane) as the advanced mode. Managed and Operations share one SPI and one engine driver. | 3, 8 |
+| D3 | Preflight returns a structured report (definition, binding, executor, target; each ESTABLISHED / REFUSED / UNDETERMINABLE) and maps onto the existing outcomes: invalid -> `Invalid`, unsupported -> `Unsupported(PREFLIGHT)`. It is never a token and never proof of execution. | 3.3 |
+| D4 | Remote keeps **two creation RPCs** (`CreateRun`, `CreateManagedRun`) so an old host can never ignore a mode field. `ValidateManagedRun` is replaced by one read-only **`PreflightRun`**. `SignalWorkload` is replaced by **`SignalRun`** with a discriminated `oneof` (a new RPC name for the same reason). `ListScenarios` and `DescribeScenario` are removed (superseded by descriptors + instantiate). 39 RPCs become 37. | 2.2, 11 |
+| D5 | Three API levels (consumer / authoring / SPI) added to `package-classification.txt` as a level column plus a `@Spi` marker for mixed legacy packages; an ArchUnit rule forbids consumer-level signatures exposing SPI types. Only two new packages (`api.authoring`, `api.spi`). | 4 |
+| D6 | Stable **symbolic action ids** (`ActionId`, referenced by `ActionRef`) replace action ordinals in the portable model. Legacy catalogue revisions keep their exact digests through a derived `#<n>` id form; new and consumer-authored definitions use names. | 5 |
+| D7 | `cluster.faults()` is the **tracked** lifecycle; the raw `FaultInjectionPort` moves behind an explicit SPI accessor. Selector and fault factories name the phase explicitly. | 6 |
+| D8 | Run synchronization is built on existing streams: a typed `RunEvent` cursor, `awaitEndpoints`, `arriveAndAwaitResume`, bounded `await(RunCondition, bound)`. **No new wait RPC**; one new run event (`endpoints_published`) and an optional `await_resume_millis` on checkpoint arrival close the only races. | 7 |
+| D9 | `@Kestrel` (JUnit) is renamed **`@KestrelTest`**; the extension injects the real `Kestrel` facade; `Scenarios` becomes a thin outcome-mapping helper. `WorkloadDriver` (a port) leaves the consumer surface. | 9 |
+| D10 | Provenance becomes complete: definition digest and backend implementation version are populated in Java (both are always empty today); the canonical codec and digest move to a shared module. | 10 |
+
+### 0.2 Owner decisions (short list; each has a recommendation)
+
+| # | Question | Recommendation |
+|---|---|---|
+| O1 | Replace `SignalWorkload` with `SignalRun` and accept a breaking, reviewed protocol change (no shim)? | **Yes.** The old shape treats an empty request as "workload finished"; any client that omits `required_features` against an old host would silently complete a run. A new RPC name is refused by old hosts. |
+| O2 | Cut over to symbolic action ids in one tranche, keeping `#<n>` ids only to preserve digests of retired and current immutable catalogue revisions? | **Yes.** Ordinals make inserting an action impossible without silently re-pointing references (46 ordinal fields today: 14 in actions, 32 in oracles). |
+| O3 | Move the canonical definition codec and `definition/v1` digest out of `kestrel-host` into a shared module that `kestrel-core` depends on (protobuf-java becomes a core runtime dependency; it is already on every consumer classpath through the kfake backend)? | **Yes**, so Java and remote report the same digest. The alternative (digest only on the remote path) leaves Java provenance permanently incomplete. |
+| O4 | Distribute (as artifacts of the pinned archive first, public release later and separately authorised): a runnable host distribution, the optional Kafka actor executor, and a generated Go bindings module? | **Yes to all three.** Without the executor and runnable host, "managed reuse" and "remote" workflows cannot be accepted on pinned artifacts (today the packaged consumer test says "the packaged distribution has no managed workload executor"). |
+| O5 | Remote operation bindings in this tranche: external lane only (consumer drives, typed signals), no host-to-consumer callback stream? | **Yes, defer the callback stream.** It is a second remote executor protocol, which the accepted SDK design explicitly excluded; trigger to revisit in section 8.6. |
+
+### 0.3 What contradicted the issue text or the ADRs (details in section 16.4)
+
+`ClusterHandle.faults()` is the **raw** untracked port, not the tracked lifecycle the ADR text and the proposal assume; `RunProvenance.definitionDigest` and `implementationVersion` are hard-coded empty in Java and `ExecutionProvenance.implementation_version` is never set by the host; the catalogue has two parallel vocabularies in Java and two redundant RPCs remotely; the accepted SDK decision "preserve `start`, `startActors`" conflicts with D1 (capabilities are preserved, entry shapes are not); several RPC comments still say PROPOSED for implemented, accepted RPCs.
+
+---
+
+## 1. Scope, non-goals, and fixed premises
+
+In scope: the public Java surface and the versioned remote surface as one design over one Java-owned engine. Out of scope (design implications only): the Go SDK and the YAML adapter (P2), a CLI, backend SPI redesign beyond what a boundary rule requires, the sidecar wire, new Kafka operations (those are the algebra document's).
+
+Fixed premises (not reopened): canonical Java engine and `Kestrel` as the primary entry; managed, consumer-supplied and external modes over the same engine; imperative cluster control retained; remote stays versioned gRPC with host-owned orchestration and no client-side engine; strongly typed validated representations, no `Map<String,Object>` commands; reviewed pre-1.0 breaks with no shims by default; composition never weakens base obligations; `Invalid` for missing required observations, `Failed` for mismatch, `Unsupported` for preflight refusal, `Inapplicable` fails by default (decided in the [SDK proposal](consumer-sdk-contract-proposal.md), verified in `SuitePolicy`/`OutcomeMapping`, not reopened); the readback contract of commit `6915f3b3` (`ReadbackReport`, `ReadbackOracle`, `WorkloadReport.readbacks`) is preserved unchanged.
+
+---
+
+## 2. Surface inventory and disposition
+
+Dispositions: **retain**, **consolidate** (several things become one), **replace**, **reclassify** (stays, level or package changes), **remove**, **defer**.
+
+### 2.1 Public Java entry points
+
+| Item (today) | Role today | Disposition | Notes |
+|---|---|---|---|
+| `Kestrel` (final, `Builder`: `defaultTarget`, `sharedRegistry`, `actorExecutor`) | Facade, owns runs and clusters, closes both | **retain** | Builder gains `policy(RunPolicy)`; `actorExecutor` retained (registers a provider by reference). `backends()` (a `Set<String>`) becomes `backends()` returning `List<BackendInfo>` (name, implementation version). |
+| `Kestrel.ScenarioAccess` (`inspect`, `compose`, `managedExecutors`, `validate` x2, `validateBinding` x2, `validateManaged`, `validateActors`, `start` x7, `startExternal` x2, `startManaged` x2, `startActors`, `runActors`, `run` x4) | 26 public methods, one per (definition kind x binding x options shape) | **consolidate** | `preflight(ExecutionRequest)`, `start(Hosted)`, `startExternal(External)`, `run(Hosted, Duration)`, `inspect`, `compose`, `executors()`. All other methods removed (section 3.5 lists each with its replacement). |
+| `Kestrel.CatalogueAccess` (`list`, `get`, `bind` and `listDescriptors`, `describe`, `instantiate`) | Two parallel vocabularies; `list()` instantiates every entry | **consolidate** | Keep `descriptors()` (renamed from `listDescriptors`), `describe(ref)`, `instantiate(ref, Arguments)`; remove `list/get/bind`. `Arguments` is **new** (typed parameter values validated against declared `Fragment.Parameter` types; wire stays `map<string,string>`). |
+| `Kestrel.ClusterAccess` (`open`/`tryOpen`, with and without target), `Kestrel.OpeningException` | Imperative cluster entry | **retain** | It becomes the only documented way to open a cluster. |
+| `Kestrel.assertPassed(ScenarioResult)` | Throws `AssertionError` unless `Passed` | **retain** | Add overload for `RunHandle.Result<?>`. |
+| `KestrelBootstrap` (`executeScenarioOn` x3, `openCluster`) | Static composition root, used by host and JUnit; also by `PackagedClusterTest` | **reclassify -> SPI** | Consumer docs and tests stop using it (`PackagedClusterTest` uses `KestrelBootstrap.openCluster`; it moves to `Kestrel.clusters()`). |
+| `BackendRegistry` (`discover`, `of`, `names`, `create`, `close`, `isClosed`, ownership helpers) | Owns sidecar processes | **reclassify (split)** | `discover/of/names/close/isClosed` stay consumer-level (registry sharing is a real consumer need, ADR-0014); `create/track/own` become SPI. |
+| `ExternalRun` (`State`, `Completion` = `Bare`/`Legacy`/`Actors`, `awaitChange`, `arrive` x2, `signalBarrier`, `complete`, `steps`, `outcome`, `await`, `cancel`, `close`) | Control lane handle | **retain + extend** | Adds `awaitEndpoints`, `arriveAndAwaitResume`, `awaitCondition`, `events()`, `checkpoints()`, `readbackObligations()` (section 7). `awaitChange` stays as the low-level primitive. |
+| `ExternalWorkloadBinding` (`untyped`, `actors`) | Client profile + intervention choices | **retain** | Becomes the payload of `ExecutionRequest.External`. |
+| `RunHandle<R>` (`State`, `Result`, `steps`, `outcome`, `await`, `cancel`, `close`, `provenance`) | Hosted run handle | **retain + extend** | Implements new `Run<R>` interface; adds `events()`, `await(RunCondition, Duration)`. |
+| `RunOptions` (`target`, `evidenceRetention`) | Per-call options | **replace** | Split into `ExecutionTarget` (retained) and `RunPolicy` (**new**: evidence retention, cleanup bound). |
+| `ExecutionTarget` | Backend + options + endpoints + security | **retain** | Unchanged; secrets stay out of `toString` and provenance. |
+| `RunProvenance` | Definition and execution identity | **retain + complete** | Digest, implementation version, binding digest, lineage populated (section 10). |
+| `ScenarioBuilder` | Fluent `Scenario` assembly, `build*` for four shapes | **retain + reclassify** | Moves to `api.authoring`; `buildPortable(...)` accepts the new `WorkloadContract` (algebra doc, section 8). |
+| `PortableScenario` (`scenario`, `externalWorkload`, `actorWorkload`) | Definition + workload contract | **retain, revise** | The boolean + optional pair becomes the `WorkloadContract` union (algebra doc). Validators unchanged. |
+| `NativeDefinition<R>`, `Workload<R>`, `NativeAssertion<R>` | Java-only native path | **retain** | `Workload.Context` exposes `WorkloadDriver.Checkpoints` (a port type) today; replaced by a consumer-level `Checkpoints` type. |
+| `WorkloadDriver` (+ `Cooperative`, `Checkpoints`) in `application.port.out` | Engine port; leaks through `junit5.Scenarios.run(Scenario, WorkloadDriver)` and the packaged example lambda | **reclassify -> SPI** | Removed from every consumer signature. |
+| `ActorExecutor`, `ActorExecutor.Session`, `ActorExecutorProvider` (+ `Reference`, `Descriptor`), `ManagedExecutorRegistry`, `ManagedActorExecution` | Managed-executor SPI; `ManagedActorExecution` is used by `kestrel-host` | **reclassify -> SPI (`api.spi`), extend** | Becomes the one binding contract for Managed and Operations (section 8). `ManagedActorExecution` stays the single driver. |
+| `ClusterHandle` (`faults()` raw, `faultLifecycle()` default-throws, `mutations()`, `observations()`, `state()`, `events()`, `finish()`, `close()`), `ClusterOpening`, `ClusterEvents`, `FinishedTrace` | Imperative control | **retain, correct** | `faults()` returns the tracked lifecycle; raw port behind `spi()` (section 6). |
+| `FaultInjectionPort` | Raw arming; untracked | **reclassify -> SPI** | Backend authors implement it; consumers use `FaultLifecycle`. |
+| `FaultLifecycle` (`arm`, `armed`, `disarmAll`, `DisarmReport`), `FaultHandle`, `FaultState`, `FaultWait` | Tracked arming | **retain, promote** | Becomes `cluster.faults()`; adds connection-rule and hold-release handles (section 6). |
+| `ClusterMutationPort`, `ClusterObservationPort`, `StateInspectionPort` (returned directly by the handle) | Sub-APIs of the handle | **reclassify -> consumer** | They are consumer-called. `ClusterSession` and `ClusterBackend` stay SPI. |
+| `ExecuteScenario`, `OpenCluster`, `StepProgress` (`application.port.in`) | Composition ports | **reclassify -> SPI** (`@Spi`) | Used by bootstrap, host, JUnit only. |
+| `ScenarioValidation`, `ExternalWorkloadControl`, `StepScenarioRunner` (`application.service`) | Canonical validators, lane, runner | **retain, internal** | Already `internal` in the classification. The facade is the only consumer path. |
+| `Catalogue` (static registry; `Reference`, `Descriptor`, `Entry`, `Phase`, `Operation`, `Readback`, ...) | Shared catalogue | **retain; static access reclassify** | Value types stay consumer-level; static `descriptors/instantiate` are called through the facade. |
+| `Scenario`, `Step`, `Assertion`, oracles, `ScenarioExtension`, `Fragment`, `ScenarioRequirements`, `ActorBinding`, `ActorWorkload`, `ActorReportContract` | Authoring vocabulary | **retain** (changes in sections 5 and the algebra document) | `ActorReportContract.Completion` re-keyed to action ids. |
+| JUnit `@Kestrel`, `KestrelExtension`, `Scenarios`, `ScenarioRuns`, `ClusterRuns`, `OutcomeMapping`, `ScenarioFailedError`, `ScenarioNotVerifiedError`, `ScenarioInfrastructureException`, `ScenarioCancelledException` | JUnit integration | **retain; `@Kestrel` renamed; `Scenarios` reshaped** | Section 9. |
+| `SuitePolicy`, `InapplicablePolicy` | Build-status policy | **retain** | Unchanged; the outcome is never rewritten. |
+| `ScenarioExtension.Checkpoint` | Additive composition anchor | **retain + extend** | Adds action insertions (section 5.5). |
+
+### 2.2 Remote surface: 9 services, 39 RPCs today
+
+Cross-cutting rules that stay unchanged and are not repeated per row: every request carries `required_features` (a feature the host lacks is refused `UNSUPPORTED` before any change) and `host_instance_id` (a restarted host is refused `HOST_RESTARTED`); every mutation is `(scope, idempotency_key, request)` with a semantic fingerprint; a same-key-different-request is `KEY_REUSED_WITH_DIFFERENT_REQUEST`; `Operation` records are never evicted for the life of their scope and are read back with `Operations.Get`; sessions, runs and operation records do not survive a host restart.
+
+| Service | RPC | Disposition | Message / feature / resource-identity notes |
+|---|---|---|---|
+| Host | `GetCapabilities` | retain | `supported_features` is the vocabulary of every `required_features`. Adds features `scenario.preflight.v1`, `scenario.signals.v1`, `scenario.run-sync.v1`, `scenario.action-ids.v1`, `scenario.workload-contract.v1`. `protocol_minor` bumps. |
+| Operations | `Get` | retain | Scopes `session_id`, `creation_scope`, `run_creation_scope`. `CreateManagedRun` shares the run-creation namespace (verified in `HostRuns.create`: one `creations` map keyed by idempotency key; the fingerprint carries the lane). |
+| Sessions | `CreateSession`, `CloseSession`, `FinishSession` | retain | Imperative lane. `session_id` consumer-assigned, backend-process scoped, never reused. |
+| Events | `Subscribe`, `Await` | retain | Imperative event stream and bounded await; cursor by sequence. |
+| State | `ReadState` | retain | Witness reads; `max_witness_bytes` refuse-not-shorten. |
+| Faults | `ArmFault`, `DisarmFault`, `DisarmAllFaults`, `WaitFault`, `GetFault`, `ListFaults`, `ReleaseHold`, `ArmConnectionRule`, `DisarmConnectionRule`, `GetConnectionRule`, `ListConnectionRules`, `WaitConnectionRule` | retain | All twelve are the **tracked** lifecycle (host ledger), which is what Java `cluster.faults()` becomes (D7). Rule ids session-scoped, hold ids backend-assigned and opaque. |
+| Cluster | `ExecuteMutation`, `ExecuteMutationWithResult` | retain | Feature `cluster.mutation.results.v1` for the second. Result kinds exist for five kfake kinds only. |
+| Catalogue | `ListScenarioDescriptors`, `DescribeScenarioDescriptor`, `InstantiateScenario` | retain | Exact `(id, revision)`, never latest; feature `scenario.catalogue.descriptors.v1`. |
+| Catalogue | `ListScenarios`, `DescribeScenario` | **remove** | Redundant with descriptors + instantiate; `ListScenarios` instantiates every entry with defaults (unbounded). Java twin (`list/get/bind`) is removed in the same slice. |
+| Scenarios | `ValidateScenario` | retain | Definition-only, pure; returns capability ids, per-variant sets, `definition_digest`, `required_feature_ids`. |
+| Scenarios | `ComposeScenario` | retain, extend | Feature `scenario.additive-composition.v1`; adds action insertions and `derive` (section 5.5). Comment still says PROPOSED although implemented and accepted. |
+| Scenarios | `ListManagedExecutors` | retain | Bounded deterministic snapshot sorted by reference; feature `scenario.managed-execution.v1`. |
+| Scenarios | `ValidateManagedRun` | **replace by `PreflightRun`** | New RPC (section 3.4). |
+| Scenarios | `PreflightRun` | **new** | Read-only, `oneof binding { none, managed_executor, external }`. Safe to carry a mode oneof because it has no effect: an old host answers `UNIMPLEMENTED`. |
+| Scenarios | `CreateRun` | retain | External lane and no-workload runs. Fields unchanged (`actor_binding = 7`). Key space: principal, own namespace. Fingerprint: definition + target + evidence policy (+ binding digest). |
+| Scenarios | `CreateManagedRun` | retain | Separate RPC by design. Fingerprint adds `managed:<provider id>@<revision>` to the creation fingerprint, so a replay with another provider or lane conflicts. |
+| Scenarios | `GetRun` | retain | Authoritative state. `run_id` server-assigned, opaque, principal-owned, never evicted while the host runs. |
+| Scenarios | `SignalWorkload` | **replace by `SignalRun`** | New RPC with discriminated `oneof` (section 11.1). |
+| Scenarios | `CancelRun` | retain | Idempotent by state; waits up to 15 s; never rewrites a terminal result. |
+| Scenarios | `StreamRunEvents` | retain, extend | Gap-free per run, replay window, terminal event last. Adds bodies `endpoints_published`, `completion_accepted`, `intervention_recorded` (section 7.3). |
+| Scenarios | `ExportRunReport` | retain | Deterministic summary document; not evidence. |
+| Scenarios | `ReadRunEvidence` | retain | Paged, opt-in (`RETAIN_TERMINAL`), frozen at terminal. |
+
+After the change: 9 services, **37** RPCs (-`ListScenarios`, -`DescribeScenario`, -`ValidateManagedRun`, -`SignalWorkload`, +`PreflightRun`, +`SignalRun`). The count is a consequence, not a target.
+
+---
+
+## 3. The execution request model
+
+### 3.1 Concepts
+
+One execution is **Definition x Target x Binding x Policy**:
+
+- **Definition**: what is tested. `PortableScenario` (portable, may come from the catalogue with a verified exact reference) or `NativeDefinition<R>` (Java-only, carries callbacks).
+- **Target**: where it runs (`ExecutionTarget`); never part of the definition or its digest.
+- **Binding**: who performs the declared client operations and how the lane is driven.
+- **Policy**: how long evidence is kept and how long cleanup may take. Suite policies (`SuitePolicy`, `InapplicablePolicy`) stay outside: they decide a build status, never an outcome.
+
+The request is a value. It is what **preflight** judges, what **start** executes, and what maps one-to-one onto the remote creation messages.
+
+### 3.2 Java sketch (new names marked)
+
+```java
+package studio.goodlabs.kafka.kestrel.api;
+
+/** Definition x Target x Binding x Policy. Immutable; holds no resources. */
+public sealed interface ExecutionRequest {
+    DefinitionSource definition();
+    ExecutionTarget target();
+    RunPolicy policy();
+
+    /** Runs whose lifecycle KESTREL drives to the end (no consumer control loop). */
+    record Hosted<R extends WorkloadObservations>(DefinitionSource definition, ExecutionTarget target,
+            HostedBinding<R> binding, RunPolicy policy) implements ExecutionRequest {}
+
+    /** Advanced mode: the consumer drives the control lane through an ExternalRun. */
+    record External(DefinitionSource.Portable definition, ExecutionTarget target,
+            ExternalWorkloadBinding binding, RunPolicy policy) implements ExecutionRequest {}
+
+    // Typed drafts keep invalid combinations unrepresentable at compile time where possible.
+    static Draft.Portable of(Catalogue.Entry entry)           { /* verifies the exact revision (Catalogue.verify) */ }
+    static Draft.Portable of(PortableScenario definition)     { }
+    static <R extends WorkloadObservations> Draft.Native<R> of(NativeDefinition<R> definition) { }
+}
+
+public sealed interface DefinitionSource {
+    /** origin is present only for a verified catalogue entry: exact id, revision, bound arguments. */
+    record Portable(PortableScenario definition, Optional<Catalogue.Entry> origin) implements DefinitionSource {}
+    record Native<R extends WorkloadObservations>(NativeDefinition<R> definition) implements DefinitionSource {}
+}
+
+public sealed interface HostedBinding<R extends WorkloadObservations> {
+    HostedBinding<WorkloadObservations> NONE = /* definition declares no workload */;
+    record Managed(ActorExecutorProvider.Reference executor) implements HostedBinding<WorkloadObservations> {}
+    record Operations(OperationBinding binding)               implements HostedBinding<WorkloadObservations> {}
+    record NativeWorkload<R extends WorkloadObservations>(Workload<R> workload) implements HostedBinding<R> {}
+}
+
+/** New. Replaces RunOptions.evidenceRetention and the hard-coded 15 s CLOSE_BOUND. */
+public record RunPolicy(EvidenceRetention evidence, Duration cleanupBound) {
+    public static RunPolicy defaults() { return new RunPolicy(EvidenceRetention.SUMMARY_ONLY, Duration.ofSeconds(15)); }
+}
+
+public final class Draft {  // fluent, typed
+    public static final class Portable {
+        public Portable on(ExecutionTarget target)                        { }
+        public Portable policy(RunPolicy policy)                          { }
+        public ExecutionRequest.Hosted<WorkloadObservations> unbound()    { }  // definition declares no workload
+        public ExecutionRequest.Hosted<WorkloadObservations> managed(ActorExecutorProvider.Reference ref) { }
+        public ExecutionRequest.Hosted<WorkloadObservations> operations(OperationBinding binding)          { }
+        public ExecutionRequest.External external(ExternalWorkloadBinding binding)                         { }
+    }
+    public static final class Native<R extends WorkloadObservations> {
+        public Native<R> on(ExecutionTarget target) { }
+        public ExecutionRequest.Hosted<R> workload(Workload<R> workload) { }
+    }
+}
+
+public final class ScenarioAccess {
+    public Preflight preflight(ExecutionRequest request);                        // pure; depth per request, section 3.3
+    public <R extends WorkloadObservations> RunHandle<R> start(ExecutionRequest.Hosted<R> request);
+    public ExternalRun startExternal(ExecutionRequest.External request);
+    public <R extends WorkloadObservations> RunHandle.Result<R> run(ExecutionRequest.Hosted<R> request, Duration awaitBound)
+            throws InterruptedException, TimeoutException;                       // start + await + close, as runActors does today
+    public ScenarioRequirements inspect(PortableScenario definition);            // retained
+    public PortableScenario compose(PortableScenario base, ScenarioExtension extension); // retained, extended
+    public List<ActorExecutorProvider.Descriptor> executors();                   // was managedExecutors()
+}
+```
+
+Example (reuse, managed; compare with the 12-line baseline in section 14.2):
+
+```java
+var request = ExecutionRequest.of(kestrel.catalogue().instantiate(ref, Arguments.of("topic", "orders")))
+        .on(target).managed(KafkaActorExecutorProvider.REFERENCE);
+Preflight p = kestrel.scenarios().preflight(request);            // optional; start repeats it
+try (var run = kestrel.scenarios().start(request)) {
+    Kestrel.assertPassed(run.await(Duration.ofMinutes(5)));
+}
+```
+
+### 3.3 Valid and invalid combinations
+
+Rows are the declared workload form of the definition (`Catalogue.WorkloadForm` names `NONE`, `EXTERNAL`, `LEGACY_PHASES`, `ACTOR_PLAN`; a native definition is the fourth kind of row); columns are bindings.
+
+| Definition form | None | Managed | Operations | Native | External |
+|---|---|---|---|---|---|
+| Portable, no workload (`NONE`) | valid | `Invalid` (no typed plan) | `Invalid` | n/a | `Invalid` (nothing to drive) |
+| Portable, untyped external / legacy phases (`EXTERNAL`, `LEGACY_PHASES`) | `Invalid` (workload required) | `Invalid` (not a typed plan; phase recipes are not actor plans) | valid only with a `PhaseExecutor` (section 8.4) | n/a | valid |
+| Portable, typed actor plan (`ACTOR_PLAN`) | `Invalid` | valid if executor supports the whole plan; interventions or barriers -> `Unsupported(PREFLIGHT)` | valid; interventions and barriers must be declared by the binding, else `Unsupported(PREFLIGHT)` | n/a | valid; Java receipt vocabulary must cover the plan, else `Unsupported(PREFLIGHT)` |
+| Native (`NativeDefinition<R>`) | n/a | n/a | n/a | valid; every `NativeAssertion` must accept `R` | n/a |
+
+Constructed through the typed drafts, the n/a cells do not compile; a request built by hand (or decoded remotely) that falls in an `Invalid` cell yields that outcome from preflight and from `start`.
+
+### 3.4 Preflight: structured result
+
+```java
+public record Preflight(Status status, Check definition, Check binding, Check executor, Check target,
+        ScenarioRequirements requirements, Set<String> requiredRemoteFeatures,
+        Optional<DefinitionIdentity> identity) {
+
+    public enum Status { ESTABLISHED, REFUSED, UNDETERMINABLE }
+    public enum Part { DEFINITION, BINDING, EXECUTOR, TARGET }
+    public enum Depth { STRUCTURAL, TARGET }       // STRUCTURAL does no I/O; TARGET asks the backend's static capability question (may launch a sidecar, never opens a cluster)
+
+    public record Check(Part part, Status status, List<Diagnostic> diagnostics) {}
+    public record Diagnostic(Severity severity, String code, String message,
+            Optional<ActionRef> action, Set<CapabilityId> missing) {}
+
+    /** The outcome a start would end with, if any: Invalid or Unsupported(PREFLIGHT). Empty for ESTABLISHED and UNDETERMINABLE. */
+    public Optional<ScenarioOutcome> refusal() { }
+}
+```
+
+Meaning, precisely:
+
+- **ESTABLISHED**: no known refusal at the checked depth. It never means the run will pass, that an executor works, or that the backend honours the plan at runtime.
+- **REFUSED**: a definite refusal. Definition invalid or binding mismatch -> `Invalid`. Unsupported plan, executor vocabulary, receipt vocabulary or missing capability -> `Unsupported(PREFLIGHT)` with the capability ids.
+- **UNDETERMINABLE**: cannot be decided without provisioning or negotiation (a variant whose premise needs the negotiated broker version, an undeclared client profile). Not a refusal. `start` proceeds and the run may still end `Unsupported(RUNTIME)` or `Inapplicable`.
+
+`start` always repeats the canonical checks; a prior `Preflight` is not a token and is never trusted or cached. A refusal at `start` is a terminal run (existing behaviour: invalid binding is a terminal `Invalid`, an unsupported managed plan a terminal `Unsupported` created without provisioning). Looking up an unknown executor reference is not a refusal of the plan: it throws `NoSuchElementException` before any run exists (existing behaviour), and preflight reports it as `BINDING` diagnostic `executor.unknown`.
+
+### 3.5 Java to remote mapping
+
+| Java | Remote | Information loss / difference |
+|---|---|---|
+| `Hosted(NONE)` | `CreateRun`, definition with no workload | none |
+| `Hosted(Managed)` | `CreateManagedRun` (`executor`) | none |
+| `Hosted(Operations)` | no counterpart over the wire. A provider installed in the host (`HostMain --managed-executor`, same SPI) is selected by reference with `CreateManagedRun`. | Intentional: the host never calls consumer code. |
+| `Hosted(Native)` | none | Intentional: Java callbacks are never serialized. |
+| `External` | `CreateRun` + `actor_binding` / definition `client` | none |
+| `preflight(any)` | `PreflightRun` | Java adds `Depth.TARGET` choice; remote always uses target depth because the host owns the registry. |
+| `DefinitionSource.Portable.origin` | `ScenarioDefinition.revision` + `DefinitionProvenance` | Remote definitions have no verified origin claim: a client-supplied revision is a label (accepted SDK design). |
+| `RunPolicy.evidence` | `evidence_policy` | `cleanupBound` has no wire form (host constant). |
+| `ScenarioAccess.run` | `CreateRun` + `StreamRunEvents`/`GetRun` | No synchronous remote RPC; intentional. |
+
+Replacement table for the removed Java overloads: `start(Scenario[,target|options])` -> `of(PortableScenario).unbound()` (a `Scenario` with no workload is a `PortableScenario` from `ScenarioBuilder.buildPortable()`); `start(NativeDefinition, target|options, workload)` / `run(...)` -> `of(NativeDefinition).on(t).workload(w)`; `startManaged(...)`, `startActors`, `runActors`, `validateManaged`, `validateActors` -> `managed(...)` / `operations(...)` + `preflight`; `startExternal(PortableScenario|Entry, options, binding)` -> `external(binding)`; `validate(...)`, `validateBinding(...)` -> `preflight`.
+
+### 3.6 The lane-safety property (preserved and made testable)
+
+The accepted property: **an old host must never be able to ignore an execution-mode field and start a run in another lane**. It is preserved by construction:
+
+1. There is no `execution_mode`, `executor` or `lane` field on `CreateRun`. The managed lane is a different RPC (`CreateManagedRun`). An old host answers `UNIMPLEMENTED`; it cannot degrade the request.
+2. `PreflightRun` and every other read-only RPC may carry a mode `oneof` because it has no effect.
+3. Every mutating RPC whose shape changes in this design is renamed (`SignalRun`), not extended, for the same reason (section 11).
+4. `required_features` stays on every request; a feature the host lacks is refused `UNSUPPORTED` before any change. New definition-derived requirements (`scenario.action-ids.v1`, `scenario.workload-contract.v1`) are computed by the host from the definition (`ScenarioFeatureRequirements`), so a client that forgets to list them is refused too.
+5. Request fingerprints include the lane and provider; a replay with a different lane or provider is `KEY_REUSED_WITH_DIFFERENT_REQUEST`, never a second run.
+
+Conformance rows (new, in `HostContractTest` and Go `lane_safety_test.go`): `CreateManagedRun` on a host without providers is refused `UNSUPPORTED` naming `scenario.managed-execution.v1` and creates no record; the same key replayed on the other lane conflicts; `SignalRun` against a managed run is `INVALID_ARGUMENT` and changes nothing; a request with no `signal` variant is `INVALID_ARGUMENT`; an old-shape `SignalWorkload` call against a new host is `UNIMPLEMENTED`.
+
+---
+
+## 4. API levels, package layout and `package-classification.txt`
+
+### 4.1 Levels
+
+| Level | Audience | Stability promise | Examples |
+|---|---|---|---|
+| **consumer** | Anyone running experiments | Highest; changes are release-noted breaking changes pre-1.0 | `Kestrel`, `ExecutionRequest`, `Preflight`, `RunHandle`, `ExternalRun`, `ClusterHandle`, `FaultLifecycle`, `Catalogue.*`, `ScenarioOutcome`/`ScenarioResult`/`Evidence`, `@KestrelTest` |
+| **authoring** | Experiment authors | High; the portable model | `ScenarioBuilder`, `PlanBuilder` (new), `Faults`/`Selectors` (new), `Step`, `Assertion` and oracles, `ActorWorkload` + actions, `ScenarioExtension`, `Fragment`, `StateQuery`, `FaultRule` |
+| **spi** | Backend and binding authors | Lower; extended with the sealed-set caveat of ADR-0008 | `ClusterBackend`, `ClusterSession`, `BackendProvider`, `FaultInjectionPort`, `WorkloadDriver`, `ActorExecutor`/`OperationBinding` contract, `ActorExecutorProvider`, `ManagedExecutorRegistry`, `ManagedActorExecution`, `KestrelBootstrap`, registry `create`/`track` |
+
+### 4.2 Package layout
+
+No package renames for purity (no duplicate-DTO or rename churn). Two additions and a rule:
+
+- `studio.goodlabs.kafka.kestrel.api` stays consumer.
+- **new** `studio.goodlabs.kafka.kestrel.api.authoring`: `ScenarioBuilder`, `PlanBuilder`, `Faults`, `Selectors`, `Arguments`.
+- **new** `studio.goodlabs.kafka.kestrel.api.spi`: `ActorExecutor`, `ActorExecutorProvider`, `ManagedExecutorRegistry`, `ManagedActorExecution`, `OperationBinding`/`PhaseExecutor` (section 8), `KestrelBootstrap` (moved from `bootstrap`).
+- Mixed legacy packages are classified by **level + type marker**: `application.port.in` is consumer except `ExecuteScenario`, `OpenCluster`, `StepProgress`, which carry **`@Spi`** (new marker annotation, class retention); `application.port.out` is spi except the three handle sub-APIs (`ClusterMutationPort`, `ClusterObservationPort`, `StateInspectionPort`) which carry **`@Consumer`**.
+
+### 4.3 `package-classification.txt` changes
+
+Today the file has two kinds, `public` and `internal`, and two readers (`PublicApiBoundary`, `verifyDistribution`). Proposed grammar: `<kind> <pattern>` where kind is `public-consumer`, `public-authoring`, `public-spi` or `internal`; every reader that treated `public` as one kind treats the three `public-*` as public. Proposed lines (replacing the nine `public` lines at the head of the file):
+
+```
+public-consumer  studio.goodlabs.kafka.kestrel.api
+public-authoring studio.goodlabs.kafka.kestrel.api.authoring
+public-spi       studio.goodlabs.kafka.kestrel.api.spi
+public-consumer  studio.goodlabs.kafka.kestrel.application.port.in
+public-spi       studio.goodlabs.kafka.kestrel.application.port.out
+public-consumer  studio.goodlabs.kafka.kestrel.domain.outcome
+public-consumer  studio.goodlabs.kafka.kestrel.domain.event
+public-consumer  studio.goodlabs.kafka.kestrel.domain.cluster
+public-consumer  studio.goodlabs.kafka.kestrel.domain.capability
+public-consumer  studio.goodlabs.kafka.kestrel.domain.compatibility
+public-authoring studio.goodlabs.kafka.kestrel.domain.scenario
+public-authoring studio.goodlabs.kafka.kestrel.domain.assertion
+public-authoring studio.goodlabs.kafka.kestrel.domain.fault
+public-authoring studio.goodlabs.kafka.kestrel.domain.state
+public-authoring studio.goodlabs.kafka.kestrel.domain.kafka
+public-consumer  studio.goodlabs.kafka.kestrel.bootstrap          # BackendRegistry (consumer subset); KestrelBootstrap moves to api.spi
+public-consumer  studio.goodlabs.kafka.kestrel.adapters.junit5
+public-spi       studio.goodlabs.kafka.kestrel.adapters.compatibility
+public-spi       studio.goodlabs.kafka.kestrel.adapters.grpc
+public-spi       studio.goodlabs.kafka.kestrel.adapters.kafkaactors   # an SPI implementation, optional, not a consumer API
+public-consumer  studio.goodlabs.kafka.kestrel.host                  # not published; unchanged
+public-spi       studio.goodlabs.kafka.kestrel.backends.kafka
+public-spi       studio.goodlabs.kafka.kestrel.backends.kafka.managed
+internal         ..internal..
+internal         ..wire..
+internal         ..application.service..
+```
+
+**Boundary rule (new, in `PublicApiBoundary`)**: a type at level *consumer* may not expose a level-*spi* type in a public or protected signature, and a level-*authoring* type may not expose *spi*. Consumer -> authoring is allowed (a consumer reads `ScenarioOutcome` and passes a `PortableScenario`). The rule makes the current leaks visible and failing: `Workload.Context.checkpoints()` (`WorkloadDriver.Checkpoints`), `ClusterHandle.faults()` (`FaultInjectionPort`), `junit5.Scenarios.run(Scenario, WorkloadDriver)`.
+
+**Sealed-set caveat (ADR-0008)**: adding a case to a sealed hierarchy a consumer switches over is a breaking change after 1.0. Level *consumer* sealed hierarchies (`ScenarioOutcome`, `RunEvent`, `ExecutionRequest`, `HostedBinding`, `Preflight.Status`, `ExternalRun.Completion`) are listed in the release checks; *authoring* sealed hierarchies (`Step`, `ActorWorkload.Action`, assertions) change additively pre-1.0 with release notes.
+
+---
+
+## 5. Identity
+
+### 5.1 Inventory today (read from the code)
+
+| Identity | Today | Problem |
+|---|---|---|
+| Rule | `RuleId(String)` typed | fine |
+| Witness | free `String` name in `Step.Witness(name, ...)` and in every oracle (`ExactLogOracle.witness`, `StateInvariant.*.witness`, `NoLossOracle.logWitnesses`...) | wrong-kind witness only found by the runner; no compile-time kind |
+| Checkpoint | `String` (`AwaitWorkloadCheckpoint.name`, `ActorWorkload.Checkpoint.name`, `ActorWorkload.interventionCheckpoints`, `ActorBinding.Intervention.checkpoint`) | stringly, but resolved by `Steps.workloadCheckpoints` |
+| Actor | `String` id (`Actor.id`, every action's `actor`) | stringly, resolved at construction |
+| Action | **1-based position** in `ActorWorkload.actions` | see below |
+| Readback phase (legacy) | **0-based position** in `Catalogue.phases` (`ReadbackReport.Observation.phase`, `ReadbackOracle.Expected.phase`) | consumers hard-code positions (the packaged test passes `readBack(bootstrap, 2)` and `Observation(2...)`, `Observation(3...)`) |
+| Completion | `ActorReportContract.Completion.completedActions` is `List<Integer>` and must equal `1..N` | ordinal envelope |
+| Receipt | every one of 24 report types has an `ordinal` field keyed to the action | ordinal-keyed |
+
+Counted from the code: **13 action types** hold a reference to an earlier action by ordinal (`PollProduced.produceOrdinal`, `BindGroupCoordinator.lookupOrdinal`, `InitAtCoordinator.lookupOrdinal`, `OffsetRequest.startOrdinal`, `AwaitMemberRequest.startOrdinal`, `AwaitRawProduce.startOrdinal`, `CheckRawConnection.startOrdinal`, `CaptureLeaderEpoch.priorOrdinal`, `EpochEndOffset.currentOrdinal` + `requestedOrdinal`, `SettleTransaction.priorOrdinal`, `RecoverTransaction.priorOrdinal`, `WirePartitionRead.metadataOrdinal`, `AwaitTransactionInit.startOrdinal`); **22 oracle types** hold action ordinals; **24 report types** key receipts by ordinal; `remote.proto` has 81 mentions of "ordinal". Catalogue code computes these by hand (`new ProtocolProbeOracle(...ordinal...)`). Inserting one action shifts every later ordinal and silently re-points or breaks every reference; `ScenarioExtension` avoids the problem only by never inserting actions ("preserving actor ordinals").
+
+### 5.2 Decision: stable symbolic action ids
+
+**Recommendation (O2):** every planned action carries a stable `ActionId`; references use `ActionRef`; the ordinal survives only as the derived execution index.
+
+```java
+package studio.goodlabs.kafka.kestrel.domain.scenario;          // authoring level, all new
+
+public record ActionId(String value) {                          // [a-z][a-z0-9-]{0,63}, or the frozen legacy form "#<digits>"
+    public static ActionId legacy(int ordinal) { return new ActionId("#" + ordinal); }
+}
+public record ActionRef(ActionId id) {}                         // what a referring action/oracle holds
+public record PlannedAction(ActionId id, ActorWorkload.Action action) {}
+// ActorWorkload.actions becomes List<PlannedAction>; ordinal(i) = i + 1 is derived, used only at the executor boundary.
+
+public final class PlanBuilder {                                // api.authoring, new
+    public ActionRef add(String id, ActorWorkload.Action action) { }   // returns the ref later actions/oracles use
+    public ActionRef addLegacy(ActorWorkload.Action action)      { }   // assigns #<n>; used by catalogue revisions whose digest must not change
+    public ActorWorkload build(String topic, List<ActorWorkload.Actor> actors) { }
+}
+```
+
+Rules: ids are unique within a plan; `#<n>` ids may only be created by `PlanBuilder.addLegacy` and by decoding a legacy definition, and a plan mixing `#` ids with named ids is allowed only after **freezing** (composition, below). References resolve at construction: unknown id, forward reference where the semantics require a prior action, and wrong action kind (for example `AwaitRawProduce.start` pointing at a non-`StartRawProduce`) are `IllegalArgumentException` in Java and `INVALID_ARGUMENT` remotely, with the same message. Receipts, completion and oracles key by `ActionId`. `ActorReportContract.Completion.completedActions` becomes `List<ActionId>` and must equal the plan order (the order check moves from "equals 1..N" to "equals the plan's ids in order").
+
+Why this and not alternatives: positional ordinals cannot survive insertion (fixture 5 of the algebra document is unauthorable); fragment-scoped ordinals still shift within a fragment; content hashes make ids unreadable and change on any parameter edit. Symbolic ids are the form the existing typed refs (`RuleId`, `RunId`) already use.
+
+### 5.3 Typed references (the rest of the family)
+
+| Ref | Wraps | Scope | Resolved by | Notes |
+|---|---|---|---|---|
+| `RuleId` (existing) | rule name | definition (+ session at run time) | fault steps, oracles | retained; also names observation rules |
+| `ActionRef` (new) | `ActionId` | one actor plan | `ActorWorkload.validateAgainst`, `PortableScenario.validateActor` | section 5.2 |
+| `ActorRef` (new) | actor id | one actor plan | same | replaces `String actor` in action records over time; wire stays string |
+| `CheckpointRef` (new) | checkpoint name | definition (steps and plan share it) | `Steps.workloadCheckpoints` | `Intervention.checkpoint`, `ScenarioExtension.Checkpoint.name` take it |
+| `WitnessRef<Q extends StateQuery>` (new) | witness name + query kind | definition | `Step.Witness` creates it; oracles require the right `Q` | `ExactLogOracle` takes `WitnessRef<StateQuery.LogRead>`; wrong-kind witness fails to compile in Java and is refused by the validator remotely |
+| `ReadbackRef` (new) | named readback | definition | `Readback`/`ReadTopics` actions and `ReadbackOracle` | legacy phases expose their positional phase through `run.readbackObligations()` (section 7.4) instead of consumers counting |
+
+`Step.Witness.of(name, query, guarantee, timing)` (new) returns a `Witness<Q>` holding both the step (`.step()`) and the typed ref (`.ref()`), so a witness name is written once. Static `of(...)` factories on the other refs validate the same syntax the wire does.
+
+Wire: all are strings. Typedness is a property of the Java types and of the validator's reference-resolution table; no wire shape needs a second form except action references (5.4).
+
+### 5.4 Remote and digest handling
+
+```proto
+message ActionRef { oneof ref {
+  string id = 1;        // symbolic (scenario.action-ids.v1)
+  uint32 ordinal = 2;   // legacy form: valid only when every action of the plan lacks an id
+}}
+message ActorAction {
+  /* existing oneof kind = 1..108 unchanged */
+  string id = 200;      // new; absent => derived "#<ordinal>"
+}
+// Every existing uint32 *_ordinal / start_ordinal / prior_ordinal field becomes ActionRef (old numbers reserved).
+```
+
+- A plan is either **legacy-shaped** (no action has `id`; every reference is an `ordinal`) or **symbolic** (every action has `id`; every reference is an `id`). Mixed is `INVALID_ARGUMENT`.
+- Decoding a legacy-shaped plan assigns `#<n>` ids, so the domain only ever sees `ActionRef`. Encoding a plan whose ids are exactly `#1..#N` in order emits the legacy form.
+- **Digest stability**: `Fingerprint.definitionBody` hashes the legacy shape for legacy-shaped plans, so every existing catalogue revision keeps its exact `definition_digest` (the SDK design requires old revisions to keep their obligations and digests). Symbolic plans hash under the same `definition/v1` domain with ids included; a symbolic plan can never collide with a legacy one because the field sets differ.
+- The host derives `scenario.action-ids.v1` for any symbolic plan; a host without the feature refuses it before any change.
+- Receipts: `ActorControlReceipt.action_ordinal` and the other receipt `ordinal` fields become `ActionRef` the same way; the completion `completed_actions` becomes `repeated ActionRef`.
+
+### 5.5 Composition and insertion
+
+Three kinds are kept distinct because they make different promises about base obligations:
+
+| Kind | What it may change | Promise | Mechanism |
+|---|---|---|---|
+| **Additive extension** | Adds steps at named top-level pauses, appends assertions, **inserts effect-neutral actions** | Every base action, step order, assertion and requirement is preserved; the extension cannot weaken the base; the base verdict is still judged | `ScenarioValidation.compose` (retained) + `ScenarioExtension.actions` (new) |
+| **Fragment** | A reusable parameterised step sequence expanded at decode time | Expanded steps are plain steps; no hidden semantics | `Fragment` (retained). Action-level fragments are deferred (algebra doc, section 6) |
+| **Derived definition** | Anything, including effectful actions and rule edits | **No inherited promise.** It is a new experiment with recorded lineage; base assertions are not inherited unless restated | `Derivation` (new): `Derivation.from(base).renamed(name)....build()`; provenance records `derivedFrom` base digest; never labelled as the original exact definition |
+
+```java
+public record ScenarioExtension(String name, List<Checkpoint> checkpoints, List<ActionInsertion> actions, List<Assertion> assertions) {
+    /** Insert planned actions before or after an existing action. New ids must not collide. */
+    public record ActionInsertion(ActionRef anchor, Position position, List<PlannedAction> actions) {}
+    public enum Position { BEFORE, AFTER }
+}
+```
+
+Rules for `ActionInsertion` (refused atomically, never a partial definition): the anchor must exist exactly once; new ids must be unique and symbolic; every inserted action must be **effect-neutral** (`Effect.READ_ONLY` or `Effect.NONE`, a new `ActorWorkload.Action#effects()` classification: reads, probes, waits, observations) because an effectful insertion changes what base oracles measure (an extra Produce changes offsets and would silently fail or re-define the base `ExactLogOracle`); inserted actions may reference base actions by id but base actions never reference inserted ones; a legacy-shaped base is **frozen** first (every `#<n>` becomes a literal opaque id, so every reference keeps resolving) and the output is symbolic; the output has a new name and no inherited catalogue revision (retained rule). An experiment that needs an effectful change is a derived definition.
+
+Insertion is testable as: base `ExactLogOracle` and `RetryIdentityOracle` unchanged and still judged; an inserted `Readback`; `completedActions` order equals the output plan order; references into later actions still resolve.
+
+---
+
+## 6. Faults: tracked lifecycle as the ordinary path
+
+### 6.1 Today
+
+`ClusterHandle.faults()` returns the **raw** `FaultInjectionPort` (untracked; its own javadoc says so) and `faultLifecycle()` is a default method that throws `CapabilityMissing`. ADR-0008 tells scenario-runner users they never call `faults().arm` directly, and the remote `Faults` service is entirely tracked (host ledger). So the ordinary Java path today is the unsafe one.
+
+### 6.2 Decision
+
+```java
+public interface ClusterHandle extends AutoCloseable {        // consumer level
+    FaultLifecycle faults();                                  // tracked; was faultLifecycle(); no default that throws silently-capable
+    ClusterMutationPort mutations();                          // retained, guarded by the handle
+    ClusterObservationPort observations();
+    StateInspectionPort state();
+    ClusterEvents events();
+    FinishedTrace finish();
+    ClusterSpi spi();                                         // @Spi. rawFaults(), session(): the escape hatch, explicit
+    // unchanged: id(), bootstrapEndpoints(), witnessEndpoints(), capabilities(), compatibility(), close()
+}
+public interface FaultLifecycle {                             // retained (arm, armed, disarmAll, DisarmReport) plus:
+    FaultHandle arm(FaultRule rule);                          // request rules
+    ConnectionRuleHandle arm(ConnectionRule rule);            // typed mechanism: new, mirrors ArmConnectionRule
+    Optional<HoldHandle> awaitHeld(FaultHandle rule, Duration bound);   // concrete hold id with release()/abort()
+    DisarmReport disarmAll(Scope scope);                      // REQUEST_RULES | CONNECTION_RULES | ALL; residuals explicit
+}
+```
+
+Behaviour carried unchanged from `FaultLifecycle` and ADR-0014/0015: arm returns after backend acknowledgment; an arm that throws is an effect-unknown, reconciled by disarm-by-id (a `NotFound` is the proof of absence); a rule that cannot be disarmed stays in the ledger as residual and is never silently abandoned; disarm never releases an existing hold; hold has its own lifetime and explicit resolution result; `close()` of the handle releases the cluster and every rule, and does not silently release held traffic. The existing `armed()`/`disarmAll()` linearizability text is kept.
+
+Removing the default that throws: a handle implemented outside the library that does not offer a lifecycle must not compile into a state where `faults()` is callable and fails. The three consumer sub-APIs are mandatory on the handle; a backend without fault arming is `Unsupported` at open (existing `ClusterOpening.Unsupported`), which is where it already belongs.
+
+### 6.3 Selector and fault factories (authoring, new)
+
+The raw construction (`RequestSelector.of(api, topic, partition, new Occurrence(n, OccurrenceScope.TOPIC_PARTITION))`) is a three-part value in nearly every example (#445.2). Phase is named by the factory, never defaulted:
+
+```java
+package studio.goodlabs.kafka.kestrel.api.authoring;
+
+public final class Selectors {
+    public static Request produce(String topic, int partition)  { }   // KnownKafkaIds.PRODUCE
+    public static Request request(KafkaApiKey api)              { }
+    public static final class Request {
+        public Request nth(int n)                { }                  // occurrence 1-based
+        public Request times(int count)          { }                  // lifetime: counted
+        public Request persistently()            { }                  // Occurrence.PERSISTENT
+        public Request perTopicPartition()       { }                  // OccurrenceScope.TOPIC_PARTITION
+        public Request perBroker() / clusterWide() { }
+        public Request group(String g) / broker(int id) / includePending() { }
+        public RequestSelector build()           { }                  // same validation as RequestSelector
+    }
+}
+public final class Faults {
+    public static FaultRule loseResponseAfterApply(RuleId id, RequestSelector s) { /* AFTER_APPLY_BEFORE_RESPONSE + DisconnectConnection */ }
+    public static FaultRule failBeforeApply(RuleId id, RequestSelector s, KafkaErrorCode code)       { /* BEFORE_APPLY + ReturnError */ }
+    public static FaultRule withholdResponse(RuleId id, RequestSelector s)                           { /* BEFORE_SEND + WithholdResponse */ }
+    public static FaultRule holdRequest(RuleId id, RequestSelector s)                                { /* HoldRequest */ }
+    public static FaultRule patchResponse(RuleId id, RequestSelector s, ResponsePatch patch)         { }
+}
+```
+
+Each factory produces the existing `FaultRule(RuleId, RequestSelector, RequestPhase, RuleAction)`; there is no new rule type. A selector a backend cannot evaluate is still refused at arm, never narrowed (`RequestSelector` contract).
+
+---
+
+## 7. Run-handle synchronization
+
+### 7.1 State machines
+
+`RunHandle.State`: `CREATED -> RUNNING -> TERMINAL` (a terminal handle keeps its `Result`). `ExternalRun.State` adds the control lane: endpoints (empty until the workload is active; empty again at terminal), selected checkpoints, `arrived`, `resumed`, signalled barriers, `completed`, `cancelled`, `terminal`. The engine, not the consumer, grants resume.
+
+### 7.2 Java API (built on the existing lane and stream, no new threads)
+
+```java
+public interface Run<R extends WorkloadObservations> extends AutoCloseable {   // new common supertype of RunHandle and ExternalRun
+    RunProvenance provenance();
+    RunHandle.State state();
+    List<StepResult> steps();
+    Optional<RunHandle.Result<R>> outcome();
+    RunHandle.Result<R> await(Duration bound) throws InterruptedException, TimeoutException;       // retained
+    AwaitResult awaitCondition(RunCondition condition, Duration bound) throws InterruptedException;  // new, bounded, not a verdict
+    RunEvents events();                                                                             // new, cursor over typed events
+    void cancel();   void close();
+}
+public sealed interface RunCondition {      // new
+    record EndpointsPublished() ...; record CheckpointArrived(CheckpointRef c) ...; record CheckpointResumed(CheckpointRef c) ...;
+    record StepFinished(String path) ...;  record Terminal() ...;
+}
+public record AwaitResult(Kind kind, long observedSequence, Optional<RunHandle.Result<?>> terminal) {
+    public enum Kind { SATISFIED, TERMINAL_FIRST, CANCELLED, TIMED_OUT }   // never a verdict; TERMINAL_FIRST carries the result
+}
+public interface RunEvents {                // new
+    List<RunEvent> after(long sequence);                                   // retained window; OBSERVATION_LOST if older (typed exception)
+    Optional<RunEvent> next(long afterSequence, Duration bound) throws InterruptedException;
+}
+public sealed interface RunEvent {          // new, mirrors remote RunEvent 1:1
+    long sequence();
+    record StateChanged(...), EndpointsPublished(List<String> bootstrapServers), StepChanged(...), CheckpointArrived(CheckpointRef c),
+           CheckpointResumed(CheckpointRef c), BarrierSignalled(String name), InterventionRecorded(CheckpointRef c),
+           CompletionAccepted(), Terminal(RunHandle.Result<?> result) {}
+}
+// ExternalRun additions
+public List<String> awaitEndpoints(Duration bound) throws InterruptedException, TimeoutException;          // fails fast if terminal first
+public void arriveAndAwaitResume(CheckpointRef c, Optional<ActorBinding.Intervention> receipt, Duration bound)
+        throws InterruptedException, TimeoutException;
+public List<CheckpointRef> checkpoints();                                                                    // from the definition
+public List<ReadbackObligation> readbackObligations();                                                       // section 7.4
+```
+
+Semantics, stated once:
+
+- **Bounded awaiting.** Every wait takes a positive bound. A timeout is not cancellation and does not affect the run (existing `RunHandle.await` rule). A wait never acquires a resource.
+- **Terminal and cancel detection.** If the run ends (or is cancelled) before the condition holds, the wait returns `TERMINAL_FIRST`/`CANCELLED` at once with the result; it never loops forever. This removes the duty the baseline test carries in `awaitState` ("if (state.terminal()) throw ...").
+- **Races.** Await vs terminal: whichever the engine records first in the event sequence wins, deterministically, because both read the same event log. Await vs cancel: cancel never rewrites a recorded terminal result. Two concurrent `arriveAndAwaitResume` for different checkpoints: refused by the existing "only the next selected checkpoint is admitted" rule; for the same checkpoint: idempotent.
+- **Lane serialization.** `arrive`, `signalBarrier`, `complete` stay serialised on one monitor (existing).
+- **Determinism.** Waits are condition waits on recorded events with a real-time bound only as the upper limit; tests inject the bound, they never sleep (`docs/development/test-determinism.md`).
+
+### 7.3 Remote mapping and the "new RPC?" decision
+
+| Java | Remote today | Gap | Decision |
+|---|---|---|---|
+| `awaitEndpoints` | `GetRun.bootstrap_servers` while RUNNING; `StreamRunEvents` emits `RunStateChanged(RUNNING)` | **No event announces endpoint publication, and RUNNING precedes it** (read in `HostRuns.snapshot`: `bootstrap_servers` is filled from the lane's addresses only once published). A client must poll `GetRun`. The Go quickstart does exactly that (a 10 ms sleep loop). | add run event `endpoints_published { repeated string bootstrap_servers }` (tag 7) |
+| `arriveAndAwaitResume` | `SignalWorkload.checkpoint` then poll `GetRun.resumed_workload_checkpoints` | A poll loop per checkpoint | add `await_resume_millis` to the arrival signal (section 11.1): the host answers after resume or the bound, state-based, never an error on timeout |
+| `awaitCondition`, `events()` | `StreamRunEvents` (gap-free, cursor, replay window, terminal last) | none for the above two | no change |
+| terminal/cancel detection | stream `terminal` event; `GetRun` authoritative | none | no change |
+| `CompletionAccepted`, `InterventionRecorded` | visible only by polling `GetRun` (`workload_signalled`, `intervention_receipts`) | polling | add bodies 8 and 9 |
+
+**Decision: no new wait RPC.** `StreamRunEvents` is already the right primitive (cursor, retention, terminal guarantee); a unary `AwaitRun` would re-implement it with a worse failure model. Revisit only if the Go acceptance suite shows more than one hand-written wait helper still needed after the two additions. The three additions are covered by one feature id, `scenario.run-sync.v1`, because a client that relies on them must not run against a host without them. Old readers count unknown event bodies and ignore them (tier 1 of the unknown-item rule), so adding bodies is not breaking for them.
+
+### 7.4 Readback obligations from the definition
+
+The baseline passes readback positions by hand. `ExternalRun.readbackObligations()` returns, from the bound definition, `List<ReadbackObligation(ReadbackRef ref, ReadIsolation isolation, List<ExpectedRecord> expected)>`. For legacy phases the ref is derived from the declared phase position exactly as `ReadbackOracle.Expected.phase` already defines it; for named readbacks it is the symbolic id. `ExternalRun.Legacy.readback(...)` accepts observations keyed by `ReadbackRef`. The oracle, its positional prefix rule, and the `Invalid`-on-missing contract are unchanged.
+
+---
+
+## 8. Consumer operation bindings: "test my implementation"
+
+### 8.1 Problem and relation to the issues
+
+A consumer wants KESTREL to run a recipe while the **consumer's implementation performs the client operations**, with KESTREL coordinating, injecting the fault, witnessing and judging. Today there are two partial answers: `startExternal` (the consumer writes the whole lane loop) and managed execution (KESTREL's own Kafka client; interventions refused). Issues **#345** (test an implementation), **#360** (`EXTERNAL_NATIVE` runtime plans need consumer-provided bindings; 4 plans) and **#361** (plans with external interventions or barriers; 10 plans) ask for one documented binding contract plus a reference binding. The managed executor is the same contract with a KESTREL-provided implementation.
+
+### 8.2 The binding contract
+
+One SPI, extending today's `ActorExecutor` (which already has `clientProfile`, a pure `unsupported` preflight, `open(plan, endpoints)`, `Session.execute`, `reports`, bounded `close`):
+
+```java
+package studio.goodlabs.kafka.kestrel.api.spi;
+
+public interface OperationBinding extends ActorExecutor {   // ActorExecutor name retained; OperationBinding adds the lifecycle below
+    Capabilities capabilities();                           // pure; declares what the binding can honour
+    record Capabilities(boolean interventions, Set<String> barriers, Set<String> externalRuntimeProfiles) {
+        public static final Capabilities OPERATIONS_ONLY = new Capabilities(false, Set.of(), Set.of());
+    }
+    @Override Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) throws Exception;
+
+    interface Session extends ActorExecutor.Session {
+        /** Called once per declared action, in plan order, on the run-owned workload thread. */
+        void execute(ActionRef action, int ordinal, ActorWorkload.Action a) throws Exception;
+        /** Called once when the engine reaches an intervention checkpoint, before resume. */
+        default InterventionReceipt intervene(InterventionContext c) throws Exception { throw new UnsupportedOperationException(); }
+    }
+}
+public interface BindingContext {                          // what the engine gives a binding
+    RunId run();   Clock clock();                          // stable identity for idempotent product-side effects
+    void signalBarrier(String name);                       // only for barriers declared in capabilities()
+}
+public record InterventionContext(CheckpointRef checkpoint, ActorBinding.Intervention choice,
+        RunId run, Duration bound) {}                      // bound = min(checkpoint bound, remaining run deadline)
+public record InterventionReceipt(ActorBinding.Intervention choice) {}   // equals the bound choice; a claim, not proof
+
+/** For legacy phase recipes (section 8.4). */
+public interface PhaseExecutor {
+    ClientProfile clientProfile();
+    void produce(Catalogue.Phase phase, BootstrapEndpoints endpoints) throws Exception;     // ops by Catalogue.Operation
+    List<ReadbackReport.ObservedRecord> readback(Catalogue.Readback expected, BootstrapEndpoints endpoints) throws Exception;
+}
+```
+
+Managed and Operations differ only in who constructs the `OperationBinding`: `Managed(ref)` looks it up in the facade/host registry (`ManagedExecutorRegistry`), `Operations(binding)` is passed inline (Java only). Both run through the one `ManagedActorExecution.driver`; there is no second runner.
+
+### 8.3 How KESTREL invokes the declared operations and judges
+
+1. **Admission before provisioning** (`preflight`): the engine checks the plan against `unsupported(...)` and `capabilities()`: every action the binding cannot perform, every `EXTERNAL_NATIVE` runtime profile not in `externalRuntimeProfiles`, every intervention checkpoint when `interventions` is false, every external barrier not in `barriers` -> `Unsupported(PREFLIGHT)` naming the action ids. A binding/definition mismatch (intervention choices differ from the declared checkpoints) -> `Invalid`.
+2. **Execution**: after endpoints are published the engine calls `open`, then `execute(actionRef, ordinal, action)` for each non-checkpoint action in order. It owns the control lane: at a `Checkpoint` it stops, runs the intervening steps (faults, witnesses, mutations), then grants resume. The binding never sees a recipe id (retained rule: an executor must not choose actions by catalogue identity or turn expectations into observations).
+3. **Interventions (the #361 lifecycle)**: `DECLARED` (plan `interventionCheckpoints`) -> `BOUND` (`ActorBinding` explicit choice per checkpoint: `DIRECT_CONTROL` means no product action, or `EXTERNAL` + a stable `actionId`) -> `VERIFIED` (preflight) -> `ARRIVED` (engine reaches the checkpoint; the lane stops) -> `INVOKED` (`Session.intervene` called **at most once**, with run identity so the product-side action can be idempotent) -> `RECEIPTED` (the returned receipt must equal the bound choice) -> `RESUMED` (engine runs the steps between and grants resume). A throw, a bound overrun, or interruption never advances the lane: the run ends `InfrastructureError` (binding failed; the cause class and checkpoint are in the detail), or `Cancelled` if the run was being cancelled. KESTREL never retries an intervention and does not claim exactly-once external effects.
+4. **Judging**: after the last action the engine admits `reports()` with `ActorReportContract.validateJava` (shape, ids, receipts); a missing required observation ends the run `Invalid`; then it judges the assertions on independent evidence (witnesses and the complete trace). Receipts and intervention receipts are claims and never substitute evidence. The intervention's *product effect* is asserted by the consumer, either inside `intervene` (consumer-owned product verdict) and/or by KESTREL steps/assertions the consumer composed at that checkpoint (`ScenarioExtension.Checkpoint` with `declareIntervention = true`). Generic Kafka verdict and product verdict stay separate; the consumer composes both (`result.outcome() is Passed` and its own product checks).
+5. **Cleanup**: the engine owns the order: close the session (binding releases its clients and runtimes within `RunPolicy.cleanupBound`), publish the completion only after successful cleanup, then close the cluster session before the trace drains (ADR-0012). A binding whose `close` fails ends the run `InfrastructureError`; no successful completion is synthesized.
+
+### 8.4 Legacy phase recipes
+
+`LEGACY_PHASES` and untyped `EXTERNAL` recipes are not actor plans (retained rule), but they are exactly what the packaged consumer runs today (`produce.after-apply-response-loss-retry` revision 8). `PhaseExecutor` lets the consumer supply only the two things it must own, the produce and the readback through its system under test; the engine walks `Catalogue.Entry.phases()`, calls the executor, arrives at each declared checkpoint, waits for resume, builds the `ReadbackReport` keyed by `ReadbackRef` from what the executor actually returned, and completes. This removes the endpoint loop, the checkpoint loop and the positional readback construction from consumer code. A phase operation the executor does not implement is `Unsupported(PREFLIGHT)`.
+
+### 8.5 Remote
+
+The host never calls consumer code (premise). The remote forms of the same workflows are:
+
+| Goal | Remote path |
+|---|---|
+| Run a recipe with KESTREL's client | `CreateManagedRun` with an installed provider |
+| Run a recipe with **my** implementation, my process drives | `CreateRun` + `StreamRunEvents` for `endpoints_published` / `checkpoint` events + `SignalRun(checkpoint_arrival{receipt, await_resume_millis})` + a completion variant. The intervention receipt rides the arrival. |
+| Have the **host** invoke **my** JVM code | Run your own host with your provider installed (`--managed-executor <class>`): same SPI, selected by `CreateManagedRun`. |
+| Intervene on my product | external lane: perform the intervention before arrival, send the receipt with the arrival |
+
+### 8.6 Deferred: host-to-consumer callback stream (O5)
+
+A bidirectional `OpenBindingSession` stream (host sends `Perform(action_id)`, consumer replies with receipts) would keep orchestration host-owned while letting non-JVM consumers be invoked. It is a second remote executor protocol and was excluded by the accepted SDK design. **Trigger to revisit:** the Go acceptance suite for "bind my implementation" still needs a consumer-written checkpoint loop after `arriveAndAwaitResume`, or a second non-JVM consumer asks for it. Until then it is not designed further.
+
+---
+
+## 9. JUnit over the facade
+
+### 9.1 Today
+
+`@Kestrel(backend, options, brokers, topics, kafka, requires, unsupported, inapplicable)` is an annotation in `adapters.junit5` and shares its simple name with the facade `api.Kestrel`; a test file that needs both must qualify one. `Scenarios` offers only `run(Scenario)` and `run(Scenario, WorkloadDriver)`: no portable definitions, no catalogue, no managed, no external, no preflight, and it exposes the engine port `WorkloadDriver`. The extension owns one `BackendRegistry` per root context and resolves `Scenarios` and `ClusterHandle`.
+
+### 9.2 Decision
+
+```java
+@KestrelTest(backend = "kfake")                 // renamed annotation; same attributes, same defaults and policies
+class OrderPublisherTest {
+    @Test void recovers(Kestrel kestrel, Scenarios scenarios) {              // the real facade is injected
+        var request = ExecutionRequest.of(kestrel.catalogue().instantiate(REF, Arguments.of("topic", "orders")))
+                .managed(KafkaActorExecutorProvider.REFERENCE);              // target defaults to the annotation's backend
+        scenarios.require(kestrel.scenarios().run(request, Duration.ofMinutes(5)));   // only Passed returns
+    }
+}
+public interface Scenarios {                    // reshaped, outcome mapping only
+    <R extends WorkloadObservations> RunHandle.Result<R> require(RunHandle.Result<R> result);   // ADR-0008 table via OutcomeMapping
+    <R extends WorkloadObservations> RunHandle.Result<R> run(ExecutionRequest.Hosted<R> request); // convenience: start + await + require
+}
+```
+
+- The extension is an integration layer: it builds one `Kestrel` per root context over the shared registry, injects `Kestrel`, `Scenarios`, `ClusterHandle`, closes the facade (which cancels runs and closes clusters) and reports a failed cleanup.
+- **Outcome mapping is unchanged** (ADR-0008 table, `OutcomeMapping`): `Passed` returns; `Failed` -> `ScenarioFailedError`; `Unsupported`/`Inapplicable` fail by default and abort only under the explicit `SuitePolicy.UNSUPPORTED_IS_SKIP` / `InapplicablePolicy.INAPPLICABLE_IS_SKIP`; `Invalid` -> `ScenarioNotVerifiedError`, never skippable; `InfrastructureError` and `Cancelled` -> their own exception types; an unknown outcome kind is a failure. The KESTREL outcome is never rewritten; the policy only picks `FAILED` vs `ABORTED`.
+- **`@Kestrel` naming clash**: rename the annotation to `@KestrelTest`. The facade `Kestrel` is fixed, so the annotation moves; `@KestrelTest` states the role without suggesting a second entry point. (Not an owner decision; flagged for review in the PR.)
+- `Scenarios.run(Scenario)` and `run(Scenario, WorkloadDriver)` are removed; a no-workload `Scenario` is `buildPortable()` + `unbound()`, a native workload is `Workload<R>`.
+- `ClusterHandle` injection stays (`brokers`, `topics`, `kafka`, `requires` attributes), released with the test context on every exit path.
+
+---
+
+## 10. Outcomes, evidence, provenance, lifecycle
+
+### 10.1 Outcome contract for the new surface
+
+| Situation | Outcome | Where decided |
+|---|---|---|
+| Definition cannot mean one thing; binding does not match; combination in an `Invalid` cell | `Invalid` | preflight and start |
+| Plan, executor, receipt vocabulary or capability not supported | `Unsupported(PREFLIGHT)` with capability ids, before provisioning | preflight and start |
+| Required workload observation never reported (for example a bare completion of a readback recipe) | `Invalid` (existing runner contract, commit `6915f3b3`) | run end |
+| Reported observation differs from the obligation | `Failed` | oracle |
+| Variant cannot be selected on the negotiated target | `Inapplicable` (fails by default in `SuitePolicy` and JUnit) | run |
+| Binding throws, intervention fails, session close fails | `InfrastructureError` | run |
+| Cancel requested and the run was not already an infrastructure error | `Cancelled`; a recorded terminal result is never rewritten | run |
+| Run deadline exceeded | `Failed(DEADLINE_EXCEEDED)` | run |
+
+Only `Passed` is a pass. A remote pass additionally requires at least one verdict assertion, all passed (row C82, unchanged).
+
+### 10.2 Evidence
+
+`RunHandle.Result(scenario, report, judgedEvidence)` and `RunPolicy.evidence` (`SUMMARY_ONLY` | `RETAIN_JUDGED_EVIDENCE`) map to `RunEvidencePolicy` (`RETAIN_TERMINAL`), `ExportRunReport` (summary, not evidence) and paged `ReadRunEvidence` (typed, frozen at terminal, bounded by `max_run_evidence_*`). A workload report is a claim; a pass rests on independent witnesses and the complete trace. All unchanged.
+
+### 10.3 Provenance (completing what the issue asked for)
+
+Read from the code: `Kestrel.provenanceOf(...)` constructs `RunProvenance(name, revision, parameters, Optional.empty(), backend, Optional.empty(), executor)`. **The definition digest and the backend implementation version are always empty in Java**, and the host never sets `ExecutionProvenance.implementation_version` (only reads it). The sidecar's internal `NegotiateResponse.backend_version` exists but no port exposes it.
+
+```java
+public record RunProvenance(DefinitionIdentity definition, ExecutionIdentity execution) {}
+public record DefinitionIdentity(String name, Optional<String> revision, Map<String,String> parameters,
+        String digest, Optional<String> derivedFromDigest) {}           // digest: definition/v1, always present for portable definitions
+public record ExecutionIdentity(String backend, Optional<String> implementationVersion,
+        Optional<ActorExecutorProvider.Descriptor> executor, Optional<String> bindingDigest,
+        Optional<ClientProfile> declaredClient) {}                      // never target options, endpoints or credentials
+```
+
+- **Digest (O3):** the canonical `definition/v1` digest is a walk over the *protobuf* definition (`Fingerprint.definitionBody`, hand-written, ~970 lines in `kestrel-host`), and the domain-to-proto encoder is `RemoteCatalogue.authored` in the same module. Java cannot compute it today. Extract encoder, decoder and digest into a shared module consumed by `kestrel-host` and `kestrel-core`; Java and remote then report identical digests for identical definitions, proven by a parity test over every catalogue entry. Native definitions (callbacks) have no digest and say so (`Optional`).
+- **Backend version:** add `Optional<String> ClusterBackend.implementationVersion()` (SPI; kfake maps `backend_version` from the sidecar handshake; real Kafka reports the broker release it was started with, absent if unknown); populate `ExecutionIdentity.implementationVersion` and the remote `implementation_version`. Absent stays absent; never invented.
+- Retained from the SDK design: provenance identifies the admitted concrete definition and the actual execution choice, not a trusted catalogue origin; a Java `Catalogue.Entry` start verifies the exact revision first; the managed provider descriptor is fixed at admission with its profile as a declaration; provenance is readable after terminal cleanup; no secret ever appears.
+
+### 10.4 Lifecycle, ownership, cancellation, cleanup, concurrency
+
+| Concern | Contract |
+|---|---|
+| Ownership | `Kestrel` owns every run and cluster it started; a run owns its cluster session, its binding session and any workload thread. `Kestrel.close()` seals admission, cancels and joins runs (bounded), closes clusters, closes the registry only if it owns it, and reports incomplete cleanup as `IllegalStateException` with suppressed causes; the facade stays closed. A shared registry is never closed by the facade. |
+| Cancellation | `cancel()` is a request, cooperative by interrupt; a run that finishes cancellation is `Cancelled` unless it was already an infrastructure error; a terminal result is immutable; `await` timeout never cancels; cancelling the event stream never cancels the run. Remote `CancelRun` waits up to 15 s and returns the run as it stands. |
+| Cleanup | Close order: binding session, then cluster session, then trace drain, then assertions (ADR-0012). `close()` waits up to `RunPolicy.cleanupBound` (15 s default) and throws if the run did not finish; a cleanup that fails is an `InfrastructureError`, never a pass. A run cannot close itself. |
+| Concurrency | `Kestrel`, `RunHandle`, `ExternalRun` are thread-safe (the lane is serialised on one monitor). Remote: `max_concurrent_runs` bounds non-terminal runs (new key at the cap: retryable `RESOURCE_EXHAUSTED`, nothing queued), `max_runs_per_principal` is a lifetime cap, `max_streams_per_run` bounds streams. Java has no host cap; a facade-level `maxConcurrentRuns` is not added until a consumer needs it. |
+| Idempotency and reconciliation | Remote creation is `(principal, key, request)`; a lost response is reconciled by replaying the key or `Operations.Get(run_creation_scope)`, never by a new key. `SignalRun` has no key and is idempotent by state with per-variant replay rules (11.1). Java has no keys: a run is a value, not a retried command. |
+| Host restart | Runs, sessions and operation records do not survive; a client holding an old `host_instance_id` is refused `HOST_RESTARTED`; the host never infers that an earlier operation did or did not happen. |
+
+---
+
+## 11. Remote schema changes
+
+### 11.1 `SignalRun`: a discriminated signal
+
+Current `SignalWorkloadRequest` is a flat message with five optional fields (`barrier=4`, `report=5`, `checkpoint=6`, `intervention_receipt=7`, `actor_report=8`) whose meaning is decided by which combination is present, and **an empty request means "the workload has finished"**. Read in `HostRuns.signal`: checkpoint and barrier and final each have different field legality, enforced by hand. The replacement:
+
+```proto
+// New RPC name on purpose: an old host answers UNIMPLEMENTED; it can never read a new request as an empty final signal.
+rpc SignalRun(SignalRunRequest) returns (SignalRunResponse);
+
+message SignalRunRequest {
+  string run_id = 1;
+  repeated string required_features = 2;     // must include scenario.signals.v1
+  string host_instance_id = 3;
+  oneof signal {                             // exactly one; none set is INVALID_ARGUMENT, never "finished"
+    BarrierSignal       barrier            = 10;
+    CheckpointArrival   checkpoint_arrival = 11;
+    LegacyCompletion    legacy_completion  = 12;
+    ActorCompletion     actor_completion   = 13;
+    BareCompletion      bare_completion    = 14;
+  }
+}
+message BarrierSignal     { string name = 1; }
+message CheckpointArrival {
+  string name = 1;
+  InterventionReceipt receipt = 2;           // present exactly when the binding bound an EXTERNAL intervention at this checkpoint
+  uint32 await_resume_millis = 3;            // 0 = return at once; otherwise wait up to this (<= Limits.max_await_millis) for resume, state-based
+}
+message LegacyCompletion  { WorkloadReport report = 1; }   // records and/or readbacks; at least one present
+message ActorCompletion   { ActorCompletionReport report = 1; }
+message BareCompletion    {}
+message SignalRunResponse { Run run = 1; SignalDisposition disposition = 2; }
+enum SignalDisposition { SIGNAL_DISPOSITION_UNSPECIFIED = 0; ADMITTED = 1; REPLAYED = 2; }   // REPLAYED: exact replay, state unchanged
+```
+
+Reserved: nothing is reserved on `SignalRunRequest` (new message). `SignalWorkload`, `SignalWorkloadRequest` and its tags 4-8 are removed; the old RPC name is reserved by never reusing it. The `WorkloadReport.readbacks` field and the report messages are unchanged.
+
+Every existing signal is covered:
+
+| Existing signal (Java `ExternalRun`) | Variant | Presence and invalid-combination rules | Replay rule |
+|---|---|---|---|
+| `signalBarrier(name)` | `barrier` | `name` nonempty, declared by the definition (`externalBarriers`); allowed before the workload is active; refused after terminal or cancel admission | repeat of a given barrier: `REPLAYED`, no change |
+| `arrive(checkpoint)` | `checkpoint_arrival` without `receipt` | `name` is the next selected checkpoint and the workload is active; refused if the binding bound an intervention at it (receipt required) | repeat of an admitted arrival: `REPLAYED` |
+| `arrive(checkpoint, receipt)` (intervention receipt) | `checkpoint_arrival` with `receipt` | receipt must equal the binding's explicit choice for that checkpoint; refused if none bound; carried **only** with arrival (a receipt without arrival has no meaning) | exact replay `REPLAYED`; changed receipt `ALREADY_EXISTS` |
+| `complete(Legacy)` | `legacy_completion` | definition has no typed plan; some assertion reads the workload report (`readsReport`); the report holds at least one record or readback (mirrors `ExternalRun.Legacy`); after every checkpoint has resumed | identical report `REPLAYED`; different `ALREADY_EXISTS` |
+| `complete(Actors)` | `actor_completion` | definition has a typed plan and a bound actor binding; validated by `ActorReportContract.validateJava` against the plan; actions keyed by `ActionRef` | identical `REPLAYED`; different `ALREADY_EXISTS` |
+| `complete(Bare)` | `bare_completion` | allowed for a definition without typed plan; accepted as a claim even when the definition requires a report: the run then ends `Invalid` at judgment (the runner contract), it is not refused at signal time | repeat `REPLAYED` |
+
+Common rules (all variants): a managed run, or a run with no external workload, is `INVALID_ARGUMENT` and changes nothing; a terminal run is returned unchanged (`REPLAYED`); signals are refused once cancellation is admitted; a client that did not list `scenario.signals.v1` is refused `UNSUPPORTED`.
+
+### 11.2 `PreflightRun`
+
+```proto
+rpc PreflightRun(PreflightRunRequest) returns (PreflightRunResponse);   // read-only; feature scenario.preflight.v1
+message PreflightRunRequest {
+  ScenarioDefinition definition = 1;
+  ExecutionTarget target = 2;                 // optional: absent = definition/binding/executor checks only
+  oneof binding { google.protobuf.Empty none = 3; ManagedExecutorReference managed_executor = 4; ActorBinding external = 5; }
+  repeated string required_features = 6;
+  string host_instance_id = 7;
+}
+message PreflightRunResponse {
+  PreflightStatus status = 1;                 // ESTABLISHED | REFUSED | UNDETERMINABLE; unspecified/unknown is never established
+  repeated PreflightCheck checks = 2;         // one per part: DEFINITION, BINDING, EXECUTOR, TARGET
+  ValidateScenarioResponse inspection = 3;    // capability ids, per-variant sets, digest, required_feature_ids
+  Unsupported refusal = 4;                    // set when the start outcome would be Unsupported(PREFLIGHT)
+  RunOutcomeKind refusal_kind = 5;            // INVALID or UNSUPPORTED when REFUSED
+}
+```
+
+Absence of `target` means no capability question is asked (the Java `Depth.STRUCTURAL`). An invalid definition is still `INVALID_ARGUMENT` as `ValidateScenario` answers it; an unknown executor is `NOT_FOUND` (as today); a well-formed unsupported plan is a normal response with `status = REFUSED`.
+
+### 11.3 Other schema edits (additive unless stated)
+
+| Change | Detail |
+|---|---|
+| `RunEvent` | new bodies `endpoints_published = 7`, `completion_accepted = 8`, `intervention_recorded = 9`; existing 2-6 unchanged. Tier-1 unknown-body rule makes this safe for old readers. |
+| `ScenarioDefinition` | `external_workload = 9` and `actor_workload = 17` replaced by `WorkloadContract workload = 19` (algebra document); tags 9 and 17 reserved; legacy-shaped contracts hash exactly as before. Feature `scenario.workload-contract.v1`. |
+| `ActorAction` / receipts | `string id = 200` and `ActionRef` (section 5.4). Feature `scenario.action-ids.v1`. |
+| `ScenarioExtension` (in `ComposeScenarioRequest`) | adds `repeated ActionInsertion` and a `derive` request variant (section 5.5). Feature stays `scenario.additive-composition.v1`; derived definitions add `scenario.derivation.v1`. |
+| `ExecutionProvenance` | `implementation_version` actually populated; adds `optional string binding_digest`. |
+| `DefinitionProvenance` | adds `optional string derived_from_digest`. |
+| Catalogue | `ListScenarios` (tag/rpc) and `DescribeScenario` removed; `CatalogueScenario` retained as the `InstantiateScenario` result. |
+| Reserved names | removed fields/RPCs are `reserved` by number and name; nothing is reused. |
+
+### 11.4 Streaming vs polling, terminal result and evidence retrieval
+
+Streaming is the primary observation path (`StreamRunEvents`: gap-free sequence, bounded replay window with typed `OBSERVATION_LOST`, terminal event last and immutable, a cursor at the terminal event completes immediately, a stream that ends any other way is not a result). Polling is the authoritative fallback (`GetRun`). Terminal result: `Run.outcome` (immutable). Evidence: `ExportRunReport` (deterministic summary; unavailable until terminal: `BUSY`) and `ReadRunEvidence` (opt-in, paged, frozen). A client never infers success from stream end, from `workload_signalled`, or from lost events.
+
+---
+
+## 12. Java and remote divergences
+
+| Capability | Java | Remote | Class | Reason |
+|---|---|---|---|---|
+| Native (`Workload<R>` / `NativeAssertion`) execution | yes | no | intentional | Callbacks are never serialized; remote has closed schema and standard oracles. |
+| Operations binding invoked by KESTREL | yes (in-process) | no (host-installed provider only) | intentional | The host never calls consumer code; non-JVM consumers use the external lane. Revisit trigger in 8.6. |
+| Synchronous `run(request, bound)` | yes | no | intentional | Remote runs are resources with a stream. |
+| `Preflight.Depth.STRUCTURAL` vs `TARGET` | both | target depth when a target is sent | intentional | Host owns the registry. |
+| `RunPolicy.cleanupBound` | settable | host constant | intentional | Remote cleanup is host policy. |
+| Typed `Arguments` | typed builder | `map<string,string>` canonical text | intentional | Wire parameters are textual by contract. |
+| Run events as `RunEvent` values | yes (after S2) | yes | incomplete until S2 | Java has no event cursor on a run today. |
+| `endpoints_published` event | `awaitEndpoints` (blocks on the lane) | none until S2 | incomplete | Section 7.3. |
+| Tracked faults | `faultLifecycle()` optional; `faults()` raw | tracked only | incomplete (Java) | Fixed by D7. |
+| Definition digest | always empty | required, always set | incomplete (Java) | Fixed by D10 / O3. |
+| Backend implementation version | empty | never set | incomplete (both) | Needs `ClusterBackend.implementationVersion()`. |
+| Catalogue: `list/get/bind` | present | `ListScenarios`/`DescribeScenario` present | redundant (both) | Removed together. |
+| Action identity | ordinals | ordinals | incomplete (both) | D6. |
+| Result-bearing mutations | `executeWithResult` | `ExecuteMutationWithResult` | unsupported beyond five kfake kinds | Real-backend results tracked in #57; capability-honest. |
+| `FaultApplied.errorOrigin = BROKER` | representable | representable | unsupported | No backend reports it; nothing is advertised. |
+| Managed execution of plans beyond the adapter's | refused `Unsupported(PREFLIGHT)` | same | unsupported (both, same) | 5 of 162 plans per the accepted SDK status; not a divergence. |
+| Distribution | Maven artifacts + pinned archive | host from the pinned archive | incomplete (both) | Runnable host and Go bindings module (13.3). |
+
+---
+
+## 13. Compatibility, migration and distribution
+
+### 13.1 Policy
+
+Pre-1.0 (`0.1.0-alpha.*`): reviewed breaking changes are allowed, listed in the release notes, and carry no compatibility shims by default. The two documented exceptions are representational, not shims: legacy `#<n>` action ids (they preserve digests and semantics of immutable catalogue revisions) and the legacy-shaped definition hash. Java source/binary compatibility, protocol schema evolution and Kafka protocol compatibility remain separate (API_DESIGN.md): a protocol minor bump plus new feature ids for every wire change; field numbers are never reused; unknown enum/oneof values are never success. After 1.0 a sealed-hierarchy addition at the consumer level is breaking (ADR-0008 B).
+
+### 13.2 What breaks (Java and remote) and the release-note text
+
+| Break | Replacement |
+|---|---|
+| Java: `ScenarioAccess` start/validate overloads, `RunOptions`, `startActors`/`runActors`/`startManaged`, `Kestrel.catalogue().list/get/bind` | `ExecutionRequest`, `preflight`, `start`/`startExternal`/`run`, `descriptors/describe/instantiate` + `Arguments` |
+| Java: `ScenarioBuilder` import path; `ClusterHandle.faults()` return type; `ActorExecutor` package; `KestrelBootstrap` package | `api.authoring.ScenarioBuilder`; `faults()` tracked, `spi().rawFaults()`; `api.spi`; `api.spi.KestrelBootstrap` |
+| Java: action ordinals in constructors and `ActorReportContract.Completion` | `ActionId`/`ActionRef`, `PlanBuilder`, completion by ids |
+| Java JUnit: `@Kestrel`, `Scenarios.run(Scenario[, WorkloadDriver])` | `@KestrelTest`, facade injection, `Scenarios.require/run(request)` |
+| Remote: `SignalWorkload`, `ValidateManagedRun`, `ListScenarios`, `DescribeScenario` | `SignalRun`, `PreflightRun`, descriptors + `InstantiateScenario` |
+| Remote: ordinal reference fields, `external_workload`/`actor_workload` fields | `ActionRef`, `WorkloadContract` (tags reserved) |
+
+Release-note text (to be placed in the release PR, not here): "KESTREL 0.1.0-alpha.N reshapes the consumer API. Execution is now one value, `ExecutionRequest`, with a structured `Preflight`; the per-mode start methods, `RunOptions`, and the duplicated catalogue accessors are removed. The remote API replaces `SignalWorkload` with `SignalRun` (typed signal variants; an empty signal no longer means 'finished'), `ValidateManagedRun` with `PreflightRun`, and removes `ListScenarios`/`DescribeScenario`. Portable definitions identify actions by stable symbolic ids; existing catalogue revisions keep their digests. `@Kestrel` (JUnit) is renamed `@KestrelTest`. Hosts and clients negotiate the new features `scenario.preflight.v1`, `scenario.signals.v1`, `scenario.run-sync.v1`, `scenario.action-ids.v1`, `scenario.workload-contract.v1`; an older host refuses them explicitly. Migration table and before/after examples: docs/guide/using/consumer-workflows.md."
+
+### 13.3 Distribution and installation (O4)
+
+Today a pinned consumer gets the four Maven artifacts plus per-platform sidecars from the checksummed pin archive (`:kestrel-dist:pinnedArchive`, `kestrel-pin.sh`); the host is not an artifact (a non-Gradle consumer assembles its classpath by hand, #445.4), the optional Kafka actor executor is not an approved artifact (so the packaged consumer test states "the packaged distribution has no managed workload executor"), and the Go bindings are generated or vendored per consumer (#445.5).
+
+Proposal (all inside the existing pinned-archive route; publication stays a separate authorised step per ADR-0008 F, and nothing here publishes or tags):
+
+1. **Runnable host distribution**: `kestrel-host-<version>.zip` containing `lib/*.jar`, a `bin/kestrel-host` launcher (`HostMain`), a manifest entry in the pin archive and a check in `:kestrel-dist:verifyDistribution` that the launcher starts, prints `kestrel-host-ready`, and exits cleanly on stdin close. Flags unchanged (`--managed-executor`, `--no-scenarios`, limits).
+2. **Optional executor artifact** `kestrel-actors-kafka` (the existing `adapters/kafka-actors` module), added to the pin archive and the host distribution as an opt-in `--managed-executor` class, with Kafka client dependencies still absent from domain, application and base SDK. Requires the owner to withdraw "not a newly approved published artifact" in ADR-0022 (amendment text in 16.3).
+3. **Go bindings module**: a generated, versioned module (`remotev1`, tracked by `generateRemoteBindings`) published from the release, with `protocol_minor` recorded in its docs; the repository's own acceptance consumer imports it exactly as an outside consumer would.
+4. **Acceptance on the pin**: `:kestrel-dist:acceptPinnedConsumption` runs the Java and Go workflow suites (section 14) against only these artifacts, in a clean consumer without Go toolchain for the Java side and without KESTREL source on either side.
+
+---
+
+## 14. Consumer workflow acceptance suite and ergonomics
+
+### 14.1 The suite (Java and remote)
+
+Java tests live in `kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/` (pinned artifacts only). Remote tests live in `kestrel-tests/remote-go/workflows/` and use only the generated bindings. Each row is Given/When/Then; "positive and deliberately negative" is mandatory for every workflow that judges something.
+
+| # | Workflow | Java test (class.method) | Remote (Go) test | Given / When / Then |
+|---|---|---|---|---|
+| W1 | Reuse | `ReuseWorkflowTest.aCatalogueScenarioRunsManagedAndIsJudgedOnIndependentEvidence` | `workflow_reuse_test.go: TestWorkflowReuse_ManagedRunPasses` | An exact revision with a typed plan and an installed provider / bind, preflight, start / `Passed`, judged evidence present, provenance carries digest, revision, backend version and provider. Negative: `consumer.concurrent-produce-poll` is `Unsupported(PREFLIGHT)` with no provisioning. |
+| W2 | Bind my implementation (typed plan) | `BindOwnImplementationWorkflowTest.aConsumerBindingIsInvokedByKestrelAndADefectiveOneFails` | `workflow_bind_test.go: TestWorkflowBind_ExternalLaneWithTypedSignals` | A consumer client / KESTREL invokes it (Java) or the consumer drives the lane (Go) / correct client `Passed`, a client that never retries `Failed` on KESTREL's witnesses. |
+| W2b | Bind (legacy phases) | `BindOwnImplementationWorkflowTest.aPhaseExecutorDrivesAPhaseRecipeWithoutHardCodedPositions` | `workflow_bind_test.go: TestWorkflowBind_LegacyPhaseRecipe` | `produce.after-apply-response-loss-retry` r8 / `PhaseExecutor` / `Passed`; readback positions come from `readbackObligations`. |
+| W3 | Author | `AuthorWorkflowTest.aNewExperimentIsAuthoredValidatedAndRun` | `workflow_author_test.go: TestWorkflowAuthor_DefinitionRoundTripsAndRuns` | Builder-authored definition with fault factory and symbolic action ids / inspect, preflight, run / `Passed`; a stopped-short implementation `Failed`; the same definition decoded remotely has the same digest. |
+| W4 | Intervene | `InterveneWorkflowTest.aProductInterventionRunsOnceAtADeclaredCheckpoint`, `...aFailedInterventionNeverResumesOrPasses` | `workflow_intervene_test.go: TestWorkflowIntervene_ReceiptRidesTheArrival` | Plan with an intervention checkpoint, reference product binding / run / invoked exactly once with a stable run identity, receipt equals the bound choice, effect asserted independently; failure ends `InfrastructureError`, no resume. |
+| W5 | Compose | `ComposeWorkflowTest.anExtensionAddsObligationsWithoutWeakeningTheBase`, `...aReadActionInsertionKeepsEveryReferenceValid`, `...anEffectfulChangeIsADerivedDefinitionWithLineage` | `workflow_compose_test.go: TestWorkflowCompose_*` | Base + extension / compose, run / both verdicts judged; added failure and preserved base failure are failures; an effectful insertion is refused as an extension and accepted as a derivation with `derived_from_digest`. |
+| W6 | Async | `AsyncRunWorkflowTest.endpointsAndCheckpointsAreAwaitedWithoutPolling` | `workflow_async_test.go: TestWorkflowAsync_EndpointsEventThenArriveAndResume` | External run / `awaitEndpoints`, `arriveAndAwaitResume` / no poll loop, terminal-first returns the result. |
+| W7 | Cancel | `CancelWorkflowTest.cancelNeverRewritesATerminalResultAndCleansUp` | `workflow_cancel_test.go: TestWorkflowCancel_*` | Running run, cancel racing terminal / `Cancelled` or the recorded terminal, cleanup complete, no residual sidecar. |
+| W8 | Preflight refusal | `PreflightWorkflowTest.refusalsAreStructuredAndNothingIsProvisioned` | `workflow_preflight_test.go: TestWorkflowPreflight_*` | Invalid definition, unsupported capability, unknown executor, incompatible combination / `preflight` / per-part diagnostics, `Invalid` or `Unsupported(PREFLIGHT)`, backend never launched at structural depth. |
+| W9 | Missing observations | `MissingObservationsWorkflowTest.aBareCompletionOfAReadbackRecipeIsInvalidAndADifferingReadbackFails` | `workflow_missing_observations_test.go: TestWorkflowMissing_*` | Readback recipe / bare completion, wrong readback / `Invalid`, `Failed`; correct readback `Passed` (preserves #455 contract). |
+| W10 | Imperative control | `ImperativeClusterWorkflowTest.aTrackedFaultIsArmedAwaitedAndCleanedUp` | `workflow_imperative_test.go: TestWorkflowImperative_*` | `Kestrel.clusters().open`, `cluster.faults().arm`, await, `disarmAll(scope)` clean / residual reported, finish evidence. |
+| W11 | Remote reconciliation | n/a | `workflow_reconcile_test.go: TestWorkflowReconcile_LostResponsesReplayEveryMutation` | Replay `CreateRun`/`CreateManagedRun`/`SignalRun` after a dropped response / same operation or `REPLAYED`, same run id, no second run; wrong-lane replay conflicts. |
+| W12 | JUnit | `JUnitWorkflowTest` (`@KestrelTest`) | n/a | Test method with `Kestrel` + `Scenarios` / only `Passed` passes; each non-pass maps per ADR-0008; skip only under explicit policy. |
+| W13 | Pinned distributions | extension of `PinnedConsumptionTest` runs W1-W12 | `acceptPinnedConsumption` Go step | Clean consumer on the pin archive, runnable host + executor + Go bindings / all rows above / pass with no KESTREL source. |
+
+Lane-safety conformance (3.6) and parity (Java digest equals remote digest for every catalogue entry) are contract rows in `HostContractTest`, not workflows.
+
+### 14.2 Baseline measured on commit `8c83b0ea` and targets
+
+Counting rule: non-blank, non-comment lines of consumer-owned orchestration (not the system under test's own client code, not assertions on KESTREL's behaviour). "Distinct abstractions" = distinct KESTREL public types a consumer names in the workflow. "Lifecycle duties" = things the consumer must remember to open, wait for, or close. "Generic assertions outside KESTREL" = Kafka-level checks the consumer writes itself. "Recipe-specific knowledge" = constants the consumer must know about the recipe's internals.
+
+| Workflow (baseline source) | Orchestration lines | Distinct abstractions | Lifecycle duties | Generic assertions outside KESTREL | Recipe-specific knowledge |
+|---|---|---|---|---|---|
+| W2b Bind, legacy phases (`PackagedCatalogueTest.aCatalogueExperimentRunsWithAWorkloadTheTestDrives`, lines 86-132) | **42** (35 test body + 7 `arriveAndAwaitResume`) plus 39 lines of producer/readback helpers | 11 imports from 6 packages (`Kestrel`, `ExecutionTarget`, `RunOptions`, `Catalogue.Reference/Entry`, `ExternalWorkloadBinding`, `ExternalRun`, `ExternalRun.State`, `ExternalRun.Legacy`, `ReadbackReport` + 2 nested, `ReadIsolation`, `ScenarioOutcome`) | 5: close `Kestrel`, close `ExternalRun`, wait for endpoints in a loop, arrive and wait for resume per checkpoint (x3), complete with an exact report | 0 (outcome is decoded by the test) | 4 constants: checkpoint names `ready/baseline/retried`, readback positions 2 and 3, record values, revision `8` |
+| W2 Bind, typed plan (`ConsumerWorkflowsTest.driveLostResponse` + `awaitState` + `pause`, lines 129-181) | **35** (19 drive + 11 awaitState + 5 pause) | 34 imports from 10 packages in the file; the workflow itself names `Kestrel`, `ExternalRun`, `ExternalWorkloadBinding`, `ActorBinding`, `ActorBinding.Intervention`, `ActorReportContract.Completion`, `ClientProfile`, `RunHandle.Result` | 6: as above plus handling a run that ends before the awaited control state | 1 (`readBack(...).containsExactly("before","retried")`) | 5: checkpoint names, the completed-ordinal list `1..7`, actor id `writer`, intervention action id, record values |
+| W3 Author portable (`ConsumerWorkflowsTest.ledgerExperiment` + `authorAndExecuteANewExperiment`) | 23 (definition) + 24 (run) | many (types from `domain.scenario`, `assertion`, `state`, `cluster`, `capability`, `compatibility`) | 4 | 0 | n/a (own experiment) |
+| W3' Author native + JUnit (`PackagedLostAcknowledgementTest`) | **37** (scenario) + 31 (tests) + 25 (workload) + **35** (two hand-written `ApplicationAssertion`s) | **35 KESTREL imports from 11 packages** (51 imports in all; #445.3 says "about fifty") | 2 (JUnit owns the rest) | 2 (the two `ApplicationAssertion`s, each with an unchecked `(Outcome) workload` cast, #445.1) | fault phase and occurrence spelled out as a three-part selector |
+| W1 Reuse, Java managed (`ManagedReuseWorkflowTest.reuseACatalogueScenarioThroughTheManagedProvider`) | ~12 (describe, executors, instantiate, validate, start, await, assert) + 8 lines of provenance assertions | 9 (`Kestrel`, `RunOptions`, `ExecutionTarget`, `Catalogue.*`, `ActorExecutorProvider.*`, `RunHandle`, `ScenarioOutcome`) | 2 | 0 | 1 (provider reference) |
+| W1 Reuse, Go managed (`managed_test.go TestManaged_a...`, lines 50-102) | **50** | generated messages: 8 request/response types | 4: feature negotiation, replay check, terminal wait helper, signal-refusal check | 0 | 1 (recipe id) |
+| Go external quickstart (`quickstart_test.go`, lines 143-247) | **44** control (5 channel+auth, 15 create, 17 await closure, 3 wait ready, 3 signal, 1 terminal) + 12 definition load + **25** verdict check | 6 generated messages | 5: poll loop, final signal, terminal wait, definition file, auth header | **25 lines**: hand-written assertion-name matching against the three assertion names | 3 assertion names |
+| W10 Imperative (`PackagedClusterTest`, `open()` lines 101-105) | 5 to open (`BackendRegistry.discover`, `KestrelBootstrap.openCluster`, `OpenCluster.open`, `ClusterOpening.opened`) | 4 across `bootstrap` and `application.port` | registry close, handle close | n/a | n/a |
+
+Targets after the redesign (stated before building, to be measured in the same way by the suite in 14.1):
+
+| Workflow | Orchestration lines | Distinct abstractions | Lifecycle duties | Generic assertions outside KESTREL | Recipe-specific knowledge |
+|---|---|---|---|---|---|
+| W2b Bind, legacy phases | <= 8 (build request, `startExternal`, `run.drive(phaseExecutor)`, `await`, assert) | <= 7 | 2 (close facade, close run) | 0 | 0 (positions and checkpoint names come from `readbackObligations()` and `checkpoints()`) |
+| W2 Bind, typed plan (operations binding) | <= 10, all inside the `OperationBinding` the consumer owns; no lane code | <= 8 | 2 | 0 | 0 recipe constants (action ids come from the plan) |
+| W3' Author native + JUnit | <= 25 for the scenario via factories and `Selectors`/`Faults`; 0 `ApplicationAssertion` classes for these two checks | <= 25 KESTREL imports, <= 6 packages | 1 | 0 (typed `NativeAssertion<R>` or independent evidence) | 0 |
+| W1 Reuse, Java | <= 6 | <= 6 | 2 | 0 | 1 |
+| W1 Reuse, Go | <= 25 (create, await terminal over the stream, read verdict) | <= 6 messages | 2 | 0 (the verdict helper is the client's single `outcome.kind == PASSED && all assertions passed` check) | 1 |
+| Go external | <= 25 control lines (stream endpoints, `arrive` with `await_resume_millis`, completion) | <= 6 | 3 | 0 | 0 |
+| W10 Imperative | 2 (`kestrel.clusters().open(request)`, close) | 2 | 2 | n/a | n/a |
+
+---
+
+## 15. Ordered implementation plan (cohesive BDD slices)
+
+Each slice is a vertical, test-first capability that migrates consumers/docs/examples in the same change and removes what it supersedes; none merges, tags or publishes without authorization. Dependencies are strict unless marked parallel.
+
+| Slice | Delivers (acceptance = the named suite rows, written first) | Depends on | Migrates / removes |
+|---|---|---|---|
+| **S1 Execution request and preflight (Java)** | `ExecutionRequest`, drafts, `RunPolicy`, `Preflight`, `ScenarioAccess` reduced to the new set; W8 | none | Removes the 23 old start/validate/run overloads and `RunOptions`; migrates `ConsumerWorkflowsTest`, `ManagedReuseWorkflowTest`, `PackagedCatalogueTest`, JUnit and docs to the new calls |
+| **S2 Provenance and codec** (parallel with S1) | Shared definition codec + digest module (O3); `RunProvenance` complete; `ClusterBackend.implementationVersion()`; parity test | none | Removes the empty-provenance gap; moves `Fingerprint.ofDefinition` and `RemoteCatalogue` encoding out of the host |
+| **S3 Run synchronization** | `Run`, `RunEvent`, `RunCondition`, `awaitEndpoints`, `arriveAndAwaitResume`; remote events and `await_resume_millis`; W6, W7 | S1 | Removes consumer-owned wait loops (`awaitState`, `arriveAndAwaitResume` helpers) |
+| **S4 Remote signals and preflight** | `SignalRun` and `PreflightRun`, lane-safety rows, reconciliation W11 | S1, S3 | Removes `SignalWorkload`, `ValidateManagedRun`; regenerates Go bindings; migrates `quickstart_test.go`, `consumer_workflow_test.go`, `managed_test.go` |
+| **S5 Portable model revision** | `WorkloadContract` union, `ActionId`/`ActionRef`/`PlanBuilder`, typed refs, `Arguments`; digest-stable legacy form; re-keyed receipts and completion | S2 | Removes ordinal fields (Java and remote) and the `externalWorkload`/`actorWorkload` pair; catalogue code switches to `PlanBuilder.addLegacy` with a parity test that every existing digest is unchanged |
+| **S6 Composition** | `ActionInsertion`, `Effect`, `Derivation` with lineage; W5 | S5 | Extends `ScenarioValidation.compose`, `ComposeScenario` |
+| **S7 Operation bindings** | `OperationBinding`, `Capabilities`, intervention lifecycle, `PhaseExecutor`, reference product binding, #360/#361 closure criteria; W2, W2b, W4, W9 | S1, S5 | Removes `startActors`/`startManaged` paths (done by S1) and moves the managed executor onto the contract; closes the "managed refuses interventions" gap for consumer bindings |
+| **S8 Fault lifecycle and factories** (parallel) | tracked `cluster.faults()`, `spi()`, connection-rule and hold handles, `Selectors`, `Faults`; W10 | none | Removes the raw-by-default `faults()` and `faultLifecycle()`; migrates `PackagedClusterTest`, examples |
+| **S9 API levels and JUnit** | classification grammar, `@Spi`/`@Consumer`, boundary ArchUnit rule, `api.authoring`/`api.spi` moves, `@KestrelTest`, reshaped `Scenarios`; W12 | S1, S8 | Removes `WorkloadDriver` from consumer signatures; renames the annotation |
+| **S10 Remote catalogue consolidation** | Remove `ListScenarios`/`DescribeScenario`; Java `list/get/bind` removed (if not already by S1) | S1 | Migrates docs |
+| **S11 Distribution and acceptance** | Runnable host, executor artifact, Go bindings module, pinned-consumption run of W1-W13, ergonomics measurement recorded | S3-S10 | Rewrites `docs/guide/using/consumer-workflows.md` with measured before/after |
+| **S12 ADR and documentation** (alongside every slice) | ADR-0022 amendment text (16.3), ADR-0017/0016/0008 touch points, `java-remote-mapping.md` | each slice | Updates implementation statuses with each slice, never ahead of it |
+
+---
+
+## 16. Governance
+
+### 16.1 The nine API_DESIGN.md artifacts
+
+| # | Required artifact | Where |
+|---|---|---|
+| 1 | Consumer workflows and Given/When/Then | 14.1, and the algebra document's six fixtures |
+| 2 | Domain concepts and lifecycle/state model | 3.1, 7.1, 8.3, 10.4 |
+| 3 | Java API sketch | 3.2, 4, 5.2, 5.5, 6, 7.2, 8.2, 9.2, 10.3 |
+| 4 | Versioned remote API sketch | 2.2, 11 |
+| 5 | Mapping between them | 3.5, 7.3, 8.5, 12 |
+| 6 | Capability, error, evidence and concurrency semantics | 3.3, 3.4, 10.1-10.4, 11.1 |
+| 7 | Compatibility and evolution policy | 4.3 (sealed caveat), 13 |
+| 8 | Explicit out-of-scope | 1, 8.6, algebra document section 7 |
+| 9 | ADR conflicts, unresolved choices, validation plan | 0.2, 16.2-16.4, 14, 15 |
+
+### 16.2 Out of scope (explicit)
+
+The Go SDK and the YAML adapter (P2; design implications: the typed signal variants and `PreflightRun` are the stable contract a Go helper wraps, and the portable definition with symbolic ids is the form a YAML adapter would emit); a CLI; a host-to-consumer callback stream (8.6); real-Kafka qualification claims; new Kafka operations; changes to the backend SPI beyond `implementationVersion()` and the boundary classification; durable run storage; admission of more than the existing managed plans.
+
+### 16.3 ADR touch points and the ADR-0022 amendment
+
+- **ADR-0022 amendment (proposed text):** "*Execution request and bindings.* The consumer entry point remains `Kestrel`. Execution is one value, Definition x Target x Binding x Policy, with a canonical structured preflight; hosted runs return `RunHandle`, consumer-driven runs return `ExternalRun`. Bindings are None, Managed, Operations and Native; Managed and Operations share one SPI and one driver, and an Operations binding may declare interventions and barriers, which the engine invokes at most once at a declared checkpoint. The statement 'preserve `start`, `startActors`' in the consumer SDK amendment is superseded for entry-point shapes only; the capabilities they provided are retained. *Identity.* Portable actions carry stable symbolic ids; ordinals survive only as the derived execution index and in legacy-shaped definitions whose digests are immutable. *Remote.* `CreateRun` and `CreateManagedRun` remain separate RPCs so an old host cannot start another lane; `SignalWorkload` is replaced by `SignalRun` with a discriminated signal; `ValidateManagedRun` by `PreflightRun`. The optional Kafka executor and a runnable host may be distributed through the pinned archive; publication remains a separate authorised act."
+- **ADR-0016:** identity table gains action id, checkpoint ref, witness ref, readback ref; the run-creation key namespace is stated to be shared by `CreateRun` and `CreateManagedRun`.
+- **ADR-0017:** the changes in section 11 (new RPCs, removed RPCs, new events, new features, reserved tags); the tiered unknown-item rule is unchanged and covers the new event bodies.
+- **ADR-0008:** consumer/authoring/spi levels in the public-boundary section; JUnit annotation rename; runnable host and executor distribution; Go bindings module. The Inapplicable default and the outcome table are untouched.
+- **ADR-0014:** `faults()` is the tracked lifecycle; raw port behind `spi()`.
+- Implementation statuses in `docs/adr/README.md` change only as each slice lands.
+
+### 16.4 Where the code contradicted the issue text or the ADRs
+
+1. **Tracked faults.** ADR-0008 ("a developer does not call `faults().arm` directly") and the proposal's "canonical tracked `cluster.faults()`" assume the tracked path is ordinary. In code `ClusterHandle.faults()` is the raw `FaultInjectionPort` and `faultLifecycle()` is an optional default that throws `CapabilityMissing`.
+2. **Provenance.** The accepted SDK design says Java provenance carries the digest "when the canonical algorithm can be satisfied" and the backend version "if known". In code both are hard-coded empty in `Kestrel.provenanceOf`, the host never sets `implementation_version`, and the canonical digest exists only over the protobuf form inside `kestrel-host`.
+3. **Two catalogue vocabularies.** `Kestrel.catalogue()` offers both `list/get/bind` and `listDescriptors/describe/instantiate`; the remote has `ListScenarios`/`DescribeScenario` beside the descriptor RPCs. `Catalogue.list()` instantiates every entry.
+4. **SDK decision 1** ("preserve `start`, `startActors`, native callbacks, direct clusters and the external control lane") conflicts with the consolidation in D1 as to entry shapes. The capabilities are preserved.
+5. **Stale RPC comments.** `ComposeScenario`, `ListManagedExecutors`, `ValidateManagedRun`, `CreateManagedRun` and `ExecutionProvenance.managed_executor` are commented PROPOSED although implemented and accepted ("Implemented" in the SDK status table); `RunProvenance` is still described as "Proposed".
+6. **Two ways to open a cluster.** `PackagedClusterTest` uses `KestrelBootstrap.openCluster`; `Kestrel.clusters().open` is the facade path. Both public.
+7. **`WorkloadDriver` is a port in a consumer signature**: the JUnit `Scenarios.run(Scenario, WorkloadDriver)` and the packaged example lambda expose an engine port; #445.3 observes the same.
+8. **Packaged managed workflow.** `PackagedCatalogueTest`'s own javadoc says the packaged distribution has no managed executor, so the managed reuse workflow cannot be accepted on pinned artifacts today (O4).
+
+### 16.5 Validation plan
+
+Executable: the suite in 14.1 on the pin archive; lane-safety and parity rows in `HostContractTest`; `PublicApiBoundary` with the new level rule; `ReceiptAdmissionTest`/`ControlLaneAdmission` tests re-keyed to ids; a digest-stability test over every catalogue revision; the existing `ConsumerContractTest`, `ExternalRunTest`, `HostContractTest` and Go `conformance` suites unchanged in meaning. Process: `./gradlew build -Pkestrel.verify.fresh` and `:kestrel-dist:verifyDistribution` before review readiness (AGENTS.md); generated Go bindings regenerated and committed with each schema slice. Measurement: the ergonomics table is recomputed from the migrated suite with the same counting rule and recorded in the consumer workflows guide, not in a progress file.

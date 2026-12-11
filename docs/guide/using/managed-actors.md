@@ -36,9 +36,13 @@ all catalogue plans, and it does not replace external application lifecycle or p
 
 ## The optional Kafka Java client adapter
 
-`KafkaActorExecutor` is an optional source module, `:kestrel-adapters:kafka-actors`; it is not a separate artifact
-in the pinned release distribution. Use the source module when working in the KESTREL build, or implement
-`ActorExecutor` using the public contracts. Do not add an assumed Maven coordinate for this adapter.
+`KafkaActorExecutor` is distributed as the optional artifact `studio.goodlabs.kafka.kestrel:kestrel-kafka-actors`, in the pinned
+distribution beside the other artifacts. It declares the Apache Kafka client and does not bundle it, so your build resolves the
+client; the exact-wire operations are qualified against the client version recorded in the qualification runs, so keep to it.
+Nothing discovers the executor: register `new KafkaActorExecutorProvider()` with `Kestrel.builder().actorExecutor(...)`. A remote
+host installs it by putting the artifact and the Kafka client with its dependencies on the host classpath and naming the provider,
+`studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`. You may also implement
+`ActorExecutor` yourself using the public contracts.
 
 The adapter supports a subset of native producer and direct-consumer operations. It refuses unsupported profiles,
 actions and target configurations, including unsupported security configurations, rather than approximating

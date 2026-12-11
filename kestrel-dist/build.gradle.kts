@@ -30,12 +30,14 @@ val core = "kestrel-core"
 val backend = "kestrel-backend-kfake"
 val sidecar = "kestrel-backend-kfake-sidecar"
 val junit = "kestrel-junit5"
+// The optional managed workload executor (ADR-0008, #344): the Kafka client adapter that runs a catalogue scenario's workload.
+val kafkaActors = "kestrel-kafka-actors"
 // The real Kafka backend (ADR-0021): the backend needs no Docker; the managed provisioner is the artifact that adds a container library.
 val kafkaBackend = "kestrel-backend-kafka"
 val kafkaManaged = "kestrel-backend-kafka-managed"
-val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged)
+val artifactIds = listOf(core, backend, sidecar, junit, kafkaBackend, kafkaManaged, kafkaActors)
 val platforms = listOf("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64")
-val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-real", "kafka-real-managed")
+val internalModules = setOf("kestrel-domain", "kestrel-application", "kestrel-bootstrap", "compatibility-registry", "kestrel-adapters", "grpc", "junit5", "kafka-actors", "kafka-real", "kafka-real-managed")
 
 val publishTasks = artifactIds.map { ":kestrel-dist:$it:publishAllPublicationsToStagingRepository" }
 
@@ -195,6 +197,13 @@ val verifyStagedRepository by tasks.registering {
         val managedDeps = (1..50).map { i -> xpath(pom(kafkaManaged), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (kafkaBackend !in managedDeps) problems += "$kafkaManaged must depend on $kafkaBackend, its dependencies are $managedDeps"
         if (managedDeps.none { it == "testcontainers" }) problems += "$kafkaManaged must depend on testcontainers, its dependencies are $managedDeps"
+        // The managed executor needs the core and the Kafka client, declared and not bundled, and chooses no backend or transport.
+        val actorDeps = (1..50).map { i -> xpath(pom(kafkaActors), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
+        if (core !in actorDeps) problems += "$kafkaActors must depend on $core, its dependencies are $actorDeps"
+        if (actorDeps.none { it == "kafka-clients" }) problems += "$kafkaActors must depend on kafka-clients, its dependencies are $actorDeps"
+        if (actorDeps.any { it == backend || it == sidecar || it == kafkaBackend || it == kafkaManaged || it == "testcontainers" || it.contains("grpc") }) {
+            problems += "$kafkaActors must choose no backend, container library or transport, its dependencies are $actorDeps"
+        }
         fail(problems, "the staged repository is not a valid distribution")
     }
 }
@@ -269,6 +278,14 @@ val verifyArtifactContents by tasks.registering {
         if (junitEntries.none { it.endsWith("KestrelExtension.class") }) problems += "$junit has no KestrelExtension"
         junitEntries.filter { it.contains("grpc") || it.contains("protobuf") }.forEach { problems += "$junit must be transport-free, but contains $it" }
 
+        // kestrel-kafka-actors: the executor's own package only, with its provider; neither the core, a transport nor the Kafka client inside it.
+        val actorEntries = entries(primaryJar(kafkaActors))
+        actorEntries.filter { it.endsWith(".class") && !it.startsWith(base + "adapters/kafkaactors/") }
+            .forEach { problems += "$kafkaActors contains a class outside the executor adapter: $it" }
+        if (actorEntries.none { it.endsWith("/KafkaActorExecutorProvider.class") }) problems += "$kafkaActors has no executor provider"
+        actorEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.startsWith("org/apache/kafka/") }
+            .forEach { problems += "$kafkaActors must neither bundle a transport nor the Kafka client, but contains $it" }
+
         // kestrel-backend-kafka: the real Kafka backend's own package, none of the core, none of the managed provisioner, no container library.
         val kafkaEntries = entries(primaryJar(kafkaBackend))
         kafkaEntries.filter { it.endsWith(".class") && (!it.startsWith(base + "backends/kafka/") || it.startsWith(base + "backends/kafka/managed/")) }
@@ -291,7 +308,7 @@ val verifyArtifactContents by tasks.registering {
 
         // The classes need no newer Java than the declared minimum (kestrel.javaRelease): a consumer on that Java loads them.
         val maxMajor = providers.gradleProperty("kestrel.javaRelease").get().toInt() + 44
-        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged)) {
+        for (id in listOf(core, backend, junit, kafkaBackend, kafkaManaged, kafkaActors)) {
             val jar = primaryJar(id)
             java.util.zip.ZipFile(jar).use { z ->
                 z.entries().asSequence().filter { it.name.endsWith(".class") && !it.name.startsWith("META-INF/versions/") }.forEach { e ->
@@ -754,7 +771,7 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
         commandLine(
             wrapper + listOf(
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
-                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest",
+                "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest",
                 "-Pkestrel.version=$releaseVersion",
                 "-Pkestrel.staging=${pinDir.get().dir("consumed/repo").asFile.invariantSeparatorsPath}",
                 "-Pkestrel.pin.script=${pinScript.invariantSeparatorsPath}",
@@ -774,7 +791,7 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
  * every directory that holds `go` taken off the child's PATH and the temporary directory [tmp] (emptied here) that nobody has used,
  * so the sidecar can only come from the pinned artifact.
  */
-fun Exec.pinnedHostEnvironment(tmp: File) {
+fun Exec.pinnedHostEnvironment(tmp: File, withManagedExecutor: Boolean = false) {
     val repo = pinDir.get().dir("consumed/repo").asFile
     val base = File(repo, mavenGroup.replace('.', '/'))
     // A snapshot is staged under a timestamp, so the jar is found by its shape, as the staging checks do.
@@ -793,7 +810,14 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
             if (!it.isFile) throw GradleException("the verified pin carries no host jar: $it")
         },
         jar(core), jar(backend), jar(sidecar, platform),
-    )
+    ) + if (withManagedExecutor) {
+        // The documented installation of the optional managed executor (#344): its jar from the pin and the Kafka client with its own
+        // dependencies, which the executor declares and the consumer resolves from their repository. The host loads the provider the
+        // operator names with --managed-executor from this classpath, and nothing else is added.
+        listOf(jar(kafkaActors)) + pinnedKafkaClient.files
+    } else {
+        emptyList()
+    }
     tmp.deleteRecursively()
     tmp.mkdirs()
     val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
@@ -806,6 +830,13 @@ fun Exec.pinnedHostEnvironment(tmp: File) {
     environment("KESTREL_HOST_TMPDIR", tmp.absolutePath)
     environment.remove("KESTREL_SIDECAR_EXECUTABLE")
 }
+
+/** The Kafka client the managed executor declares and a remote consumer resolves from their own repository (never from this build). */
+val pinnedKafkaClient by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies { pinnedKafkaClient(libs.kafka.clients) }
 
 /** The packaged sidecar can only have been extracted from the pinned sidecar jar into the directory nobody used. */
 fun requireSidecarFromPin(tmp: File) {
@@ -829,6 +860,21 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
         // is correct. -Pkestrel.goParallel raises it, as it does for :kestrel-tests:remote-go:goTest.
         val parallel = providers.gradleProperty("kestrel.goParallel").orElse("2").get()
         commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...")
+    }
+    doLast { requireSidecarFromPin(scratch.get().asFile) }
+}
+
+// #344: the managed workload from a remote consumer's side, against a host that installs the optional executor from the pin (its jar and
+// the Kafka client on the host classpath, the provider named with --managed-executor): a catalogue scenario runs with no Go workload.
+val acceptPinnedRemoteManaged by tasks.registering(Exec::class) {
+    description = "Runs the Go managed-execution test against a host that installs the executor from the verified pin."
+    group = "verification"
+    dependsOn(consumePin)
+    workingDir = rootProject.file("kestrel-tests/remote-go")
+    val scratch = rootProject.layout.buildDirectory.dir("remote-pinned-managed")
+    doFirst {
+        pinnedHostEnvironment(scratch.get().asFile, withManagedExecutor = true)
+        commandLine("go", "test", "-count=1", "-tags", "managed", "-run", "TestManaged_", "-p", "1", "./conformance/")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }
@@ -875,7 +921,7 @@ val acceptPinnedRemoteConsumer by tasks.registering(Exec::class) {
 val verifyDistribution by tasks.registering {
     description = "The dry run: publish to the local staging repository and verify everything."
     group = "verification"
-    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer)
+    dependsOn(verifiedForPinning, verifyPinLegalMetadata, acceptPinnedConsumption, acceptPinnedRemote, acceptPinnedRemoteConsumer, acceptPinnedRemoteManaged)
 }
 
 // ---- release inputs ------------------------------------------------------------------------------------

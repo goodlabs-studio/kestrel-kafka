@@ -36,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class AcknowledgmentModesEvidenceTest {
     @Test void aDelayedResponseToTheAcksZeroWriteFailsTheOracleOnTheEvidenceOfARealRevisionTwoRun() throws Exception {
-        var definition = Catalogue.instantiate("produce.acknowledgment-modes", "2", Map.of()).definition();
+        var definition = Catalogue.instantiate("produce.acknowledgment-modes", "3", Map.of()).definition();
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {

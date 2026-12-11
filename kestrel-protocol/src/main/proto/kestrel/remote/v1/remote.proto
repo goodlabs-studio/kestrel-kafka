@@ -3698,6 +3698,8 @@ message ScenarioAssertion {
     MetadataTopologyAssertion metadata_topology = 42; // scenario.topic-lifecycle.v1
     FaultApplicationWindowAssertion fault_application_window = 41; // scenario.assert.fault-window.v1
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
+    ReadbackAssertion readback = 102; // scenario.assert.readback.v1
+    ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4068,9 +4070,44 @@ enum DeliverySemantics {
 
 // What the caller's producing workload says it did (client reported application evidence, never a broker witness): the records it
 // sent under a deterministic identity (the record's key as UTF-8).
+//
+// `readbacks` is what the workload actually read back through the system under test (feature scenario.assert.readback.v1), one
+// observation per declared readback phase. A report may carry the sent records, the readbacks, or both; `semantics` is required
+// exactly when `records` is not empty or when no readback is reported.
 message WorkloadReport {
   DeliverySemantics semantics = 1;
   repeated ReportedRecord records = 2;
+  repeated ReadbackObservation readbacks = 3;
+}
+
+// The records the client observed for the declared phase `phase` (its zero-based position in the definition's phase list), under
+// `isolation`. The client reports what it read, never a belief that an expectation held.
+message ReadbackObservation {
+  uint32 phase = 1;
+  ReadIsolation isolation = 2;
+  repeated ObservedRecord records = 3;
+}
+
+// One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
+message ObservedRecord {
+  uint32 partition = 1;
+  uint64 offset = 2;
+  optional string key = 3;
+  optional string value = 4;
+}
+
+// Feature scenario.assert.readback.v1: each declared phase must be reported as read back, and its observed records must begin with
+// the expected ones: a positional prefix per topic-partition at the actual offsets, with the exact key (unset is not empty), value and
+// isolation. Records after the prefix do not fail it and nothing here proves absence. A phase that is not reported is never judged:
+// the run is INVALID, naming the missing readback.
+message ReadbackAssertion {
+  repeated ReadbackExpectation phases = 1;
+}
+
+message ReadbackExpectation {
+  uint32 phase = 1;
+  ReadIsolation isolation = 2;
+  repeated CatalogueExpectedRecord records = 3;
 }
 
 message ReportedRecord {
@@ -4448,6 +4485,63 @@ message ActorCompletionReport {
   repeated ActorCoordinatorObservation coordinators = 3;
   repeated ActorLogObservation logs = 4;
   repeated ActorControlReceipt control_receipts = 5;
+  // Feature scenario.actor-read.v1: what the client actually read for each data read action the plan declares (Readback, ReadTopics,
+  // ReadValuesWindow without a log witness, NoCommittedRecords). Omitting one is never a pass: the run is INVALID.
+  repeated ActorReadObservation reads = 6;
+}
+
+enum ActorReadKind {
+  ACTOR_READ_KIND_UNSPECIFIED = 0;  // never valid
+  ACTOR_READ_KIND_READBACK = 1;
+  ACTOR_READ_KIND_READ_TOPICS = 2;
+  ACTOR_READ_KIND_READ_WINDOW = 3;
+  ACTOR_READ_KIND_NO_COMMITTED_RECORDS = 4;
+}
+
+// The records the client observed for the action at `action_ordinal` (1-based), of the stated kind, under `isolation`. The client
+// reports what it read, never a belief that an expectation held. `elapsed_millis` is how long a window was read (a window read for
+// less than its declared duration is refused) and is zero for a prefix read.
+message ActorReadObservation {
+  uint32 action_ordinal = 1;
+  ActorReadKind kind = 2;
+  ReadIsolation isolation = 3;
+  uint64 elapsed_millis = 4;
+  repeated ActorObservedRecord records = 5;
+}
+
+// One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
+message ActorObservedRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  uint64 offset = 3;
+  optional string key = 4;
+  optional string value = 5;
+}
+
+// Feature scenario.actor-read.v1: the data reads a typed plan declares, derived from the plan. A prefix read (READBACK, READ_TOPICS)
+// must begin, per declared topic and partition, with the expected records at their actual offsets with the exact key (unset is not
+// empty), value and isolation; records after the prefix do not fail it. A window read (READ_WINDOW, NO_COMMITTED_RECORDS) is exact:
+// the values read from the one partition are `values` in order and nothing else was read. A read that is not reported is never judged:
+// the run is INVALID, naming the missing read.
+message ActorReadAssertion {
+  repeated ActorReadExpectation reads = 1;
+}
+
+message ActorReadExpectation {
+  uint32 action_ordinal = 1;
+  ActorReadKind kind = 2;
+  ReadIsolation isolation = 3;
+  // Prefix reads.
+  repeated ActorTopicPrefix topics = 4;
+  // Window reads.
+  string topic = 5;
+  uint32 partition = 6;
+  repeated string values = 7;
+}
+
+message ActorTopicPrefix {
+  string topic = 1;
+  repeated CatalogueExpectedRecord records = 2;
 }
 message SignalWorkloadRequest {
   string run_id = 1;

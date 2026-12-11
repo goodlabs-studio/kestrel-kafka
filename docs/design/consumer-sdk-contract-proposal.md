@@ -71,7 +71,7 @@ These examples are signature-driven design tests, not claims of executable suppo
 ### Reuse — #344
 
 ```java
-var ref = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1");
+var ref = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
 var options = new RunOptions(ExecutionTarget.of("kfake"),
     RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
 try (var kestrel = Kestrel.builder().actorExecutor(provider).build()) {

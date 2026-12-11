@@ -128,20 +128,20 @@ class ManagedProviderTest {
                 var kestrel = Kestrel.builder().sharedRegistry(backends)
                         .actorExecutor(provider(unsupported, () -> new ExternalRunCases.ManagedExecutor(true, false, false, false, true))).build()) {
             var options = new RunOptions(ExecutionTarget.of(provider.name()));
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1"), Map.of("topic", "orders"));
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of("topic", "orders"));
             try (var run = kestrel.scenarios().startManaged(entry, options, unsupported)) {
                 var result = run.await(ExternalRunCases.BOUND);
                 assertInstanceOf(ScenarioOutcome.Unsupported.class, result.scenario().outcome());
                 var provenance = run.provenance();
                 assertEquals("produce.before-apply-disconnect-idempotent", provenance.definitionName());
-                assertEquals(Optional.of("1"), provenance.revision());
+                assertEquals(Optional.of("2"), provenance.revision());
                 assertEquals(Map.of("topic", "orders"), provenance.parameters());
                 assertEquals(Optional.of(kestrel.scenarios().managedExecutors().get(0)), provenance.managedExecutor());
             }
             assertEquals(0, provider.created.get(), "an unsupported managed plan provisions nothing");
             try (var run = kestrel.scenarios().startExternal(entry, options, ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT))) {
                 var provenance = run.provenance();
-                assertEquals(Optional.of("1"), provenance.revision());
+                assertEquals(Optional.of("2"), provenance.revision());
                 assertEquals(Map.of("topic", "orders"), provenance.parameters());
                 assertEquals(Optional.empty(), provenance.managedExecutor(), "the external lane has no provider");
             }
@@ -153,7 +153,7 @@ class ManagedProviderTest {
         try (var backends = BackendRegistry.of(List.of(provider));
                 var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
             var options = new RunOptions(ExecutionTarget.of(provider.name()));
-            var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1"), Map.of());
+            var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of());
             var forged = new Catalogue.Entry(real.id(), real.revision(), real.description(), ExternalRunCases.managedDefinition(),
                     real.parameters(), real.arguments(), "plain", real.group(), List.of(), real.instructions(),
                     real.nonIdempotentProducer(), real.maxClientTarget());

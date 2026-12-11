@@ -23,7 +23,6 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
-import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -269,7 +268,7 @@ final class HostRuns {
         if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report is final only; intervention receipt is checkpoint only");
         }
-        KafkaWorkloadReport domainReport = null;
+        WorkloadObservations domainReport = null;
         if (report != null) {
             if (!barrier.isEmpty()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
@@ -645,7 +644,7 @@ final class HostRuns {
             catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        synchronized void signalFinal(RemoteProto.WorkloadReport given, KafkaWorkloadReport domain, RemoteProto.ActorCompletionReport actors) {
+        synchronized void signalFinal(RemoteProto.WorkloadReport given, WorkloadObservations domain, RemoteProto.ActorCompletionReport actors) {
             if (launch.actorBinding() != null) {
                 ActorReports.report(launch.actorWorkload(), actors);
                 if (given != null) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor and legacy reports cannot be combined");
@@ -669,7 +668,7 @@ final class HostRuns {
             } catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        private WorkloadObservations projectReport(KafkaWorkloadReport workloadReport, RemoteProto.ActorCompletionReport actorReport) {
+        private WorkloadObservations projectReport(WorkloadObservations workloadReport, RemoteProto.ActorCompletionReport actorReport) {
             if(actorReport!=null) {
                 var claims=new java.util.ArrayList<WorkloadObservations>();
                 if(workloadReport!=null)claims.add(workloadReport);
@@ -684,6 +683,7 @@ final class HostRuns {
                 WireAcksReports.domain(actorReport).ifPresent(claims::add);
                 TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
                 NamedLogReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ActorReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ControlLaneReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);
                 KeyedReports.domain(actorReport).ifPresent(claims::add);

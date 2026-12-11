@@ -31,6 +31,22 @@ public final class NativeActorSupport {
             Role.DIRECT_CONSUMER, Role.WIRE, Role.CONSUMER, Role.CLASSIC_GROUP_WIRE, Role.CLASSIC_TRANSACTION_WIRE, Role.GROUP_TRANSACTION, Role.MANUAL_GROUP_CONSUMER);
     private static final Set<Role> PRODUCER_ROLES = Set.of(Role.PRODUCER, Role.IDEMPOTENT_PRODUCER, Role.TRANSACTIONAL_PRODUCER);
 
+    /** The read receipts {@link KafkaActorSession} reports from what its Kafka consumer actually polled. */
+    private static final Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind> PRODUCIBLE_READS =
+            java.util.EnumSet.allOf(studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.class);
+
+    /** One reason per read kind the plan declares that the executor cannot report: a read judged from the client's report is never run without one (#455). */
+    static List<String> unproducibleReads(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
+            Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind> producible) {
+        var reasons = new LinkedHashSet<String>();
+        for (var action : plan.actions()) {
+            var kind = studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(action);
+            if (kind != null && !producible.contains(kind))
+                reasons.add("[not implemented] the executor does not report the records of " + kind + ", which the plan's read obligation is judged from");
+        }
+        return List.copyOf(reasons);
+    }
+
     /** First reason, or empty when this executor can run the plan on the target. */
     public static Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
         var all = blockers(definition, target);
@@ -89,6 +105,7 @@ public final class NativeActorSupport {
             else if (a instanceof ProtocolProbePair p && !supports(a)) reasons.add("[not implemented] " + ProtocolProbe.problem(p).orElseThrow());
             else if (!supports(a)) reasons.add(unsupportedAction(a));
         }
+        reasons.addAll(unproducibleReads(plan, PRODUCIBLE_READS));
         reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
         if (kfake) manualGroupFirstFetch(plan.actors(), plan.actions(), reasons);
         metadataReadiness(plan.actions(), roles, reasons);

@@ -35,6 +35,7 @@ import studio.goodlabs.kafka.kestrel.api.RunHandle;
 import studio.goodlabs.kafka.kestrel.api.RunOptions;
 import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ExactLogOracle;
@@ -71,7 +72,7 @@ class ConsumerWorkflowsTest {
     private static final Duration BOUND = Duration.ofMinutes(3);
     private static final String TOPIC = "orders";
     private static final String CLIENT = "order-publisher/1";
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "1");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
 
     // --8<-- [start:system-under-test]
     /** The application under test: a small publisher a team owns. Its recovery behavior is what the experiment judges. */
@@ -108,22 +109,24 @@ class ConsumerWorkflowsTest {
     }
     // --8<-- [end:system-under-test]
 
-    private static List<String> readBack(String bootstrap, String topic, int expected) {
+    /** What the application's own consumer receives from the start of the partition, as it saw it: topic, partition, offset, key and value. */
+    private static List<ActorReadReport.ObservedRecord> readBack(String bootstrap, String topic, int expected) {
         var config = new Properties();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
         config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
         config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        var values = new ArrayList<String>();
+        var seen = new ArrayList<ActorReadReport.ObservedRecord>();
         try (var consumer = new KafkaConsumer<byte[], byte[]>(config)) {
             var partition = new org.apache.kafka.common.TopicPartition(topic, 0);
             consumer.assign(List.of(partition));
             consumer.seekToBeginning(List.of(partition));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (values.size() < expected && System.nanoTime() < deadline)
-                consumer.poll(Duration.ofMillis(200)).forEach(r -> values.add(new String(r.value(), StandardCharsets.UTF_8)));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (seen.size() < expected && System.nanoTime() < deadline)
+                consumer.poll(Duration.ofMillis(200)).forEach(r -> seen.add(new ActorReadReport.ObservedRecord(r.topic(), r.partition(), r.offset(),
+                        r.key() == null ? null : new String(r.key(), StandardCharsets.UTF_8), new String(r.value(), StandardCharsets.UTF_8))));
         }
-        return values;
+        return seen;
     }
 
     private static ExternalRun.State awaitState(ExternalRun run, Predicate<ExternalRun.State> ready) throws Exception {
@@ -161,7 +164,6 @@ class ConsumerWorkflowsTest {
     // --8<-- [start:drive-declared-workload]
     private static RunHandle.Result<WorkloadObservations> driveLostResponse(Kestrel kestrel, SidecarProcess sidecar,
             studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition, boolean resilient, boolean intervene) throws Exception {
-        var reads = resilient; // a careless harness around a careless application does not check its own readback
         var binding = ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
                 new ActorBinding("order-harness", intervene ? List.of(FLUSH) : List.of()));
         try (var run = kestrel.scenarios().startExternal(definition, options(sidecar), binding)) {
@@ -172,9 +174,12 @@ class ConsumerWorkflowsTest {
                 app.publish(TOPIC, 0, "retried");
                 pause(run, "retried", Optional.empty());
             }
-            if (reads) assertThat(readBack(bootstrap, TOPIC, 2)).as("the application's own readback").containsExactly("before", "retried");
-            run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(
-                    List.of(1, 2, 3, 4, 5, 6, 7), List.of("writer"), List.of())));
+            // Action 6 declares a read back of both records: report the records the application's own consumer actually received.
+            // The defective application received one, and says so; the host's own judgment of the read does not take the report on trust.
+            var seen = readBack(bootstrap, TOPIC, 2);
+            if (resilient) assertThat(seen).extracting(ActorReadReport.ObservedRecord::value).as("the application's own readback").containsExactly("before", "retried");
+            run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1, 2, 3, 4, 5, 6, 7), List.of("writer"),
+                    List.of(new ActorReadReport(List.of(new ActorReadReport.Read(6, ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0, seen)))))));
             return run.await(BOUND);
         }
     }

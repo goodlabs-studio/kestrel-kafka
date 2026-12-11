@@ -21,6 +21,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.KeyedLogOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Comparison;
 import studio.goodlabs.kafka.kestrel.domain.assertion.KafkaWorkloadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CountOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.FaultApplicationWindowOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
@@ -811,6 +812,18 @@ final class RemoteScenarios {
                             partitionOf(exact.hasPartition(), exact.getPartition(), binding), exact.getExpectedStart(),
                             exact.getExpectedEnd(), records);
                 }
+                case READBACK: {
+                    var phases = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.Expected>();
+                    for (var phase : wire.getReadback().getPhasesList()) {
+                        var records = phase.getRecordsList().stream().map(r ->
+                                new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.ExpectedRecord(r.getPartition(), r.getOffset(),
+                                        r.hasKey() ? r.getKey() : null, r.getValue())).toList();
+                        phases.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle.Expected(phase.getPhase(), readIsolation(phase.getIsolation()), records));
+                    }
+                    return new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle(phases);
+                }
+                case ACTOR_READ:
+                    return ActorReadReports.oracle(wire.getActorRead());
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));
                 case NO_UNJUSTIFIED_DUPLICATES:
@@ -1342,8 +1355,45 @@ final class RemoteScenarios {
         return wire.build();
     }
 
-    /** The domain's report of the workload, or {@code INVALID_ARGUMENT} for one that does not state a complete claim. */
-    static KafkaWorkloadReport report(RemoteProto.WorkloadReport wire) {
+    /**
+     * The domain's observations of the workload, or {@code INVALID_ARGUMENT} for a report that does not state a complete claim.
+     * The sent records and the readbacks are independent claims; a report may carry either or both, and at least one.
+     */
+    static WorkloadObservations report(RemoteProto.WorkloadReport wire) {
+        try {
+            var claims = new ArrayList<WorkloadObservations>();
+            if (wire.getSemantics() != RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED || wire.getRecordsCount() > 0
+                    || wire.getReadbacksCount() == 0) {
+                claims.add(sentRecords(wire));
+            }
+            if (wire.getReadbacksCount() > 0) claims.add(readbacks(wire));
+            return claims.size() == 1 ? claims.get(0) : new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the workload report is not valid: " + bad.getMessage());
+        }
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation readIsolation(RemoteProto.ReadIsolation wire) {
+        return switch (wire) {
+            case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
+            case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;
+            default -> throw new IllegalArgumentException("the read isolation is not stated");
+        };
+    }
+
+    private static studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport readbacks(RemoteProto.WorkloadReport wire) {
+        var observations = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.Observation>();
+        for (var observation : wire.getReadbacksList()) {
+            var records = observation.getRecordsList().stream().map(r ->
+                    new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.ObservedRecord(r.getPartition(), r.getOffset(),
+                            r.hasKey() ? r.getKey() : null, r.hasValue() ? r.getValue() : null)).toList();
+            observations.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport.Observation(observation.getPhase(),
+                    readIsolation(observation.getIsolation()), records));
+        }
+        return new studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport(observations);
+    }
+
+    private static KafkaWorkloadReport sentRecords(RemoteProto.WorkloadReport wire) {
         try {
             KafkaWorkloadReport.DeliverySemantics semantics;
             switch (wire.getSemantics()) {

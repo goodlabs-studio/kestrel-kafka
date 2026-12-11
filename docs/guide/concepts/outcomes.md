@@ -56,4 +56,4 @@ When more than one thing applies, a cancelled run is reported as cancelled, then
 - [ADR-0004: capability negotiation and the outcome taxonomy](../../adr/0004-capability-negotiation-and-no-silent-pass.md).
 - Recipes: [producer recovers](../recipes/producer-recovers.md), [producer does not recover](../recipes/producer-does-not-recover.md).
 
-A remote run can retain typed evidence after termination; the run report is a summary, not the evidence archive. When an outer harness drives an external workload, its business/readback checks remain part of the final test verdict even if the engine passes. See [terminal run evidence](../../design/terminal-run-evidence.md).
+A remote run can retain typed evidence after termination; the run report is a summary, not the evidence archive. When an outer harness drives an external workload, a readback a catalogue definition declares is judged by the engine from what the workload reports; its other business checks remain part of the final test verdict even if the engine passes. See [terminal run evidence](../../design/terminal-run-evidence.md).
