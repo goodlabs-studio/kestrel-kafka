@@ -17,7 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -58,15 +59,15 @@ class PackagedManagedCatalogueTest {
             Catalogue.Entry entry = kestrel.catalogue().instantiate(latest(kestrel, LOST_RESPONSE), Map.of("topic", "orders"));
 
             // Name the target and the executor, and preflight the complete plan: admitted, not yet run.
-            RunOptions options = new RunOptions(
-                    new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())),
-                    RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            assertThat(kestrel.scenarios().managedExecutors()).hasSize(1);
-            assertThat(kestrel.scenarios().validateManaged(entry.definition(), options, KafkaActorExecutorProvider.REFERENCE))
-                    .isEmpty();
+            var request = ExecutionRequest.of(entry)
+                    .on(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())))
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE))
+                    .managed(KafkaActorExecutorProvider.REFERENCE);
+            assertThat(kestrel.scenarios().executors()).hasSize(1);
+            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
 
             // Run it and read the verdict. Only Passed is success.
-            try (var run = kestrel.scenarios().startManaged(entry, options, KafkaActorExecutorProvider.REFERENCE)) {
+            try (var run = kestrel.scenarios().start(request)) {
                 var result = run.await(Duration.ofMinutes(4));
                 Kestrel.assertPassed(result.scenario());
                 // The verdict rests on evidence the engine witnessed, and the provenance says exactly what ran.
@@ -84,12 +85,13 @@ class PackagedManagedCatalogueTest {
     void aPlanTheExecutorCannotHonourIsRefusedBeforeProvisioningAndIsNeverAPass(@TempDir Path cache) throws Exception {
         try (Kestrel kestrel = kestrel(cache)) {
             // An unreachable address: a refused plan must not try to connect, so nothing is provisioned.
-            RunOptions options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1")));
+            ExecutionTarget target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
             Catalogue.Entry unsupported =
                     kestrel.catalogue().instantiate(latest(kestrel, "consumer.concurrent-produce-poll"), Map.of());
 
             ScenarioOutcome refusal = kestrel.scenarios()
-                    .validateManaged(unsupported.definition(), options, KafkaActorExecutorProvider.REFERENCE)
+                    .preflight(ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE))
+                    .refusal()
                     .orElseThrow();
             assertThat(refusal).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class, unsupportedOutcome ->
                     assertThat(unsupportedOutcome.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));

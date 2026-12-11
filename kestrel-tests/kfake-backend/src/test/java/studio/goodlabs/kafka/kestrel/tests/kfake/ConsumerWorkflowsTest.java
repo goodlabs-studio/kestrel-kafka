@@ -27,12 +27,14 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.ExternalRun;
 import studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
+import studio.goodlabs.kafka.kestrel.api.Preflight;
 import studio.goodlabs.kafka.kestrel.api.RunHandle;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
@@ -150,9 +152,11 @@ class ConsumerWorkflowsTest {
     }
     // --8<-- [end:checkpoint-handshake]
 
-    private static RunOptions options(SidecarProcess sidecar) {
-        return new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+    private static ExecutionTarget target(SidecarProcess sidecar) {
+        return new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
     }
+
+    private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
 
     private static final ActorBinding.Intervention FLUSH = new ActorBinding.Intervention("baseline", ActorBinding.Mode.EXTERNAL, "flush-application-cache");
 
@@ -166,7 +170,7 @@ class ConsumerWorkflowsTest {
             studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition, boolean resilient, boolean intervene) throws Exception {
         var binding = ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
                 new ActorBinding("order-harness", intervene ? List.of(FLUSH) : List.of()));
-        try (var run = kestrel.scenarios().startExternal(definition, options(sidecar), binding)) {
+        try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(definition).on(target(sidecar)).policy(JUDGED).external(binding))) {
             var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
             try (var app = new OrderPublisher(bootstrap, resilient)) {
                 app.publish(TOPIC, 0, "before");
@@ -225,8 +229,9 @@ class ConsumerWorkflowsTest {
             // --8<-- [start:compose]
             var composed = kestrel.scenarios().compose(base, consumerObligation(1));
             var requirements = kestrel.scenarios().inspect(composed);
-            assertThat(kestrel.scenarios().validateBinding(composed, ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
-                    new ActorBinding("order-harness", List.of(FLUSH))))).isEmpty();
+            assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(composed).on(target(sidecar)).policy(JUDGED)
+                    .external(ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
+                            new ActorBinding("order-harness", List.of(FLUSH))))).refusal()).isEmpty();
             var result = driveLostResponse(kestrel, sidecar, composed, true, true);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:compose]
@@ -283,13 +288,15 @@ class ConsumerWorkflowsTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // --8<-- [start:author-and-run]
             var experiment = ledgerExperiment(3).buildExternalPortable();
-            assertThat(kestrel.scenarios().validate(experiment)).isEmpty();
-            assertThat(kestrel.scenarios().inspect(experiment).union()).isNotEmpty();
             var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of()));
-            assertThat(kestrel.scenarios().validateBinding(experiment, binding)).isEmpty();
+            var request = ExecutionRequest.of(experiment).on(target(sidecar)).policy(JUDGED).external(binding);
+            var preflight = kestrel.scenarios().preflight(request);
+            assertThat(preflight.definition().status()).isEqualTo(Preflight.Status.ESTABLISHED);
+            assertThat(preflight.refusal()).isEmpty();
+            assertThat(kestrel.scenarios().inspect(experiment).union()).isNotEmpty();
             var outcomes = new ArrayList<ScenarioOutcome>();
             for (int appended : new int[] {3, 2}) {
-                try (var run = kestrel.scenarios().startExternal(experiment, options(sidecar), binding)) {
+                try (var run = kestrel.scenarios().startExternal(request)) {
                     var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
                     try (var app = new OrderPublisher(bootstrap, true)) {
                         for (int i = 0; i < appended; i++) app.publish("ledger", 0, "entry-" + i);
@@ -314,14 +321,16 @@ class ConsumerWorkflowsTest {
                     .cluster(new ClusterSpecification(1, List.of(new TopicSpec("ledger", 1)), KafkaTarget.of(3, 7)))
                     .steps(new Step.AwaitWorkload()).assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
                     .deadline(BOUND).buildExternalPortable();
-            assertThat(kestrel.scenarios().validate(invalid)).containsInstanceOf(ScenarioOutcome.Invalid.class);
+            assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(invalid).on(target(sidecar))
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))).refusal()).containsInstanceOf(ScenarioOutcome.Invalid.class);
             assertThat(org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> kestrel.scenarios().inspect(invalid))).isNotNull();
 
             // Unsupported: a capability the backend does not advertise is named, and refused before any cluster exists.
             var missing = new CapabilityId("cluster.mutation.expand-partitions");
             var demanding = ledgerExperiment(1).requiring(Set.of(new CapabilityRequirement(missing))).buildExternalPortable();
             // The sidecar answers the static capability question; no cluster is ever started for the refused experiment.
-            try (var run = kestrel.scenarios().startExternal(demanding, options(sidecar), ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of())))) {
+            try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(demanding).on(target(sidecar)).policy(JUDGED)
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.declared(CLIENT, Set.of()))))) {
                 var outcome = run.await(Duration.ofSeconds(60)).scenario().outcome();
                 assertThat(outcome).isInstanceOf(ScenarioOutcome.Unsupported.class);
                 assertThat(((ScenarioOutcome.Unsupported) outcome).missing()).contains(missing);

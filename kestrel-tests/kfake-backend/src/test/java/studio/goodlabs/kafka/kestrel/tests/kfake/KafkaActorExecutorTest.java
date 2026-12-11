@@ -15,7 +15,8 @@ import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -38,10 +39,9 @@ class KafkaActorExecutorTest {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
-            var options = new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            var executor = new KafkaActorExecutor();
-            assertThat(kestrel.scenarios().validateActors(definition,options,executor)).isEmpty();
-            var result = kestrel.scenarios().runActors(definition,options,executor,Duration.ofMinutes(5));
+            var request = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(new KafkaActorExecutor());
+            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            var result = kestrel.scenarios().run(request,Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).as("actual native workload: %s",id).isInstanceOf(ScenarioOutcome.Passed.class);
             assertThat(result.judgedEvidence()).isPresent();
             assertThat(result.report()).isPresent();
@@ -137,8 +137,9 @@ class KafkaActorExecutorTest {
         var definition = Catalogue.instantiate("produce.held-head-pipeline", "2", Map.of()).definition();
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var options = new RunOptions(new ExecutionTarget("kfake", Map.of("address", sidecar.address())), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            return kestrel.scenarios().runActors(definition, options, executor, Duration.ofMinutes(5)).scenario().outcome();
+            var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(executor);
+            return kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome();
         }
     }
 

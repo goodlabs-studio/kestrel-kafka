@@ -90,12 +90,15 @@ final class ConsumerContractCases {
             var invalid = new ScenarioVariant("bad", CompatibilityRequirements.none(), List.of());
             var scenario = ScenarioBuilder.named("all-variants").cluster(SPEC).assertions(ASSERTION).deadline(BOUND).variants(valid, invalid).build();
             var d = new PortableScenario(scenario, true, Optional.empty());
-            var result = k.scenarios().validate(d).orElseThrow();
+            var target = ExecutionTarget.of(provider.name());
+            var result = k.scenarios().preflight(ExecutionRequest.of(d).on(target)
+                    .external(ExternalWorkloadBinding.untyped(ClientProfile.undeclared()))).refusal().orElseThrow();
             check(result instanceof ScenarioOutcome.Invalid x && x.detail().contains("variant 'bad'"), "unselected invalid variant admitted");
             var nativeDef = new NativeDefinition<>(scenario, WorkloadObservations.class);
             Workload<WorkloadObservations> workload = context -> { throw new AssertionError("invalid workload ran"); };
-            check(k.scenarios().validateBinding(nativeDef, workload).equals(Optional.of(result)), "native/portable validation differs");
-            try (var run = k.scenarios().start(nativeDef, workload)) {
+            var nativeRequest = ExecutionRequest.of(nativeDef).on(target).workload(workload);
+            check(k.scenarios().preflight(nativeRequest).refusal().equals(Optional.of(result)), "native/portable validation differs");
+            try (var run = k.scenarios().start(nativeRequest)) {
                 check(run.await(BOUND).scenario().outcome().equals(result), "execution did not preserve admission result");
             }
             check(calls.get() == 0, "invalid scenario provisioned a backend");
@@ -103,15 +106,15 @@ final class ConsumerContractCases {
     }
     static void retentionAndCancellation() throws Exception {
         var completed = new Evidence(List.of(), Map.of(), Optional.empty());
-        for (var retention : RunOptions.EvidenceRetention.values()) {
+        for (var retention : RunPolicy.EvidenceRetention.values()) {
             var run = new RunHandle<WorkloadObservations>(TestProvenance.of(), progress -> {
                 progress.recordJudgedEvidence(() -> completed);
                 return new ScenarioResult(new ScenarioOutcome.Failed(FailureReason.ASSERTION_FAILED, List.of(), "test"), Optional.empty());
-            }, () -> null, retention);
+            }, () -> null, RunPolicy.defaults().withEvidence(retention));
             run.start();
             try (run) {
                 var result = run.await(BOUND);
-                check(result.judgedEvidence().isPresent() == (retention == RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE), "retention policy ignored");
+                check(result.judgedEvidence().isPresent() == (retention == RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE), "retention policy ignored");
                 check(result.scenario().outcome() instanceof ScenarioOutcome.Failed, "retention rewrote verdict");
             }
         }
@@ -127,7 +130,7 @@ final class ConsumerContractCases {
                 try { release.await(); } catch (InterruptedException duplicate) { extraInterrupts.incrementAndGet(); }
             }
             return new ScenarioResult(new ScenarioOutcome.Cancelled("test"), Optional.empty());
-        }, () -> null, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        }, () -> null, RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE));
         run.start();
         try {
             await(entered);

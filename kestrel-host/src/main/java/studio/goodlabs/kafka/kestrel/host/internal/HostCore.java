@@ -1735,9 +1735,9 @@ public final class HostCore {
         return RemoteScenarios.toTarget(has, target, registry.names());
     }
 
-    private studio.goodlabs.kafka.kestrel.api.RunOptions managedOptions(RemoteScenarios.Target target) {
-        return new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
-                target.backend(), target.options(), java.util.Optional.of(target.endpoints()), target.security()));
+    private studio.goodlabs.kafka.kestrel.api.ExecutionTarget managedOptions(RemoteScenarios.Target target) {
+        return new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), java.util.Optional.of(target.endpoints()), target.security());
     }
 
     /**

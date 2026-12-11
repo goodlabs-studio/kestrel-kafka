@@ -32,7 +32,7 @@ import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.ExternalRun;
 import studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackReport;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -89,9 +89,9 @@ class PackagedCatalogueTest {
                     kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", "orders", "prefix", "example-"));
             ExternalWorkloadBinding binding =
                     ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.2", Set.of()));
-            RunOptions options = new RunOptions(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())));
+            ExecutionTarget target = new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString()));
 
-            try (ExternalRun run = kestrel.scenarios().startExternal(entry, options, binding)) {
+            try (ExternalRun run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(binding))) {
                 ExternalRun.State state = run.state();
                 while (state.bootstrapServers().isEmpty()) {
                     state = run.awaitChange(state, Duration.ofSeconds(10));

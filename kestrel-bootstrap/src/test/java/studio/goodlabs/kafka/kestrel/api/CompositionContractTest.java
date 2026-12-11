@@ -78,7 +78,8 @@ class CompositionContractTest {
             assertEquals(baseAssertions.size() + 1, composed.scenario().assertions().size());
             assertEquals(base.actorWorkload(), composed.actorWorkload(), "actor operations and ordinals are untouched");
             assertEquals(baseSteps, base.scenario().steps(), "the base was never edited in place");
-            assertEquals(Optional.empty(), k.scenarios().validate(composed));
+            assertEquals(Preflight.Status.ESTABLISHED, k.scenarios().preflight(ExecutionRequest.of(composed).on(ExecutionTarget.of("kfake"))
+                    .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).definition().status());
             assertFalse(k.scenarios().inspect(composed).union().isEmpty());
         }
     }

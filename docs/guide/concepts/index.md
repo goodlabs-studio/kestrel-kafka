@@ -88,9 +88,9 @@ Create an environment with `Kestrel.builder()`, set a default `ExecutionTarget` 
 |---|---|
 | `clusters()` | Open and control an isolated cluster directly. |
 | `catalogue()` | Discover descriptors, describe a revision and instantiate a definition with parameters. |
-| `scenarios()` | Inspect requirements, compose definitions, validate bindings and start runs. |
+| `scenarios()` | Inspect requirements, compose definitions, preflight an `ExecutionRequest` and start runs. |
 
-Use `RunOptions` to select a target and evidence retention for a run. Close owned handles and await their outcomes; use `ScenarioBuilder` for new definitions. See the [Java API map](../../reference/java-api.md) for exact signatures and the [four workflows](../using/consumer-workflows.md) for executable examples.
+An execution is one value, an `ExecutionRequest`: definition, target, binding and a `RunPolicy` (evidence retention and cleanup bound). Build it with `ExecutionRequest.of(...)`, `on(target)` and a binding (`unbound`, `managed`, `operations`, `external` or a native `workload`); `scenarios().preflight(request)` reports, without provisioning anything, which part of it is refused. Close owned handles and await their outcomes; use `ScenarioBuilder` for new definitions. See the [Java API map](../../reference/java-api.md) for exact signatures and the [four workflows](../using/consumer-workflows.md) for executable examples.
 
 ## Learn the abstractions
 

@@ -17,7 +17,8 @@ import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Evidence;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WireAcksOracle;
@@ -41,8 +42,8 @@ class AcknowledgmentModesEvidenceTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
-            var options = new RunOptions(target, RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-            var result = kestrel.scenarios().runActors(definition, options, new KafkaActorExecutor(), Duration.ofMinutes(5));
+            var execution = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(new KafkaActorExecutor());
+            var result = kestrel.scenarios().run(execution, Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             Evidence evidence = result.judgedEvidence().orElseThrow();
 

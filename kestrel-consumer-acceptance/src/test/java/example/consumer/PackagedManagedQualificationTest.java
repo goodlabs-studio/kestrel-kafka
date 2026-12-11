@@ -25,7 +25,8 @@ import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
-import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
+import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -81,9 +82,10 @@ class PackagedManagedQualificationTest {
         return r.id() + "@" + r.revision();
     }
 
-    private static Established establish(Kestrel kestrel, Catalogue.Reference reference, RunOptions options) throws Exception {
+    private static Established establish(Kestrel kestrel, Catalogue.Reference reference, ExecutionTarget target, RunPolicy policy) throws Exception {
         var entry = kestrel.catalogue().instantiate(reference, Map.of());
-        var refusal = kestrel.scenarios().validateManaged(entry.definition(), options, KafkaActorExecutorProvider.REFERENCE);
+        var request = ExecutionRequest.of(entry).on(target).policy(policy).managed(KafkaActorExecutorProvider.REFERENCE);
+        var refusal = kestrel.scenarios().preflight(request).refusal();
         if (refusal.isPresent()) {
             if (!(refusal.get() instanceof ScenarioOutcome.Unsupported unsupported)
                     || unsupported.stage() != UnsupportedStage.PREFLIGHT
@@ -92,7 +94,7 @@ class PackagedManagedQualificationTest {
             }
             return new Established(reference, Optional.of(unsupported.detail()));
         }
-        try (var run = kestrel.scenarios().startManaged(entry, options, KafkaActorExecutorProvider.REFERENCE)) {
+        try (var run = kestrel.scenarios().start(request)) {
             var result = run.await(RUN);
             if (!(result.scenario().outcome() instanceof ScenarioOutcome.Passed)) {
                 throw new AssertionError(label(reference) + " was admitted by the provider but did not pass: " + result.scenario().outcome());
@@ -115,14 +117,15 @@ class PackagedManagedQualificationTest {
                 // The executor is optional and never discovered: the consumer registers it.
                 .actorExecutor(new KafkaActorExecutorProvider())
                 .build();
-        var options = new RunOptions(ExecutionTarget.of("kfake"), RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var target = ExecutionTarget.of("kfake");
+        var policy = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         List<Catalogue.Reference> candidates = kestrel.catalogue().listDescriptors().stream()
                 .filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN)
                 .map(Catalogue.Descriptor::reference)
                 .toList();
         var seen = new ConcurrentLinkedQueue<Established>();
         var tests = candidates.stream().map(reference -> DynamicTest.dynamicTest(label(reference), () -> {
-            var established = establish(kestrel, reference, options);
+            var established = establish(kestrel, reference, target, policy);
             seen.add(established);
             established.blocker().ifPresent(b -> System.out.println("managed inventory: " + label(reference) + " NOT QUALIFIED, refused at PREFLIGHT: " + b));
         }));

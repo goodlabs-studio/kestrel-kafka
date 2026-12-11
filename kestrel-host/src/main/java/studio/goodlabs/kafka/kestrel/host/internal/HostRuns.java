@@ -356,8 +356,8 @@ final class HostRuns {
     private ScenarioResult executeManaged(Run run) {
         var reference = run.launch.managed().orElseThrow().reference();
         var target = run.launch.target();
-        var options = new studio.goodlabs.kafka.kestrel.api.RunOptions(new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
-                target.backend(), target.options(), Optional.of(target.endpoints()), target.security()));
+        var options = new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), Optional.of(target.endpoints()), target.security());
         var executor = managed.create(reference);
         var refusal = ManagedCompletions.admit(run.plan.definition(), options, executor);
         if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());

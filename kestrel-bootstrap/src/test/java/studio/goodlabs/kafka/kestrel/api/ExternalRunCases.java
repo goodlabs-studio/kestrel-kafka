@@ -81,11 +81,11 @@ final class ExternalRunCases {
     static void execution() throws Exception {
         var provider=new Provider();
         var target=ExecutionTarget.of(provider.name());
-        var options=new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         var binding=ExternalWorkloadBinding.actors(CLIENT,ACTORS);
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
             for(boolean equivalent:List.of(true,false)){
-                try(var run=kestrel.scenarios().startExternal(definition(),options,binding)){
+                try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(binding))){
                     await(run,s->!s.bootstrapServers().isEmpty());
                     reject(()->run.complete(complete(equivalent))); // Mandatory checkpoint not resumed.
                     reject(()->run.signalBarrier("foreign"));
@@ -107,18 +107,18 @@ final class ExternalRunCases {
                     check(run.completion().orElseThrow().equals(claim),"conflicting replay changed report");
                 }
             }
-            try(var run=kestrel.scenarios().startExternal(definition(),options,binding)){
+            try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(binding))){
                 await(run,s->!s.bootstrapServers().isEmpty());run.cancel();run.cancel();
                 check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Cancelled,"cancel was not retained");
                 reject(()->run.arrive("cut",RECEIPT));reject(()->run.complete(complete(true)));
                 check(run.completion().isEmpty()&&run.state().terminal(),"cancelled run accepted report");
             }
             int before=provider.created.get(), startsBefore=provider.started.get();
-            try(var run=kestrel.scenarios().startExternal(definition(),options,ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of())))){
+            try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()))))){
                 check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"missing intervention binding not refused");
                 check(run.state().terminal()&&run.state().bootstrapServers().isEmpty(),"invalid plan published endpoints");
             }
-            try(var run=kestrel.scenarios().startExternal(definition(),options,ExternalWorkloadBinding.untyped(CLIENT))){
+            try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(ExternalWorkloadBinding.untyped(CLIENT)))){
                 check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"missing binding not refused");
             }
             check(provider.created.get()==before&&provider.started.get()==startsBefore,"invalid binding provisioned a backend or session");
@@ -178,12 +178,12 @@ final class ExternalRunCases {
     }
     static void managedExecution() throws Exception {
         var provider=new Provider();var target=ExecutionTarget.of(provider.name());
-        var options=new RunOptions(target,RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
             for(boolean equivalent:List.of(true,false)){
                 var executor=new ManagedExecutor(equivalent,false,false,false,false);
-                check(kestrel.scenarios().validateActors(managedDefinition(),options,executor).isEmpty(),"managed preflight failed");
-                var result=kestrel.scenarios().runActors(managedDefinition(),options,executor,BOUND);
+                check(kestrel.scenarios().preflight(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor)).refusal().isEmpty(),"managed preflight failed");
+                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor),BOUND);
                 check(equivalent?result.scenario().outcome() instanceof ScenarioOutcome.Passed:result.scenario().outcome() instanceof ScenarioOutcome.Failed,"unexpected managed verdict "+result.scenario().outcome());
                 check(executor.calls.equals(List.of(1,3,4)),"engine did not own checkpoint and action order");
                 check(executor.opened.get()==1&&executor.closed.get()==1,"managed client cleanup differs");
@@ -191,12 +191,12 @@ final class ExternalRunCases {
             }
             for(boolean missing:List.of(true,false)){
                 var executor=new ManagedExecutor(true,missing,!missing,false,false);
-                var result=kestrel.scenarios().runActors(managedDefinition(),options,executor,BOUND);
+                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor),BOUND);
                 check(!(result.scenario().outcome() instanceof ScenarioOutcome.Passed)&&result.report().isEmpty(),"invalid or unclean client report accepted");
                 check(executor.closed.get()==1,"failed executor was not cleaned");
             }
             var blocked=new ManagedExecutor(true,false,false,true,false);
-            try(var run=kestrel.scenarios().startActors(managedDefinition(),options,blocked)){
+            try(var run=kestrel.scenarios().start(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(blocked))){
                 check(blocked.entered.await(BOUND.toMillis(),TimeUnit.MILLISECONDS),"managed action did not start");
                 run.cancel();var result=run.await(BOUND);
                 check(result.scenario().outcome() instanceof ScenarioOutcome.Cancelled,"managed cancellation differs: "+result.scenario().outcome());
@@ -204,10 +204,10 @@ final class ExternalRunCases {
             }
             int before=provider.created.get(),starts=provider.started.get();
             var unsupported=new ManagedExecutor(true,false,false,false,true);
-            var refused=kestrel.scenarios().runActors(managedDefinition(),options,unsupported,BOUND);
+            var refused=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(unsupported),BOUND);
             check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"unsupported adapter admitted");
             var external=new ManagedExecutor(true,false,false,false,false);
-            refused=kestrel.scenarios().runActors(definition(),options,external,BOUND);
+            refused=kestrel.scenarios().run(ExecutionRequest.of(definition()).on(target).policy(policy).operations(external),BOUND);
             check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"external intervention admitted through managed path");
             check(provider.created.get()==before&&provider.started.get()==starts&&unsupported.opened.get()==0&&external.opened.get()==0,"refused managed run provisioned resources");
             check(provider.closed.get()==5,"managed backend cleanup count differs");
@@ -232,7 +232,8 @@ final class ExternalRunCases {
     private static ActorReadReport.Read none(long elapsed,ActorReadReport.ObservedRecord... records){return new ActorReadReport.Read(3,ActorReadReport.Kind.NO_COMMITTED_RECORDS,COMMITTED,elapsed,List.of(records));}
     static void readsAreJudgedFromTheReport() throws Exception {
         var provider=new Provider();
-        var options=new RunOptions(ExecutionTarget.of(provider.name()),RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var target=ExecutionTarget.of(provider.name());
+        var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
             record Case(String name,ExternalRun.Actors report,boolean admitted,Class<?> verdict){}
@@ -252,7 +253,7 @@ final class ExternalRunCases {
                 new Case("receipt of the wrong kind",reads(new ActorReadReport.Read(2,ActorReadReport.Kind.NO_COMMITTED_RECORDS,COMMITTED,50,good),none(50)),false,null),
                 new Case("window read for too short a time",reads(readback(good.toArray(new ActorReadReport.ObservedRecord[0])),none(49)),false,null));
             for(var c:cases){
-                try(var run=kestrel.scenarios().startExternal(readsDefinition(),options,binding)){
+                try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(readsDefinition()).on(target).policy(policy).external(binding))){
                     await(run,s->!s.bootstrapServers().isEmpty());
                     if(!c.admitted()){reject(()->run.complete(c.report()));check(!run.state().completed(),c.name()+": a refused report mutated completion");run.cancel();continue;}
                     run.complete(c.report());
@@ -278,10 +279,11 @@ final class ExternalRunCases {
         check(new PortableScenario(stated,true,Optional.of(wirePlan)).actorWorkload().isPresent(),"a definition stating its wire assertion is valid");
         // the accepted form never passes without the observation
         var provider=new Provider();
-        var options=new RunOptions(ExecutionTarget.of(provider.name()),RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var target=ExecutionTarget.of(provider.name());
+        var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build();
-            var run=kestrel.scenarios().startExternal(reads,options,binding)){
+            var run=kestrel.scenarios().startExternal(ExecutionRequest.of(reads).on(target).policy(policy).external(binding))){
             await(run,s->!s.bootstrapServers().isEmpty());
             run.complete(reads());
             check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"an unreported observation is never a pass");
