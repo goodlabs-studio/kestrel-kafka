@@ -53,12 +53,12 @@ func (f *fixture) hostFeatures(t *testing.T) []string {
 
 func (f *fixture) arriveAt(t *testing.T, id, checkpoint string, receipt *remotev1.InterventionBinding, features []string) {
 	t.Helper()
-	// Arrive and ask to be answered once the engine has granted resume (feature scenario.run-sync.v1): no poll of GetRun.
-	req := &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &checkpoint, RequiredFeatures: features, AwaitResumeMillis: 60000}
+	// Arrive and ask to be answered once the engine has granted resume (CheckpointArrival.await_resume_millis): no poll of GetRun.
+	var intervention *remotev1.InterventionReceipt
 	if receipt != nil {
-		req.InterventionReceipt = &remotev1.InterventionReceipt{Binding: receipt}
+		intervention = &remotev1.InterventionReceipt{Binding: receipt}
 	}
-	run, err := f.scenarios().SignalWorkload(f.h.principal(), req)
+	run, err := f.signal(arrivalSignal(id, checkpoint, intervention, 60000, features...))
 	if err != nil {
 		t.Fatalf("arriving at %s: %v", checkpoint, err)
 	}
@@ -112,9 +112,8 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 	// expectation. The defective application read back one record, and says so.
 	read := &remotev1.ActorReadObservation{ActionOrdinal: 6, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK,
 		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, 2)}
-	if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features,
-		ActorReport: &remotev1.ActorCompletionReport{CompletedActions: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
-			Reads: []*remotev1.ActorReadObservation{read}}}); err != nil {
+	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
+		Reads: []*remotev1.ActorReadObservation{read}}, features...)); err != nil {
 		t.Fatalf("reporting completion: %v", err)
 	}
 	return f.awaitTerminal(t, id)

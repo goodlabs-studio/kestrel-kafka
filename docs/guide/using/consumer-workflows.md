@@ -2,7 +2,7 @@
 
 Choose a workflow according to what you want to reuse and which code you need to exercise. The excerpts below use the public `Kestrel` facade and come from repository acceptance tests against kfake; they are not standalone packaged examples. KESTREL owns the generic Kafka verdict, while your harness owns application-specific assertions.
 
-Java and the remote API express the same semantics. The remote equivalents are `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, `Scenarios.ValidateManagedRun` and `CreateManagedRun`, `Scenarios.ComposeScenario`, and the existing `CreateRun` and `SignalWorkload` for a consumer-owned client (see [the remote mapping](../../design/java-remote-mapping.md)). A Go consumer runs the same workflows in `consumer_workflow_test.go` and `managed_test.go`.
+Java and the remote API express the same semantics. The remote equivalents are `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, `Scenarios.PreflightRun` and `CreateManagedRun`, `Scenarios.ComposeScenario`, and `CreateRun` with `SignalRun` for a consumer-owned client (see [the remote mapping](../../design/java-remote-mapping.md)). A Go consumer runs the same workflows in `consumer_workflow_test.go` and `managed_test.go`.
 
 ## Reuse a catalogue scenario through a managed adapter
 

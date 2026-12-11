@@ -147,17 +147,16 @@ func TestC224_aRunAnnouncesTheAdmissionOfTheCompletionClaimAndOfAnInterventionRe
 	published := f.awaitEvent(t, id, isEndpointsPublished).GetEndpointsPublished()
 	produce(t, published.GetBootstrapServers()[0])
 	cut := "cut"
-	arrival := &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &cut, RequiredFeatures: features, AwaitResumeMillis: 60000,
-		InterventionReceipt: &remotev1.InterventionReceipt{Binding: slot}}
+	arrival := arrivalSignal(id, cut, &remotev1.InterventionReceipt{Binding: slot}, 60000, features...)
 	for i := 0; i < 2; i++ { // an exact replay announces nothing again
-		run, err := f.scenarios().SignalWorkload(f.h.principal(), arrival)
+		run, err := f.signal(arrival)
 		if err != nil || !slices.Equal(run.GetResumedWorkloadCheckpoints(), []string{"cut"}) {
 			t.Fatalf("the arrival is answered once resume is granted: %v %v", run, err)
 		}
 	}
 	report := &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}}
 	for i := 0; i < 2; i++ {
-		if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features, ActorReport: report}); err != nil {
+		if _, err := f.signal(actorSignal(id, report, features...)); err != nil {
 			t.Fatalf("reporting completion: %v", err)
 		}
 	}
@@ -198,18 +197,17 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	published := f.awaitEvent(t, id, isEndpointsPublished).GetEndpointsPublished()
 	first := "first"
 	arrive := func(run string, millis uint32, features ...string) (*remotev1.Run, error) {
-		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: run, Checkpoint: &first, AwaitResumeMillis: millis, RequiredFeatures: features})
+		return f.signal(arrivalSignal(run, first, nil, millis, features...))
 	}
-	// Refused before anything changes: the feature is not listed, the bound is over the host's limit, or it is not an arrival.
-	_, err := arrive(id, 100)
+	// Refused before anything changes: SignalRun is not asked for by name, or the bound is over the host's limit (a wait on anything but an
+	// arrival cannot be written: the field exists only in CheckpointArrival).
+	_, err := f.signal(withoutSignals(arrivalSignal(id, first, nil, 100)))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	limits, lerr := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
 	_, err = arrive(id, limits.GetLimits().GetMaxAwaitMillis()+1, runSyncFeature)
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Barrier: "gate", AwaitResumeMillis: 100, RequiredFeatures: []string{runSyncFeature}})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if got := f.getRun(t, id); len(got.GetArrivedWorkloadCheckpoints()) != 0 {
 		t.Fatalf("a refused request changed nothing: %v", got)
@@ -279,7 +277,7 @@ func TestC226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsB
 	}
 	first := "first"
 	arrive := func() (*remotev1.Run, error) {
-		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &first, AwaitResumeMillis: limits.GetLimits().GetMaxAwaitMillis(), RequiredFeatures: []string{runSyncFeature}})
+		return f.signal(arrivalSignal(id, first, nil, limits.GetLimits().GetMaxAwaitMillis()))
 	}
 	// The gate is never given: the run's deadline ends the run while the wait (the host's whole bound) is pending, and the wait
 	// answers because the run ended. Were it waiting out its bound this call would not return within the test's own limit.

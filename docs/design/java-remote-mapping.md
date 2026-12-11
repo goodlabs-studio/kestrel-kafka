@@ -135,7 +135,7 @@ Never compared: message text, exception or status-code spelling, field order, ev
 | unrecognised item | not reachable in-process | `unrecognised` | remote-only row, asserted in the Go and Python suites |
 | concurrent calls | thread-safety contract (ADR-0014 amendment, P3) | linearised per conflict boundary | same observable end state, no global order |
 | a scenario run (D9) | `ExecuteScenario.run(Scenario)` blocks and returns a `ScenarioResult`; the backend is chosen by the `OpenCluster`/registry the caller uses, never by the scenario | `CreateRun` (the definition plus a mandatory `ExecutionTarget`, #205: backend, options, endpoints, security) returns at once with a `run_id`, and a lost acknowledgment is read with `Operations.Get` and `run_creation_scope`; the run is read with `GetRun`, which is `RUNNING` and later `TERMINAL` with a `RunOutcome` | outcome kind (the seven) and the assertion names and verdicts, asserted equal by the Java suite for the same scenario run both ways (row C81); the remote run's intermediate states have no Java counterpart |
-| a run's workload (D9) | a `WorkloadDriver` the caller supplies, run in the process | `external_workload`: the host publishes the bootstrap servers and waits for `SignalWorkload`; the signal is a synchronization claim, never evidence | the same engine judges the same complete trace; the signal is remote-only |
+| a run's workload (D9) | a `WorkloadDriver` the caller supplies, run in the process | `external_workload`: the host publishes the bootstrap servers and waits for `SignalRun`; the signal is a synchronization claim, never evidence | the same engine judges the same complete trace; the signal is remote-only |
 | cancelling a run (D9) | interrupting the thread that runs it | `CancelRun`, returning the `Run` once it is terminal (bounded wait); a terminal run is returned unchanged | outcome kind `Cancelled` for an active run, the recorded outcome for a terminal one (row C77) |
 
 **Owner.** Proposed: the **normative table** (sections 1 and 2.1) is proposed to be owned by ADR-0017 (the vocabulary by ADR-0016); their acceptance as foundation does not by itself assign that ownership, so until it is decided the document owns it; the **executable form** (a machine-readable table keyed by contract id) is owned by the shared contract suite that holds those ids, which is the module that hosts the Java and remote contract tests of foundation section 8.1. A change to any kind updates both in the same change, and a test fails if a `BackendError` permitted subclass, a `ScenarioOutcome` member or a remote error kind has no row. **Which module and which role owns the executable table is a human decision** (open question 1).
@@ -253,7 +253,7 @@ The explicit pair is required if and only if a workload is supplied. Both steps 
 |---|---|---|
 | `Step.AwaitWorkloadCheckpoint(name)` | `await_workload_checkpoint` (16) | Wait for the next mandatory quiescent arrival |
 | `Step.ResumeWorkload(name)` | `resume_workload` (17) | Grant permission after intervening steps complete |
-| `WorkloadDriver.Cooperative` and `Checkpoints.checkpoint(name)` | `SignalWorkload.checkpoint` plus `Run.resumed_workload_checkpoints` | A claim and a grant, not backend evidence |
+| `WorkloadDriver.Cooperative` and `Checkpoints.checkpoint(name)` | `SignalRun.checkpoint_arrival` plus `Run.resumed_workload_checkpoints` | A claim and a grant, not backend evidence |
 | `Checkpoints.names()` | `Run.workload_checkpoints` | Selected variant's ordered checkpoints |
 
 See [the shared contract](cooperative-workload-phases.md). Feature `scenario.workload-checkpoint.v1`; no backend SPI change. Both representations use the same domain validator and run-owned controller.
@@ -292,7 +292,7 @@ Digests of the catalogue's immutable revisions are pinned by a checked-in baseli
 
 ## Run synchronization (issue #525, D8)
 
-A consumer waits for a run through the run's own events and the arrival it makes, on both surfaces; neither owns a wait loop and there is **no wait RPC** (`StreamRunEvents` is already the right primitive: a cursor, a bounded replay window and a terminal event that is always last). Feature `scenario.run-sync.v1` covers the three event bodies and `await_resume_millis`, so a client that relies on them is refused by a host that lacks them instead of being left to poll.
+A consumer waits for a run through the run's own events and the arrival it makes, on both surfaces; neither owns a wait loop and there is **no wait RPC** (`StreamRunEvents` is already the right primitive: a cursor, a bounded replay window and a terminal event that is always last). Feature `scenario.run-sync.v1` covers the three event bodies, so a client that relies on them is refused by a host that lacks them instead of being left to poll; the resume wait is a field of the arrival of `SignalRun` (feature `scenario.signals.v1`, below).
 
 | Java (`Run`, `ExternalRun`) | Remote | Rule |
 | --- | --- | --- |
@@ -302,8 +302,46 @@ A consumer waits for a run through the run's own events and the arrival it makes
 | `RunEvent.EndpointsPublished`, `ExternalRun.awaitEndpoints(bound)` | `endpoints_published` (7), `GetRun.bootstrap_servers` | Recorded in the same critical section that publishes the addresses, so a reader that has seen the event finds them on a `GetRun` taken after it (while the run is `RUNNING`), and a reader that connects later replays it. `RUNNING` does not imply it. Not announced by a run that ends first; `awaitEndpoints` then throws `RunEndedException` carrying the result, and a remote reader reads the terminal event. |
 | `RunEvent.CompletionAccepted` | `completion_accepted` (8) | Once, when the completion claim is admitted; an identical replay is not announced again. |
 | `RunEvent.InterventionRecorded` | `intervention_recorded` (9) | Once per checkpoint, after the arrival's own event, when its receipt is recorded. |
-| `ExternalRun.arriveAndAwaitResume(checkpoint, receipt, bound)` | `SignalWorkload.checkpoint` with `await_resume_millis` (9, until `SignalRun` replaces the message) | The host answers when the engine grants resume, the run ends or cancellation is admitted, or the time is up, with the run as it stands. State based: a timeout is an ordinary answer (Java: `TimeoutException`; the arrival stands in both), a repeat only waits again. Over `Limits.max_await_millis` or on anything but an arrival is `INVALID_ARGUMENT`; without the feature listed it is `UNSUPPORTED`. |
+| `ExternalRun.arriveAndAwaitResume(checkpoint, receipt, bound)` | `SignalRun.checkpoint_arrival` with `CheckpointArrival.await_resume_millis` | The host answers when the engine grants resume, the run ends or cancellation is admitted, or the time is up, with the run as it stands. State based: a timeout is an ordinary answer (Java: `TimeoutException`; the arrival stands in both), a repeat only waits again. Over `Limits.max_await_millis` is `INVALID_ARGUMENT` (a wait on anything but an arrival cannot be written: the field exists only in `CheckpointArrival`); a `SignalRun` that does not list `scenario.signals.v1` is `UNSUPPORTED`. |
 | `Run.awaitCondition(RunCondition, bound)`, `AwaitResult` | none | A condition is a fact in the event sequence, so a remote reader evaluates it on the stream. Terminal-first and cancelled return at once (`TERMINAL_FIRST`, `CANCELLED`); a timeout is `TIMED_OUT` and is not cancellation. |
 | `Run.cancel()` | `CancelRun` | Never rewrites a result already recorded. |
 
 Rows C223 (the endpoints event), C224 (the completion and intervention events) and C225 (the arrival that waits) and C226 (a pending wait ended by the run's own deadline) are implemented in both suites. Java names a checkpoint by its name; a typed `CheckpointRef` arrives with the portable model revision, and `readbackObligations()` with it.
+
+## Signals and preflight (issue #525, D3, D4; S4)
+
+`SignalWorkload` and `ValidateManagedRun` are replaced, with no shim, by two calls under new names: an old host answers a new name `UNIMPLEMENTED`, and a new host answers an old name the same way, so an old-shaped request can never be read as a different one (the old flat signal meant "the workload has finished" when it was empty).
+
+### `SignalRun` (feature `scenario.signals.v1`)
+
+A signal is exactly one variant of a `oneof`; none set is `INVALID_ARGUMENT`. It is a claim of the workload about its own traffic, never evidence, and it is idempotent by state: the response says whether this call changed the run (`ADMITTED`) or the run already stood as the signal says (`REPLAYED`), so a client that lost a response replays it and learns which, also after the run ended.
+
+| Java (`ExternalRun`) | Remote `SignalRun` variant | Rule |
+| --- | --- | --- |
+| `signalBarrier(name)` | `barrier` | `name` is nonempty and one the definition awaits; allowed before the workload is active; given once and for good (a repeat is `REPLAYED`). |
+| `arrive(checkpoint)`, `arriveAndAwaitResume(checkpoint, bound)` | `checkpoint_arrival` without `receipt` | The next selected checkpoint with the workload active; refused when the binding bound an intervention there. `await_resume_millis` is a field of the arrival. |
+| `arrive(checkpoint, receipt)`, `arriveAndAwaitResume(checkpoint, receipt, bound)` | `checkpoint_arrival` with `receipt` | The receipt must equal the binding's explicit choice for that checkpoint and rides only with its arrival (it has no meaning alone); needs `scenario.actor-report.v1`. |
+| `complete(ExternalRun.Legacy)` | `legacy_completion` | A definition with no typed plan and an assertion that reads the workload report; the report holds a record or a readback. A different report after the first is `ALREADY_EXISTS`. |
+| `complete(ExternalRun.Actors)` | `actor_completion` | A definition with a typed plan and a bound actor binding; the receipts are validated against the plan; needs `scenario.actor-report.v1`. |
+| `complete(ExternalRun.Bare)` | `bare_completion` | Accepted as a claim even when the definition requires a report: the run then ends `Invalid` at judgment, it is not refused at signal time. |
+
+A managed run, a run with no external workload and a refused signal change nothing (`INVALID_ARGUMENT`); a client that does not list `scenario.signals.v1` is `UNSUPPORTED` before any change. Rows C230 to C232 are implemented in both suites.
+
+### `PreflightRun` (feature `scenario.preflight.v1`)
+
+`Preflight` is one structured answer on both surfaces: per part (`DEFINITION`, `BINDING`, `EXECUTOR`, `TARGET`) a status (`ESTABLISHED`, `REFUSED`, `UNDETERMINABLE`) and diagnostics (a stable code, a severity and the capabilities missing), the definition's requirements and digest, the remote features the request needs and the depth that was asked. The host answers through the Java admission itself (`Kestrel.ScenarioAccess#preflight`), so the two cannot judge a definition differently; `PreflightEquivalenceTest` proves it over every catalogue revision, on every lane, at both depths.
+
+| Java | Remote | Rule |
+| --- | --- | --- |
+| `preflight(request)` (`Depth.STRUCTURAL`) | `PreflightRun` without a `target` | No I/O: the definition, the binding and the executor. A requirement decided on the negotiated target (a broker requirement or a variant's applicability) is `UNDETERMINABLE` (`target.negotiated`), never a refusal. |
+| `preflight(request, Depth.TARGET)` | `PreflightRun` with a `target` | Also the actual backend registry and the backend's own static answer: is the backend registered (`target.backend-unknown`), does it accept the options (`target.backend-refused`), can it present the Kafka target and variant the definition needs (`target.kafka-inapplicable`), does it support every capability, fault and state read it requires (`target.capability-missing`, naming them). It may start the backend's sidecar and never opens a cluster. The same question, through the same gates, a run asks before it provisions (`TargetAdmission`), so a refusal is the outcome a start ends with. |
+| `ExecutionRequest.unbound()`, `.managed(ref)`, `.external(binding)` | `binding`: `none`, `managed_executor`, `external` | The lane is part of the question; there is no default lane. |
+| `Preflight.refusal()` | `refusal`, `refusal_kind` | `INVALID`, `UNSUPPORTED` (at `PREFLIGHT`, naming the capabilities) or, at target depth, `INAPPLICABLE`. |
+| `Preflight.requiredRemoteFeatures()` | `required_feature_ids` | The definition-derived features plus the lane's (`scenario.managed-execution.v1`, `scenario.actor-report.v1` for a typed external binding). |
+| `NoSuchElementException` for an unknown executor | `NOT_FOUND` | The only refusal that is a transport error besides an undecodable definition (`INVALID_ARGUMENT`) and an unlisted feature (`UNSUPPORTED`). |
+
+`ESTABLISHED` is never a verdict and never qualification: at target depth it carries the notice `target.static-only`, because a started session's runtime capabilities and effective compatibility are checked only when a run starts (a run can still end `Unsupported` at `RUNTIME`). One divergence is deliberate and a limit of the remote host, not of any plan: a plan whose completion receipts the host cannot export is refused by the host's managed lane (`executor.host-export`), while the Java facade, which exports nothing, admits it. Rows C227 to C229 are implemented in both suites.
+
+### Lane safety and reconciliation
+
+There is no mode field on `CreateRun`: the managed lane is `CreateManagedRun`, so an old host answers `UNIMPLEMENTED` and can never ignore a mode and start the wrong lane; a request's fingerprint includes its lane, so one key used on one lane and replayed on the other is `KEY_REUSED_WITH_DIFFERENT_REQUEST`, never a second run (C233). After a lost response a consumer reconciles each mutation without a duplicate effect: a creation by replaying its key (or reading it with `Operations.Get` and the run creation scope), a signal by replaying it and reading its disposition (C234).

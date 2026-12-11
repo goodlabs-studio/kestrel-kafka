@@ -21,7 +21,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * the domain oracle.
  */
 final class ActorWireReports {
-    static final String FEATURE = "scenario.actor-wire-response.v1";
+    static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTOR_WIRE_RESPONSE;
 
     private ActorWireReports() {}
 

@@ -242,21 +242,17 @@ final class HostRuns {
         streamer.start();
     }
 
-    /**
-     * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
-     * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
-     */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
-            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
-        return signal(runId, barrier, checkpoint, report, actorReport, receipt, 0);
-    }
+    /** The run after a signal, and whether the signal changed it: an exact replay of what already stands changes nothing. */
+    record Signalled(RemoteProto.Run run, boolean admitted) {}
 
     /**
-     * As above; {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
+     * A claim of the external workload about its own traffic, never evidence about the backend. Idempotent by state: a signal that
+     * already stands is a replay, which changes nothing and is reported as one. A run with no external workload, and a managed run,
+     * refuse it. {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
      * admitted, until the engine grants resume for the checkpoint, the run ends or is cancelled, or the time is up, and answers with
      * the run as it stands: state based, a timeout is an ordinary answer.
      */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
+    Signalled signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
             RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt, long awaitResumeMillis) {
         Run run = find(runId);
         if (run.launch.managed().isPresent()) {
@@ -267,24 +263,15 @@ final class HostRuns {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
         }
+        var before = run.signalState();
         if (checkpoint != null) {
-            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null || actorReport != null) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
-            }
             run.arriveCheckpoint(checkpoint, receipt);
+            boolean admitted = !run.signalState().equals(before);
             if (awaitResumeMillis > 0) run.awaitResumed(checkpoint, awaitResumeMillis);
-            return run.snapshot();
-        }
-        if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
-            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report is final only; intervention receipt is checkpoint only");
+            return new Signalled(run.snapshot(), admitted);
         }
         WorkloadObservations domainReport = null;
         if (report != null) {
-            if (!barrier.isEmpty()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "a workload report accompanies the final signal, not a barrier");
-            }
             if (!run.plan.readsReport()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "no assertion of this run reads a workload report, so it is not accepted");
@@ -299,7 +286,7 @@ final class HostRuns {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run's definition awaits no external barrier named '" + barrier + "' (it awaits " + run.plan.barriers() + ")");
         }
-        return run.snapshot();
+        return new Signalled(run.snapshot(), !run.signalState().equals(before));
     }
 
     /**
@@ -609,6 +596,12 @@ final class HostRuns {
                     .addAllInterventionReceipts(interventionReceipts.values());
             if (actorReport != null) export.setActorReport(actorReport);
             return export;
+        }
+
+        /** What the claims of the workload have changed so far, to tell a signal that changed the run from a replay of one that stands. */
+        synchronized java.util.List<Object> signalState() {
+            var lane = control.snapshot();
+            return java.util.List.of(lane.completed(), lane.barriers(), lane.arrived(), interventionReceipts.size(), report != null, actorReport != null);
         }
 
         synchronized RemoteProto.Run snapshot() {

@@ -4062,8 +4062,20 @@ class HostContractTest {
         return awaitRun(runId, r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
     }
 
+    private static final String SIGNALS_FEATURE = "scenario.signals.v1";
+
+    /** A signal for the run, listing the feature SignalRun requires; the caller sets the one variant. */
+    private static RemoteProto.SignalRunRequest.Builder signalOf(String runId) {
+        return RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures(SIGNALS_FEATURE);
+    }
+
+    private RemoteProto.SignalRunResponse signalRun(RemoteProto.SignalRunRequest.Builder request) {
+        return principal.scenarios.signalRun(request.build());
+    }
+
+    /** The final claim of a workload that reports nothing. */
     private RemoteProto.Run signal(String runId) {
-        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build());
+        return signalRun(signalOf(runId).setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance())).getRun();
     }
 
     private RemoteProto.Run cancel(String runId) {
@@ -4175,7 +4187,7 @@ class HostContractTest {
     }
 
     private RemoteProto.Run checkpointArrival(String id, String name) {
-        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint(name).build());
+        return signalRun(signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName(name))).getRun();
     }
 
     @Test
@@ -4522,7 +4534,7 @@ class HostContractTest {
                 c -> () -> c.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d)
                         .setTarget(target("scripted")).addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
-                c -> () -> c.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
+                c -> () -> c.scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.cancelRun(RemoteProto.CancelRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()));
         for (java.util.function.Function<RemoteClient, Runnable> call : calls) {
             StatusRuntimeException refused = refusal(call.apply(principal));
@@ -4775,8 +4787,8 @@ class HostContractTest {
     }
 
     private RemoteProto.Run reportActorCompletion(String run,RemoteProto.ActorCompletionReport report) {
-        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(run)
-                .addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorReport(report).build());
+        return signalRun(signalOf(run).addRequiredFeatures(ACTOR_REPORT_FEATURE)
+                .setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(report))).getRun();
     }
 
     @Test void actorBindingAdmissionAndRetentionAreImmutableAndBackwardCompatible() {
@@ -4831,14 +4843,16 @@ class HostContractTest {
         assertThat(backend.sessions).isEmpty();
         String id=runIdOf(principal.scenarios.createRun(request.build()));
         awaitPublished(id); backend.last().request();
-        var arrival=RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint("cut").addRequiredFeatures(ACTOR_REPORT_FEATURE);
-        assertThat(refusedWith(()->principal.scenarios.signalWorkload(arrival.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var arrival=signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE);
+        var bare=RemoteProto.CheckpointArrival.newBuilder().setName("cut");
+        assertThat(refusedWith(()->principal.scenarios.signalRun(arrival.clone().setCheckpointArrival(bare).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         var receipt=RemoteProto.InterventionReceipt.newBuilder().setBinding(slot).build();
-        assertThat(refusedWith(()->principal.scenarios.signalWorkload(arrival.clone().setInterventionReceipt(receipt.toBuilder().setBinding(slot.toBuilder().setActionId("other"))).build())))
+        assertThat(refusedWith(()->principal.scenarios.signalRun(arrival.clone().setCheckpointArrival(bare.clone().setReceipt(receipt.toBuilder().setBinding(slot.toBuilder().setActionId("other")))).build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        principal.scenarios.signalWorkload(arrival.setInterventionReceipt(receipt).build());
+        var admitted=principal.scenarios.signalRun(arrival.clone().setCheckpointArrival(bare.clone().setReceipt(receipt)).build());
+        assertThat(admitted.getDisposition()).isEqualTo(RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED);
         awaitRun(id,r->r.getResumedWorkloadCheckpointsList().contains("cut"));
-        principal.scenarios.signalWorkload(arrival.build());
+        principal.scenarios.signalRun(arrival.clone().setCheckpointArrival(bare.clone().setReceipt(receipt)).build());
         reportActorCompletion(id,clientReport(true));
         var done=awaitTerminal(id);
         assertThat(RUNS.isRunPass(done)).isTrue();
@@ -5537,7 +5551,7 @@ class HostContractTest {
     }
 
     private RemoteProto.Run signalBarrier(String runId, String barrier) {
-        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).setBarrier(barrier).build());
+        return signalRun(signalOf(runId).setBarrier(RemoteProto.BarrierSignal.newBuilder().setName(barrier))).getRun();
     }
 
     private void scriptPartitionEnd(long highWatermark) {
@@ -6270,7 +6284,7 @@ class HostContractTest {
     }
 
     private RemoteProto.Run signalWith(String runId, RemoteProto.WorkloadReport report) {
-        return principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).setReport(report).build());
+        return signalRun(signalOf(runId).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report))).getRun();
     }
 
     private RemoteProto.Run runToEnd(String key, RemoteProto.ScenarioDefinition definition) {
@@ -6575,9 +6589,10 @@ class HostContractTest {
     }
 
     private RemoteProto.Run arrivalAwaitingResume(String runId, String checkpoint, int awaitMillis, boolean listFeature) {
-        var request = RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).setCheckpoint(checkpoint).setAwaitResumeMillis(awaitMillis);
-        if (listFeature) request.addRequiredFeatures(RUN_SYNC_FEATURE);
-        return principal.scenarios.signalWorkload(request.build());
+        var request = RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).setCheckpointArrival(
+                RemoteProto.CheckpointArrival.newBuilder().setName(checkpoint).setAwaitResumeMillis(awaitMillis));
+        if (listFeature) request.addRequiredFeatures(SIGNALS_FEATURE);
+        return principal.scenarios.signalRun(request.build()).getRun();
     }
 
     @Test
@@ -6616,10 +6631,10 @@ class HostContractTest {
         awaitPublished(id);
         backend.last().request();
         var receipt = RemoteProto.InterventionReceipt.newBuilder().setBinding(slot).build();
-        var arrival = RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint("cut").addRequiredFeatures(ACTOR_REPORT_FEATURE)
-                .setInterventionReceipt(receipt).setAwaitResumeMillis(60_000).addRequiredFeatures(RUN_SYNC_FEATURE);
-        assertThat(principal.scenarios.signalWorkload(arrival.build()).getResumedWorkloadCheckpointsList()).containsExactly("cut");
-        principal.scenarios.signalWorkload(arrival.build()); // an exact replay announces nothing again
+        var arrival = signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setCheckpointArrival(
+                RemoteProto.CheckpointArrival.newBuilder().setName("cut").setReceipt(receipt).setAwaitResumeMillis(60_000));
+        assertThat(principal.scenarios.signalRun(arrival.build()).getRun().getResumedWorkloadCheckpointsList()).containsExactly("cut");
+        principal.scenarios.signalRun(arrival.build()); // an exact replay announces nothing again
         reportActorCompletion(id, clientReport(true));
         reportActorCompletion(id, clientReport(true));
         assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
@@ -6637,11 +6652,9 @@ class HostContractTest {
                 .addSteps(resumeStep("first")).addSteps(awaitWorkloadStep()).build();
         String id = runIdOf(createRun("k1", d));
         awaitPublished(id);
-        // Refused before anything changes: the feature is not listed, the bound is over the host's limit, or it is not an arrival.
+        // Refused before anything changes: SignalRun is not asked for by name, or the bound is over the host's limit (a wait on anything but an arrival cannot be written: the field exists only in CheckpointArrival).
         assertThat(refusedWith(() -> arrivalAwaitingResume(id, "first", 100, false))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(() -> arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis() + 1, true))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(() -> principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setBarrier("gate")
-                .setAwaitResumeMillis(100).addRequiredFeatures(RUN_SYNC_FEATURE).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(getRun(id).getArrivedWorkloadCheckpointsList()).as("a refused request changed nothing").isEmpty();
         // The engine has not granted resume (the gate is closed): the answer is the run as it stands, never an error.
         RemoteProto.Run waited = arrivalAwaitingResume(id, "first", 50, true);
@@ -6867,12 +6880,10 @@ class HostContractTest {
     @Test
     void c102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracleThatCannotBeServedOrJudgedIsNeverPassed() {
         backend.faultsAdvertised = true;
-        // A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
+        // A report nobody reads is refused (one given with a barrier cannot be written: the variants are exclusive), and refusing it leaves the run as it was.
         String plain = runIdOf(createRun("k1", definition("c102").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build()));
         awaitPublished(plain);
         assertThat(refusedWith(() -> signalWith(plain, report("a", 1)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(() -> principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder()
-                .setRunId(plain).setBarrier("go").setReport(report("a", 1)).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(getRun(plain).getWorkloadSignalled()).as("a refused report changed nothing").isFalse();
         assertThat(getRun(plain).getSignalledBarriersList()).isEmpty();
         signalBarrier(plain, "go");
@@ -8887,5 +8898,356 @@ class HostContractTest {
                 .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
         assertThat(reader.holdReading(RemoteProto.HoldState.HOLD_STATE_DISCARDED, RemoteProto.HoldCause.UNRECOGNIZED))
                 .isEqualTo(RemoteReader.HoldReading.UNRECOGNISED);
+    }
+
+    // ---- C227 .. C234: remote signals and preflight (#525, S4; features scenario.signals.v1 and scenario.preflight.v1) --------------
+
+    private static final String PREFLIGHT_FEATURE = "scenario.preflight.v1";
+
+    private List<String> hostFeatures() {
+        return principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+    }
+
+    /** A preflight request that lists everything the host offers, so only what the test varies decides the answer. */
+    private RemoteProto.PreflightRunRequest.Builder preflightOf(RemoteProto.ScenarioDefinition d) {
+        return RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d).addAllRequiredFeatures(hostFeatures());
+    }
+
+    private static RemoteProto.PreflightRunRequest.Builder external(RemoteProto.PreflightRunRequest.Builder request) {
+        return request.setExternal(RemoteProto.ActorBinding.getDefaultInstance());
+    }
+
+    private static RemoteProto.PreflightCheck check(RemoteProto.PreflightRunResponse response, RemoteProto.PreflightPart part) {
+        return response.getChecksList().stream().filter(c -> c.getPart() == part).findFirst().orElseThrow();
+    }
+
+    /** A provider that is installed but executes no plan: enough to exercise the managed lane's admission and its creation identity. */
+    private static studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider refusingProvider() {
+        var reference = new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Reference("refusing-test", "1");
+        var client = studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared();
+        var descriptor = new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor(reference, "installed, executes nothing", client);
+        return new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider() {
+            @Override public Descriptor descriptor() { return descriptor; }
+            @Override public studio.goodlabs.kafka.kestrel.api.ActorExecutor create() {
+                return new studio.goodlabs.kafka.kestrel.api.ActorExecutor() {
+                    @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return client; }
+                    @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
+                            studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) { return java.util.Optional.of("this test executor runs no plan"); }
+                    @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
+                            studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) { throw new AssertionError("never opened"); }
+                };
+            }
+        };
+    }
+
+    /** The host again, with the refusing provider installed; the principal's client is re-pointed at it. */
+    private void startManaged() throws IOException {
+        stop();
+        registry = BackendRegistry.of(List.of(backend, capable));
+        host = KestrelHost.start(HostOptions.of(registry, RemoteClient.verifierText(PRINCIPAL)).withLimits(HostLimits.defaults())
+                .withScenarios(true).withRunLimits(runLimits), List.of(refusingProvider()));
+        channel = Grpc.newChannelBuilder(host.address(), InsecureChannelCredentials.create()).build();
+        principal = new RemoteClient(channel, PRINCIPAL);
+        session = new RemoteClient(channel, SESSION);
+    }
+
+    private static RemoteProto.ManagedExecutorReference refusingReference() {
+        return RemoteProto.ManagedExecutorReference.newBuilder().setId("refusing-test").setRevision("1").build();
+    }
+
+    @Test
+    void c227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFeaturesItNeedsAndNothingIsStartedOrRecorded() {
+        var d = definition("c227").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        var established = principal.scenarios.preflightRun(external(preflightOf(d)).build());
+        assertThat(established.getStatus()).as("no known refusal at this depth: never a verdict").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        assertThat(established.getDepth()).as("no target was sent, so no backend was asked").isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_STRUCTURAL);
+        assertThat(established.getChecksList()).extracting(RemoteProto.PreflightCheck::getPart).containsExactly(
+                RemoteProto.PreflightPart.PREFLIGHT_PART_DEFINITION, RemoteProto.PreflightPart.PREFLIGHT_PART_BINDING,
+                RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET);
+        assertThat(established.getChecksList()).allSatisfy(c -> {
+            assertThat(c.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+            assertThat(c.getDiagnosticsList()).isEmpty();
+        });
+        assertThat(established.hasRefusal()).isFalse();
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addAllRequiredFeatures(hostFeatures()).build());
+        assertThat(established.getInspection().getDefinitionDigest()).as("the digest a run of it would report").isNotBlank().isEqualTo(validated.getDefinitionDigest());
+        assertThat(established.getRequiredFeatureIdsList()).isEqualTo(validated.getRequiredFeatureIdsList());
+        assertThat(backend.sessions).as("nothing was provisioned").isEmpty();
+
+        // A well-formed request that does not fit is a normal answer naming the part: a declared workload with nothing to perform it.
+        var none = principal.scenarios.preflightRun(preflightOf(d).setNone(com.google.protobuf.Empty.getDefaultInstance()).build());
+        assertThat(none.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(none.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(check(none, RemoteProto.PreflightPart.PREFLIGHT_PART_DEFINITION).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        var binding = check(none, RemoteProto.PreflightPart.PREFLIGHT_PART_BINDING);
+        assertThat(binding.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(binding.getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("binding.workload-required");
+        assertThat(binding.getDiagnostics(0).getSeverity()).isEqualTo(RemoteProto.PreflightSeverity.PREFLIGHT_SEVERITY_ERROR);
+        for (var later : List.of(RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET))
+            assertThat(check(none, later).getStatus()).as("not evaluated after a refusal").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+        // It recorded nothing: the same read twice answers the same, and no run or operation came of it.
+        assertThat(principal.scenarios.preflightRun(external(preflightOf(d)).build())).isEqualTo(established);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c228_aPreflightWithATargetAsksTheActualBackendRegistryAndTheBackendsStaticAnswerAndNeverOpensAClusterOrClaimsQualification() {
+        var d = armingDefinition("c228");
+        // A backend that lacks what the definition requires: Unsupported at PREFLIGHT naming it, the answer a run for it ends with.
+        var lacking = principal.scenarios.preflightRun(external(preflightOf(d)).setTarget(target("scripted")).build());
+        assertThat(lacking.getDepth()).isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_TARGET);
+        assertThat(lacking.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        var targetCheck = check(lacking, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET);
+        assertThat(targetCheck.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(targetCheck.getDiagnostics(0).getCode()).isEqualTo("target.capability-missing");
+        assertThat(targetCheck.getDiagnostics(0).getMissingCapabilityIdsList()).contains("fault.arming");
+        assertThat(lacking.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(lacking.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+        assertThat(lacking.getRefusal().getMissingCapabilityIdsList()).contains("fault.arming");
+        assertThat(backend.sessions).as("the backend was asked, no cluster was opened").isEmpty();
+        RemoteProto.Run ended = awaitTerminal(runIdOf(createRun("k1", d, target("scripted").build())));
+        assertThat(ended.getOutcome().getKind()).as("a run ends as the preflight said").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(ended.getOutcome().getMissingCapabilityIdsList()).containsAll(lacking.getRefusal().getMissingCapabilityIdsList());
+
+        // A backend that supports it: established, and it says that this is the static answer only.
+        capable.faultsAdvertised = true;
+        var capableAnswer = principal.scenarios.preflightRun(external(preflightOf(d)).setTarget(target("scripted-capable")).build());
+        assertThat(capableAnswer.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        var notice = check(capableAnswer, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getDiagnostics(0);
+        assertThat(notice.getCode()).isEqualTo("target.static-only");
+        assertThat(notice.getSeverity()).isEqualTo(RemoteProto.PreflightSeverity.PREFLIGHT_SEVERITY_NOTICE);
+        assertThat(capable.sessions).as("established is not a cluster").isEmpty();
+
+        // A backend nobody registered is the registry's answer, in the target part: invalid, not a transport error.
+        var unknown = principal.scenarios.preflightRun(external(preflightOf(d)).setTarget(target("no-such-backend")).build());
+        assertThat(unknown.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(check(unknown, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getDiagnostics(0).getCode()).isEqualTo("target.backend-unknown");
+        assertThat(unknown.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // The target is judged only when everything before it stands: a refused binding is not sent to a backend.
+        backend.sessions.clear();
+        var refusedBinding = principal.scenarios.preflightRun(preflightOf(d).setNone(com.google.protobuf.Empty.getDefaultInstance()).setTarget(target("scripted-capable")).build());
+        assertThat(check(refusedBinding, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+    }
+
+    @Test
+    void c229_aPreflightIsRefusedBeforeItAnswersWhenItNamesNoBindingCannotBeDecodedOrDoesNotAskForTheFeatureAndAnUnknownExecutorIsNotFound() throws Exception {
+        var d = definition("c229").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).build())))
+                .as("there is no default lane").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(external(preflightOf(RemoteProto.ScenarioDefinition.getDefaultInstance())).build())))
+                .as("a definition that cannot be decoded is refused as ValidateScenario refuses it").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d)
+                .setExternal(RemoteProto.ActorBinding.getDefaultInstance()).build())))
+                .as("the preflight is asked for by name").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var stated = definition("c229b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).addStatedCapabilityIds("a.capability").build();
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(stated)
+                .addRequiredFeatures(PREFLIGHT_FEATURE).setExternal(RemoteProto.ActorBinding.getDefaultInstance()).build())))
+                .as("an extension the definition needs and the request does not list").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).setManagedExecutor(refusingReference()).build())))
+                .as("a host with no installed provider does not offer the managed lane").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        startManaged();
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).setManagedExecutor(
+                RemoteProto.ManagedExecutorReference.newBuilder().setId("no-such").setRevision("1")).build())))
+                .as("an executor nobody installed").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        // An installed executor that does not execute the plan is a normal answer in the executor part.
+        var typed = actorRun("c229c", false).getDefinition();
+        var refused = principal.scenarios.preflightRun(preflightOf(typed).setManagedExecutor(refusingReference()).build());
+        assertThat(refused.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(check(refused, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(refused.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(refused.getRequiredFeatureIdsList()).as("the lane's own feature is among those the request needs").contains("scenario.managed-execution.v1");
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c230_aSignalIsExactlyOneVariantAndNoneIsNeverTheWorkloadHavingFinishedAndEveryVariantStatesItsOwnLegalityAndRefusalChangesNothing() {
+        backend.faultsAdvertised = true;
+        var d = definition("c230").addSteps(startWorkloadStep()).addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        var before = getRun(id);
+        java.util.List<java.util.function.Supplier<RemoteProto.SignalRunRequest>> refused = List.of(
+                () -> signalOf(id).build(),
+                () -> signalOf(id).setBarrier(RemoteProto.BarrierSignal.newBuilder().setName("nope")).build(),
+                () -> signalOf(id).setBarrier(RemoteProto.BarrierSignal.getDefaultInstance()).build(),
+                () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.getDefaultInstance()).build(),
+                () -> signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("unknown")).build(),
+                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.getDefaultInstance()).build(),
+                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(RemoteProto.WorkloadReport.getDefaultInstance())).build(),
+                () -> signalOf(id).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 1))).build(),
+                () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(clientReport(false))).build(),
+                () -> signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorCompletion(RemoteProto.ActorCompletion.getDefaultInstance()).build());
+        for (var request : refused) {
+            assertThat(refusedWith(() -> principal.scenarios.signalRun(request.get()))).as(request.get().toString()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(getRun(id)).as("every refusal changed nothing").isEqualTo(before);
+        cancel(id);
+
+        // A binding that bound an intervention at the checkpoint requires its receipt with the arrival.
+        var request = actorRun("c230b", true);
+        String bound = runIdOf(principal.scenarios.createRun(request.build()));
+        awaitPublished(bound);
+        var unchanged = getRun(bound);
+        assertThat(refusedWith(() -> checkpointArrival(bound, "cut"))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(bound)).isEqualTo(unchanged);
+        cancel(bound);
+
+        // A run with no external workload and a run executed by a provider accept no signal at all.
+        var noWorkload = definition("c230c").setExternalWorkload(false).build();
+        String idle = runIdOf(createRun("k3", noWorkload));
+        assertThat(refusedWith(() -> signal(idle))).as("nothing to signal").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        cancel(idle);
+    }
+
+    @Test
+    void c231_aSignalSaysWhetherItChangedTheRunAndEveryVariantIsAdmittedOnceAndAnExactReplayIsReplayedAndChangesNothing() {
+        backend.faultsAdvertised = true;
+        var admitted = RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED;
+        var replayed = RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED;
+        var d = definition("c231").addSteps(startWorkloadStep()).addSteps(checkpointStep("cp")).addSteps(resumeStep("cp"))
+                .addSteps(awaitSignalStep("go")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        var arrival = signalOf(id).setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("cp").setAwaitResumeMillis(60_000));
+        var first = principal.scenarios.signalRun(arrival.build());
+        assertThat(first.getDisposition()).isEqualTo(admitted);
+        assertThat(first.getRun().getResumedWorkloadCheckpointsList()).containsExactly("cp");
+        assertThat(principal.scenarios.signalRun(arrival.build()).getDisposition()).as("a checkpoint arrival replayed").isEqualTo(replayed);
+        var barrier = signalOf(id).setBarrier(RemoteProto.BarrierSignal.newBuilder().setName("go"));
+        assertThat(principal.scenarios.signalRun(barrier.build()).getDisposition()).isEqualTo(admitted);
+        var again = principal.scenarios.signalRun(barrier.build());
+        assertThat(again.getDisposition()).as("a barrier is given once and for good").isEqualTo(replayed);
+        assertThat(again.getRun().getSignalledBarriersList()).containsExactly("go");
+        backend.last().request();
+        var bare = signalOf(id).setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance());
+        assertThat(principal.scenarios.signalRun(bare.build()).getDisposition()).isEqualTo(admitted);
+        assertThat(principal.scenarios.signalRun(bare.build()).getDisposition()).isEqualTo(replayed);
+        var done = awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).isTrue();
+        // After the run ended every one of them is still a replay that returns the run unchanged, so a lost response is always reconcilable.
+        for (var late : List.of(arrival, barrier, bare)) {
+            var response = principal.scenarios.signalRun(late.build());
+            assertThat(response.getDisposition()).isEqualTo(replayed);
+            assertThat(response.getRun()).isEqualTo(done);
+        }
+
+        // A legacy completion: the first report is admitted, the same one is a replay and a different one already exists.
+        var reading = definition("c231b").clearAssertions()
+                .addSteps(RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1")))
+                .addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        String reported = runIdOf(createRun("k2", reading));
+        awaitPublished(reported);
+        backend.last().request();
+        var legacy = signalOf(reported).setLegacyCompletion(RemoteProto.LegacyCompletion.newBuilder().setReport(report("a", 2)));
+        assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(admitted);
+        assertThat(principal.scenarios.signalRun(legacy.build()).getDisposition()).isEqualTo(replayed);
+        awaitTerminal(reported);
+        assertThat(refusedWith(() -> signalWith(reported, report("a", 3)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+
+        // An intervention receipt rides the arrival and a completion with typed receipts follows: both admitted once, both replays after.
+        var request = actorRun("c231c", true);
+        var slot = request.getActorBinding().getInterventions(0);
+        String typed = runIdOf(principal.scenarios.createRun(request.build()));
+        awaitPublished(typed);
+        backend.last().request();
+        var receipt = RemoteProto.InterventionReceipt.newBuilder().setBinding(slot).build();
+        var withReceipt = signalOf(typed).addRequiredFeatures(ACTOR_REPORT_FEATURE).setCheckpointArrival(
+                RemoteProto.CheckpointArrival.newBuilder().setName("cut").setReceipt(receipt).setAwaitResumeMillis(60_000));
+        assertThat(principal.scenarios.signalRun(withReceipt.build()).getDisposition()).isEqualTo(admitted);
+        assertThat(principal.scenarios.signalRun(withReceipt.build()).getDisposition()).isEqualTo(replayed);
+        var completion = signalOf(typed).addRequiredFeatures(ACTOR_REPORT_FEATURE)
+                .setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(clientReport(true)));
+        assertThat(principal.scenarios.signalRun(completion.build()).getDisposition()).isEqualTo(admitted);
+        assertThat(principal.scenarios.signalRun(completion.build()).getDisposition()).isEqualTo(replayed);
+        assertThat(RUNS.isRunPass(awaitTerminal(typed))).isTrue();
+    }
+
+    @Test
+    void c232_aSignalThatDoesNotAskForTheFeatureIsUnsupportedAndTheOldRpcsNoLongerExistSoAnOldShapedCallCanNeverBeReadAsAFinalSignal() {
+        var d = definition("c232").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        var before = getRun(id);
+        assertThat(refusedWith(() -> principal.scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(id)
+                .setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(getRun(id)).as("refused before any change").isEqualTo(before);
+        // The names of the two replaced calls are gone: a client built against the old schema is answered UNIMPLEMENTED, never a different
+        // meaning for the same bytes (an empty old request meant "the workload has finished").
+        for (var gone : List.of("SignalWorkload", "ValidateManagedRun")) {
+            var method = io.grpc.MethodDescriptor.<com.google.protobuf.Empty, com.google.protobuf.Empty>newBuilder()
+                    .setType(io.grpc.MethodDescriptor.MethodType.UNARY).setFullMethodName("kestrel.remote.v1.Scenarios/" + gone)
+                    .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(com.google.protobuf.Empty.getDefaultInstance()))
+                    .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(com.google.protobuf.Empty.getDefaultInstance())).build();
+            var call = principal.scenarios.getChannel().newCall(method, principal.scenarios.getCallOptions());
+            StatusRuntimeException unimplemented = org.junit.jupiter.api.Assertions.assertThrows(StatusRuntimeException.class,
+                    () -> io.grpc.stub.ClientCalls.blockingUnaryCall(call, com.google.protobuf.Empty.getDefaultInstance()));
+            assertThat(unimplemented.getStatus().getCode()).as(gone).isEqualTo(io.grpc.Status.Code.UNIMPLEMENTED);
+        }
+        assertThat(getRun(id)).as("and the run was never finished by an old-shaped call").isEqualTo(before);
+        cancel(id);
+    }
+
+    @Test
+    void c233_theLanesAreSeparateRpcsSoAHostWithoutTheManagedLaneRefusesItBeforeAnyRecordAndOneKeyIsNeverTwoRunsAcrossLanesAndAManagedRunTakesNoSignal() throws Exception {
+        var typed = actorRun("c233", false).getDefinition();
+        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).setTarget(target("scripted"))
+                .setExecutor(refusingReference()).addAllRequiredFeatures(hostFeatures()).build();
+        // No installed provider: refused UNSUPPORTED before any record exists, naming the lane's feature.
+        StatusRuntimeException noLane = refusal(() -> principal.scenarios.createManagedRun(managed));
+        assertThat(RemoteClient.kindOf(noLane)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(RemoteClient.detailOf(noLane).getMissingCapabilityIdsList()).contains("scenario.managed-execution.v1");
+        startManaged();
+        var created = principal.scenarios.createManagedRun(managed.toBuilder().addAllRequiredFeatures(List.of()).build());
+        String runId = runIdOf(created);
+        // The same key on the other lane is a conflict, never a second run; a replay on the same lane is the same operation.
+        var external = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).setTarget(target("scripted"))
+                .addAllRequiredFeatures(hostFeatures()).setActorBinding(actorRun("c233", false).getActorBinding()).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(external))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(principal.scenarios.createManagedRun(managed)).isEqualTo(created);
+        var other = principal.scenarios.createRun(external.toBuilder().setIdempotencyKey("lane-2").build());
+        assertThat(refusedWith(() -> principal.scenarios.createManagedRun(managed.toBuilder().setIdempotencyKey("lane-2").build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        assertThat(runIdOf(other)).isNotEqualTo(runId);
+        // The managed run is executed by its provider: it accepts no signal and nothing about it changes.
+        var ended = awaitTerminal(runId);
+        assertThat(refusedWith(() -> signal(runId))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(runId)).isEqualTo(ended);
+        cancel(runIdOf(other));
+    }
+
+    @Test
+    void c234_everyMutationAfterALostResponseIsReconciledWithoutADuplicateEffectCreationsByTheirKeysAndSignalsByTheirDisposition() throws Exception {
+        startManaged();
+        var typed = actorRun("c234", false);
+        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("m-1").setDefinition(typed.getDefinition()).setTarget(target("scripted"))
+                .setExecutor(refusingReference()).addAllRequiredFeatures(hostFeatures()).build();
+        var external = typed.addAllRequiredFeatures(hostFeatures()).build();
+        // The first response of each creation is lost: the caller replays the same key and gets the recorded operation, one run.
+        var firstExternal = principal.scenarios.createRun(external);
+        var firstManaged = principal.scenarios.createManagedRun(managed);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThat(principal.scenarios.createRun(external)).isEqualTo(firstExternal);
+            assertThat(principal.scenarios.createManagedRun(managed)).isEqualTo(firstManaged);
+        }
+        // Or it reads the creation back by its scope, which never creates, reruns or evicts.
+        assertThat(getRunCreation(external.getIdempotencyKey())).isEqualTo(firstExternal);
+        String id = runIdOf(firstExternal);
+        awaitPublished(id);
+        backend.last().request();
+        // The signals of the external run: each is replayed after its response is lost, and each replay says so and changes nothing.
+        var completion = signalOf(id).addRequiredFeatures(ACTOR_REPORT_FEATURE)
+                .setActorCompletion(RemoteProto.ActorCompletion.newBuilder().setReport(clientReport(false)));
+        assertThat(principal.scenarios.signalRun(completion.build()).getDisposition()).isEqualTo(RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED);
+        var done = awaitTerminal(id);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var replay = principal.scenarios.signalRun(completion.build());
+            assertThat(replay.getDisposition()).isEqualTo(RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED);
+            assertThat(replay.getRun()).isEqualTo(done);
+        }
+        assertThat(backend.sessions).as("no run was started twice").hasSize(1);
+        // A replay on the wrong lane is a conflict, never a second effect.
+        assertThat(refusedWith(() -> principal.scenarios.createManagedRun(managed.toBuilder().setIdempotencyKey(external.getIdempotencyKey()).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
     }
 }

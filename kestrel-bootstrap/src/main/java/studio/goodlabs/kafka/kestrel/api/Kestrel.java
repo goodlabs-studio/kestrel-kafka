@@ -85,6 +85,7 @@ public final class Kestrel implements AutoCloseable {
         private BackendRegistry registry;
         private ExecutionTarget target;
         private final List<ActorExecutorProvider> providers = new ArrayList<>();
+        private ManagedExecutorRegistry executors;
         /** The target used by the cluster methods that take none. Optional: without it those methods throw
          * {@link NullPointerException}; an {@link ExecutionRequest} always names its own target. */
         public Builder defaultTarget(ExecutionTarget value) { target = Objects.requireNonNull(value); return this; }
@@ -95,17 +96,26 @@ public final class Kestrel implements AutoCloseable {
          * discovered or loaded implicitly: an unregistered executor does not exist for this facade. */
         public Builder actorExecutor(ActorExecutorProvider provider) {
             Objects.requireNonNull(provider, "provider");
+            if (executors != null) throw new IllegalStateException("an allowlist of providers was already supplied");
             var reference = Objects.requireNonNull(provider.descriptor(), "provider descriptor").reference();
             if (providers.stream().anyMatch(p -> p.descriptor().reference().equals(reference)))
                 throw new IllegalArgumentException("duplicate managed executor " + reference.id() + "@" + reference.revision());
             providers.add(provider);
             return this;
         }
+        /** Use an existing allowlist of providers (the one a host composition root shares with its remote surface) instead of registering
+         * them one by one. Mutually exclusive with {@link #actorExecutor}. */
+        public Builder managedExecutors(ManagedExecutorRegistry value) {
+            Objects.requireNonNull(value, "value");
+            if (!providers.isEmpty()) throw new IllegalStateException("providers were already registered one by one");
+            executors = value;
+            return this;
+        }
         /** Builds the facade. Without {@link #sharedRegistry} it discovers the backends on the classpath, which the
          * facade then owns. */
         public Kestrel build() {
             return new Kestrel(registry == null ? BackendRegistry.discover() : registry, registry == null, target,
-                    ManagedExecutorRegistry.of(providers));
+                    executors != null ? executors : ManagedExecutorRegistry.of(providers));
         }
     }
     /** Discovery and binding of the built-in recipes. Static, pure and independent of whether the facade is open. */
@@ -141,6 +151,30 @@ public final class Kestrel implements AutoCloseable {
          * that, unlike {@link #instantiate}, an unknown reference is not {@link java.util.NoSuchElementException}. Nothing
          * is provisioned. */
         public Catalogue.Entry bind(String id, String revision, Map<String, String> args) { return Catalogue.instantiate(id, revision, args); }
+    }
+    /** Wires the backend of the target and runs the scenario on it. A registry that refuses the name or the options of the target is
+     * refused the way a preflight at target depth reports it: {@code Invalid}, nothing ran. */
+    private ScenarioResult onBackend(ExecutionTarget target, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario> wiring,
+            Scenario bound, studio.goodlabs.kafka.kestrel.application.port.in.StepProgress progress) {
+        final studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario executing;
+        try { executing = wiring.get(); }
+        catch (IllegalArgumentException refused) {
+            return new ScenarioResult(RequestAdmission.backendRefusal(target.backend(), registry.names(), refused).outcome(), Optional.empty());
+        }
+        return executing.run(bound, progress);
+    }
+    /** The static question of a target, asked of the actual registry: nothing is provisioned, and a backend that cannot be reached is
+     * not a refusal. A name or options the registry refuses is {@link RequestAdmission.TargetRefused}. */
+    private studio.goodlabs.kafka.kestrel.application.service.TargetAdmission.Result askTarget(ExecutionTarget target, Scenario bound) {
+        final studio.goodlabs.kafka.kestrel.application.port.out.ClusterBackend backend;
+        try { backend = registry.create(target.backend(), target.options()); }
+        catch (IllegalArgumentException refused) { throw RequestAdmission.backendRefusal(target.backend(), registry.names(), refused); }
+        catch (studio.goodlabs.kafka.kestrel.application.port.out.BackendError unreachable) {
+            return new studio.goodlabs.kafka.kestrel.application.service.TargetAdmission.Result(Optional.empty(),
+                    Optional.of(unreachable.getClass().getSimpleName() + ": " + unreachable.getMessage()));
+        }
+        return studio.goodlabs.kafka.kestrel.application.service.TargetAdmission.check(backend,
+                new studio.goodlabs.kafka.kestrel.adapters.compatibility.VerifiedCompatibilityRegistry(), bound);
     }
     private ExecutionTarget target() { return Objects.requireNonNull(defaultTarget, "no default execution target configured"); }
     /** True once {@link #close()} has begun: no further run or cluster is admitted, even if cleanup has not finished. */
@@ -239,11 +273,20 @@ public final class Kestrel implements AutoCloseable {
          * means no known refusal, never that the run will pass. A present {@link Preflight#refusal()} is the terminal outcome
          * a start would end with. A start repeats every check and trusts nothing a preflight said.
          */
-        public Preflight preflight(ExecutionRequest request) {
+        public Preflight preflight(ExecutionRequest request) { return preflight(request, Preflight.Depth.STRUCTURAL); }
+
+        /**
+         * As {@link #preflight(ExecutionRequest)} at the chosen depth. At {@link Preflight.Depth#TARGET} the request's target is also
+         * asked of the actual backend registry and of the backend's own static answer (see {@link Preflight}); that may start the
+         * backend's sidecar but never opens a cluster, and a request already refused before its target is not sent to a backend.
+         * It is the question a run asks before it provisions, so a refusal reported here is the outcome a start ends with.
+         */
+        public Preflight preflight(ExecutionRequest request, Preflight.Depth depth) {
             Objects.requireNonNull(request, "request");
-            try { return RequestAdmission.judge(request, executorOf(request)); }
+            Objects.requireNonNull(depth, "depth");
+            try { return RequestAdmission.judge(request, executorOf(request), depth, Kestrel.this::askTarget); }
             catch (NoSuchElementException unknown) {
-                return RequestAdmission.unknownExecutor(request, ((HostedBinding.Managed) ((ExecutionRequest.Hosted<?>) request).binding()).executor());
+                return RequestAdmission.unknownExecutor(request, ((HostedBinding.Managed) ((ExecutionRequest.Hosted<?>) request).binding()).executor(), depth);
             }
         }
 
@@ -273,7 +316,7 @@ public final class Kestrel implements AutoCloseable {
                     var refusal = RequestAdmission.refusal(request, executor);
                     if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                     var bound = nativeDefinition.scenario().withCluster(target.bind(nativeDefinition.scenario().cluster()));
-                    return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
+                    return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
                 }, report::get, policy));
             }
             if (binding instanceof HostedBinding.None && request.definition() instanceof DefinitionSource.Portable source) {
@@ -282,7 +325,7 @@ public final class Kestrel implements AutoCloseable {
                     if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                     var scenario = source.definition().scenario();
                     var bound = scenario.withCluster(target.bind(scenario.cluster()));
-                    return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), version).run(bound, progress);
+                    return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), version), bound, progress);
                 }, () -> null, policy));
             }
             if ((binding instanceof HostedBinding.Managed || binding instanceof HostedBinding.Operations)
@@ -302,7 +345,7 @@ public final class Kestrel implements AutoCloseable {
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
                 var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
                         completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
+                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
             }, report::get, request.policy()));
         }
 
@@ -327,7 +370,7 @@ public final class Kestrel implements AutoCloseable {
                 var refusal = RequestAdmission.refusal(request, Optional.empty());
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, version).run(bound, progress);
+                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, version), bound, progress);
             }, () -> control.observations().orElse(null), request.policy(), control::cancel, control::terminate, log);
             submit(run);
             return new ExternalRun(monitor, control, run, log, definition, binding);

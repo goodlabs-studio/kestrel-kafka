@@ -45,7 +45,7 @@ Your code is supplied as a **workload**: a small piece of code that is handed th
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedScenarioTest.java:workload"
 ```
 
-For an intervention between traffic phases, use a `WorkloadDriver.Cooperative` in Java. The workload completes its in-flight operations and stops background traffic, then calls `checkpoints.checkpoint("before-next-request")`. The scenario awaits that checkpoint, installs its next rules, and explicitly resumes it. The caller must guarantee quiescence; KESTREL cannot automatically pause an arbitrary Kafka client. For a remote workload, the equivalent arrival is `SignalWorkload.checkpoint`, and the caller waits for the named grant in `Run.resumed_workload_checkpoints`. See the [shared checkpoint contract](../../design/cooperative-workload-phases.md).
+For an intervention between traffic phases, use a `WorkloadDriver.Cooperative` in Java. The workload completes its in-flight operations and stops background traffic, then calls `checkpoints.checkpoint("before-next-request")`. The scenario awaits that checkpoint, installs its next rules, and explicitly resumes it. The caller must guarantee quiescence; KESTREL cannot automatically pause an arbitrary Kafka client. For a remote workload, the equivalent arrival is the `checkpoint_arrival` of `SignalRun`, and the caller waits for the named grant in `Run.resumed_workload_checkpoints`. See the [shared checkpoint contract](../../design/cooperative-workload-phases.md).
 
 If your test needs to drive the system under test and its assertions itself, without KESTREL running steps, use the cluster handle instead; both modes are supported ([ADR-0014](../../adr/0014-cluster-handle.md)).
 

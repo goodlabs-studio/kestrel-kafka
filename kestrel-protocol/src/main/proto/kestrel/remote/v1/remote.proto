@@ -2275,7 +2275,22 @@ service Scenarios {
   rpc ComposeScenario(ComposeScenarioRequest) returns (ComposeScenarioResponse);
   // PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
   rpc ListManagedExecutors(ListManagedExecutorsRequest) returns (ListManagedExecutorsResponse);
-  rpc ValidateManagedRun(ValidateManagedRunRequest) returns (ValidateManagedRunResponse);
+  // Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+  // BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+  // records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+  // ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+  // nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+  // it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+  //
+  // The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+  // answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+  // needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+  // but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+  // same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+  // A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+  // unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+  // response with status REFUSED.
+  rpc PreflightRun(PreflightRunRequest) returns (PreflightRunResponse);
   // Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
   rpc CreateManagedRun(CreateManagedRunRequest) returns (Operation);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -2299,17 +2314,15 @@ service Scenarios {
   // so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
   // exists.
   rpc GetRun(GetRunRequest) returns (Run);
-  // The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-  // of backend state; idempotent by state. Refused if the run has no external workload.
-  // A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
-  // instead of at once, so a consumer need not poll GetRun; see the field.
-  // A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-  // three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-  // arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-  // run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-  // for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-  // INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-  rpc SignalWorkload(SignalWorkloadRequest) returns (Run);
+  // A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+  // of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+  // never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+  // client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+  // A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+  // or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+  // variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+  // INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+  rpc SignalRun(SignalRunRequest) returns (SignalRunResponse);
   // Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
   // recorded outcome (cancelling never rewrites a result).
   // The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -2526,7 +2539,7 @@ message ScenarioDefinition {
   // Positive (0, not set, is INVALID_ARGUMENT); bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL
   // FAILED, never cancelled. It is the run's own bound on the host, not a gRPC deadline: a call that expires does not shorten it.
   uint32 deadline_millis = 8;
-  // True: the run publishes its bootstrap servers and waits for SignalWorkload (or cancel, or the deadline) before it
+  // True: the run publishes its bootstrap servers and waits for SignalRun (or cancel, or the deadline) before it
   // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
   bool external_workload = 9;
   // Composition (S9b; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
@@ -3269,7 +3282,7 @@ message BarrierStep {
   string name = 1;
 }
 
-// Waits for the external workload to give the named signal (SignalWorkload.barrier). A claim of the caller, never evidence.
+// Waits for the external workload to give the named signal (SignalRun.barrier). A claim of the caller, never evidence.
 // Only for a definition with an external workload.
 message AwaitSignalStep {
   string name = 1;
@@ -4224,24 +4237,81 @@ message ListManagedExecutorsRequest {
   string host_instance_id = 2;
 }
 message ListManagedExecutorsResponse { repeated ManagedExecutorDescriptor executors = 1; }
-message ValidateManagedRunRequest {
+// A request to judge a run before it exists (rpc PreflightRun). Exactly one lane is named in `binding`; none set is INVALID_ARGUMENT
+// (there is no default lane to fall back to). Tag 8 is held for the host-driven remote binding (#525, S7b).
+message PreflightRunRequest {
   ScenarioDefinition definition = 1;
+  // Optional: present asks the target depth (the backend registry and the backend's static answer), absent asks the structural depth.
   ExecutionTarget target = 2;
-  ManagedExecutorReference executor = 3;
-  repeated string required_features = 4;
-  string host_instance_id = 5;
-}
-message ValidateManagedRunResponse {
-  // An unknown or unset result is never ready. Ready does not establish backend support or behavioral qualification.
-  oneof result {
-    ManagedRunReady ready = 1;
-    Unsupported unsupported = 2;
+  oneof binding {
+    google.protobuf.Empty none = 3;                     // the definition declares no workload
+    ManagedExecutorReference managed_executor = 4;      // an installed provider executes the plan (CreateManagedRun)
+    ActorBinding external = 5;                          // the consumer drives the control lane (CreateRun with an actor binding)
   }
+  repeated string required_features = 6;                // must include scenario.preflight.v1, and scenario.managed-execution.v1 for a managed binding
+  string host_instance_id = 7;
 }
-message ManagedRunReady {
-  ValidateScenarioResponse inspection = 1;
-  ManagedExecutorDescriptor executor = 2;
+
+message PreflightRunResponse {
+  // TIER 2: an unspecified or unknown status is UNRECOGNISED, never read as established.
+  PreflightStatus status = 1;
+  // One per part, in judging order (DEFINITION, BINDING, EXECUTOR, TARGET). The first refusal is the one a start would end with.
+  repeated PreflightCheck checks = 2;
+  // What the definition requires of a backend (capability ids, per-variant sets, digest, required feature ids): set when the definition is decoded.
+  ValidateScenarioResponse inspection = 3;
+  // Set when the start would end Unsupported at PREFLIGHT.
+  Unsupported refusal = 4;
+  // Set when status is REFUSED: INVALID, UNSUPPORTED or (target depth only) INAPPLICABLE: what a start would end with.
+  RunOutcomeKind refusal_kind = 5;
+  // The depth that was checked.
+  PreflightDepth depth = 6;
+  // The remote features a host needs to run this request (the definition-derived ones and the lane's), which the creating call must list.
+  repeated string required_feature_ids = 7;
 }
+
+enum PreflightStatus {
+  PREFLIGHT_STATUS_UNSPECIFIED = 0;     // never established
+  PREFLIGHT_STATUS_ESTABLISHED = 1;     // no known refusal at the checked depth: not a verdict, not qualification
+  PREFLIGHT_STATUS_REFUSED = 2;         // a definite refusal
+  PREFLIGHT_STATUS_UNDETERMINABLE = 3;  // not decidable without provisioning or negotiation (or not evaluated because an earlier part is refused): not a refusal
+}
+
+enum PreflightPart {
+  PREFLIGHT_PART_UNSPECIFIED = 0;
+  PREFLIGHT_PART_DEFINITION = 1;
+  PREFLIGHT_PART_BINDING = 2;
+  PREFLIGHT_PART_EXECUTOR = 3;
+  PREFLIGHT_PART_TARGET = 4;
+}
+
+enum PreflightDepth {
+  PREFLIGHT_DEPTH_UNSPECIFIED = 0;
+  PREFLIGHT_DEPTH_STRUCTURAL = 1;       // no I/O: no target was sent
+  PREFLIGHT_DEPTH_TARGET = 2;           // the actual backend registry and the backend's static answer; no cluster is opened
+}
+
+enum PreflightSeverity {
+  PREFLIGHT_SEVERITY_UNSPECIFIED = 0;
+  PREFLIGHT_SEVERITY_ERROR = 1;
+  PREFLIGHT_SEVERITY_NOTICE = 2;
+}
+
+message PreflightCheck {
+  PreflightPart part = 1;
+  PreflightStatus status = 2;
+  repeated PreflightDiagnostic diagnostics = 3;
+}
+
+message PreflightDiagnostic {
+  PreflightSeverity severity = 1;
+  // A stable machine-readable id (for example `definition.invalid`, `binding.workload-required`, `executor.unsupported-plan`,
+  // `target.backend-unknown`, `target.capability-missing`, `target.kafka-inapplicable`).
+  string code = 2;
+  string message = 3;
+  // The capabilities an unsupported plan lacks.
+  repeated string missing_capability_ids = 4;
+}
+
 message CreateManagedRunRequest {
   string idempotency_key = 1;
   ScenarioDefinition definition = 2;
@@ -4621,31 +4691,61 @@ message ActorTopicPrefix {
   string topic = 1;
   repeated CatalogueExpectedRecord records = 2;
 }
-message SignalWorkloadRequest {
+message SignalRunRequest {
   string run_id = 1;
+  // Must include scenario.signals.v1, and scenario.actor-report.v1 for an intervention receipt or an actor completion.
   repeated string required_features = 2;
   string host_instance_id = 3;
-  // Empty: the workload has finished (as before). Set: the named external barrier (AwaitSignalStep) has been reached; a name the
-  // definition does not await is refused. Idempotent: a signal is given once and stays given.
-  string barrier = 4;
-  // With the final signal only (barrier empty; S10a, feature `scenario.assert.v2`): what the workload reports, for the
-  // assertions that read it. A report is a claim, recorded once with the first final signal; a different report later is
-  // ALREADY_EXISTS, the same one is idempotent, and a report that no assertion reads, or one given with a barrier, is refused.
-  optional WorkloadReport report = 5;
-  // Mutually exclusive with barrier and report. Claim quiescence at the next selected checkpoint.
-  // The caller must wait for its name in resumed_workload_checkpoints before driving further traffic.
-  optional string checkpoint = 6;
-  // Required on the bound intervention checkpoint only; exact replay is idempotent.
-  InterventionReceipt intervention_receipt = 7;
-  // Final signal only, required for a run created with an actor binding.
-  ActorCompletionReport actor_report = 8;
-  // Checkpoint arrival only (feature `scenario.run-sync.v1`, which the request must list: a host without it would ignore this field
-  // and answer at once, so it is refused UNSUPPORTED instead). 0: answer at once, as before. Otherwise, at most
-  // Limits.max_await_millis (a larger value is INVALID_ARGUMENT, as is any value without `checkpoint`): the host answers once the
-  // engine has granted resume for the checkpoint, the run is TERMINAL or cancellation has been admitted, or the time has elapsed,
-  // whichever comes first, with the run as it stands. State based: a timeout is an ordinary answer (read `resumed_workload_checkpoints`),
-  // never an error, and the arrival stands whatever happens to the wait. Replaces the poll of GetRun after every arrival.
-  uint32 await_resume_millis = 9;
+  // Exactly one. None set is INVALID_ARGUMENT, never "finished".
+  oneof signal {
+    BarrierSignal       barrier            = 10;
+    CheckpointArrival   checkpoint_arrival = 11;
+    LegacyCompletion    legacy_completion  = 12;
+    ActorCompletion     actor_completion   = 13;
+    BareCompletion      bare_completion    = 14;
+  }
+}
+
+// The named external barrier (AwaitSignalStep) has been reached. `name` is nonempty and one the definition awaits. Allowed before the
+// workload is active; given once and for good (a repeat is REPLAYED).
+message BarrierSignal { string name = 1; }
+
+// Claim quiescence at the next selected checkpoint. The caller waits for its name in resumed_workload_checkpoints before driving further traffic.
+message CheckpointArrival {
+  string name = 1;
+  // Present exactly when the binding bound an EXTERNAL intervention at this checkpoint; it must equal the binding's explicit choice. Absent
+  // where one is bound, or present where none is, is INVALID_ARGUMENT. An exact replay is REPLAYED, a changed receipt ALREADY_EXISTS.
+  InterventionReceipt receipt = 2;
+  // 0: answer at once. Otherwise at most Limits.max_await_millis (a larger value is INVALID_ARGUMENT): the host answers once the engine
+  // has granted resume for the checkpoint, the run is TERMINAL or cancellation has been admitted, or the time has elapsed, whichever
+  // comes first, with the run as it stands. State based: a timeout is an ordinary answer (read `resumed_workload_checkpoints`), never an
+  // error, and the arrival stands whatever happens to the wait. Replaces the poll of GetRun after every arrival.
+  uint32 await_resume_millis = 3;
+}
+
+// The workload is done, for a definition with NO typed actor plan and an assertion that reads the workload report: what it reports
+// (records and/or readbacks, at least one present) is a claim, recorded once. A report no assertion reads is INVALID_ARGUMENT, an
+// identical one later is REPLAYED, a different one ALREADY_EXISTS.
+message LegacyCompletion { WorkloadReport report = 1; }
+
+// The workload is done, for a definition with a typed actor plan and a bound actor binding: the typed receipts are validated against the plan.
+message ActorCompletion { ActorCompletionReport report = 1; }
+
+// The workload is done and reports nothing, for a definition with no typed plan. Accepted as a claim even when the definition requires
+// a report: the run then ends INVALID at judgment (the runner contract), it is not refused at signal time. A repeat is REPLAYED.
+message BareCompletion {}
+
+message SignalRunResponse {
+  // The run as it stands after the signal (and after the wait, for an arrival that asked for one).
+  Run run = 1;
+  // TIER 2: an unspecified or unknown disposition is never read as admitted.
+  SignalDisposition disposition = 2;
+}
+
+enum SignalDisposition {
+  SIGNAL_DISPOSITION_UNSPECIFIED = 0;
+  SIGNAL_DISPOSITION_ADMITTED = 1;    // this call changed the run
+  SIGNAL_DISPOSITION_REPLAYED = 2;    // an exact replay: the run already stood as the signal says, and nothing changed
 }
 
 message CancelRunRequest {
@@ -4687,7 +4787,7 @@ message Run {
   ExecutionProvenance execution = 11;
   // Selected mandatory checkpoints, published with bootstrap servers, in execution order.
   repeated string workload_checkpoints = 12;
-  // Checkpoints the workload has claimed to have reached (SignalWorkload.checkpoint): a claim, not broker evidence.
+  // Checkpoints the workload has claimed to have reached (SignalRun.checkpoint_arrival): a claim, not broker evidence.
   repeated string arrived_workload_checkpoints = 13;
   // Checkpoints the engine has permitted the workload to continue past. Wait for a name here before driving further traffic.
   repeated string resumed_workload_checkpoints = 14;

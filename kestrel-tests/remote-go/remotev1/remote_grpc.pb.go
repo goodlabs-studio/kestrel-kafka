@@ -1858,11 +1858,11 @@ const (
 	Scenarios_ValidateScenario_FullMethodName     = "/kestrel.remote.v1.Scenarios/ValidateScenario"
 	Scenarios_ComposeScenario_FullMethodName      = "/kestrel.remote.v1.Scenarios/ComposeScenario"
 	Scenarios_ListManagedExecutors_FullMethodName = "/kestrel.remote.v1.Scenarios/ListManagedExecutors"
-	Scenarios_ValidateManagedRun_FullMethodName   = "/kestrel.remote.v1.Scenarios/ValidateManagedRun"
+	Scenarios_PreflightRun_FullMethodName         = "/kestrel.remote.v1.Scenarios/PreflightRun"
 	Scenarios_CreateManagedRun_FullMethodName     = "/kestrel.remote.v1.Scenarios/CreateManagedRun"
 	Scenarios_CreateRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CreateRun"
 	Scenarios_GetRun_FullMethodName               = "/kestrel.remote.v1.Scenarios/GetRun"
-	Scenarios_SignalWorkload_FullMethodName       = "/kestrel.remote.v1.Scenarios/SignalWorkload"
+	Scenarios_SignalRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/SignalRun"
 	Scenarios_CancelRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CancelRun"
 	Scenarios_StreamRunEvents_FullMethodName      = "/kestrel.remote.v1.Scenarios/StreamRunEvents"
 	Scenarios_ExportRunReport_FullMethodName      = "/kestrel.remote.v1.Scenarios/ExportRunReport"
@@ -1888,7 +1888,22 @@ type ScenariosClient interface {
 	ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(ctx context.Context, in *ListManagedExecutorsRequest, opts ...grpc.CallOption) (*ListManagedExecutorsResponse, error)
-	ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error)
+	// Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+	// BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+	// records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+	// ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+	// nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+	// it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+	//
+	// The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+	// answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+	// needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+	// but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+	// same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+	// A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+	// unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+	// response with status REFUSED.
+	PreflightRun(ctx context.Context, in *PreflightRunRequest, opts ...grpc.CallOption) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -1912,17 +1927,15 @@ type ScenariosClient interface {
 	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
 	// exists.
 	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error)
-	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-	// of backend state; idempotent by state. Refused if the run has no external workload.
-	// A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
-	// instead of at once, so a consumer need not poll GetRun; see the field.
-	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-	SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error)
+	// A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+	// of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+	// never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+	// client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+	// A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+	// or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+	// variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+	// INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+	SignalRun(ctx context.Context, in *SignalRunRequest, opts ...grpc.CallOption) (*SignalRunResponse, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -2014,10 +2027,10 @@ func (c *scenariosClient) ListManagedExecutors(ctx context.Context, in *ListMana
 	return out, nil
 }
 
-func (c *scenariosClient) ValidateManagedRun(ctx context.Context, in *ValidateManagedRunRequest, opts ...grpc.CallOption) (*ValidateManagedRunResponse, error) {
+func (c *scenariosClient) PreflightRun(ctx context.Context, in *PreflightRunRequest, opts ...grpc.CallOption) (*PreflightRunResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ValidateManagedRunResponse)
-	err := c.cc.Invoke(ctx, Scenarios_ValidateManagedRun_FullMethodName, in, out, cOpts...)
+	out := new(PreflightRunResponse)
+	err := c.cc.Invoke(ctx, Scenarios_PreflightRun_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2054,10 +2067,10 @@ func (c *scenariosClient) GetRun(ctx context.Context, in *GetRunRequest, opts ..
 	return out, nil
 }
 
-func (c *scenariosClient) SignalWorkload(ctx context.Context, in *SignalWorkloadRequest, opts ...grpc.CallOption) (*Run, error) {
+func (c *scenariosClient) SignalRun(ctx context.Context, in *SignalRunRequest, opts ...grpc.CallOption) (*SignalRunResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Run)
-	err := c.cc.Invoke(ctx, Scenarios_SignalWorkload_FullMethodName, in, out, cOpts...)
+	out := new(SignalRunResponse)
+	err := c.cc.Invoke(ctx, Scenarios_SignalRun_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2132,7 +2145,22 @@ type ScenariosServer interface {
 	ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error)
-	ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error)
+	// Read-only structured preflight (feature scenario.preflight.v1; #525, S4), replacing ValidateManagedRun: what can be said about a run
+	// BEFORE it is created, per part (DEFINITION, BINDING, EXECUTOR, TARGET), each ESTABLISHED, REFUSED or UNDETERMINABLE. It starts nothing,
+	// records nothing and opens no cluster. It is never a token, never proof that the run will pass and never qualification:
+	// ESTABLISHED means only that no refusal is known at the depth checked, and CreateRun / CreateManagedRun repeat every check and trust
+	// nothing a preflight said. The binding is one of the lanes (`none`, `managed_executor`, `external`); because this call has no effect,
+	// it is safe for it to carry a lane `oneof` (an old host answers UNIMPLEMENTED, never a different lane's answer).
+	//
+	// The depth is chosen by the request: with a `target` the host asks the ACTUAL backend registry and the backend's own static
+	// answer (DEPTH_TARGET: is the backend registered, does it accept the options, can it present the Kafka release the definition
+	// needs, does it support every capability, fault and state read the definition requires; this may start the backend's sidecar
+	// but never opens a cluster), without one only the definition, binding and executor are judged (DEPTH_STRUCTURAL, no I/O). The
+	// same question is asked by the Java Kestrel.ScenarioAccess.preflight, which this call and it answer identically.
+	// A definition that cannot be decoded is INVALID_ARGUMENT as ValidateScenario answers it, an unknown executor is NOT_FOUND, an
+	// unlisted extension is UNSUPPORTED; a well-formed request the host would end as Invalid, Unsupported or Inapplicable is a normal
+	// response with status REFUSED.
+	PreflightRun(context.Context, *PreflightRunRequest) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
@@ -2156,17 +2184,15 @@ type ScenariosServer interface {
 	// so NOT_FOUND for an id this host issued does not mean the run expired; after a host restart no run of the earlier instance
 	// exists.
 	GetRun(context.Context, *GetRunRequest) (*Run, error)
-	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
-	// of backend state; idempotent by state. Refused if the run has no external workload.
-	// A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
-	// instead of at once, so a consumer need not poll GetRun; see the field.
-	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
-	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
-	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
-	// run has published its workload endpoints; barrier signals may be given earlier. A signal for a run with no external workload,
-	// for a managed run, for a barrier the definition does not await, or with a combination of fields the request forbids is
-	// INVALID_ARGUMENT. A TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
-	SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error)
+	// A claim of the external workload about its own traffic (feature scenario.signals.v1; #525, S4), replacing SignalWorkload: never evidence
+	// of backend state. The signal is a discriminated `oneof`: EXACTLY ONE variant is set, and a request with none is INVALID_ARGUMENT,
+	// never "the workload has finished" (the old flat request read an empty one that way, and an old host would have done so for a new
+	// client). It is a new RPC name for that reason: an old host answers UNIMPLEMENTED and can never misread it.
+	// A signal has no idempotency key; it is idempotent by state, and the response says whether this call changed the run (ADMITTED)
+	// or the run already stood as the signal says (REPLAYED), so a client that lost a response replays it and learns which. The
+	// variants and their legal combinations are on SignalRunRequest. A signal for a managed run or a run with no external workload is
+	// INVALID_ARGUMENT, a TERMINAL run is returned unchanged, and signals are refused once cancellation has been admitted.
+	SignalRun(context.Context, *SignalRunRequest) (*SignalRunResponse, error)
 	// Cancels a run that is not terminal; idempotent by state. A run that is already terminal is returned unchanged with its
 	// recorded outcome (cancelling never rewrites a result).
 	// The call waits up to 15 seconds for the run to end and returns the Run as it stands: if it is not yet TERMINAL, the cancellation
@@ -2237,8 +2263,8 @@ func (UnimplementedScenariosServer) ComposeScenario(context.Context, *ComposeSce
 func (UnimplementedScenariosServer) ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListManagedExecutors not implemented")
 }
-func (UnimplementedScenariosServer) ValidateManagedRun(context.Context, *ValidateManagedRunRequest) (*ValidateManagedRunResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ValidateManagedRun not implemented")
+func (UnimplementedScenariosServer) PreflightRun(context.Context, *PreflightRunRequest) (*PreflightRunResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PreflightRun not implemented")
 }
 func (UnimplementedScenariosServer) CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateManagedRun not implemented")
@@ -2249,8 +2275,8 @@ func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest
 func (UnimplementedScenariosServer) GetRun(context.Context, *GetRunRequest) (*Run, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetRun not implemented")
 }
-func (UnimplementedScenariosServer) SignalWorkload(context.Context, *SignalWorkloadRequest) (*Run, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SignalWorkload not implemented")
+func (UnimplementedScenariosServer) SignalRun(context.Context, *SignalRunRequest) (*SignalRunResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SignalRun not implemented")
 }
 func (UnimplementedScenariosServer) CancelRun(context.Context, *CancelRunRequest) (*Run, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CancelRun not implemented")
@@ -2339,20 +2365,20 @@ func _Scenarios_ListManagedExecutors_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Scenarios_ValidateManagedRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ValidateManagedRunRequest)
+func _Scenarios_PreflightRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreflightRunRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ScenariosServer).ValidateManagedRun(ctx, in)
+		return srv.(ScenariosServer).PreflightRun(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Scenarios_ValidateManagedRun_FullMethodName,
+		FullMethod: Scenarios_PreflightRun_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ScenariosServer).ValidateManagedRun(ctx, req.(*ValidateManagedRunRequest))
+		return srv.(ScenariosServer).PreflightRun(ctx, req.(*PreflightRunRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2411,20 +2437,20 @@ func _Scenarios_GetRun_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Scenarios_SignalWorkload_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SignalWorkloadRequest)
+func _Scenarios_SignalRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignalRunRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ScenariosServer).SignalWorkload(ctx, in)
+		return srv.(ScenariosServer).SignalRun(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Scenarios_SignalWorkload_FullMethodName,
+		FullMethod: Scenarios_SignalRun_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ScenariosServer).SignalWorkload(ctx, req.(*SignalWorkloadRequest))
+		return srv.(ScenariosServer).SignalRun(ctx, req.(*SignalRunRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2514,8 +2540,8 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Scenarios_ListManagedExecutors_Handler,
 		},
 		{
-			MethodName: "ValidateManagedRun",
-			Handler:    _Scenarios_ValidateManagedRun_Handler,
+			MethodName: "PreflightRun",
+			Handler:    _Scenarios_PreflightRun_Handler,
 		},
 		{
 			MethodName: "CreateManagedRun",
@@ -2530,8 +2556,8 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Scenarios_GetRun_Handler,
 		},
 		{
-			MethodName: "SignalWorkload",
-			Handler:    _Scenarios_SignalWorkload_Handler,
+			MethodName: "SignalRun",
+			Handler:    _Scenarios_SignalRun_Handler,
 		},
 		{
 			MethodName: "CancelRun",

@@ -10,6 +10,8 @@ package conformance
 import (
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
@@ -43,6 +45,12 @@ func (f *fixture) catalogueDefinition(t *testing.T, id, revision string, feature
 	return entry.GetDefinition()
 }
 
+// managedPreflight asks the host, at target depth, whether the installed provider can execute the definition on the kfake backend.
+func managedPreflight(definition *remotev1.ScenarioDefinition, features []string) *remotev1.PreflightRunRequest {
+	return &remotev1.PreflightRunRequest{Definition: definition, Target: kfakeTarget(), RequiredFeatures: features,
+		Binding: &remotev1.PreflightRunRequest_ManagedExecutor{ManagedExecutor: managedReference()}}
+}
+
 func managedReference() *remotev1.ManagedExecutorReference {
 	return &remotev1.ManagedExecutorReference{Id: "apache-kafka-java-client", Revision: "1"}
 }
@@ -62,10 +70,12 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 	}
 
 	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
-	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
-		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
-	if err != nil || preflight.GetReady() == nil {
+	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
+	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
 		t.Fatalf("the plan is admitted for the provider: %v %v", preflight, err)
+	}
+	if preflight.GetDepth() != remotev1.PreflightDepth_PREFLIGHT_DEPTH_TARGET {
+		t.Fatalf("a target was sent, so the real backend registry was asked: %v", preflight)
 	}
 
 	request := &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-1", Definition: definition, Target: kfakeTarget(),
@@ -96,7 +106,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 	if run.GetEvidence() == nil {
 		t.Fatalf("the verdict rests on a judged complete trace")
 	}
-	if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id}); err == nil {
+	if _, err := f.signal(bareSignal(id)); err == nil {
 		t.Fatalf("a managed run accepts no external signal")
 	}
 }
@@ -104,9 +114,10 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing.T) {
 	f, features := managedHost(t)
 	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", "1", features)
-	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
-		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
-	if err != nil || preflight.GetUnsupported() == nil || preflight.GetUnsupported().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
+	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
+	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED ||
+		preflight.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
+		preflight.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
 		t.Fatalf("a plan outside the provider's operations is refused at preflight: %v %v", preflight, err)
 	}
 	op, err := f.scenarios().CreateManagedRun(f.h.principal(), &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-unsupported",
@@ -125,9 +136,8 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) {
 	f, features := managedHost(t)
 	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "2", features)
-	preflight, err := f.scenarios().ValidateManagedRun(f.h.principal(), &remotev1.ValidateManagedRunRequest{
-		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
-	if err != nil || preflight.GetReady() == nil {
+	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
+	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
 		t.Fatalf("the transaction plan is admitted for the provider: %v %v", preflight, err)
 	}
 	op, err := f.scenarios().CreateManagedRun(f.h.principal(), &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-txn",
@@ -143,4 +153,56 @@ func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) 
 	if run.GetEvidence() == nil {
 		t.Fatalf("the verdict rests on a judged complete trace")
 	}
+}
+
+// The provider-dependent parts of rows C229, C233 and C234 (#525, S4): the lanes are separate rpcs that never share a key, an executor
+// nobody installed is not found, and a managed run is never signalled. The ordinary suite's host installs no provider, so these run here.
+func TestManaged_theLanesNeverShareAKeyAnUnknownExecutorIsNotFoundAndAManagedRunTakesNoSignal(t *testing.T) {
+	f, features := managedHost(t)
+	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
+	managed := &remotev1.CreateManagedRunRequest{IdempotencyKey: "lane-1", Definition: definition, Target: kfakeTarget(),
+		Executor: managedReference(), RequiredFeatures: features}
+	external := func(key string) *remotev1.CreateRunRequest {
+		return &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(), RequiredFeatures: features,
+			ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-lane-test"}}
+	}
+	created, err := f.scenarios().CreateManagedRun(f.h.principal(), managed)
+	if err != nil {
+		t.Fatalf("creating the managed run: %v", err)
+	}
+	id := runIDOf(t, created)
+	// One key is one run on one lane: the other lane's request under it is a conflict, never a second run, in both directions.
+	_, err = f.scenarios().CreateRun(f.h.principal(), external("lane-1"))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST)
+	other, err := f.scenarios().CreateRun(f.h.principal(), external("lane-2"))
+	if err != nil {
+		t.Fatalf("creating the external run: %v", err)
+	}
+	conflicting := proto.Clone(managed).(*remotev1.CreateManagedRunRequest)
+	conflicting.IdempotencyKey = "lane-2"
+	_, err = f.scenarios().CreateManagedRun(f.h.principal(), conflicting)
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST)
+	if replay, err := f.scenarios().CreateManagedRun(f.h.principal(), managed); err != nil || !proto.Equal(replay, created) {
+		t.Fatalf("a replay on the same lane is the recorded operation: %v %v", replay, err)
+	}
+	if runIDOf(t, other) == id {
+		t.Fatalf("two lanes, two runs")
+	}
+	// An executor nobody installed is not found, in the preflight and in the creation.
+	unknown := &remotev1.ManagedExecutorReference{Id: "no-such", Revision: "1"}
+	_, err = f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: definition, RequiredFeatures: features,
+		Binding: &remotev1.PreflightRunRequest_ManagedExecutor{ManagedExecutor: unknown}})
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
+	missing := proto.Clone(managed).(*remotev1.CreateManagedRunRequest)
+	missing.IdempotencyKey, missing.Executor = "lane-3", unknown
+	_, err = f.scenarios().CreateManagedRun(f.h.principal(), missing)
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
+	// The managed run is executed by its provider: it takes no signal, before or after it ended, and nothing about it changes.
+	ended := f.awaitTerminal(t, id)
+	_, err = f.signal(bareSignal(id))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	if !proto.Equal(f.getRun(t, id), ended) {
+		t.Fatalf("a refused signal changed nothing")
+	}
+	f.cancelRun(t, runIDOf(t, other))
 }

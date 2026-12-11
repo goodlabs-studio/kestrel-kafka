@@ -122,7 +122,7 @@ func (f *fixture) awaitTerminal(t *testing.T, id string) *remotev1.Run {
 
 func (f *fixture) signalWorkload(t *testing.T, id string) *remotev1.Run {
 	t.Helper()
-	run, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id})
+	run, err := f.signal(bareSignal(id))
 	if err != nil {
 		t.Fatalf("signalling the workload: %v", err)
 	}
@@ -394,7 +394,7 @@ func TestExplicitWorkloadActivation(t *testing.T) {
 	if len(waiting.GetBootstrapServers()) != 0 || waiting.GetWorkloadSignalled() {
 		t.Fatalf("preactivation barrier published workload: %v", waiting)
 	}
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id})
+	_, err = f.signal(bareSignal(id)) // the workload is not active yet
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if _, err = f.signalBarrier(t, id, "permit"); err != nil {
 		t.Fatal(err)
@@ -722,7 +722,8 @@ func TestC83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutS
 			return err
 		},
 		"signal": func(ctx context.Context, features []string, instance string) error {
-			_, err := f.scenarios().SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: "run-x", RequiredFeatures: features, HostInstanceId: instance})
+			_, err := f.scenarios().SignalRun(ctx, &remotev1.SignalRunRequest{RunId: "run-x", RequiredFeatures: withFeature(features, signalsFeature), HostInstanceId: instance,
+				Signal: &remotev1.SignalRunRequest_BareCompletion{BareCompletion: &remotev1.BareCompletion{}}})
 			return err
 		},
 		"cancel": func(ctx context.Context, features []string, instance string) error {

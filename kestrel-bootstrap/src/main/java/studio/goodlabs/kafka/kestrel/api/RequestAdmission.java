@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
+import studio.goodlabs.kafka.kestrel.application.service.TargetAdmission;
+import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
+import java.util.TreeSet;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
@@ -31,33 +34,96 @@ final class RequestAdmission {
     /** The first refusal found, the part it belongs to and the parts established before it. */
     private record Refusal(Preflight.Part part, String code, ScenarioOutcome outcome, Set<Preflight.Part> passed) {}
 
+    /** The static question of a target, asked of the actual backend registry. */
+    @FunctionalInterface
+    interface TargetProbe {
+        /** @throws TargetRefused the registry refuses the backend name or its options */
+        TargetAdmission.Result ask(ExecutionTarget target, Scenario bound);
+    }
+
+    /** The registry refused the backend name or options of a target: {@code Invalid}, nothing ran. */
+    static final class TargetRefused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        private final String code;
+        private final transient ScenarioOutcome outcome;
+        TargetRefused(String code, ScenarioOutcome outcome, IllegalArgumentException cause) {
+            super(((ScenarioOutcome.Invalid) outcome).detail(), cause);
+            this.code = code;
+            this.outcome = outcome;
+        }
+        String code() { return code; }
+        ScenarioOutcome outcome() { return outcome; }
+    }
+
+    /** What a registry's refusal of a backend name or its options is, whether a preflight reports it or a start ends with it. */
+    static TargetRefused backendRefusal(String backend, Set<String> registered, IllegalArgumentException refused) {
+        var outcome = new ScenarioOutcome.Invalid("the backend refused the definition: " + refused.getMessage());
+        return new TargetRefused(registered.contains(backend) ? "target.backend-refused" : "target.backend-unknown", outcome, refused);
+    }
+
     /**
      * Judges the request. {@code executor} is the resolved executor of a managed or operations binding, absent for every
-     * other binding; an unknown managed reference never reaches here ({@link #unknownExecutor}).
+     * other binding; an unknown managed reference never reaches here ({@link #unknownExecutor}). At {@link Preflight.Depth#TARGET}
+     * a request not refused before its target is also put to {@code probe}.
      */
-    static Preflight judge(ExecutionRequest request, Optional<ActorExecutor> executor) {
-        return assemble(request, find(request, executor));
+    static Preflight judge(ExecutionRequest request, Optional<ActorExecutor> executor, Preflight.Depth depth, TargetProbe probe) {
+        return assemble(request, find(request, executor), depth, probe);
     }
 
     /** The request names a managed executor nothing registered: a start throws, so no run has an outcome to report. */
-    static Preflight unknownExecutor(ExecutionRequest request, ActorExecutorProvider.Reference reference) {
+    static Preflight unknownExecutor(ExecutionRequest request, ActorExecutorProvider.Reference reference, Preflight.Depth depth) {
         var message = "unknown managed executor " + reference.id() + "@" + reference.revision();
-        return new Preflight(Preflight.Status.REFUSED,
+        return new Preflight(depth, Preflight.Status.REFUSED,
                 new Preflight.Check(Preflight.Part.DEFINITION, Preflight.Status.UNDETERMINABLE, List.of(notEvaluated())),
                 new Preflight.Check(Preflight.Part.BINDING, Preflight.Status.REFUSED,
                         List.of(new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.unknown", message, Set.of()))),
                 new Preflight.Check(Preflight.Part.EXECUTOR, Preflight.Status.UNDETERMINABLE, List.of(notEvaluated())),
                 new Preflight.Check(Preflight.Part.TARGET, Preflight.Status.UNDETERMINABLE, List.of(notEvaluated())),
-                Optional.empty(), digest(request), Optional.empty());
+                Optional.empty(), Set.of(), digest(request), Optional.empty());
     }
 
     private static Preflight.Diagnostic notEvaluated() {
         return new Preflight.Diagnostic(Preflight.Severity.NOTICE, "not-evaluated", "an earlier part of the request is refused", Set.of());
     }
 
-    private static Preflight assemble(ExecutionRequest request, Optional<Refusal> found) {
+    /** What asking the target came to: a refusal, a question that could not be answered, or no known refusal. */
+    private record Asked(Optional<Refusal> refusal, Optional<String> undeterminable) {}
+
+    private static Asked askTarget(ExecutionRequest request, TargetProbe probe) {
+        var passed = Set.of(Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR);
+        final TargetAdmission.Result result;
+        try { result = probe.ask(request.target(), boundScenario(request)); }
+        catch (TargetRefused refused) { return new Asked(Optional.of(new Refusal(Preflight.Part.TARGET, refused.code(), refused.outcome(), passed)), Optional.empty()); }
+        if (result.refusal().isPresent()) {
+            var outcome = result.refusal().get();
+            var code = outcome instanceof ScenarioOutcome.Inapplicable ? "target.kafka-inapplicable"
+                    : outcome instanceof ScenarioOutcome.Invalid ? "target.variant-ambiguous"
+                    : outcome instanceof ScenarioOutcome.Unsupported unsupported && !unsupported.missing().isEmpty() ? "target.capability-missing"
+                    : "target.unsupported";
+            return new Asked(Optional.of(new Refusal(Preflight.Part.TARGET, code, outcome, passed)), Optional.empty());
+        }
+        return new Asked(Optional.empty(), result.undeterminable());
+    }
+
+    /** The scenario a start would hand the backend: the definition's, bound to the target's cluster settings. */
+    private static Scenario boundScenario(ExecutionRequest request) {
+        Scenario scenario = request.definition() instanceof DefinitionSource.Portable portable ? portable.definition().scenario()
+                : ((DefinitionSource.Native<?>) request.definition()).definition().scenario();
+        return scenario.withCluster(request.target().bind(scenario.cluster()));
+    }
+
+    private static Preflight assemble(ExecutionRequest request, Optional<Refusal> structural, Preflight.Depth depth, TargetProbe probe) {
+        Optional<Refusal> found = structural;
+        Optional<String> unreachable = Optional.empty();
+        boolean asked = false;
+        if (found.isEmpty() && depth == Preflight.Depth.TARGET) {
+            var answer = askTarget(request, probe);
+            found = answer.refusal();
+            unreachable = answer.undeterminable();
+            asked = true;
+        }
         var checks = new Preflight.Check[Preflight.Part.values().length];
-        boolean negotiated = found.isEmpty() && needsNegotiation(request);
+        boolean negotiated = found.isEmpty() && !asked && needsNegotiation(request);
         for (var part : Preflight.Part.values()) {
             Preflight.Check check;
             if (found.isPresent() && found.get().part() == part)
@@ -67,7 +133,15 @@ final class RequestAdmission {
             else if (negotiated && part == Preflight.Part.TARGET)
                 check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(new Preflight.Diagnostic(
                         Preflight.Severity.NOTICE, "target.negotiated",
-                        "the definition's compatibility requirements are decided on the negotiated target, which preflight does not open", Set.of())));
+                        "the definition's compatibility requirements are decided on the negotiated target, which a structural preflight does not open", Set.of())));
+            else if (asked && part == Preflight.Part.TARGET && unreachable.isPresent())
+                check = new Preflight.Check(part, Preflight.Status.UNDETERMINABLE, List.of(new Preflight.Diagnostic(
+                        Preflight.Severity.NOTICE, "target.unanswered",
+                        "the backend could not be asked, so its support is not established (" + unreachable.get() + "); a start meets the same failure with its own cause", Set.of())));
+            else if (asked && part == Preflight.Part.TARGET)
+                check = new Preflight.Check(part, Preflight.Status.ESTABLISHED, List.of(new Preflight.Diagnostic(
+                        Preflight.Severity.NOTICE, "target.static-only",
+                        "the registered backend's static answer only: a started session's runtime capabilities and effective compatibility are checked when a run starts, and this is not qualification", Set.of())));
             else check = Preflight.Check.established(part);
             checks[part.ordinal()] = check;
         }
@@ -76,14 +150,28 @@ final class RequestAdmission {
                 : all.stream().anyMatch(c -> c.status() == Preflight.Status.UNDETERMINABLE) ? Preflight.Status.UNDETERMINABLE
                 : Preflight.Status.ESTABLISHED;
         Optional<ScenarioRequirements> requirements = Optional.empty();
+        Set<String> features = Set.of();
         if (found.isEmpty() || found.get().part() != Preflight.Part.DEFINITION) {
             if (request.definition() instanceof DefinitionSource.Portable portable) {
-                try { requirements = Optional.of(ScenarioValidation.inspect(portable.definition())); }
-                catch (IllegalArgumentException invalid) { /* the definition is refused: it has no requirements to report */ }
+                try {
+                    requirements = Optional.of(ScenarioValidation.inspect(portable.definition()));
+                    features = remoteFeatures(request, portable.definition());
+                } catch (IllegalArgumentException invalid) { /* the definition is refused: it has no requirements to report */ }
             }
         }
-        return new Preflight(status, checks[0], checks[1], checks[2], checks[3], requirements, digest(request),
+        return new Preflight(depth, status, checks[0], checks[1], checks[2], checks[3], requirements, features, digest(request),
                 found.map(Refusal::outcome));
+    }
+
+    /** The features a remote host must offer to run the request: what its definition needs and what its lane needs. Native workloads and
+     * a consumer-supplied operations binding have no remote form. */
+    private static Set<String> remoteFeatures(ExecutionRequest request, PortableScenario definition) {
+        var features = new TreeSet<>(ScenarioFeatureRequirements.of(definition.scenario(), definition.actorWorkload()));
+        if (request instanceof ExecutionRequest.Hosted<?> hosted && hosted.binding() instanceof HostedBinding.Managed)
+            features.add(ScenarioFeatureRequirements.MANAGED_EXECUTION);
+        if (request instanceof ExecutionRequest.External external && external.binding().actors().isPresent())
+            features.add(ScenarioFeatureRequirements.ACTOR_REPORT);
+        return features;
     }
 
     private static Preflight.Diagnostic diagnostic(Refusal refusal) {

@@ -72,7 +72,7 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 	}
 	id := op.GetCreateRun().GetRunId()
 	// The run's events are what to wait on: the endpoints announcement, then (below) the terminal event; no GetRun poll.
-	syncFeatures := append(slices.Clone(features), "scenario.run-sync.v1")
+	syncFeatures := append(slices.Clone(features), "scenario.run-sync.v1", "scenario.signals.v1")
 	events, err := scenarios.StreamRunEvents(ctx, &remotev1.StreamRunEventsRequest{RunId: id, RequiredFeatures: syncFeatures})
 	if err != nil {
 		t.Fatalf("streaming events: %v", err)
@@ -104,10 +104,12 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 	}
 	ready := "ready"
 	// Arrive and ask to be answered once the engine has granted resume: one call, no poll.
-	resumed, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &ready, AwaitResumeMillis: 60000, RequiredFeatures: syncFeatures})
+	answer, err := scenarios.SignalRun(ctx, &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: syncFeatures,
+		Signal: &remotev1.SignalRunRequest_CheckpointArrival{CheckpointArrival: &remotev1.CheckpointArrival{Name: ready, AwaitResumeMillis: 60000}}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	resumed := answer.GetRun()
 	if resumed.GetState() == remotev1.RunState_RUN_STATE_TERMINAL || !slices.Contains(resumed.GetResumedWorkloadCheckpoints(), ready) {
 		t.Fatalf("ended before ready resumed: %v", resumed)
 	}
@@ -115,7 +117,8 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 		t.Fatalf("native client did not recover: %v", err)
 	}
 	cl.Close()
-	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features}); err != nil {
+	if _, err := scenarios.SignalRun(ctx, &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: syncFeatures,
+		Signal: &remotev1.SignalRunRequest_BareCompletion{BareCompletion: &remotev1.BareCompletion{}}}); err != nil {
 		t.Fatal(err)
 	}
 	awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetTerminal() != nil })

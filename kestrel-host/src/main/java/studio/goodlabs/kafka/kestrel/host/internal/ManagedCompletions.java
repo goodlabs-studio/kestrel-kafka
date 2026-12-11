@@ -40,8 +40,19 @@ final class ManagedCompletions {
             studio.goodlabs.kafka.kestrel.api.ExecutionTarget target, studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) {
         var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, target, executor);
         if (refusal.isPresent()) return refusal;
-        var plan = definition.actorWorkload().orElseThrow();
-        var unexportable = plan.actions().stream().filter(action -> !exportable(action)).map(a -> a.getClass().getSimpleName()).distinct().sorted().toList();
+        return hostRefusal(definition).map(studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.class::cast);
+    }
+
+    /**
+     * What only this host refuses of a plan the canonical contract admits: it cannot export the completion receipts of some actions,
+     * so managed execution over the remote API is refused {@code Unsupported} at {@code PREFLIGHT}, before provisioning. A property of
+     * the remote host (a divergence from the Java facade, which exports nothing), never of the plan; empty when it can export them all.
+     */
+    static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported> hostRefusal(
+            studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) {
+        var plan = definition.actorWorkload();
+        if (plan.isEmpty()) return java.util.Optional.empty();
+        var unexportable = plan.get().actions().stream().filter(action -> !exportable(action)).map(a -> a.getClass().getSimpleName()).distinct().sorted().toList();
         if (unexportable.isEmpty()) return java.util.Optional.empty();
         return java.util.Optional.of(new studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported(java.util.Set.of(),
                 studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage.PREFLIGHT,

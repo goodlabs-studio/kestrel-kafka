@@ -86,7 +86,7 @@ func stepPaths(r *remotev1.Run) []string {
 
 func (f *fixture) signalBarrier(t *testing.T, id, barrier string) (*remotev1.Run, error) {
 	t.Helper()
-	return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Barrier: barrier})
+	return f.signal(barrierSignal(id, barrier))
 }
 
 func (f *fixture) validate(d *remotev1.ScenarioDefinition) (*remotev1.ValidateScenarioResponse, error) {

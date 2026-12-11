@@ -12,7 +12,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /** Validates the opt-in control-lane binding and bounded client claims. No Kafka witness is inferred. */
 final class ActorReports {
-    static final String FEATURE = "scenario.actor-report.v1";
+    static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTOR_REPORT;
     static final int MAX_REPORT_BYTES = 128 * 1024;
 
     private ActorReports() {}
@@ -44,6 +44,18 @@ final class ActorReports {
             default -> throw new IllegalArgumentException("unknown intervention mode");
         };
         return new ActorBinding.Intervention(binding.getCheckpoint(), mode, binding.getActionId());
+    }
+
+    /**
+     * The intervention choices a PreflightRun {@code external} binding names, decoded as {@link #binding} decodes a CreateRun's: a
+     * definition with a typed plan always has one (possibly with no choices), a definition without one has none unless the message
+     * says something, which the shared admission then refuses as a mismatch. Malformed or oversized is INVALID_ARGUMENT.
+     */
+    static java.util.Optional<ActorBinding> externalBinding(RemoteProto.ActorBinding binding, boolean typedPlan) {
+        if (hasUnknown(binding) || binding.getSerializedSize() > 8192) throw invalid("invalid actor binding");
+        if (!typedPlan && binding.equals(RemoteProto.ActorBinding.getDefaultInstance())) return java.util.Optional.empty();
+        try { return java.util.Optional.of(domainBinding(binding)); }
+        catch (IllegalArgumentException malformed) { throw invalid(malformed.getMessage()); }
     }
 
     private static ActorBinding domainBinding(RemoteProto.ActorBinding binding) {

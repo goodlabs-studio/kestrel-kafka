@@ -214,7 +214,8 @@ func TestQuickstart_aProducerThatRetriesRecoversFromARetriableErrorAndTheRunPass
 		t.Fatalf("an unmodified client retries the retriable error and is answered: %v", err)
 	}
 	// Tell the host the workload is done, so it can judge the scenario's assertions on what it recorded.
-	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: runID}); err != nil {
+	if _, err := scenarios.SignalRun(ctx, &remotev1.SignalRunRequest{RunId: runID, RequiredFeatures: []string{"scenario.signals.v1"},
+		Signal: &remotev1.SignalRunRequest_BareCompletion{BareCompletion: &remotev1.BareCompletion{}}}); err != nil {
 		t.Fatalf("signalling the workload: %v", err)
 	}
 	// The terminal event is the last one and carries the immutable outcome.

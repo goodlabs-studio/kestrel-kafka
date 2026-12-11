@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
+import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements;
 import studio.goodlabs.kafka.kestrel.domain.scenario.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;

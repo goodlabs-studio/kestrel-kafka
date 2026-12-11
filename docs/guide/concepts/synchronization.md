@@ -32,7 +32,7 @@ An explicit workload start, a declared completion and cooperative checkpoints es
  AwaitWorkload <----------------- return report
 ```
 
-The workload must stop background traffic as well as complete its foreground operations if it claims quiescence. Java uses `WorkloadDriver.Cooperative` and its checkpoint callback; the remote equivalent is `SignalWorkload.checkpoint` followed by waiting for the named resume grant in the run. An ordinary signal is a claim, not a cooperative checkpoint. Do not use a signal as permission to arm a late rule during active traffic.
+The workload must stop background traffic as well as complete its foreground operations if it claims quiescence. Java uses `WorkloadDriver.Cooperative` and its checkpoint callback; the remote equivalent is the `checkpoint_arrival` of `SignalRun` (its `await_resume_millis` waits for it) followed by waiting for the named resume grant in the run. An ordinary signal is a claim, not a cooperative checkpoint. Do not use a signal as permission to arm a late rule during active traffic.
 
 Prepare observations and initial faults before activating the workload. Waiting for an observation does not start the workload. An observation recorded before its await is still available; repeating the await does not rearm the observation. After workload activation, late arming requires an established cooperative checkpoint.
 

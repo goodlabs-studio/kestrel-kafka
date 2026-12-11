@@ -137,10 +137,12 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
             var definition = definition(wire, LOST_RESPONSE, "2");
-            var ready = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
-                    .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
-            assertThat(ready.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.READY);
-            assertThat(ready.getReady().getInspection().getDefinitionDigest()).isNotBlank();
+            var ready = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition)
+                    .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+            // At target depth the host asked the real kfake backend its static question: established, never qualification.
+            assertThat(ready.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+            assertThat(ready.getDepth()).isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_TARGET);
+            assertThat(ready.getInspection().getDefinitionDigest()).isNotBlank();
 
             var request = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("reuse-1").setDefinition(definition)
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
@@ -164,7 +166,8 @@ class ManagedHostWorkflowTest {
             assertThat(export.getActorReport()).isEqualTo(done.getActorReport());
 
             // A managed run accepts no external signal, completion or receipt: it never waits for a consumer.
-            assertThat(kindOf(() -> wire.scenarios().signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build())))
+            assertThat(kindOf(() -> wire.scenarios().signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures("scenario.signals.v1")
+                    .setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build())))
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         });
     }
@@ -195,10 +198,11 @@ class ManagedHostWorkflowTest {
     @Test void aPlanTheProviderCannotExecuteIsUnsupportedAtPreflightAndATerminalUnsupportedRunNeverAPass() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
             var definition = definition(wire, "consumer.concurrent-produce-poll", "1");
-            var preflight = wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition)
-                    .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
-            assertThat(preflight.getResultCase()).isEqualTo(RemoteProto.ValidateManagedRunResponse.ResultCase.UNSUPPORTED);
-            assertThat(preflight.getUnsupported().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+            var preflight = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition)
+                    .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+            assertThat(preflight.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+            assertThat(preflight.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+            assertThat(preflight.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("unsupported-1")
                     .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
@@ -288,17 +292,17 @@ class ManagedHostWorkflowTest {
                 var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
                         .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
                 if (known.actorWorkload().isEmpty()) continue;
-                var request = RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision()))
-                        .setTarget(target()).setExecutor(executor).addAllRequiredFeatures(wire.features()).build();
+                var request = RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision()))
+                        .setTarget(target()).setManagedExecutor(executor).addAllRequiredFeatures(wire.features()).build();
                 var canonical = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(known.definition(),
                         new ExecutionTarget("kfake", java.util.Map.of()),
                         permissive().create());
                 if (canonical.isPresent()) continue; // not admitted by the canonical Java contract either
-                var response = wire.scenarios().validateManagedRun(request);
-                if (response.getResultCase() == RemoteProto.ValidateManagedRunResponse.ResultCase.UNSUPPORTED) {
+                var response = wire.scenarios().preflightRun(request);
+                if (response.getStatus() == RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED) {
                     refused++;
-                    assertThat(response.getUnsupported().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
-                    assertThat(response.getUnsupported().getDetail()).contains("cannot export");
+                    assertThat(response.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+                    assertThat(response.getRefusal().getDetail()).contains("cannot export");
                     // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
                     var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
                             .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).setTarget(target())
@@ -331,9 +335,9 @@ class ManagedHostWorkflowTest {
 
     private static String label(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) { return ref.id() + "@" + ref.revision(); }
 
-    private static RemoteProto.ValidateManagedRunResponse preflight(Wire wire, studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) {
-        return wire.scenarios().validateManagedRun(RemoteProto.ValidateManagedRunRequest.newBuilder().setDefinition(definition(wire, ref.id(), ref.revision()))
-                .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+    private static RemoteProto.PreflightRunResponse preflight(Wire wire, studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) {
+        return wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, ref.id(), ref.revision()))
+                .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
     }
 
     /**
@@ -371,9 +375,9 @@ class ManagedHostWorkflowTest {
             for (var ref : admitted) {
                 var id = label(ref);
                 var result = preflight(wire, ref);
-                if (result.getResultCase() == RemoteProto.ValidateManagedRunResponse.ResultCase.READY) continue;
-                assertThat(result.getUnsupported().getStage()).as(id).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
-                assertThat(result.getUnsupported().getDetail()).as(id).contains("cannot export the completion receipts");
+                if (result.getStatus() == RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED) continue;
+                assertThat(result.getRefusal().getStage()).as(id).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+                assertThat(result.getRefusal().getDetail()).as(id).contains("cannot export the completion receipts");
                 refused.add(id);
             }
             assertThat(refused).as("host-refused admitted plans, to be pinned: " + refused).isEqualTo(new java.util.TreeSet<>(REFUSED_BY_THE_HOST));

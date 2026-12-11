@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-package studio.goodlabs.kafka.kestrel.host.internal;
+package studio.goodlabs.kafka.kestrel.definition;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,8 +23,19 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Steps;
  * Catalogue discovery, instantiation, validation and run admission all use this projection.
  * Requirements cover all variants and all composite branches, not just one selected execution.
  */
-final class ScenarioFeatureRequirements {
+public final class ScenarioFeatureRequirements {
     private ScenarioFeatureRequirements() {}
+
+    /** A definition that states requirements of the Kafka target. */
+    public static final String STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
+    /** Executing a plan by an installed provider (the managed lane). */
+    public static final String MANAGED_EXECUTION = "scenario.managed-execution.v1";
+    /** Typed control-lane reports and the actor binding. */
+    public static final String ACTOR_REPORT = "scenario.actor-report.v1";
+    /** The data reads a typed plan declares. */
+    public static final String ACTOR_READ = "scenario.actor-read.v1";
+    /** The exact-wire responses a typed plan declares. */
+    public static final String ACTOR_WIRE_RESPONSE = "scenario.actor-wire-response.v1";
 
     private record Definition(Scenario scenario, Optional<ActorWorkload> actorWorkload, List<List<Step>> branches, List<Step> steps) {
         Definition(Scenario scenario, Optional<ActorWorkload> actorWorkload) {
@@ -38,14 +49,15 @@ final class ScenarioFeatureRequirements {
         }
     }
 
-    static List<String> of(Scenario scenario, Optional<ActorWorkload> actorWorkload) {
+    /** The remote features a definition needs, sorted. */
+    public static List<String> of(Scenario scenario, Optional<ActorWorkload> actorWorkload) {
         var d = new Definition(scenario, actorWorkload);
         var features = new TreeSet<String>();
         if (actorWorkload.isPresent()) features.add("scenario.actor-workload.v1");
-        if (!scenario.requirements().isEmpty()) features.add(HostCore.FEATURE_STATED_REQUIREMENTS);
-        if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ActorReadReports.FEATURE);
-        if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ActorWireReports.FEATURE);
-        if(actorWorkload.map(w->w.actions().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ActorReports.FEATURE);
+        if (!scenario.requirements().isEmpty()) features.add(STATED_REQUIREMENTS);
+        if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_READ);
+        if (actorWorkload.map(w -> w.actions().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_WIRE_RESPONSE);
+        if(actorWorkload.map(w->w.actions().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ACTOR_REPORT);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");
         if (requiresShareCoordinator(d)) features.addAll(List.of("scenario.share-coordinator.v1","witness.query.share-coordinator.v1"));
@@ -120,11 +132,13 @@ final class ScenarioFeatureRequirements {
         return List.copyOf(features);
     }
 
-    static List<String> missing(List<String> required, List<String> declared) {
+    /** The features of {@code required} that {@code declared} does not list. */
+    public static List<String> missing(List<String> required, List<String> declared) {
         return required.stream().filter(feature -> !declared.contains(feature)).toList();
     }
 
-    static boolean needsHolds(Scenario scenario) {
+    /** Whether the definition arms or releases a hold, which only a host that serves holds can run. */
+    public static boolean needsHolds(Scenario scenario) {
         return new Definition(scenario, Optional.empty()).steps().stream().anyMatch(s ->
                 s instanceof Step.AwaitHold || s instanceof Step.ReleaseHold ||
                 s instanceof Step.Inject i && i.rule().action() instanceof RuleAction.HoldRequest);

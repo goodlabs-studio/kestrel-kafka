@@ -120,8 +120,8 @@ class CrossClientScenarioTest {
                     if (checkpoint) {
                         // A native metadata round trip establishes readiness before the selected fault is armed.
                         assertThat(producer.partitionsFor("t")).hasSize(1);
-                        scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder()
-                                .setRunId(runId).setCheckpoint("ready").build());
+                        scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures("scenario.signals.v1")
+                                .setCheckpointArrival(RemoteProto.CheckpointArrival.newBuilder().setName("ready")).build());
                         RemoteProto.Run resumed = await(scenarios, runId,
                                 r -> r.getResumedWorkloadCheckpointsList().contains("ready")
                                         || r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
@@ -131,7 +131,8 @@ class CrossClientScenarioTest {
                     producer.send(new ProducerRecord<>("t", 0, null, "hello".getBytes(StandardCharsets.UTF_8)))
                             .get(Duration.ofSeconds(40).toMillis(), TimeUnit.MILLISECONDS);
                 }
-                scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build());
+                scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures("scenario.signals.v1")
+                        .setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build());
                 RemoteProto.Run terminal = await(scenarios, runId, r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
 
                 assertThat(terminal.getOutcome().getKind()).as(terminal.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
