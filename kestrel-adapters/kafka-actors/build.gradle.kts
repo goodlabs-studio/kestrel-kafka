@@ -9,6 +9,10 @@ dependencies {
     implementation(libs.kafka.clients)
 }
 
+// Test fixtures that reach kafka-clients the same way on every line under test (the root build's kafkaRecordsFixture).
+@Suppress("UNCHECKED_CAST")
+sourceSets.named("test") { java.srcDirs(rootProject.extra["kafkaRecordsFixture"] as List<File>) }
+
 // Source verification (S15) is the second of the three separate statuses of the qualification report: the executor's contract tests over a
 // fake peer (@SourceVerifies). They run here, in a task of their own, so that the operation kinds whose tests PASSED are recorded as generated
 // evidence (build/qualification/source-verified-kinds.txt) that the source lane of the qualification inventory

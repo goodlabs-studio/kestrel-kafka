@@ -41,6 +41,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * RK-03 and RK-09: the lifecycle of a managed real-Kafka session. A session owns its cluster, port and threads, and what
@@ -54,11 +55,11 @@ class RealKafkaBackendLifecycleTest {
     private static final String TOPIC = "lifecycle-topic";
 
     private static ClusterBackend backend() {
-        return new RealKafkaBackendProvider().create(Map.of("provisioner", "managed"));
+        return new RealKafkaBackendProvider().create(RealKafkaFixture.managedOptions(Map.of()));
     }
 
     private static ClusterSpecification spec() {
-        return new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 9));
+        return new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR));
     }
 
     private static long brokersRunning() {

@@ -25,14 +25,12 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
-import org.apache.kafka.common.compress.Compression;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.RequestHeader;
 import studio.goodlabs.kafka.kestrel.contract.ObservationTraffic.DetailRequest;
 import studio.goodlabs.kafka.kestrel.domain.event.CoordinatorKeys;
 import studio.goodlabs.kafka.kestrel.domain.event.RequestTopics;
 import studio.goodlabs.kafka.kestrel.domain.event.TopicReference;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaRecordsFixture;
 
 /**
  * One request of a {@link DetailRequest} written by hand on a connection of its own with the Apache Kafka client's own message
@@ -111,13 +109,13 @@ final class NativeDetailTraffic {
             case PRODUCE_ACKS_ALL:
                 return produce(-1, uncompressed());
             case PRODUCE_GZIP:
-                return produce(1, MemoryRecords.withRecords(Compression.gzip().build(), new SimpleRecord("v".getBytes())));
+                return produce(1, KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.GZIP, "v".getBytes()));
             case PRODUCE_GZIP_THEN_NONE: {
-                ByteBuffer gzip = MemoryRecords.withRecords(Compression.gzip().build(), new SimpleRecord("a".getBytes())).buffer();
-                ByteBuffer none = uncompressed().buffer();
+                ByteBuffer gzip = KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.GZIP, "a".getBytes());
+                ByteBuffer none = uncompressed();
                 ByteBuffer both = ByteBuffer.allocate(gzip.remaining() + none.remaining());
                 both.put(gzip).put(none).flip();
-                return produce(1, MemoryRecords.readableRecords(both));
+                return produce(1, both);
             }
             case END_TXN_COMMIT:
                 return endTxn(true);
@@ -168,14 +166,14 @@ final class NativeDetailTraffic {
         return new ListOffsetsRequestData.ListOffsetsPartition().setPartitionIndex(index).setCurrentLeaderEpoch(-1).setTimestamp(-1);
     }
 
-    private static MemoryRecords uncompressed() {
-        return MemoryRecords.withRecords(Compression.NONE, new SimpleRecord("v".getBytes()));
+    private static ByteBuffer uncompressed() {
+        return KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "v".getBytes());
     }
 
-    private static ProduceRequestData produce(int acks, MemoryRecords records) {
+    private static ProduceRequestData produce(int acks, ByteBuffer records) {
         ProduceRequestData data = new ProduceRequestData().setAcks((short) acks).setTimeoutMs(5_000).setTransactionalId(null);
         ProduceRequestData.TopicProduceData topic = new ProduceRequestData.TopicProduceData().setName(TOPIC);
-        topic.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records));
+        topic.partitionData().add(KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(0), records));
         data.topicData().add(topic);
         return data;
     }

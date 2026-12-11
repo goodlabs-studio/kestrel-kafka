@@ -7,8 +7,8 @@ package studio.goodlabs.kafka.kestrel.adapters.kafkaactors;
 
 import java.util.Optional;
 import java.util.Set;
-import org.apache.kafka.common.utils.AppInfoParser;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal.KafkaActorSession;
+import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal.KafkaClientsCompat;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal.NativeActorSupport;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.OperationBinding;
@@ -23,7 +23,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.OperationRequest;
  * bound to a consumer's own intervention-capable binding instead. Clients are isolated per run. */
 public final class KafkaActorExecutor implements OperationBinding {
     @Override public ClientProfile clientProfile() {
-        return ClientProfile.declared("apache-kafka-java/" + AppInfoParser.getVersion(), Set.of());
+        return ClientProfile.declared("apache-kafka-java/" + KafkaClientsCompat.clientsVersion(), Set.of());
     }
     @Override public Capabilities capabilities() {
         // Which operations it performs is answered per plan by unsupported(), which is finer than a set of action kinds.

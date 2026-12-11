@@ -33,10 +33,54 @@ import org.testcontainers.utility.DockerImageName;
  */
 public final class RealKafkaFixture implements AutoCloseable {
 
-    /** The release under test. A new release is a new constant and new cells, each "not run" until run. */
-    public static final String RELEASE = "3.9.2";
+    /**
+     * The broker image every real-Kafka test runs: {@code apache/kafka:3.9.2}, or the one {@code -Pkestrel.realKafka.image} gives
+     * the realKafkaConformance task (passed on as the system property {@code kestrel.realKafka.image}). Another release is
+     * another set of conformance cells, each "not run" until run; choosing an image does not record any of them.
+     */
+    public static final String IMAGE = System.getProperty("kestrel.realKafka.image", "apache/kafka:3.9.2");
 
-    public static final String IMAGE = "apache/kafka:" + RELEASE;
+    /** The release under test, read from the image tag ({@code major.minor.patch}); an image without one is refused. */
+    public static final String RELEASE = release(IMAGE);
+
+    public static final int MAJOR = Integer.parseInt(RELEASE.split("\\.")[0]);
+
+    public static final int MINOR = Integer.parseInt(RELEASE.split("\\.")[1]);
+
+    /**
+     * The Produce versions a broker of {@link #RELEASE} states in its ApiVersions answer, {@code {lowest, highest}}, as observed
+     * from the running broker, not as its client library parses them: Apache Kafka 4.4.0 still states Produce from version 0 (a
+     * 4.x kafka-clients parses only 3 and later, KIP-896), and states 13 (topic ids, from 4.1). A release not listed is refused
+     * rather than guessed: add its range when it is first run.
+     */
+    public static short[] brokerProduceVersions() {
+        if (MAJOR == 3 && MINOR == 9) {
+            return new short[] {0, 11};
+        }
+        if (MAJOR == 4 && MINOR == 0) {
+            return new short[] {0, 12};
+        }
+        if (MAJOR == 4 && MINOR >= 1 && MINOR <= 4) {
+            return new short[] {0, 13};
+        }
+        throw new IllegalStateException("the Produce versions of Apache Kafka " + RELEASE + " are not recorded; add them before running it");
+    }
+
+    private static String release(String image) {
+        java.util.regex.Matcher tag = java.util.regex.Pattern.compile(":(\\d+\\.\\d+\\.\\d+)$").matcher(image);
+        if (!tag.find()) {
+            throw new IllegalArgumentException("kestrel.realKafka.image needs a major.minor.patch tag, not " + image);
+        }
+        return tag.group(1);
+    }
+
+    /** The options of a managed real-Kafka backend that runs {@link #IMAGE}, with {@code extra} options. */
+    public static Map<String, String> managedOptions(Map<String, String> extra) {
+        Map<String, String> options = new TreeMap<>(extra);
+        options.put("provisioner", "managed");
+        options.put("kafka-image", IMAGE);
+        return Map.copyOf(options);
+    }
 
     private final GenericContainer<?> container;
     private final int hostPort;

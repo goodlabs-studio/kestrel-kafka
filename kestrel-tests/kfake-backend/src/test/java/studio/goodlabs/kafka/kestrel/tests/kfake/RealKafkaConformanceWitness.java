@@ -45,6 +45,7 @@ import studio.goodlabs.kafka.kestrel.contract.ResponsePatchContract.MetadataAnsw
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * A differential witness against real Apache Kafka (#26, first slice): the same requests, written by hand and read exactly as
@@ -54,12 +55,13 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
  * outcome: it shows, answer by answer and scenario by scenario, where the simulator and the broker agree and where they are known not to.
  *
  * <p>Opt-in, like the Docker reachability witness: {@code ./gradlew :kestrel-tests:kfake-backend:realKafkaConformance} needs a Docker
- * daemon and the image {@value #IMAGE}, and fails, never skips, without them.
+ * daemon and the image {@link RealKafkaFixture#IMAGE} (default {@code apache/kafka:3.9.2}, set with {@code -Pkestrel.realKafka.image}),
+ * and fails, never skips, without them.
  */
 @Tag("real-kafka")
 class RealKafkaConformanceWitness {
 
-    private static final String IMAGE = "apache/kafka:3.9.2";
+    private static final String IMAGE = RealKafkaFixture.IMAGE;
     private static final String TOPIC = "conformance-topic";
 
     private static String container;

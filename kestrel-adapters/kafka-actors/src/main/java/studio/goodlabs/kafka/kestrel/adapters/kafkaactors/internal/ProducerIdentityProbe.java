@@ -7,7 +7,6 @@ package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
 import java.lang.reflect.InvocationTargetException;
 import org.apache.kafka.clients.producer.KafkaProducer;
-import org.apache.kafka.common.utils.AppInfoParser;
 
 /**
  * Reads the producer ID and epoch a native transactional producer itself holds. The Kafka public API exposes neither, and the
@@ -29,7 +28,7 @@ final class ProducerIdentityProbe {
     private ProducerIdentityProbe() {}
 
     static Identity read(KafkaProducer<?, ?> producer) {
-        return read(producer, AppInfoParser.getVersion());
+        return read(producer, KafkaClientsCompat.clientsVersion());
     }
 
     /** The client version is a parameter so the incompatibility path can be exercised without another client on the classpath. */

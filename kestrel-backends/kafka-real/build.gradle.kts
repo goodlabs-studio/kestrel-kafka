@@ -10,3 +10,7 @@ dependencies {
     api(project(":kestrel-application"))
     implementation(libs.kafka.clients)
 }
+
+// Test fixtures that build Kafka record batches for the kafka-clients line under test (the root build's kafkaRecordsFixture).
+@Suppress("UNCHECKED_CAST")
+sourceSets.named("test") { java.srcDirs(rootProject.extra["kafkaRecordsFixture"] as List<File>) }

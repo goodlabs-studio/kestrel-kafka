@@ -7,6 +7,8 @@ package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Duration;
 import java.util.HashMap;
@@ -35,11 +37,32 @@ class ProducerIdentityProbeTest {
         return new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer());
     }
 
+    /** The client line under test: the shipped 3.9 one unless the build selects another (-Pkestrel.kafkaClients). */
+    private static final String CLIENT = KafkaClientsCompat.clientsVersion();
+    private static final boolean BOUND_SERIES = CLIENT.startsWith(ProducerIdentityProbe.SUPPORTED_SERIES);
+
     @Test void theShippedClientIsTheSeriesTheProbeIsBoundTo() {
-        assertThat(org.apache.kafka.common.utils.AppInfoParser.getVersion()).startsWith(ProducerIdentityProbe.SUPPORTED_SERIES);
+        String selected = System.getProperty("kestrel.kafkaClients");
+        if (selected == null) {
+            assertThat(CLIENT).startsWith(ProducerIdentityProbe.SUPPORTED_SERIES);
+        } else {
+            assertThat(CLIENT).as("the client line the build selected").isEqualTo(selected);
+        }
+    }
+
+    @Test void onAnotherClientLineTheProbeRefusesExplicitly() {
+        assumeFalse(BOUND_SERIES, "the client under test is the series the probe is bound to");
+        var client = producer(true);
+        try {
+            assertThatThrownBy(() -> ProducerIdentityProbe.read(client)).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining(ProducerIdentityProbe.SUPPORTED_SERIES).hasMessageContaining(CLIENT);
+        } finally {
+            client.close(Duration.ZERO);
+        }
     }
 
     @Test void aTransactionalProducerThatHasNotInitializedHoldsNoIdentity() {
+        assumeTrue(BOUND_SERIES, "the probe reads the internals of " + ProducerIdentityProbe.SUPPORTED_SERIES + "x only");
         var client = producer(true);
         try {
             assertThat(ProducerIdentityProbe.read(client)).isEqualTo(new ProducerIdentityProbe.Identity(-1, -1));
@@ -49,6 +72,7 @@ class ProducerIdentityProbeTest {
     }
 
     @Test void aProducerThatIsNotTransactionalFailsExplicitlyInsteadOfReportingAnIdentity() {
+        assumeTrue(BOUND_SERIES, "the probe reads the internals of " + ProducerIdentityProbe.SUPPORTED_SERIES + "x only");
         var client = producer(false);
         try {
             assertThatThrownBy(() -> ProducerIdentityProbe.read(client)).isInstanceOf(IllegalStateException.class)

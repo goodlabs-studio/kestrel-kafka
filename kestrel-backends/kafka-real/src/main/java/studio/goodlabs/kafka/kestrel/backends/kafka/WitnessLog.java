@@ -85,7 +85,7 @@ final class WitnessLog {
         } finally {
             if (consumer != null) {
                 // A cancellation must not be replaced by an interrupt from cleanup.
-                try { consumer.close(Duration.ZERO); }
+                try { closeImmediately(consumer); }
                 catch (InterruptException interrupted) { Thread.currentThread().interrupt(); }
             }
         }
@@ -101,5 +101,11 @@ final class WitnessLog {
     }
     private static StateSnapshot snapshot(StateQuery.LogRead query, StateAnswer answer) {
         return new StateSnapshot(query, answer, OptionalLong.empty(), ConsistencyGuarantee.UNORDERED, PROVENANCE);
+    }
+    // close(Duration) is deprecated on the 4.x client line in favour of close(CloseOptions), which 3.x does not have; this backend
+    // runs on both lines, so it keeps the call both share.
+    @SuppressWarnings("deprecation")
+    private static void closeImmediately(KafkaConsumer<byte[], byte[]> consumer) {
+        consumer.close(Duration.ZERO);
     }
 }

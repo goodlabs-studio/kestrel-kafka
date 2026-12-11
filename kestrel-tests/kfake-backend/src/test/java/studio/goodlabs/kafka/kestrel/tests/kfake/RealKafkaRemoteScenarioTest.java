@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.host.HostOptions;
 import studio.goodlabs.kafka.kestrel.host.KestrelHost;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.host.wire.ScenariosGrpc;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * RK-08: a generic external harness reaches the real Kafka backend through the versioned remote API alone, with nothing
@@ -111,7 +112,7 @@ class RealKafkaRemoteScenarioTest {
 
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
                         .setIdempotencyKey("real-kafka-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
-                        .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
+                        .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed").putBackendOptions("kafka-image", RealKafkaFixture.IMAGE))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
                 String runId = created.getCreateRun().getRunId();
@@ -164,7 +165,7 @@ class RealKafkaRemoteScenarioTest {
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
                         .setIdempotencyKey(idempotencyKey).setDefinition(builder.build()).addRequiredFeatures("scenario.workload-contract.v1")
-                        .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
+                        .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed").putBackendOptions("kafka-image", RealKafkaFixture.IMAGE))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
                 return await(scenarios, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);

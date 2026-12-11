@@ -60,6 +60,8 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaClientsFixture;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * RK-07: {@code produce.before-apply-disconnect} against real Apache Kafka 3.9.2 through the interposer and against kfake
@@ -70,7 +72,7 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 @Tag("real-kafka")
 class BeforeApplyDisconnectDifferentialTest {
 
-    private static final String RELEASE = "3.9.2";
+    private static final String RELEASE = RealKafkaFixture.RELEASE;
     private static final Duration BOUND = Duration.ofSeconds(30);
 
     private static SidecarProcess sidecar;
@@ -109,12 +111,12 @@ class BeforeApplyDisconnectDifferentialTest {
     }
 
     private static RunRecord runReference() {
-        ClusterBackend backend = new RealKafkaBackendProvider().create(Map.of("provisioner", "managed"));
+        ClusterBackend backend = new RealKafkaBackendProvider().create(RealKafkaFixture.managedOptions(Map.of()));
         ClusterSession[] opened = new ClusterSession[1];
         return SideRunner.runObserved(identity(Role.REFERENCE),
                 () -> {
                     opened[0] = backend.start(spec());
-                    return provenance("apache-kafka", ManagedKafkaProvisioner.DEFAULT_IMAGE + " via the kestrel interposer",
+                    return provenance("apache-kafka", RealKafkaFixture.IMAGE + " via the kestrel interposer",
                             RealKafkaSessions.kafkaRelease(opened[0]), RealKafkaSessions.effectiveProfile(opened[0]));
                 },
                 () -> workload(opened[0], RealKafkaSessions.witnessBootstrap(opened[0]), () -> RealKafkaSessions.lastRecordedSequence(opened[0])),
@@ -140,7 +142,7 @@ class BeforeApplyDisconnectDifferentialTest {
     }
 
     private static ClusterSpecification spec() {
-        return new ClusterSpecification(1, List.of(new TopicSpec(BeforeApplyDisconnect.TOPIC, 1)), KafkaTarget.of(3, 9));
+        return new ClusterSpecification(1, List.of(new TopicSpec(BeforeApplyDisconnect.TOPIC, 1)), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR));
     }
 
     private static SideRunner.Identity identity(Role role) {
@@ -150,7 +152,7 @@ class BeforeApplyDisconnectDifferentialTest {
 
     private static Provenance provenance(String backend, String backendVersion, String release, String profile) {
         return new Provenance(System.getProperty("kestrel.version", "unknown"), backend, backendVersion, release, profile,
-                "kafka-clients", org.apache.kafka.common.utils.AppInfoParser.getVersion(), BeforeApplyDisconnect.clientConfig());
+                "kafka-clients", KafkaClientsFixture.version(), BeforeApplyDisconnect.clientConfig());
     }
 
     private static SideRunner.Executed workload(ClusterSession session, String witnessBootstrap, LongSupplier lastRecorded) {

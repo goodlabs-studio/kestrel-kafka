@@ -223,7 +223,7 @@ final class GroupWire {
         var data = new OffsetCommitRequestData().setGroupId(group).setGenerationIdOrMemberEpoch(memberless ? -1 : generation)
                 .setMemberId(memberless ? "" : memberId)
                 .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topic).setPartitions(List.of(partition))));
-        var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, new OffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
+        var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, KafkaClientsCompat.offsetCommit(data), CLIENT, timeoutMillis);
         return WireResponses.offsetCommit(response.data(), topic, 0);
     }
 
@@ -238,7 +238,7 @@ final class GroupWire {
                 .setCommittedLeaderEpoch(-1).setCommittedMetadata(""));
         var data = new OffsetCommitRequestData().setGroupId(group).setGenerationIdOrMemberEpoch(-1).setMemberId("")
                 .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topic).setPartitions(parts)));
-        var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, new OffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
+        var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, KafkaClientsCompat.offsetCommit(data), CLIENT, timeoutMillis);
         var topics = response.data().topics().stream().filter(t -> topic.equals(t.name())).toList();
         if (topics.size() != 1 || response.data().topics().size() != 1) throw new IllegalStateException("OffsetCommit response does not name exactly topic " + topic);
         var answered = new java.util.HashMap<Integer, Integer>();
@@ -256,17 +256,18 @@ final class GroupWire {
     /** One OffsetFetch (v7) naming several partitions of the topic: each partition's error and committed offset (absent when it has none), in the request's order. */
     List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> fetchPartitions(String topic, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
         var asked = checks.stream().map(c -> new TopicPartition(topic, c.partition())).toList();
-        var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, new OffsetFetchRequest.Builder(group, false, asked, false), CLIENT, timeoutMillis);
+        var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, KafkaClientsCompat.offsetFetch(group, false, asked, false), CLIENT, timeoutMillis);
+        short topError = KafkaClientsCompat.topLevelError(response, group);
         var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult>();
         for (int i = 0; i < asked.size(); i++) {
             int partition = checks.get(i).partition();
-            if (response.error().code() != 0) { results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, response.error().code(), false)); continue; }
-            var data = response.partitionDataMap(group).get(asked.get(i));
-            if (data == null) throw new IllegalStateException("OffsetFetch response does not name partition " + partition);
-            int error = data.error.code();
+            if (topError != 0) { results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, topError, false)); continue; }
+            var data = KafkaClientsCompat.partition(response, group, asked.get(i))
+                    .orElseThrow(() -> new IllegalStateException("OffsetFetch response does not name partition " + partition));
+            int error = data.error();
             results.add(error != 0 ? new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, error, false)
-                    : data.offset < 0 ? new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, 0, true)
-                    : new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, data.offset, 0, false));
+                    : data.offset() < 0 ? new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, 0, true)
+                    : new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, data.offset(), 0, false));
         }
         return results;
     }
@@ -279,39 +280,41 @@ final class GroupWire {
         var request = new java.util.LinkedHashMap<String, List<TopicPartition>>();
         for (var g : groups) request.put(g, List.of(new TopicPartition(topicName, partition)));
         var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 8,
-                new OffsetFetchRequest.Builder(request, false, false), CLIENT, timeoutMillis);
+                KafkaClientsCompat.offsetFetch(request, false, false), CLIENT, timeoutMillis);
         var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult>();
         for (var g : groups) {
-            int groupError = response.groupLevelError(g).code();
+            int groupError = KafkaClientsCompat.groupError(response, g);
             if (groupError != 0) { results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, groupError, java.util.OptionalLong.empty())); continue; }
-            var data = response.partitionDataMap(g).get(new TopicPartition(topicName, partition));
-            if (data == null) throw new IllegalStateException("batched OffsetFetch names no partition for group " + g);
-            results.add(data.error.code() != 0
-                    ? new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, data.error.code(), java.util.OptionalLong.empty())
+            var data = KafkaClientsCompat.partition(response, g, new TopicPartition(topicName, partition))
+                    .orElseThrow(() -> new IllegalStateException("batched OffsetFetch names no partition for group " + g));
+            results.add(data.error() != 0
+                    ? new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, data.error(), java.util.OptionalLong.empty())
                     // a group with no commit is answered with no error and the offset -1: reported as the clean answer it is, with no offset
-                    : new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, 0, data.offset < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(data.offset)));
+                    : new studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult(g, 0, data.offset() < 0 ? java.util.OptionalLong.empty() : java.util.OptionalLong.of(data.offset())));
         }
         return results;
     }
 
     /** RequireStable OffsetFetch (v7) of partition zero: {top error, partition error, offset}; the offset is -1 unless the partition answered cleanly. */
     long[] fetchStable(int timeoutMillis) throws IOException {
-        var builder = new OffsetFetchRequest.Builder(group, true, List.of(new TopicPartition(topic, 0)), false);
+        var builder = KafkaClientsCompat.offsetFetch(group, true, List.of(new TopicPartition(topic, 0)), false);
         var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, builder, CLIENT, timeoutMillis);
-        if (response.error().code() != 0) return new long[] {response.error().code(), 0, -1};
-        var data = response.partitionDataMap(group).get(new TopicPartition(topic, 0));
-        if (data == null) throw new IllegalStateException("OffsetFetch response names no partition zero");
-        return new long[] {0, data.error.code(), data.error.code() == 0 ? data.offset : -1};
+        short error = KafkaClientsCompat.topLevelError(response, group);
+        if (error != 0) return new long[] {error, 0, -1};
+        var data = KafkaClientsCompat.partition(response, group, new TopicPartition(topic, 0))
+                .orElseThrow(() -> new IllegalStateException("OffsetFetch response names no partition zero"));
+        return new long[] {0, data.error(), data.error() == 0 ? data.offset() : -1};
     }
 
     /** OffsetFetch of partition zero: {error, offset}. */
     long[] fetch(int timeoutMillis) throws IOException {
-        var builder = new OffsetFetchRequest.Builder(group, false, List.of(new TopicPartition(topic, 0)), false);
+        var builder = KafkaClientsCompat.offsetFetch(group, false, List.of(new TopicPartition(topic, 0)), false);
         var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, builder, CLIENT, timeoutMillis);
-        if (response.error().code() != 0) return new long[] {response.error().code(), -1};
-        var data = response.partitionDataMap(group).get(new TopicPartition(topic, 0));
-        if (data == null) throw new IllegalStateException("OffsetFetch response names no partition zero");
-        return new long[] {data.error.code(), data.offset};
+        short error = KafkaClientsCompat.topLevelError(response, group);
+        if (error != 0) return new long[] {error, -1};
+        var data = KafkaClientsCompat.partition(response, group, new TopicPartition(topic, 0))
+                .orElseThrow(() -> new IllegalStateException("OffsetFetch response names no partition zero"));
+        return new long[] {data.error(), data.offset()};
     }
 
     private static byte[] toBytes(ByteBuffer buffer) {

@@ -19,7 +19,6 @@ import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
-import org.apache.kafka.common.requests.ApiVersionsResponse;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey;
 
@@ -75,7 +74,7 @@ final class ApiVersionsProbe {
         }
         // The response header of ApiVersions is always version 0: the correlation id and nothing else.
         ByteBuffer buffer = ByteBuffer.wrap(response, 4, response.length - 4).slice();
-        return ApiVersionsResponse.parse(buffer, version).data();
+        return KafkaClientsCompat.parseApiVersionsResponse(buffer, version);
     }
 
     private static byte[] frame(ApiMessage header, short headerVersion, ApiMessage body, short version) {

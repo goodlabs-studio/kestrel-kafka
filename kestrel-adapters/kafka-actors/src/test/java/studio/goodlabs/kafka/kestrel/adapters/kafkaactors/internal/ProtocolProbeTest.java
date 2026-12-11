@@ -39,11 +39,11 @@ class ProtocolProbeTest {
         var plain = ProtocolProbe.apiVersions(3, null);
         var tagged = ProtocolProbe.apiVersions(3, TAG);
         assertThat(ProtocolProbe.digest(plain)).isNotEqualTo(ProtocolProbe.digest(tagged));
-        var bytes = new byte[tagged.serialize().remaining()];
-        tagged.serialize().get(bytes);
+        var bytes = new byte[KafkaClientsCompat.serializedBody(tagged).remaining()];
+        KafkaClientsCompat.serializedBody(tagged).get(bytes);
         assertThat(new String(bytes, StandardCharsets.ISO_8859_1)).contains("unknown-extension");
-        var plainBytes = new byte[plain.serialize().remaining()];
-        plain.serialize().get(plainBytes);
+        var plainBytes = new byte[KafkaClientsCompat.serializedBody(plain).remaining()];
+        KafkaClientsCompat.serializedBody(plain).get(plainBytes);
         assertThat(new String(plainBytes, StandardCharsets.ISO_8859_1)).doesNotContain("unknown-extension");
     }
 

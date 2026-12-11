@@ -36,6 +36,7 @@ import studio.goodlabs.kafka.kestrel.host.HostOptions;
 import studio.goodlabs.kafka.kestrel.host.KestrelHost;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 import studio.goodlabs.kafka.kestrel.host.wire.SessionsGrpc;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * C218 with the real Kafka backend (ADR-0017, ADR-0021, #299): a remote harness learns the address of the listener no fault
@@ -70,7 +71,7 @@ class RealKafkaRemoteWitnessTest {
                 RemoteProto.Operation created = sessions.createSession(RemoteProto.CreateSessionRequest.newBuilder()
                         .setIdempotencyKey("witness-1")
                         .setBackend("kafka")
-                        .putBackendOptions("provisioner", "managed")
+                        .putBackendOptions("provisioner", "managed").putBackendOptions("kafka-image", RealKafkaFixture.IMAGE)
                         .setSpecification(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)
                                 .addTopics(RemoteProto.TopicSpec.newBuilder().setName("t").setPartitions(1))
                                 .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(9)))

@@ -11,7 +11,7 @@ import org.apache.kafka.common.message.RequestHeaderData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
-import org.apache.kafka.common.record.MemoryRecords;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaRecordsFixture;
 
 /** Raw Produce requests written with the Kafka client's own message classes, with as many partitions as a test needs. */
 final class ProduceFrames {
@@ -26,7 +26,7 @@ final class ProduceFrames {
                 .setCorrelationId(correlationId).setClientId("selection-test");
         ProduceRequestData.TopicProduceData topic = new ProduceRequestData.TopicProduceData().setName("t");
         for (int partition = 0; partition < partitions; partition++) {
-            topic.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(MemoryRecords.EMPTY));
+            topic.partitionData().add(KafkaRecordsFixture.withoutRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition)));
         }
         ProduceRequestData data = new ProduceRequestData().setAcks(acks).setTimeoutMs(1_000);
         data.topicData().add(topic);

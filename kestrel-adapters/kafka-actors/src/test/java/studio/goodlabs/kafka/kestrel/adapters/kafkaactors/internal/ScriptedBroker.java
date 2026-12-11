@@ -27,6 +27,7 @@ import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.requests.JoinGroupRequest;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.requests.ResponseHeader;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaClientsFixture;
 
 /** One connection; each request is answered from the script for its API, and every request is recorded as it arrives. */
 /**
@@ -74,7 +75,7 @@ final class ScriptedBroker {
                 if (endOn.contains(api)) return;
                 if (holdOn.contains(api)) { while (in.read() >= 0) { /* wait until the client or the test ends the connection */ } return; }
                 if (api == ApiKeys.JOIN_GROUP) {
-                    var request = (JoinGroupRequest) org.apache.kafka.common.requests.AbstractRequest.parseRequest(api, header.apiVersion(), buffer).request;
+                    var request = (JoinGroupRequest) KafkaClientsFixture.parseRequest(api, header.apiVersion(), buffer);
                     joinedAs.add(request.data().memberId());
                 }
                 var next = script.get(api) == null ? null : script.get(api).poll();
