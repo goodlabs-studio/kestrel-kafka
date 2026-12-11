@@ -21,7 +21,22 @@ import (
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
 
-const runSync = "scenario.run-sync.v1"
+const (
+	runSync = "scenario.run-sync.v1"
+	signals = "scenario.signals.v1"
+)
+
+// arrival is the typed signal that claims quiescence at a checkpoint and asks to be answered once the engine has granted resume.
+func (s *session) arrival(id, checkpoint string) *remotev1.SignalRunRequest {
+	return &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: []string{signals},
+		Signal: &remotev1.SignalRunRequest_CheckpointArrival{CheckpointArrival: &remotev1.CheckpointArrival{Name: checkpoint, AwaitResumeMillis: 60000}}}
+}
+
+// complete is the typed signal of a workload that is done and reports nothing.
+func (s *session) complete(id string) *remotev1.SignalRunRequest {
+	return &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: []string{signals},
+		Signal: &remotev1.SignalRunRequest_BareCompletion{BareCompletion: &remotev1.BareCompletion{}}}
+}
 
 // session is a connection to a host with the bearer credential on every call.
 type session struct {
@@ -148,16 +163,16 @@ func TestWorkflowAsync_EndpointsEventThenArriveAndResume(t *testing.T) {
 	produce(t, published.GetEndpointsPublished().GetBootstrapServers()[0])
 
 	// Arrive and be answered once the engine has granted resume: the gate is the engine's to close, so open it first.
-	gate := &remotev1.SignalWorkloadRequest{RunId: id, Barrier: "gate", RequiredFeatures: []string{runSync}}
-	if _, err := s.scenarios.SignalWorkload(s.ctx, gate); err != nil {
+	gate := &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: []string{signals},
+		Signal: &remotev1.SignalRunRequest_Barrier{Barrier: &remotev1.BarrierSignal{Name: "gate"}}}
+	if _, err := s.scenarios.SignalRun(s.ctx, gate); err != nil {
 		t.Fatal(err)
 	}
-	pause := "pause"
-	resumed, err := s.scenarios.SignalWorkload(s.ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &pause, AwaitResumeMillis: 60000, RequiredFeatures: []string{runSync}})
-	if err != nil || !slices.Contains(resumed.GetResumedWorkloadCheckpoints(), "pause") {
-		t.Fatalf("the arrival is answered when resume is granted: %v %v", resumed, err)
+	arrival, err := s.scenarios.SignalRun(s.ctx, s.arrival(id, "pause"))
+	if err != nil || !slices.Contains(arrival.GetRun().GetResumedWorkloadCheckpoints(), "pause") {
+		t.Fatalf("the arrival is answered when resume is granted: %v %v", arrival, err)
 	}
-	if _, err := s.scenarios.SignalWorkload(s.ctx, &remotev1.SignalWorkloadRequest{RunId: id}); err != nil {
+	if _, err := s.scenarios.SignalRun(s.ctx, s.complete(id)); err != nil {
 		t.Fatal(err)
 	}
 	outcome := await(t, events, isTerminal).GetTerminal().GetOutcome()

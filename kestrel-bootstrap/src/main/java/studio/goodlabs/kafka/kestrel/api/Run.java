@@ -28,6 +28,11 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
  */
 public sealed interface Run<R extends WorkloadObservations> extends AutoCloseable permits RunHandle, ExternalRun {
     /** Definition and execution identity; remains readable after cleanup and close. */
+    /** The run's lifecycle, the same on every handle: {@code CREATED}, {@code RUNNING}, then {@code TERMINAL}, once and forward only. It is the
+     * state of the run, not of any claim made about it: {@link ExternalRun#state()} is the control lane's own view (endpoints, arrivals,
+     * resumes, completion) and keeps its name. Non-blocking. */
+    RunHandle.State lifecycle();
+
     RunProvenance provenance();
 
     /** What became of each step so far; once the run is terminal it is the final, frozen record. */

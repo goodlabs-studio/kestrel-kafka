@@ -168,15 +168,24 @@ final class RemoteScenarios {
     }
 
     static Target toTarget(boolean present, RemoteProto.ExecutionTarget target, Set<String> backends) {
+        var decoded = decodeTarget(present, target);
+        if (!backends.contains(decoded.backend())) {
+            throw invalid("no backend named '" + decoded.backend() + "'; available: " + backends);
+        }
+        return decoded;
+    }
+
+    /**
+     * The target as sent, well formed but not looked up: whether the registry knows the backend is the answer of the registry, which a
+     * preflight at target depth asks and reports as a refusal of the target part rather than refusing the request.
+     */
+    static Target decodeTarget(boolean present, RemoteProto.ExecutionTarget target) {
         if (!present) {
             throw invalid("the execution target is required: it names the backend the definition runs on (a definition never does)");
         }
         RemoteProto.ExecutionTarget wire = target;
         if (wire.getBackend().isBlank()) {
             throw invalid("the execution target names no backend");
-        }
-        if (!backends.contains(wire.getBackend())) {
-            throw invalid("no backend named '" + wire.getBackend() + "'; available: " + backends);
         }
         try {
             studio.goodlabs.kafka.kestrel.domain.cluster.BrokerEndpoints endpoints = HostCore.endpoints(wire.getEndpoints());

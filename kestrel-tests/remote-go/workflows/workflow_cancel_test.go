@@ -47,14 +47,14 @@ func TestWorkflowCancel_CancelNeverRewritesATerminalResult(t *testing.T) {
 	id, events := s.create("cancel-2", definition("cancel-terminal"))
 	published := await(t, events, isEndpoints)
 	produce(t, published.GetEndpointsPublished().GetBootstrapServers()[0])
-	if _, err := s.scenarios.SignalWorkload(s.ctx, &remotev1.SignalWorkloadRequest{RunId: id, Barrier: "gate"}); err != nil {
+	if _, err := s.scenarios.SignalRun(s.ctx, &remotev1.SignalRunRequest{RunId: id, RequiredFeatures: []string{signals},
+		Signal: &remotev1.SignalRunRequest_Barrier{Barrier: &remotev1.BarrierSignal{Name: "gate"}}}); err != nil {
 		t.Fatal(err)
 	}
-	pause := "pause"
-	if _, err := s.scenarios.SignalWorkload(s.ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &pause, AwaitResumeMillis: 60000, RequiredFeatures: []string{runSync}}); err != nil {
+	if _, err := s.scenarios.SignalRun(s.ctx, s.arrival(id, "pause")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.scenarios.SignalWorkload(s.ctx, &remotev1.SignalWorkloadRequest{RunId: id}); err != nil {
+	if _, err := s.scenarios.SignalRun(s.ctx, s.complete(id)); err != nil {
 		t.Fatal(err)
 	}
 	recorded := await(t, events, isTerminal).GetTerminal().GetOutcome()

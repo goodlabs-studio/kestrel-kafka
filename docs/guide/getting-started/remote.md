@@ -22,7 +22,7 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
 
 | You want to... | Use | Start here |
 |---|---|---|
-| Test your own client against a fault and get a verdict | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalWorkload` | this page |
+| Test your own client against a fault and get a verdict | A **scenario run** with an *external workload*: `CreateRun`, drive your client, `SignalRun` | this page |
 | Control a cluster step by step from your own harness | An **imperative session**: `Sessions`, `Faults`, `State`, `Events` | [external harness](../using/external-harness.md) |
 | Reuse a standard experiment | The **catalogue**: `Catalogue`, then `CreateRun` | [catalogue](../using/catalogue.md) |
 
@@ -41,11 +41,11 @@ example here is written in Go with [franz-go](https://github.com/twmb/franz-go);
   library to install in your language.
 - For a scenario run (`Scenarios.CreateRun`), the host opens a Kafka cluster, applies the faults the scenario declares,
   and waits for **your own, unmodified Kafka client** to do its work against the bootstrap servers it publishes
-  (an *external workload*). You tell the host when the workload is done (`SignalWorkload`).
+  (an *external workload*). You tell the host when the workload is done (`SignalRun`, with a `bare_completion`: a signal is exactly one typed variant, and none is never read as "done").
 - The host judges the scenario's assertions on what it recorded, and the run ends with an immutable outcome. **Only
   `PASSED` is a pass.**
 
-This quickstart uses an external workload: the host orchestrates and judges; your test drives the client and reads the verdict. For reusable plans, discover exact revisions via `Catalogue.ListScenarioDescriptors`, bind with `InstantiateScenario`, and create a run. For supported host-side managed workloads, use `Scenarios.ListManagedExecutors`, `ValidateManagedRun` and `CreateManagedRun`. See [catalogue usage](../using/catalogue.md) and the [service map](../../reference/remote-api.md).
+This quickstart uses an external workload: the host orchestrates and judges; your test drives the client and reads the verdict. For reusable plans, discover exact revisions via `Catalogue.ListScenarioDescriptors`, bind with `InstantiateScenario`, and create a run. For supported host-side managed workloads, use `Scenarios.ListManagedExecutors`, `PreflightRun` (which asks the host, part by part, before anything is created) and `CreateManagedRun`. See [catalogue usage](../using/catalogue.md) and the [service map](../../reference/remote-api.md).
 
 ## Prerequisites
 

@@ -242,21 +242,17 @@ final class HostRuns {
         streamer.start();
     }
 
-    /**
-     * The external workload says it is done. A claim of the caller about its own traffic, never evidence about the backend.
-     * Idempotent by state; a terminal run is returned unchanged, and a run with no external workload refuses it.
-     */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
-            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
-        return signal(runId, barrier, checkpoint, report, actorReport, receipt, 0);
-    }
+    /** The run after a signal, and whether the signal changed it: an exact replay of what already stands changes nothing. */
+    record Signalled(RemoteProto.Run run, boolean admitted, RemoteProto.ResumeWaitOutcome resumeWait) {}
 
     /**
-     * As above; {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
+     * A claim of the external workload about its own traffic, never evidence about the backend. Idempotent by state: a signal that
+     * already stands is a replay, which changes nothing and is reported as one. A run with no external workload, and a managed run,
+     * refuse it. {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
      * admitted, until the engine grants resume for the checkpoint, the run ends or is cancelled, or the time is up, and answers with
      * the run as it stands: state based, a timeout is an ordinary answer.
      */
-    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
+    Signalled signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
             RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt, long awaitResumeMillis) {
         Run run = find(runId);
         if (run.launch.managed().isPresent()) {
@@ -268,38 +264,42 @@ final class HostRuns {
                     "the run has no external workload, so there is nothing to signal");
         }
         if (checkpoint != null) {
-            if (checkpoint.isEmpty() || !barrier.isEmpty() || report != null || actorReport != null) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
-            }
-            run.arriveCheckpoint(checkpoint, receipt);
-            if (awaitResumeMillis > 0) run.awaitResumed(checkpoint, awaitResumeMillis);
-            return run.snapshot();
-        }
-        if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
-            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report is final only; intervention receipt is checkpoint only");
+            // Whether this call changed the run is decided inside the one serialized admission that changes it, never by comparing run state.
+            boolean admitted = run.arriveCheckpoint(checkpoint, receipt);
+            var wait = awaitResumeMillis > 0 ? run.awaitResumed(checkpoint, awaitResumeMillis) : RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_NOT_REQUESTED;
+            return new Signalled(run.snapshot(), admitted, wait);
         }
         WorkloadObservations domainReport = null;
         if (report != null) {
-            if (!barrier.isEmpty()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "a workload report accompanies the final signal, not a barrier");
-            }
             if (!run.plan.readsReport()) {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                         "no assertion of this run reads a workload report, so it is not accepted");
             }
             domainReport = RemoteScenarios.report(report);
         }
+        final boolean admitted;
         if (barrier.isEmpty()) {
-            run.signalFinal(report, domainReport, actorReport);
+            admitted = run.signalFinal(report, domainReport, actorReport);
         } else if (run.plan.barriers().contains(barrier)) {
-            run.signalBarrier(barrier);
+            admitted = run.signalBarrier(barrier);
         } else {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run's definition awaits no external barrier named '" + barrier + "' (it awaits " + run.plan.barriers() + ")");
         }
-        return run.snapshot();
+        return new Signalled(run.snapshot(), admitted, RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_NOT_REQUESTED);
+    }
+
+    /**
+     * Why a wait for resume ends, from the three facts that can end it, or null while none has. The one resolution rule: a grant
+     * stands; otherwise an admitted cancellation outranks the run's end, because a cancelled run becomes terminal moments later and a
+     * waiter that wakes after both must not report the end as if nothing had asked for it; RUN_ENDED is only for a run that ended
+     * with no cancellation admitted. Pure, so the same facts always give the same answer whichever happened first.
+     */
+    static RemoteProto.ResumeWaitOutcome resumeWaitDecision(boolean granted, boolean cancellationAdmitted, boolean runEnded) {
+        if (granted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED;
+        if (cancellationAdmitted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_CANCELLED;
+        if (runEnded) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED;
+        return null;
     }
 
     /**
@@ -660,42 +660,50 @@ final class HostRuns {
             return RemoteErrors.refusal(kind, bad.getMessage());
         }
 
-        synchronized void arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
+        /** True when this call newly admitted the arrival; false for an exact replay. Decided by the lane's own admission, under the run's monitor. */
+        synchronized boolean arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
             ActorReports.receipt(launch.actorBinding(), name, receipt);
             try {
-                if (control.arrive(name) && receipt != null) {
+                boolean admitted = control.arrive(name);
+                if (admitted && receipt != null) {
                     interventionReceipts.put(name, receipt);
                     append(RemoteProto.RunEvent.newBuilder().setInterventionRecorded(RemoteProto.InterventionRecorded.newBuilder().setCheckpoint(name)));
                 }
+                return admitted;
             } catch (ExternalWorkloadControl.Rejected bad) {
                 // Preserve the existing checkpoint-arrival refusal category on cancellation.
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
             }
         }
 
-        /** Waits, bounded, for the engine to grant resume for {@code name}, for the run to end or for cancellation to be admitted; the
-         * lane and the events notify this monitor, so nothing is polled. */
-        synchronized void awaitResumed(String name, long millis) {
+        /** Waits, bounded, for the engine to grant resume for {@code name}; the lane and the events notify this monitor, so nothing is polled.
+         * The answer says why the wait ended, and only a grant is a grant: it is decided here, in the same critical section as the check. */
+        synchronized RemoteProto.ResumeWaitOutcome awaitResumed(String name, long millis) {
             long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
             try {
-                while (!control.snapshot().resumed().contains(name) && state != RemoteProto.RunState.RUN_STATE_TERMINAL && !cancellationRequested) {
+                while (true) {
+                    var decided = resumeWaitDecision(control.snapshot().resumed().contains(name), cancellationRequested,
+                            state == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    if (decided != null) return decided;
                     long remaining = limit - System.nanoTime();
-                    if (remaining <= 0) return;
+                    if (remaining <= 0) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_EXPIRED;
                     TimeUnit.NANOSECONDS.timedWait(this, remaining);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_INTERRUPTED;
             }
         }
 
-        synchronized void signalBarrier(String name) {
-            // A legacy late barrier is a no-op; it cannot alter retained evidence.
-            if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return;
-            try { control.signalBarrier(name); }
+        /** True when newly given; a late barrier on an ended run is a replay that cannot alter retained evidence. */
+        synchronized boolean signalBarrier(String name) {
+            if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return false;
+            try { return control.signalBarrier(name); }
             catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 
-        synchronized void signalFinal(RemoteProto.WorkloadReport given, WorkloadObservations domain, RemoteProto.ActorCompletionReport actors) {
+        /** True when this call newly admitted the completion; false for an identical replay. */
+        synchronized boolean signalFinal(RemoteProto.WorkloadReport given, WorkloadObservations domain, RemoteProto.ActorCompletionReport actors) {
             if (launch.actorBinding() != null) {
                 ActorReports.report(launch.actorWorkload(), actors);
                 if (given != null) throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor and legacy reports cannot be combined");
@@ -703,7 +711,7 @@ final class HostRuns {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "actor report requires bound run");
             } else if (given == null && (control.snapshot().completed() || state == RemoteProto.RunState.RUN_STATE_TERMINAL)) {
                 // An unbound legacy signal without a report is also used as an acknowledgement.
-                return;
+                return false;
             }
             // Decode and validate the entire claim before committing completion. No failed projection can mark a run complete.
             WorkloadObservations projected;
@@ -712,10 +720,12 @@ final class HostRuns {
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "invalid workload report projection");
             }
             try {
-                if (control.complete(new FinalClaim(given, actors), projected)) {
+                boolean admitted = control.complete(new FinalClaim(given, actors), projected);
+                if (admitted) {
                     report = given;
                     actorReport = actors;
                 }
+                return admitted;
             } catch (ExternalWorkloadControl.Rejected bad) { throw refusal(bad); }
         }
 

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 
 import com.google.protobuf.ByteString;
@@ -121,7 +122,7 @@ public final class HostCore {
     /** What a host that serves scenario runs adds (D9): the service, its definition schema version 1 and its outcomes. */
     static final String FEATURE_CATALOGUE_DESCRIPTORS = "scenario.catalogue.descriptors.v1";
     static final String FEATURE_SCENARIO = "scenario.v1";
-    static final String FEATURE_MANAGED = "scenario.managed-execution.v1";
+    static final String FEATURE_MANAGED = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.MANAGED_EXECUTION;
     static final String FEATURE_COMPOSE = "scenario.additive-composition.v1";
     static final String FEATURE_MUTATION_RESULTS = "cluster.mutation.results.v1";
     private final studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry managed;
@@ -134,9 +135,13 @@ public final class HostCore {
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
     /** Run synchronization (#525): the run events {@code endpoints_published}, {@code completion_accepted} and {@code intervention_recorded}, and {@code await_resume_millis} on a checkpoint arrival. */
     static final String FEATURE_RUN_SYNC = "scenario.run-sync.v1";
+    /** SignalRun, the discriminated signal that replaced SignalWorkload. */
+    static final String FEATURE_SIGNALS = "scenario.signals.v1";
+    /** PreflightRun, the structured read-only preflight that replaced ValidateManagedRun. */
+    static final String FEATURE_PREFLIGHT = "scenario.preflight.v1";
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
-    static final String FEATURE_STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
+    static final String FEATURE_STATED_REQUIREMENTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATED_REQUIREMENTS;
     /** The provenance every run states of its definition (D8-19). */
     static final String FEATURE_PROVENANCE = "scenario.provenance.v1";
     /** Cluster mutation steps (D8-11). */
@@ -163,6 +168,8 @@ public final class HostCore {
     private final RunLimits runLimits;
     /** The scenario runs this host serves (D9), or null for a host without them. */
     private final HostRuns runs;
+    /** The Java facade over this host's registry and provider allowlist, which answers every preflight so the two surfaces judge alike. Never starts a run here. */
+    private final studio.goodlabs.kafka.kestrel.api.Kestrel judge;
     private final Object lock = new Object();
     private final Map<String, OperationRecord> creations = new LinkedHashMap<>();
     private final Map<String, HostSession> sessions = new LinkedHashMap<>();
@@ -189,6 +196,7 @@ public final class HostCore {
         this.holds = faults && holds;
         this.runLimits = Objects.requireNonNull(runLimits, "runLimits");
         this.runs = scenarios ? new HostRuns(registry, runLimits, this.holds, managed) : null;
+        this.judge = scenarios ? studio.goodlabs.kafka.kestrel.api.Kestrel.builder().sharedRegistry(registry).managedExecutors(managed).build() : null;
     }
 
     /** Whether this host serves scenario runs (D9). A host that does not is exactly the surface before them. */
@@ -234,6 +242,8 @@ public final class HostCore {
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
             all.add(FEATURE_RUN_SYNC);
+            all.add(FEATURE_SIGNALS);
+            all.add(FEATURE_PREFLIGHT);
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
@@ -1744,38 +1754,60 @@ public final class HostCore {
     }
 
     /**
-     * Pure preflight of the complete plan against an exact installed provider, through the same admission the Java API uses. No
-     * client or backend session is opened and nothing is recorded. Ready is admission only: not a verdict, not backend
-     * qualification. An invalid definition or target is INVALID_ARGUMENT, an unknown provider NOT_FOUND, and a well-formed plan
-     * the provider cannot execute is an UNSUPPORTED result at the PREFLIGHT stage.
+     * The structured, read-only preflight of a run (rpc PreflightRun, feature {@code scenario.preflight.v1}), which replaced
+     * ValidateManagedRun. It decodes the definition as ValidateScenario does and puts the request to the same Java admission the Java
+     * facade answers with ({@code Kestrel.ScenarioAccess#preflight}), so the two surfaces cannot judge differently: at target depth
+     * (a {@code target} was sent) the actual backend registry and the backend's own static answer are asked, and no cluster is
+     * ever opened or run started or recorded. A definition that cannot be decoded is INVALID_ARGUMENT, an unknown provider
+     * NOT_FOUND, an unlisted extension UNSUPPORTED; everything the host would end as Invalid, Unsupported or Inapplicable is a
+     * normal REFUSED response. ESTABLISHED is admission only: never a verdict, never backend qualification.
      */
-    public RemoteProto.ValidateManagedRunResponse validateManagedRun(RemoteProto.ValidateManagedRunRequest request) {
-        var reference = managedReference(request.getExecutor());
-        var descriptor = managedDescriptor(reference);
+    public RemoteProto.PreflightRunResponse preflightRun(RemoteProto.PreflightRunRequest request) {
+        if (!request.getRequiredFeaturesList().contains(FEATURE_PREFLIGHT)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_PREFLIGHT));
+        if (request.getBindingCase() == RemoteProto.PreflightRunRequest.BindingCase.BINDING_NOT_SET) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a binding is required: name none, a managed executor or the external lane (there is no default lane)");
+        }
         var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
-        var target = managedTarget(request.hasTarget(), request.getTarget());
-        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
-        try { executor = managed.create(reference); }
+        var definition = admitted.plan().definition();
+        var depth = request.hasTarget() ? studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET : studio.goodlabs.kafka.kestrel.api.Preflight.Depth.STRUCTURAL;
+        // A target that names a backend the registry does not know is not a malformed request: the registry's answer is the TARGET part.
+        var target = request.hasTarget()
+                ? managedOptions(RemoteScenarios.decodeTarget(true, request.getTarget()))
+                : studio.goodlabs.kafka.kestrel.api.ExecutionTarget.of("(no target sent)");
+        var draft = studio.goodlabs.kafka.kestrel.api.ExecutionRequest.of(definition).on(target);
+        final studio.goodlabs.kafka.kestrel.api.ExecutionRequest judged;
+        switch (request.getBindingCase()) {
+            case NONE -> judged = draft.unbound();
+            case MANAGED_EXECUTOR -> {
+                var reference = managedReference(request.getManagedExecutor());
+                managedDescriptor(reference);
+                judged = draft.managed(reference);
+            }
+            case EXTERNAL -> judged = draft.external(new studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding(
+                    definition.scenario().compatibility().client(),
+                    ActorReports.externalBinding(request.getExternal(), definition.actorWorkload().isPresent())));
+            default -> throw new IllegalStateException("unreachable: the binding is set");
+        }
+        studio.goodlabs.kafka.kestrel.api.Preflight preflight;
+        try {
+            // The structural judgement first, which asks nothing of any backend: a plan this host cannot export is refused here, and the target is not asked.
+            preflight = judge.scenarios().preflight(judged, studio.goodlabs.kafka.kestrel.api.Preflight.Depth.STRUCTURAL);
+            var hostLimit = request.getBindingCase() == RemoteProto.PreflightRunRequest.BindingCase.MANAGED_EXECUTOR
+                    && preflight.definition().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
+                    && preflight.binding().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
+                    && preflight.executor().status() == studio.goodlabs.kafka.kestrel.api.Preflight.Status.ESTABLISHED
+                    ? ManagedCompletions.hostRefusal(definition) : java.util.Optional.<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported>empty();
+            if (hostLimit.isPresent()) preflight = RemotePreflight.refuseExecutor(preflight, hostLimit.get(), depth);
+            else if (depth == studio.goodlabs.kafka.kestrel.api.Preflight.Depth.TARGET) preflight = judge.scenarios().preflight(judged, depth);
+        }
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var refusal = ManagedCompletions.admit(admitted.plan().definition(), managedOptions(target), executor);
-        if (refusal.isPresent()) {
-            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported unsupported) {
-                var wire = RemoteProto.Unsupported.newBuilder().setDetail(unsupported.detail())
-                        .setStage(RemoteProto.UnsupportedStage.valueOf("UNSUPPORTED_STAGE_" + unsupported.stage().name()));
-                unsupported.missing().stream().map(c -> c.value()).sorted().forEach(wire::addMissingCapabilityIds);
-                return RemoteProto.ValidateManagedRunResponse.newBuilder().setUnsupported(wire).build();
-            }
-            if (refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
-            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "managed preflight returned an unexpected outcome");
-        }
         var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
                 .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
-                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures());
-        return RemoteProto.ValidateManagedRunResponse.newBuilder().setReady(RemoteProto.ManagedRunReady.newBuilder()
-                .setInspection(inspection).setExecutor(RemoteScenarios.managedExecutor(descriptor))).build();
+                .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures()).build();
+        return RemotePreflight.toWire(preflight, inspection);
     }
 
     /**
@@ -1840,28 +1872,64 @@ public final class HostCore {
         runs.stream(request.getRunId(), request.hasAfterSequence() ? java.util.OptionalLong.of(request.getAfterSequence()) : java.util.OptionalLong.empty(), call);
     }
 
-    public RemoteProto.Run signalWorkload(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report) {
-        return runs.signal(runId, barrier, checkpoint, report, null, null);
+    /**
+     * A claim of the external workload about its own traffic (rpc SignalRun, feature {@code scenario.signals.v1}), which replaced
+     * SignalWorkload. The signal is a discriminated oneof: exactly one variant, and none is INVALID_ARGUMENT, never "finished". Each
+     * variant is decoded into the one run lane (the legality of each in the run is that lane's, unchanged), and the response says
+     * whether this call changed the run (ADMITTED) or the run already stood as the signal says (REPLAYED).
+     */
+    public RemoteProto.SignalRunResponse signalRun(RemoteProto.SignalRunRequest request) {
+        var features = request.getRequiredFeaturesList();
+        if (!features.contains(FEATURE_SIGNALS)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_SIGNALS));
+        String barrier = "";
+        String checkpoint = null;
+        RemoteProto.WorkloadReport report = null;
+        RemoteProto.ActorCompletionReport actors = null;
+        RemoteProto.InterventionReceipt receipt = null;
+        long awaitMillis = 0;
+        switch (request.getSignalCase()) {
+            case BARRIER -> {
+                barrier = request.getBarrier().getName();
+                if (barrier.isEmpty()) throw invalidSignal("a barrier signal names the barrier");
+            }
+            case CHECKPOINT_ARRIVAL -> {
+                var arrival = request.getCheckpointArrival();
+                checkpoint = arrival.getName();
+                if (checkpoint.isEmpty()) throw invalidSignal("a checkpoint arrival names the checkpoint");
+                if (arrival.hasReceipt()) {
+                    if (!features.contains(ActorReports.FEATURE)) throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
+                    receipt = arrival.getReceipt();
+                }
+                awaitMillis = Integer.toUnsignedLong(arrival.getAwaitResumeMillis());
+                if (awaitMillis > limits.maxAwaitMillis()) {
+                    throw invalidSignal("await_resume_millis " + awaitMillis + " is over the host's limit of " + limits.maxAwaitMillis());
+                }
+            }
+            case LEGACY_COMPLETION -> {
+                var legacy = request.getLegacyCompletion();
+                report = legacy.getReport();
+                if (!legacy.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
+                        && report.getRecordsCount() == 0 && report.getReadbacksCount() == 0) {
+                    throw invalidSignal("a legacy completion reports at least one record or readback; a workload that reports nothing signals bare_completion");
+                }
+            }
+            case ACTOR_COMPLETION -> {
+                if (!features.contains(ActorReports.FEATURE)) throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
+                if (!request.getActorCompletion().hasReport()) throw invalidSignal("an actor completion carries its report");
+                actors = request.getActorCompletion().getReport();
+            }
+            case BARE_COMPLETION -> { /* the final claim with nothing reported */ }
+            case SIGNAL_NOT_SET -> throw invalidSignal("exactly one signal is required: none is never \"the workload has finished\"");
+            default -> throw invalidSignal("unknown signal");
+        }
+        var signalled = runs.signal(request.getRunId(), barrier, checkpoint, report, actors, receipt, awaitMillis);
+        return RemoteProto.SignalRunResponse.newBuilder().setRun(signalled.run()).setResumeWait(signalled.resumeWait())
+                .setDisposition(signalled.admitted() ? RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_ADMITTED
+                        : RemoteProto.SignalDisposition.SIGNAL_DISPOSITION_REPLAYED).build();
     }
 
-    public RemoteProto.Run signalWorkload(RemoteProto.SignalWorkloadRequest request) {
-        if ((request.hasActorReport() || request.hasInterventionReceipt()) && !request.getRequiredFeaturesList().contains(ActorReports.FEATURE)) {
-            throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
-        }
-        long awaitResumeMillis = Integer.toUnsignedLong(request.getAwaitResumeMillis());
-        if (awaitResumeMillis != 0) {
-            if (!request.getRequiredFeaturesList().contains(FEATURE_RUN_SYNC)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_RUN_SYNC));
-            if (!request.hasCheckpoint()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "await_resume_millis belongs to a checkpoint arrival only");
-            }
-            if (awaitResumeMillis > limits.maxAwaitMillis()) {
-                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
-                        "await_resume_millis " + awaitResumeMillis + " is over the host's limit of " + limits.maxAwaitMillis());
-            }
-        }
-        return runs.signal(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null,
-                request.hasReport() ? request.getReport() : null, request.hasActorReport() ? request.getActorReport() : null,
-                request.hasInterventionReceipt() ? request.getInterventionReceipt() : null, awaitResumeMillis);
+    private static StatusRuntimeException invalidSignal(String hint) {
+        return RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, hint);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

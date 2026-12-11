@@ -132,7 +132,8 @@ class RealKafkaRemoteScenarioTest {
                             .get(Duration.ofSeconds(40).toMillis(), TimeUnit.MILLISECONDS).offset();
                     assertThat(offset).as("the retry of the applied, unacknowledged write is answered with its offset").isZero();
                 }
-                scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).build());
+                scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId(runId).addRequiredFeatures("scenario.signals.v1")
+                        .setBareCompletion(RemoteProto.BareCompletion.getDefaultInstance()).build());
                 RemoteProto.Run terminal = await(scenarios, runId, r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
 
                 assertThat(terminal.getOutcome().getKind()).as(terminal.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);

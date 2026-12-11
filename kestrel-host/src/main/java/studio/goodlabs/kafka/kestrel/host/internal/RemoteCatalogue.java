@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.host.internal;
 
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
+import studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import java.util.List;
 import java.util.Map;

@@ -75,7 +75,7 @@ func workloadReport(identity string, sends uint32) *remotev1.WorkloadReport {
 }
 
 func (f *fixture) signalWithReport(id string, report *remotev1.WorkloadReport) (*remotev1.Run, error) {
-	return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Report: report})
+	return f.signal(legacySignal(id, report))
 }
 
 // runToEnd runs a definition whose workload is one Produce and returns the terminal run.
@@ -254,7 +254,7 @@ func TestC101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsu
 
 func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracleThatCannotBeServedOrJudgedIsNeverPassed(t *testing.T) {
 	f := newFixture(t)
-	// A report nobody reads, or one given with a barrier, is refused, and refusing it leaves the run as it was.
+	// A report nobody reads is refused (one given with a barrier cannot be written: the variants of a SignalRun are exclusive), and refusing it leaves the run as it was.
 	d := scenarioDefinition("c102")
 	d.Steps = []*remotev1.ScenarioStep{
 		startWorkloadStep(),
@@ -264,8 +264,6 @@ func TestC102_theWorkloadReportIsAClaimRecordedOnceWithTheFinalSignalAndAnOracle
 	plain := f.createRun(t, "k1", d)
 	published := f.awaitPublished(t, plain)
 	_, err := f.signalWithReport(plain, workloadReport("a", 1))
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: plain, Barrier: "go", Report: workloadReport("a", 1)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if run := f.getRun(t, plain); run.GetWorkloadSignalled() || len(run.GetSignalledBarriers()) != 0 {
 		t.Fatalf("a refused report changed nothing: %v", run)

@@ -89,8 +89,7 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 		return id, bootstrap
 	}
 	signal := func(id string, responses ...*remotev1.ActorWireObservation) error {
-		_, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features,
-			ActorReport: &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4, 5}, Actors: []*remotev1.ActorObservation{{Actor: "wire"}}, WireResponses: responses}})
+		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4, 5}, Actors: []*remotev1.ActorObservation{{Actor: "wire"}}, WireResponses: responses}, features...))
 		return err
 	}
 	// What the application's own client received, as it reports it.

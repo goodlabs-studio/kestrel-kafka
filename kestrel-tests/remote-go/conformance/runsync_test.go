@@ -8,6 +8,7 @@ package conformance
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,17 +148,16 @@ func TestC224_aRunAnnouncesTheAdmissionOfTheCompletionClaimAndOfAnInterventionRe
 	published := f.awaitEvent(t, id, isEndpointsPublished).GetEndpointsPublished()
 	produce(t, published.GetBootstrapServers()[0])
 	cut := "cut"
-	arrival := &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &cut, RequiredFeatures: features, AwaitResumeMillis: 60000,
-		InterventionReceipt: &remotev1.InterventionReceipt{Binding: slot}}
+	arrival := arrivalSignal(id, cut, &remotev1.InterventionReceipt{Binding: slot}, 60000, features...)
 	for i := 0; i < 2; i++ { // an exact replay announces nothing again
-		run, err := f.scenarios().SignalWorkload(f.h.principal(), arrival)
+		run, err := f.signal(arrival)
 		if err != nil || !slices.Equal(run.GetResumedWorkloadCheckpoints(), []string{"cut"}) {
 			t.Fatalf("the arrival is answered once resume is granted: %v %v", run, err)
 		}
 	}
 	report := &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}}
 	for i := 0; i < 2; i++ {
-		if _, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features, ActorReport: report}); err != nil {
+		if _, err := f.signal(actorSignal(id, report, features...)); err != nil {
 			t.Fatalf("reporting completion: %v", err)
 		}
 	}
@@ -197,19 +197,30 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	id := f.createRun(t, "k1", d)
 	published := f.awaitEvent(t, id, isEndpointsPublished).GetEndpointsPublished()
 	first := "first"
-	arrive := func(run string, millis uint32, features ...string) (*remotev1.Run, error) {
-		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: run, Checkpoint: &first, AwaitResumeMillis: millis, RequiredFeatures: features})
+	// waits keeps why each call's wait ended: a successful call is never by itself permission to resume, only RESUME_GRANTED is.
+	var waitsMu sync.Mutex
+	waits := map[string]remotev1.ResumeWaitOutcome{}
+	waitOf := func(run string) remotev1.ResumeWaitOutcome {
+		waitsMu.Lock()
+		defer waitsMu.Unlock()
+		return waits[run]
 	}
-	// Refused before anything changes: the feature is not listed, the bound is over the host's limit, or it is not an arrival.
-	_, err := arrive(id, 100)
+	arrive := func(run string, millis uint32, features ...string) (*remotev1.Run, error) {
+		response, err := f.scenarios().SignalRun(f.h.principal(), arrivalSignal(run, first, nil, millis, features...))
+		waitsMu.Lock()
+		waits[run] = response.GetResumeWait()
+		waitsMu.Unlock()
+		return response.GetRun(), err
+	}
+	// Refused before anything changes: SignalRun is not asked for by name, or the bound is over the host's limit (a wait on anything but an
+	// arrival cannot be written: the field exists only in CheckpointArrival).
+	_, err := f.signal(withoutSignals(arrivalSignal(id, first, nil, 100)))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	limits, lerr := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
 	_, err = arrive(id, limits.GetLimits().GetMaxAwaitMillis()+1, runSyncFeature)
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
-	_, err = f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Barrier: "gate", AwaitResumeMillis: 100, RequiredFeatures: []string{runSyncFeature}})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 	if got := f.getRun(t, id); len(got.GetArrivedWorkloadCheckpoints()) != 0 {
 		t.Fatalf("a refused request changed nothing: %v", got)
@@ -218,6 +229,9 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	waited, err := arrive(id, 50, runSyncFeature)
 	if err != nil || !slices.Equal(waited.GetArrivedWorkloadCheckpoints(), []string{"first"}) || len(waited.GetResumedWorkloadCheckpoints()) != 0 {
 		t.Fatalf("a timeout is an ordinary answer and the arrival stands: %v %v", waited, err)
+	}
+	if got := waitOf(id); got != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_WAIT_EXPIRED {
+		t.Fatalf("a timeout is distinguishable from a grant: %v", got)
 	}
 	// Granting resume ends the wait: the repeated arrival only waits again, and the answer already holds the resume.
 	answered := make(chan *remotev1.Run, 1)
@@ -234,8 +248,14 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	if run := <-answered; !slices.Equal(run.GetResumedWorkloadCheckpoints(), []string{"first"}) {
 		t.Fatalf("the wait ended when resume was granted: %v", run)
 	}
+	if got := waitOf(id); got != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_RESUME_GRANTED {
+		t.Fatalf("only a grant lets the workload continue: %v", got)
+	}
 	if run, err := arrive(id, 60000, runSyncFeature); err != nil || !slices.Equal(run.GetResumedWorkloadCheckpoints(), []string{"first"}) {
 		t.Fatalf("already resumed: answered at once: %v %v", run, err)
+	}
+	if got := waitOf(id); got != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_RESUME_GRANTED {
+		t.Fatalf("already resumed is a grant: %v", got)
 	}
 	produce(t, published.GetBootstrapServers()[0])
 	f.signalWorkload(t, id)
@@ -261,6 +281,9 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	if !slices.Equal(ended.GetArrivedWorkloadCheckpoints(), []string{"first"}) || len(ended.GetResumedWorkloadCheckpoints()) != 0 {
 		t.Fatalf("cancellation ended the wait without granting resume: %v", ended)
 	}
+	if got := waitOf(cancelled); got != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_CANCELLED {
+		t.Fatalf("cancellation is distinguishable and is not a grant: %v", got)
+	}
 	if got := f.awaitTerminal(t, cancelled); got.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_CANCELLED {
 		t.Fatalf("the run is cancelled: %v", got)
 	}
@@ -278,8 +301,11 @@ func TestC226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsB
 		t.Fatal(err)
 	}
 	first := "first"
+	var endedWait remotev1.ResumeWaitOutcome
 	arrive := func() (*remotev1.Run, error) {
-		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &first, AwaitResumeMillis: limits.GetLimits().GetMaxAwaitMillis(), RequiredFeatures: []string{runSyncFeature}})
+		response, err := f.scenarios().SignalRun(f.h.principal(), arrivalSignal(id, first, nil, limits.GetLimits().GetMaxAwaitMillis()))
+		endedWait = response.GetResumeWait()
+		return response.GetRun(), err
 	}
 	// The gate is never given: the run's deadline ends the run while the wait (the host's whole bound) is pending, and the wait
 	// answers because the run ended. Were it waiting out its bound this call would not return within the test's own limit.
@@ -293,6 +319,9 @@ func TestC226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsB
 	if !slices.Equal(ended.GetArrivedWorkloadCheckpoints(), []string{"first"}) || len(ended.GetResumedWorkloadCheckpoints()) != 0 {
 		t.Fatalf("the arrival stands and never authorized resume by itself: %v", ended)
 	}
+	if endedWait != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_RUN_ENDED {
+		t.Fatalf("the run's own end is distinguishable from a grant and from the wait's bound: %v", endedWait)
+	}
 	// The same answer from the run's authoritative state and from its stream, and a later wait answers at once with it.
 	recorded := f.getRun(t, id)
 	if !proto.Equal(recorded.GetOutcome(), ended.GetOutcome()) || stepStates(recorded)["3"] != remotev1.StepState_STEP_STATE_FAILED {
@@ -303,5 +332,8 @@ func TestC226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsB
 	}
 	if again, err := arrive(); err != nil || !proto.Equal(again.GetOutcome(), ended.GetOutcome()) {
 		t.Fatalf("a wait on a run that is over answers at once with its outcome: %v %v", again, err)
+	}
+	if endedWait != remotev1.ResumeWaitOutcome_RESUME_WAIT_OUTCOME_RUN_ENDED {
+		t.Fatalf("and says the run ended, never a grant: %v", endedWait)
 	}
 }

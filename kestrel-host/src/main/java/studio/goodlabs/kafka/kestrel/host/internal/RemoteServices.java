@@ -367,11 +367,13 @@ public final class RemoteServices {
         }
 
         @Override
-        public void validateManagedRun(RemoteProto.ValidateManagedRunRequest request,
-                StreamObserver<RemoteProto.ValidateManagedRunResponse> out) {
+        public void preflightRun(RemoteProto.PreflightRunRequest request, StreamObserver<RemoteProto.PreflightRunResponse> out) {
             unary(out, () -> {
-                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
-                return core.validateManagedRun(request);
+                // The managed lane is its own feature, added for the caller; the preflight itself must be asked for by name.
+                var features = request.hasManagedExecutor() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED)
+                        : request.getRequiredFeaturesList();
+                admit(request.getHostInstanceId(), features);
+                return core.preflightRun(request);
             });
         }
 
@@ -431,10 +433,10 @@ public final class RemoteServices {
         }
 
         @Override
-        public void signalWorkload(RemoteProto.SignalWorkloadRequest request, StreamObserver<RemoteProto.Run> out) {
+        public void signalRun(RemoteProto.SignalRunRequest request, StreamObserver<RemoteProto.SignalRunResponse> out) {
             unary(out, () -> {
                 admit(request.getHostInstanceId(), request.getRequiredFeaturesList());
-                return core.signalWorkload(request);
+                return core.signalRun(request);
             });
         }
 

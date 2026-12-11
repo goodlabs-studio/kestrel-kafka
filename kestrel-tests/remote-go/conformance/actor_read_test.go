@@ -86,8 +86,7 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 		return id, bootstrap
 	}
 	signal := func(id string, reads ...*remotev1.ActorReadObservation) error {
-		_, err := f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features,
-			ActorReport: &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}, Reads: reads}})
+		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}, Reads: reads}, features...))
 		return err
 	}
 	// What the application's own consumer reads, as a client reports it.

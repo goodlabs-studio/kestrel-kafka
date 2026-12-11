@@ -20,7 +20,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  * Java embedding applies ({@link ActorReadAdmission}); whether the records are the declared ones is judged by the domain oracle.
  */
 final class ActorReadReports {
-    static final String FEATURE = "scenario.actor-read.v1";
+    static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTOR_READ;
 
     private ActorReadReports() {}
 

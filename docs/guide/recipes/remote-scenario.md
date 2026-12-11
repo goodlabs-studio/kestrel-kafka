@@ -106,14 +106,14 @@ is [Detect a producer that does not recover](producer-does-not-recover.md).
   against that simulation of a retriable error; it does not prove the same behaviour against a real cluster
   (real-Kafka conformance covers two fault-free baselines only).
 - The scenario uses an *external workload*: the host cannot run your client for you. Your test must start the client,
-  point it at the published bootstrap servers, and call `SignalWorkload`.
+  point it at the published bootstrap servers, and call `SignalRun`.
 - One retriable error is tested. This recipe does not cover timeouts, connection loss or transactions.
 - Only Go is verified by a conformance suite in this repository.
 
 ## Related APIs
 
 - [Remote consumer API schema reference](../../generated/proto/remote-v1/remote-v1.md): `Scenarios.CreateRun`,
-  `GetRun`, `SignalWorkload`, `CancelRun`, `ScenarioDefinition`, `Run`, `RunOutcome`, `RunOutcomeKind`.
+  `GetRun`, `SignalRun`, `CancelRun`, `ScenarioDefinition`, `Run`, `RunOutcome`, `RunOutcomeKind`.
 - [`remote.proto`](../../../kestrel-protocol/src/main/proto/kestrel/remote/v1/remote.proto)
 - [ADR-0017: the remote control API](../../adr/0017-remote-control-api.md)
 - [Quickstart: remote control](../getting-started/remote.md)
