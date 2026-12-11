@@ -32,7 +32,7 @@ class CatalogueVerifyTest {
     private static Catalogue.Entry withScenario(Catalogue.Entry e, UnaryOperator<Scenario> change) {
         var s = e.scenario();
         var changed = change.apply(s);
-        return new Catalogue.Entry(e.id(), e.revision(), e.description(), new PortableScenario(changed, e.definition().externalWorkload(), e.actorWorkload()),
+        return new Catalogue.Entry(e.id(), e.revision(), e.description(), new PortableScenario(changed, e.definition().workload()),
                 e.parameters(), e.arguments(), e.topic(), e.group(), e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
     }
 
@@ -97,10 +97,10 @@ class CatalogueVerifyTest {
         var plan = e.actorWorkload().orElseThrow();
         var actors = new ArrayList<>(plan.actors());
         actors.set(0, actors.get(0).withMetadataMaxAge(actors.get(0).metadataMaxAgeMillis() + 1000));
-        var reordered = new ActorWorkload(plan.topic(), actors, plan.actions(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions());
+        var reordered = PlanBuilder.legacy(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions());
         assertNotEquals(plan, reordered, "a plan with one actor's metadata age changed is a different plan");
         var altered = new Catalogue.Entry(e.id(), e.revision(), e.description(),
-                new PortableScenario(e.scenario(), true, Optional.of(reordered)), e.parameters(), e.arguments(), e.topic(), e.group(), e.phases(),
+                new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(reordered)), e.parameters(), e.arguments(), e.topic(), e.group(), e.phases(),
                 e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
         assertThrows(IllegalArgumentException.class, () -> Catalogue.verify(altered));
     }

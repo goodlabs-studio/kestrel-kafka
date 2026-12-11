@@ -135,7 +135,7 @@ Never compared: message text, exception or status-code spelling, field order, ev
 | unrecognised item | not reachable in-process | `unrecognised` | remote-only row, asserted in the Go and Python suites |
 | concurrent calls | thread-safety contract (ADR-0014 amendment, P3) | linearised per conflict boundary | same observable end state, no global order |
 | a scenario run (D9) | `ExecuteScenario.run(Scenario)` blocks and returns a `ScenarioResult`; the backend is chosen by the `OpenCluster`/registry the caller uses, never by the scenario | `CreateRun` (the definition plus a mandatory `ExecutionTarget`, #205: backend, options, endpoints, security) returns at once with a `run_id`, and a lost acknowledgment is read with `Operations.Get` and `run_creation_scope`; the run is read with `GetRun`, which is `RUNNING` and later `TERMINAL` with a `RunOutcome` | outcome kind (the seven) and the assertion names and verdicts, asserted equal by the Java suite for the same scenario run both ways (row C81); the remote run's intermediate states have no Java counterpart |
-| a run's workload (D9) | a `WorkloadDriver` the caller supplies, run in the process | `external_workload`: the host publishes the bootstrap servers and waits for `SignalRun`; the signal is a synchronization claim, never evidence | the same engine judges the same complete trace; the signal is remote-only |
+| a run's workload (D9) | a `WorkloadDriver` the caller supplies, run in the process | `workload` other than `none`: the host publishes the bootstrap servers and waits for `SignalRun`; the signal is a synchronization claim, never evidence | the same engine judges the same complete trace; the signal is remote-only |
 | cancelling a run (D9) | interrupting the thread that runs it | `CancelRun`, returning the `Run` once it is terminal (bounded wait); a terminal run is returned unchanged | outcome kind `Cancelled` for an active run, the recorded outcome for a terminal one (row C77) |
 
 **Owner.** Proposed: the **normative table** (sections 1 and 2.1) is proposed to be owned by ADR-0017 (the vocabulary by ADR-0016); their acceptance as foundation does not by itself assign that ownership, so until it is decided the document owns it; the **executable form** (a machine-readable table keyed by contract id) is owned by the shared contract suite that holds those ids, which is the module that hosts the Java and remote contract tests of foundation section 8.1. A change to any kind updates both in the same change, and a test fails if a `BackendError` permitted subclass, a `ScenarioOutcome` member or a remote error kind has no row. **Which module and which role owns the executable table is a human decision** (open question 1).
@@ -345,3 +345,35 @@ The disposition is decided inside the one serialized admission that makes the ch
 ### Lane safety and reconciliation
 
 There is no mode field on `CreateRun`: the managed lane is `CreateManagedRun`, so an old host answers `UNIMPLEMENTED` and can never ignore a mode and start the wrong lane; a request's fingerprint includes its lane, so one key used on one lane and replayed on the other is `KEY_REUSED_WITH_DIFFERENT_REQUEST`, never a second run (C233). After a lost response a consumer reconciles each mutation without a duplicate effect: a creation by replaying its key (or reading it with `Operations.Get` and the run creation scope), a signal by replaying it and reading its disposition (C234).
+
+## The portable model revision (issue #525, S5)
+
+A typed plan names its actions, and a definition states its workload as one value. Both surfaces use the same model and the same
+canonical encoding, so one definition has one digest wherever it is computed.
+
+| Java | Remote | Notes |
+| --- | --- | --- |
+| `ActionId` (in `domain.identity`, with the other typed references; a name `[a-z][a-z0-9-]{0,63}`, or the reserved legacy form `#<n>`), `PlannedAction(id, action)`, `ActorWorkload.actions()` is a `List<PlannedAction>` | `ActorAction.id` (200), the id form | `ActionId.named` refuses `#<n>`; the legacy form is made only by `PlanBuilder.addLegacy`, by decoding the legacy-ordinal form and by freezing. |
+| `ActionRef(id)` in actions and oracles (`ActionReferences`: `references()` and `inPlanOrder()`) | `ActionRef { oneof ref { string id; uint32 ordinal } }` | A reference resolves when the plan and the definition are built: an unknown id, a reference that is not an earlier action, and an action of the wrong kind (`AwaitRawProduce.start` naming a `Produce`) are refused with the same message in Java (`IllegalArgumentException`) and over the wire (`INVALID_ARGUMENT`). |
+| `PlanBuilder.add(id, action)` returns the `ActionRef` later actions and oracles hold; `scoped(prefix)` gives a reusable sequence its own namespace; `addLegacy`/`legacy(...)` assign `#1..#N` | the id form, or the legacy-ordinal form when the ids are exactly `#1..#N` | Inserting an action never re-points a reference, because a reference does not say where an action is. |
+| `WorkloadContract` (`None`, `Untyped`, `ActorPlan`), `PortableScenario(scenario, workload)` | `WorkloadContract { none, untyped, actor_plan }` in `ScenarioDefinition.workload` (19) | `external_workload` (9) and `actor_workload` (17) are reserved. Unset is `INVALID_ARGUMENT`. |
+| Receipts (`*Report.Receipt.action()` is an `ActionId`), `ActorReportContract.Completion.completedActions` is a `List<ActionId>`, `ActorExecutor.Session.execute(ActionId, Action)` | `ActionRef` in every receipt and `ActorCompletionReport.completed` | A receipt is admitted against the plan's action of that id; the completion list must equal the plan's ids in plan order. |
+| `WitnessRef<Q>`, `CheckpointRef`, `ActorRef`, `ObservationRef`, `Arguments` | strings and `map<string,string>` | The kind is a property of the Java type and of the validator (an assertion that reads a witness as a log is refused when the step that takes it asks for another kind). |
+
+**Two wire forms, one canonical encoding.** A plan whose ids are exactly `#1..#N` in plan order and which has no named id is published in
+the legacy-ordinal form (no action has an `id`, every reference is an `ordinal`); every other plan, including a frozen composite that keeps
+literal `#n` ids beside named ones, is published in the id form (every action has an `id`, every reference is an `id`). Mixed forms and
+non-canonical encodings are `INVALID_ARGUMENT`, so a second digest for one definition cannot exist; receipts and completion are in the plan's
+own form. Decoding a legacy-ordinal plan assigns `#<n>` by position, so the domain only ever sees `ActionRef`.
+
+**Digest.** `definition/v1` hashes the legacy-ordinal form exactly as the encoder did before this revision: the workload union hashes as the
+pair it replaced (`none` is `external: no`, `untyped` and a plan are `external: yes`), and every message that holds an `ActionRef` is printed
+with the original field name and number (the `legacy_ordinal` field option), so the bytes are unchanged. The id form is hashed under the same
+domain with the ids included. The checked-in baseline (`kestrel-host/src/test/resources/golden/definition-digests.golden`) is compared with
+the changed encoder in `DefinitionDigestGoldenTest`, and rows C236 to C239 check the forms, the union, the receipts and the baseline through
+the remote surface in both suites.
+
+**Features.** `scenario.workload-contract.v1` is derived from every definition and `scenario.action-ids.v1` from every typed plan. A request
+that submits a definition lists them in `required_features`, so a host without them refuses it before any change, and a client that forgets
+is refused too.
+

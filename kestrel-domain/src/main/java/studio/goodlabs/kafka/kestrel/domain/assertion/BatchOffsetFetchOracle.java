@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -14,15 +15,16 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** One isolated exact-wire OffsetFetch v8 exchange with complete ordered per-group evidence. */
-public record BatchOffsetFetchOracle(String actor,int ordinal,TopicPartition partition,int broker,String before,String after,List<GroupOffsetResult> expected,Optional<RuleId> fault,Optional<String> previousWindow) implements EvidenceAssertion {
-    public BatchOffsetFetchOracle {Objects.requireNonNull(partition);Objects.requireNonNull(fault);Objects.requireNonNull(previousWindow);expected=List.copyOf(expected);if(actor.isBlank() || ordinal<1 || ordinal>256 || broker<0 || before.isBlank() || after.isBlank() || before.equals(after) || expected.isEmpty() || expected.size()>64 || expected.stream().map(GroupOffsetResult::group).distinct().count()!=expected.size() || previousWindow.filter(n->n.isBlank() || n.equals(before)||n.equals(after)).isPresent())throw new IllegalArgumentException("invalid batch offset evidence window");}
-    @Override public String name(){return "offset batch "+actor+"/"+ordinal;}
+public record BatchOffsetFetchOracle(String actor,ActionRef action,TopicPartition partition,int broker,String before,String after,List<GroupOffsetResult> expected,Optional<RuleId> fault,Optional<String> previousWindow) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
+    public BatchOffsetFetchOracle {Objects.requireNonNull(partition);Objects.requireNonNull(fault);Objects.requireNonNull(previousWindow);expected=List.copyOf(expected);if(actor.isBlank() || broker<0 || before.isBlank() || after.isBlank() || before.equals(after) || expected.isEmpty() || expected.size()>64 || expected.stream().map(GroupOffsetResult::group).distinct().count()!=expected.size() || previousWindow.filter(n->n.isBlank() || n.equals(before)||n.equals(after)).isPresent())throw new IllegalArgumentException("invalid batch offset evidence window");}
+    @Override public String name(){return "offset batch "+actor+"/"+action;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){var names=new ArrayList<>(List.of(before,after));previousWindow.ifPresent(names::add);return names.stream().map(n->new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var out=new LinkedHashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.GROUPS,ObservationCapabilities.REQUEST_CONNECTION,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))out.add(new CapabilityRequirement(c));if(fault.isPresent())out.add(new CapabilityRequirement(ObservationCapabilities.FAULT_APPLIED));return Set.copyOf(out);}
     private AssertionResult fail(String why){return AssertionResult.fail(name(),why);}
     @Override public AssertionResult evaluate(Evidence e){
-        var receipt=e.workload(BatchOffsetFetchReport.class).receipt(actor,ordinal);
+        var receipt=e.workload(BatchOffsetFetchReport.class).receipt(actor,action);
         if(!receipt.groups().equals(expected))return fail("client batch result differs from declaration");
         var requests=CoordinatorLookupOracle.requests(e,before,after,9);
         if(requests.size()!=1)return fail("expected one unsplit OffsetFetch request");

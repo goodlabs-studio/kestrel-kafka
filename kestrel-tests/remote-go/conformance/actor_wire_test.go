@@ -48,7 +48,7 @@ func listOffsets(t *testing.T, bootstrap string, timestamp int64, ordinal uint32
 	}
 	answered := response.Topics[0].Partitions[0]
 	offset := answered.Offset
-	return &remotev1.ActorWireObservation{ActionOrdinal: ordinal, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET,
+	return &remotev1.ActorWireObservation{Action: ord(ordinal), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET,
 		ErrorCodes: []int32{int32(answered.ErrorCode)}, Offset: &offset}
 }
 
@@ -61,7 +61,7 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 	timestampLatest, timestampEarliest := int64(-1), int64(-2)
 	earliest, latest := int64(0), int64(1)
 	d := scenarioDefinition("c221")
-	d.ActorWorkload = &remotev1.ActorWorkload{Topic: "t",
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
 		Actors: []*remotev1.WorkloadActor{{Id: "wire", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_WIRE}},
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_Open{Open: wire}},
@@ -71,15 +71,15 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 			{Kind: &remotev1.ActorAction_WireListOffset{WireListOffset: &remotev1.ActorWireListOffset{Actor: "wire", Partition: 0, Version: 7,
 				Timestamp: &timestampLatest, ExpectedOffset: &latest, TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_Close{Close: wire}},
-		}}
+		}})
 	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActorWire{ActorWire: &remotev1.ActorWireAssertion{Responses: []*remotev1.ActorWireExpectation{
-		{ActionOrdinal: 3, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}, Offset: &earliest},
-		{ActionOrdinal: 4, Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}, Offset: &latest},
+		{Action: ord(3), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}, Offset: &earliest},
+		{Action: ord(4), Kind: remotev1.ActorWireKind_ACTOR_WIRE_KIND_LIST_OFFSET, Match: remotev1.ActorWireMatch_ACTOR_WIRE_MATCH_EXACT, ErrorCodes: []int32{0}, Offset: &latest},
 	}}}}}
 
 	start := func(key string) (string, string) {
 		op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: kfakeTarget(),
-			RequiredFeatures: features, ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-wire"}})
+			RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-wire"}})
 		if err != nil {
 			t.Fatalf("creating the run: %v", err)
 		}
@@ -89,7 +89,7 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 		return id, bootstrap
 	}
 	signal := func(id string, responses ...*remotev1.ActorWireObservation) error {
-		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4, 5}, Actors: []*remotev1.ActorObservation{{Actor: "wire"}}, WireResponses: responses}, features...))
+		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: ords(1, 2, 3, 4, 5), Actors: []*remotev1.ActorObservation{{Actor: "wire"}}, WireResponses: responses}, features...))
 		return err
 	}
 	// What the application's own client received, as it reports it.
@@ -147,7 +147,7 @@ func TestC221_aTypedPlansDeclaredWireResponsesAreJudgedFromTheClientsReportAndAn
 	refused, bootstrap := start("c221-refused")
 	first, second = received(bootstrap)
 	misplaced := proto.Clone(first).(*remotev1.ActorWireObservation)
-	misplaced.ActionOrdinal = 1
+	misplaced.Action = ord(1)
 	another := proto.Clone(first).(*remotev1.ActorWireObservation)
 	another.Kind = remotev1.ActorWireKind_ACTOR_WIRE_KIND_PRODUCE
 	unstated := proto.Clone(first).(*remotev1.ActorWireObservation)

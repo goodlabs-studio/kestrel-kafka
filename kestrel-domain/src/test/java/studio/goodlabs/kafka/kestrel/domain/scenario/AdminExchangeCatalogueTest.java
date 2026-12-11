@@ -14,7 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 class AdminExchangeCatalogueTest {
     @Test void validationOnlyUsesExactControllerRequestsAndIndependentMutationControls() {
         var entry=Catalogue.instantiate("admin.validate-only", "1", Map.of());
-        var actions=entry.actorWorkload().orElseThrow().actions().stream().filter(TopicAdmin.class::isInstance).map(TopicAdmin.class::cast).toList();
+        var actions=entry.actorWorkload().orElseThrow().operations().stream().filter(TopicAdmin.class::isInstance).map(TopicAdmin.class::cast).toList();
         assertEquals(List.of(7,7,7,7,3,3,3,4,1,4,1,4),actions.stream().map(a->a.version().orElseThrow()).toList());
         assertEquals(AdminRoute.DIRECT_CONTROLLER,actions.get(2).route());
         assertTrue(actions.get(0).validateOnly());
@@ -43,6 +43,6 @@ class AdminExchangeCatalogueTest {
         var faults=entry.scenario().steps().stream().filter(Step.Inject.class::isInstance).map(Step.Inject.class::cast).map(Step.Inject::rule).toList();
         assertEquals(3,faults.size());
         assertTrue(faults.stream().allMatch(f->f.selector().occurrence().times()==2 && f.phase()==RequestPhase.BEFORE_APPLY && f.selector().topic().isPresent()));
-        assertTrue(entry.actorWorkload().orElseThrow().actions().stream().filter(TopicAdmin.class::isInstance).map(TopicAdmin.class::cast).allMatch(a->a.actor().equals("admin") && a.route()==AdminRoute.NATIVE));
+        assertTrue(entry.actorWorkload().orElseThrow().operations().stream().filter(TopicAdmin.class::isInstance).map(TopicAdmin.class::cast).allMatch(a->a.actor().equals("admin") && a.route()==AdminRoute.NATIVE));
     }
 }

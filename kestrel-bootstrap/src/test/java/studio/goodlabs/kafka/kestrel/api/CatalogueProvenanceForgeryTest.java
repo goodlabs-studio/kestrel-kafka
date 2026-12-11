@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -46,7 +48,7 @@ class CatalogueProvenanceForgeryTest {
     }
 
     private static Catalogue.Entry withScenario(Catalogue.Entry e, UnaryOperator<Scenario> change) {
-        return with(e, e.id(), e.revision(), new PortableScenario(change.apply(e.scenario()), true, e.actorWorkload()), e.arguments());
+        return with(e, e.id(), e.revision(), new PortableScenario(change.apply(e.scenario()), e.definition().workload()), e.arguments());
     }
 
     private static List<Catalogue.Entry> forgeries() {
@@ -83,8 +85,7 @@ class CatalogueProvenanceForgeryTest {
         var plan = e.actorWorkload().orElseThrow();
         var actors = new ArrayList<>(plan.actors());
         actors.set(0, actors.get(0).withMetadataMaxAge(actors.get(0).metadataMaxAgeMillis() + 1000));
-        forgeries.add(with(e, e.id(), e.revision(), new PortableScenario(e.scenario(), true,
-                Optional.of(new ActorWorkload(plan.topic(), actors, plan.actions(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions()))),
+        forgeries.add(with(e, e.id(), e.revision(), new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(PlanBuilder.legacy(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions()))),
                 e.arguments()));
         return forgeries;
     }

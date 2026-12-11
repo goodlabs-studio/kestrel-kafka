@@ -5,6 +5,7 @@
 
 package example.consumer.workflows;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -59,7 +60,7 @@ class AsyncRunWorkflowTest {
     @Test
     void aRunThatEndsBeforeItsEndpointsReturnsItsResultInsteadOfWaitingOutTheBound(@TempDir Path cache) throws Exception {
         try (var kestrel = RecipeClient.kestrel(cache)) {
-            var entry = kestrel.catalogue().instantiate(RecipeClient.RECIPE, Map.of("topic", "orders", "prefix", "example-"));
+            var entry = kestrel.catalogue().instantiate(RecipeClient.RECIPE, Arguments.of("topic", "orders", "prefix", "example-"));
             // A typed binding on a recipe with no typed plan is refused as Invalid before any cluster exists.
             var binding = ExternalWorkloadBinding.actors(ClientProfile.declared("apache-kafka-java:3.9.2", java.util.Set.of()),
                     new ActorBinding("no-such-adapter", List.of()));

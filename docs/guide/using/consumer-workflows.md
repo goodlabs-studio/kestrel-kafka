@@ -30,9 +30,26 @@ Your own client is the system under test. The harness waits for the run's bootst
 
 A completion claim is the harness's own statement, never evidence. The defective publisher is judged `Failed` by the engine's retry-identity and state witnesses even though the harness reports completion.
 
+## Author an experiment with stable action ids
+
+A typed plan names its actions. Write the name once, keep the reference `PlanBuilder.add` returns, and hand it to every later action and
+assertion that refers to the action: a reference never says where the action is, so adding an action later cannot re-point it, a
+reference to an action of the wrong kind is refused when the plan is built, and the same definition means the same thing to Java and to a
+remote client (the id form of the wire carries the names).
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java:author-ids"
+```
+
+The `epochProbe` sequence is added twice with different parameters (`old` and `new`), each in its own scope, and the oracle holds the two references it returned. The line that adds `warm-up` shows the edit this is for: it moves every later action one place and leaves every reference where it was.
+
+Before this, the same plan identified an action by its position, an assertion held that number, and inserting one action silently pointed
+the assertion at another. The catalogue revisions that were authored that way keep their positions as frozen `#<n>` ids, so their digests do
+not change.
+
 ## Compose with your own interventions and assertions
 
-Extend an existing generic experiment at a named pause. The extension only adds: base steps, assertions and actor ordinals are preserved, the extension's assertions are conjunctive with the base's, and an extension step may not create or consume workload checkpoints or signals. A missing, ambiguous or nested anchor is refused atomically. `declareIntervention` adds an existing actor checkpoint to the plan's interventions; the binding's receipt is a claim, not proof that the intended effect occurred.
+Extend an existing generic experiment at a named pause. The extension only adds: base steps, assertions and actor action ids are preserved, the extension's assertions are conjunctive with the base's, and an extension step may not create or consume workload checkpoints or signals. A missing, ambiguous or nested anchor is refused atomically. `declareIntervention` adds an existing actor checkpoint to the plan's interventions; the binding's receipt is a claim, not proof that the intended effect occurred.
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:consumer-extension"

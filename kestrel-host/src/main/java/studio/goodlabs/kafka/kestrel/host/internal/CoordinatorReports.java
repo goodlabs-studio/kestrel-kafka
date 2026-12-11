@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
 
 import java.util.*;
@@ -15,18 +16,18 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class CoordinatorReports {
     private CoordinatorReports(){}
     private static CoordinatorDiscoveryReport.Lookup lookup(String actor,RemoteProto.ActorCoordinatorLookupObservation x) {
-        return new CoordinatorDiscoveryReport.Lookup(actor,x.getActionOrdinal(),ActorWorkloadCodec.coordinatorKind(x.getKind()),x.getVersion(),x.getAttempts(),x.getPrecedingErrorsList(),x.getKeysList().stream().map(k->{
+        return new CoordinatorDiscoveryReport.Lookup(actor,ActionRefs.idOf(x.getAction()),ActorWorkloadCodec.coordinatorKind(x.getKind()),x.getVersion(),x.getAttempts(),x.getPrecedingErrorsList(),x.getKeysList().stream().map(k->{
             if(!k.hasErrorCode() || !k.hasNode())throw invalid("missing coordinator key verdict");
             return new CoordinatorDiscoveryReport.Key(k.getKey(),k.getErrorCode(),k.getNode(),k.getEndpoint());
         }).toList());
     }
     private static CoordinatorDiscoveryReport.Init init(String actor,RemoteProto.ActorCoordinatorInitObservation x) {
         if(!x.hasNode() || !x.hasErrorCode())throw invalid("missing coordinator Init verdict");
-        return new CoordinatorDiscoveryReport.Init(actor,x.getActionOrdinal(),x.getLookupOrdinal(),x.getKey(),x.getNode(),x.getErrorCode(),x.getEndpoint());
+        return new CoordinatorDiscoveryReport.Init(actor,ActionRefs.idOf(x.getAction()),ActionRefs.idOf(x.getLookup()),x.getKey(),x.getNode(),x.getErrorCode(),x.getEndpoint());
     }
     private static CoordinatorDiscoveryReport.GroupBinding binding(String actor,RemoteProto.ActorGroupBindingObservation x) {
         if(!x.hasNode())throw invalid("missing bound node");
-        return new CoordinatorDiscoveryReport.GroupBinding(actor,x.getActionOrdinal(),x.getLookupActor(),x.getLookupOrdinal(),x.getGroup(),x.getNode(),x.getEndpoint());
+        return new CoordinatorDiscoveryReport.GroupBinding(actor,ActionRefs.idOf(x.getAction()),x.getLookupActor(),ActionRefs.idOf(x.getLookup()),x.getGroup(),x.getNode(),x.getEndpoint());
     }
     static void validate(RemoteProto.ActorWorkload workload,RemoteProto.ActorObservation actor){
         ReportActions.admit(()->ActorReceiptFamilies.coordinator(ReportActions.select(workload,a->a.hasLookupCoordinator() && a.getLookupCoordinator().getActor().equals(actor.getActor()) || a.hasInitAtCoordinator() && a.getInitAtCoordinator().getActor().equals(actor.getActor())),actor.getCoordinatorLookupsList().stream().map(x->lookup(actor.getActor(),x)).toList(),actor.getCoordinatorInitsList().stream().map(x->init(actor.getActor(),x)).toList()));

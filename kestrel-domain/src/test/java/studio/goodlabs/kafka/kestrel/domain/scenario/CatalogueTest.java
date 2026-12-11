@@ -101,7 +101,7 @@ class CatalogueTest {
         var checks = recipe.scenario().assertions().stream().filter(ExactLogOracle.class::isInstance).map(ExactLogOracle.class::cast).toList();
         assertEquals(2, checks.size());
         for (var check : checks) {
-            assertEquals(check.witness().equals("retry-records") ? 2 : 3, check.expectedEnd());
+            assertEquals(check.witness().name().equals("retry-records") ? 2 : 3, check.expectedEnd());
             assertTrue(check.records().stream().allMatch(r -> r.key() == null));
         }
         for (int phaseIndex : java.util.List.of(2, 3)) {

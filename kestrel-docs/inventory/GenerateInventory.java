@@ -157,10 +157,10 @@ public final class GenerateInventory {
                 for (var actor : workload.actors()) {
                     catalogue.append("| ").append(cell(actor.id())).append(" | ").append(actor.role()).append(" |\n");
                 }
-                catalogue.append("\n| Action ordinal | Operation | Checkpoint |\n|---|---|---|\n");
-                int ordinal = 0;
-                for (var action : workload.actions()) {
-                    catalogue.append("| ").append(++ordinal).append(" | ").append(action.getClass().getSimpleName())
+                catalogue.append("\n| Action id | Operation | Checkpoint |\n|---|---|---|\n");
+                for (var planned : workload.actions()) {
+                    var action = planned.action();
+                    catalogue.append("| ").append(cell(planned.id().value())).append(" | ").append(action.getClass().getSimpleName())
                             .append(" | ").append(action instanceof ActorWorkload.Checkpoint checkpoint
                                     ? cell(checkpoint.name()) : "—").append(" |\n");
                 }

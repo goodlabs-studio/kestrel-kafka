@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -80,10 +81,10 @@ final class TopicLifecycleCatalogue {
             mark("raw-armed",false,offsets("raw-start",new TopicPartition(anchor,0)),patch(raw,"raw-first",1,5),patch(raw,"raw-second",2,3));
             actions.add(metadata(raw,5));actions.add(metadata(raw,3));actions.add(metadata(raw,0));int first=actions.size();
             steps.add(new Step.AwaitFaultApplied(new RuleId("raw-first"),Duration.ofSeconds(10)));steps.add(new Step.AwaitFaultApplied(new RuleId("raw-second"),Duration.ofSeconds(10)));
-            mark("raw-created",false,layout("raw-created",raw));assertions.add(new MetadataTopologyOracle("wire",first,raw,"raw-created"));
+            mark("raw-created",false,layout("raw-created",raw));assertions.add(new MetadataTopologyOracle("wire",ActionRef.legacy(first),raw,"raw-created"));
             actions.add(metadata(raw,0));int again=actions.size();actions.add(new Close("wire"));
             mark("raw-again",false,layout("raw-again",raw),offsets("raw-end",new TopicPartition(anchor,0)));
-            states.add(new StateInvariant.TopicLayout("raw-created",raw,OptionalInt.of(1)));states.add(new StateInvariant.TopicIdentityUnchanged("raw-created","raw-again",raw));assertions.add(new MetadataTopologyOracle("wire",again,raw,"raw-again"));
+            states.add(new StateInvariant.TopicLayout("raw-created",raw,OptionalInt.of(1)));states.add(new StateInvariant.TopicIdentityUnchanged("raw-created","raw-again",raw));assertions.add(new MetadataTopologyOracle("wire",ActionRef.legacy(again),raw,"raw-again"));
             assertions.add(new CountOracle(KafkaApiKey.of(3),CountOracle.Target.REQUESTS,Comparison.EXACTLY,4,"raw-start","raw-end",raw));
             actors.add(Actor.producer("writer",1));actions.add(new OpenDiscovery("writer",true,OptionalInt.of(-1),60000,200,0));
             mark("native-armed",false,layout("native-absent",topic),offsets("native-start",new TopicPartition(anchor,0)),patch(topic,"native-first",1,5),patch(topic,"native-second",2,3));states.add(absent("native-absent",topic));
@@ -97,7 +98,7 @@ final class TopicLifecycleCatalogue {
         }else throw new IllegalArgumentException("unknown lifecycle scenario");
         steps.add(new Step.AwaitWorkload());assertions.add(new StateInvariantOracle("independent topic lifecycle",states));
         var scenario=new Scenario(id,cluster,Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions,id.equals(MISSING)?List.of("resource-baseline","resource-released"):List.of(),1)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions,id.equals(MISSING)?List.of("resource-baseline","resource-released"):List.of(),1)));
     }
     private ActorWorkload.Record record(String value){return new ActorWorkload.Record(new Fixed(0),value);}
     private WireMetadata metadata(String name,int error){return new WireMetadata("wire",name,12,error,error==0?List.of(new MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())):List.of(),List.of(),10000,true);}

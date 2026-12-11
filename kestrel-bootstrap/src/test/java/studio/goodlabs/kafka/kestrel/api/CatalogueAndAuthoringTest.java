@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -78,10 +79,10 @@ class CatalogueAndAuthoringTest {
     @Test void instantiationRetainsCanonicalBoundArgumentsAndPinsTheExactRevision() throws Exception {
         try (var k = kestrel()) {
             var ref = new Catalogue.Reference(Catalogue.PRODUCE, "7");
-            var bound = k.catalogue().instantiate(ref, Map.of("topic", "orders"));
+            var bound = k.catalogue().instantiate(ref, Arguments.of("topic", "orders"));
             assertEquals(Map.of("topic", "orders", "prefix", ""), bound.arguments());
             assertEquals("7", bound.revision());
-            assertEquals("8", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Map.of()).revision());
+            assertEquals("8", k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Arguments.none()).revision());
         }
     }
 
@@ -89,18 +90,18 @@ class CatalogueAndAuthoringTest {
         try (var k = kestrel()) {
             var unknown = new Catalogue.Reference(Catalogue.PRODUCE, "latest");
             assertThrows(NoSuchElementException.class, () -> k.catalogue().describe(unknown));
-            assertThrows(NoSuchElementException.class, () -> k.catalogue().instantiate(unknown, Map.of()));
+            assertThrows(NoSuchElementException.class, () -> k.catalogue().instantiate(unknown, Arguments.none()));
             var ref = new Catalogue.Reference(Catalogue.PRODUCE, "7");
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("nope", "x")));
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Map.of("topic", "9 bad topic")));
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("nope", "x")));
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(ref, Arguments.of("topic", "9 bad topic")));
             var offset = new Catalogue.Reference(Catalogue.OFFSET, "1");
-            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(offset, Map.of("offset", "999")));
+            assertThrows(IllegalArgumentException.class, () -> k.catalogue().instantiate(offset, Arguments.of("offset", "999")));
         }
     }
 
     @Test void inspectionReportsTheUnionAndEachVariantWithoutSelectingOne() throws Exception {
         try (var k = kestrel()) {
-            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Map.of()).definition();
+            var plain = k.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Arguments.none()).definition();
             var flat = k.scenarios().inspect(plain);
             assertTrue(flat.variants().isEmpty());
             assertEquals(plain.scenario().requiredCapabilities(), flat.union());
@@ -115,7 +116,7 @@ class CatalogueAndAuthoringTest {
                     .deadline(BOUND)
                     .variants(new ScenarioVariant("quiet", CompatibilityRequirements.none(), plainSteps),
                             new ScenarioVariant("faulted", CompatibilityRequirements.none(), withFault)).build();
-            var requirements = k.scenarios().inspect(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(variants, true, Optional.empty()));
+            var requirements = k.scenarios().inspect(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(variants, new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped()));
             assertEquals(List.of("quiet", "faulted"), requirements.variants().stream().map(v -> v.name()).toList(), "declaration order");
             var quiet = requirements.variants().get(0).requirements();
             var faulted = requirements.variants().get(1).requirements();
@@ -145,8 +146,8 @@ class CatalogueAndAuthoringTest {
     @Test void anAuthoredExperimentExpandsAFragmentAndBuildsAnExternalDefinition() throws Exception {
         try (var k = kestrel()) {
             var experiment = authored("orders").buildExternalPortable();
-            assertTrue(experiment.externalWorkload());
-            assertTrue(experiment.actorWorkload().isEmpty());
+            assertTrue(experiment.hasWorkload());
+            assertTrue(experiment.actorPlan().isEmpty());
             assertEquals("end-orders", ((Step.Witness) experiment.scenario().steps().get(2)).name());
             assertEquals(Preflight.Status.ESTABLISHED, definitionCheck(k, experiment).status());
             assertFalse(k.scenarios().inspect(experiment).union().isEmpty());

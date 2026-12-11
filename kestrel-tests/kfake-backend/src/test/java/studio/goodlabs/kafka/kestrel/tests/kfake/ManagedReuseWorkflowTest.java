@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -46,7 +47,7 @@ class ManagedReuseWorkflowTest {
             assertThat(kestrel.scenarios().executors()).extracting(ActorExecutorProvider.Descriptor::reference)
                     .containsExactly(KafkaActorExecutorProvider.REFERENCE);
             // Bind, then preflight the complete plan: ready means admitted, not qualified.
-            var entry = kestrel.catalogue().instantiate(descriptor.reference(), Map.of("topic", "orders"));
+            var entry = kestrel.catalogue().instantiate(descriptor.reference(), Arguments.of("topic", "orders"));
             var request = ExecutionRequest.of(entry).on(target)
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(KafkaActorExecutorProvider.REFERENCE);
             assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
@@ -73,7 +74,7 @@ class ManagedReuseWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             // No sidecar is started and the address is unreachable: a refused plan must not try to connect.
             var target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
-            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "1"), Map.of());
+            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "1"), Arguments.none());
             var request = ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE);
             var refusal = kestrel.scenarios().preflight(request).refusal().orElseThrow();
             assertThat(refusal).isInstanceOf(ScenarioOutcome.Unsupported.class);
@@ -87,11 +88,11 @@ class ManagedReuseWorkflowTest {
     @Test void invalidParametersAnUnknownRevisionAndAnUnknownProviderAreRefusedWithoutARun() throws Exception {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
-            assertThatThrownBy(() -> kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of("no-such-parameter", "x")))
+            assertThatThrownBy(() -> kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("no-such-parameter", "x")))
                     .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> kestrel.catalogue().describe(new Catalogue.Reference(LOST_RESPONSE.id(), "latest")))
                     .isInstanceOf(NoSuchElementException.class);
-            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of());
+            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.none());
             var notInstalled = ExecutionRequest.of(entry).on(ExecutionTarget.of("kfake")).managed(new ActorExecutorProvider.Reference("not-installed", "1"));
             assertThatThrownBy(() -> kestrel.scenarios().start(notInstalled))
                     .isInstanceOf(NoSuchElementException.class);

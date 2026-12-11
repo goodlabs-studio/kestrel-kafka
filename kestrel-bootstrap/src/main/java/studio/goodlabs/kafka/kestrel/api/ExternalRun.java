@@ -197,9 +197,9 @@ public final class ExternalRun implements Run<WorkloadObservations> {
     public void complete(Completion completion) {
         Objects.requireNonNull(completion);
         WorkloadObservations observations = null;
-        if (definition.actorWorkload().isPresent()) {
+        if (definition.actorPlan().isPresent()) {
             if (!(completion instanceof Actors actors)) throw new IllegalArgumentException("typed actor completion required");
-            ActorReportContract.validateJava(definition.actorWorkload().orElseThrow(), actors.report());
+            ActorReportContract.validateJava(definition.actorPlan().orElseThrow(), actors.report());
             observations=actors.report().observations().orElse(null);
         } else {
             if (completion instanceof Actors) throw new IllegalArgumentException("actor report requires bound actor plan");

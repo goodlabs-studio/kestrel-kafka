@@ -109,7 +109,7 @@ final class NativeConsumerCatalogue {
         } else throw new IllegalArgumentException("unknown native consumer recipe");
         actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(grouped?Actor.idempotentProducer("writer"):Actor.producer("writer",1),grouped?Actor.consumer("reader",group,false):Actor.subscribedConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(grouped?Actor.idempotentProducer("writer"):Actor.producer("writer",1),grouped?Actor.consumer("reader",group,false):Actor.subscribedConsumer("reader")),actions)));
     }
     private void write(int partition,String value){actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(partition),value))));}
     private void at(String n,boolean live,Step... inside){actions.add(new Checkpoint(n));steps.add(new Step.AwaitWorkloadCheckpoint(n,live?Step.CheckpointMode.LIVE_CONTROL_LANE:Step.CheckpointMode.QUIESCENT));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(n));}

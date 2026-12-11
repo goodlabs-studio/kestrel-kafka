@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import java.util.stream.IntStream;
@@ -46,10 +47,10 @@ final class ExternalNativeCatalogue {
         a.add(new ExternalFinish("reader",values,id.equals(SARAMA)?45000:120000));a.add(new Checkpoint("completed"));s.add(new Step.AwaitWorkloadCheckpoint("completed",Step.CheckpointMode.QUIESCENT));s.add(offset("traffic-end"));s.add(new Step.ResumeWorkload("completed"));s.add(new Step.AwaitWorkload());
         s.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,count+1,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         checks.add(new LogValuesOracle("durable",p,values,Set.of()));checks.add(new StateInvariantOracle("live roll and exact log extent",List.of(new StateInvariant.LeaderIs("initial-leader",p,0),new StateInvariant.LeaderIs("moved-leader",p,1),new StateInvariant.LeaderIs("restored-leader",p,0),new StateInvariant.OpenConnections("live-before-crash",1,Comparison.AT_LEAST,1),new StateInvariant.OpenConnections("closed-by-crash",1,Comparison.EXACTLY,0),new StateInvariant.EndOffset("traffic-end",p,Comparison.EXACTLY,count))));
-        if(checkVersions){checks.add(new NegotiatedVersionsOracle("versions",probe,"start","traffic-end",0,id.equals(JAVA4)?12:0));checks.add(new NegotiatedVersionsOracle("versions",probe,"start","traffic-end",1,id.equals(JAVA4)?17:0));}
+        if(checkVersions){checks.add(new NegotiatedVersionsOracle("versions",ActionRef.legacy(probe),"start","traffic-end",0,id.equals(JAVA4)?12:0));checks.add(new NegotiatedVersionsOracle("versions",ActionRef.legacy(probe),"start","traffic-end",1,id.equals(JAVA4)?17:0));}
         String description="Native "+runtime+" clients execute an ordered workload across leader movement, crash, election and restoration. The definition owns exact durable progress, route evidence and ordered readback; the external adapter owns the actual runtime. "+(streamingReader?"One live consumer, three fresh producer bursts.":"One retained producer, then a fresh consumer.");
         var target=id.equals(JAVA4)||streamingReader?KafkaTarget.of(4,1):KafkaTarget.of(3,7);
-        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),target),Set.of(),s,checks,Duration.ofMinutes(id.equals(JAVA4)||streamingReader?4:2)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,a)));
+        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),target),Set.of(),s,checks,Duration.ofMinutes(id.equals(JAVA4)||streamingReader?4:2)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,a)));
     }
     private PartitionTrafficOracle fetch(String before,String after,int node){return new PartitionTrafficOracle(KafkaApiKey.of(1),p,before,after,1,Integer.MAX_VALUE,OptionalInt.of(node),false,Set.of(),true);}
     private Step.Mutate mutate(ClusterMutation m){return new Step.Mutate(m,Step.MutationTiming.DURING_WORKLOAD);}

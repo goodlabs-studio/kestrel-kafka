@@ -57,7 +57,7 @@ final class FetchSessionCatalogue {
         assertions.add(new FetchSessionOracle(0,code==0?Optional.empty():Optional.of(rule),code==0?OptionalInt.empty():OptionalInt.of(code)));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description=code==0?"One native subscriber establishes and reuses a Fetch session on the partition leader, consumes both ordered record batches, and agrees with the independent log.":"One native subscriber establishes an incremental Fetch session before arming a single pending-eligible top-level error "+code+". A correlated applied error and fresh session on the same leader precede the successful verdict; the same consumer receives the post-error record and the independent log is exact.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("reader")),actions)));
     }
     private static List<OffsetValue> records(List<String> values,int start){return java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new OffsetValue(0,start+i,values.get(i))).toList();}
 }

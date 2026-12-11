@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -29,7 +31,7 @@ class KafkaActorSessionLifecycleTest {
     private static final String TOPIC = "orders";
 
     private static ActorWorkload plan() {
-        return new ActorWorkload(TOPIC, List.of(Actor.consumer("reader", "orders-group", false)), List.of(new Open("reader"), new Close("reader")));
+        return PlanBuilder.legacy(TOPIC, List.of(Actor.consumer("reader", "orders-group", false)), List.of(new Open("reader"), new Close("reader")));
     }
 
     private static KafkaActorSession session(FakeMemberConsumer consumer, int maxFaults) {
@@ -48,9 +50,9 @@ class KafkaActorSessionLifecycleTest {
         consumer.pollFailure = failing; // every poll surfaces an error; the member retains at most two
         var session = session(consumer, 2);
         try {
-            session.execute(1, new Open("reader"));
+            session.execute(ActionId.legacy(1), new Open("reader"));
             awaitInvalidated(session);
-            var refusal = assertThrows(IllegalStateException.class, () -> session.execute(2, new Close("reader")));
+            var refusal = assertThrows(IllegalStateException.class, () -> session.execute(ActionId.legacy(2), new Close("reader")));
             assertTrue(refusal.getMessage().contains("not retained"), refusal.getMessage());
         } finally {
             consumer.pollFailure = null;
@@ -64,11 +66,11 @@ class KafkaActorSessionLifecycleTest {
         consumer.pollFailure = () -> new IllegalStateException("poll worker defect"); // not a Kafka error: the worker dies
         var session = session(consumer, 4096);
         try {
-            session.execute(1, new Open("reader"));
+            session.execute(ActionId.legacy(1), new Open("reader"));
             assertTrue(consumer.polledEmpty.await(ControlledPeer.WATCHDOG_SECONDS, java.util.concurrent.TimeUnit.SECONDS),
                     "a poll cycle completed successfully before the worker failed");
             awaitInvalidated(session);
-            var refusal = assertThrows(IllegalStateException.class, () -> session.execute(2, new Close("reader")));
+            var refusal = assertThrows(IllegalStateException.class, () -> session.execute(ActionId.legacy(2), new Close("reader")));
             assertTrue(refusal.getMessage().contains("failed"), refusal.getMessage());
         } finally {
             assertDoesNotThrow(() -> { try { session.close(); } catch (RuntimeException cleanup) { /* cleanup already attempted by Close */ } });
@@ -79,9 +81,9 @@ class KafkaActorSessionLifecycleTest {
         var consumer = new FakeMemberConsumer("reader", new ArrayList<>());
         var session = session(consumer, 4096);
         try {
-            session.execute(1, new Open("reader"));
+            session.execute(ActionId.legacy(1), new Open("reader"));
             assertTrue(consumer.entered.await(ControlledPeer.WATCHDOG_SECONDS, java.util.concurrent.TimeUnit.SECONDS), "the member is polling");
-            assertDoesNotThrow(() -> session.execute(2, new Close("reader")));
+            assertDoesNotThrow(() -> session.execute(ActionId.legacy(2), new Close("reader")));
             assertTrue(consumer.closes == 1, "the consumer was closed once");
         } finally {
             session.close();

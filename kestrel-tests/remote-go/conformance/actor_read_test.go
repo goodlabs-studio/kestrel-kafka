@@ -58,7 +58,7 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 	hello := "hello"
 	writer := &remotev1.ActorRef{Actor: "writer"}
 	d := scenarioDefinition("c220")
-	d.ActorWorkload = &remotev1.ActorWorkload{Topic: "t",
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
 		Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_Open{Open: writer}},
@@ -67,16 +67,16 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 			{Kind: &remotev1.ActorAction_ReadValuesWindow{ReadValuesWindow: &remotev1.ActorReadValuesWindow{Partition: 0, Isolation: uncommitted,
 				Values: []string{hello}, DurationMillis: 100}}},
 			{Kind: &remotev1.ActorAction_Close{Close: writer}},
-		}}
+		}})
 	d.Assertions = []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: &remotev1.ActorReadAssertion{Reads: []*remotev1.ActorReadExpectation{
-		{ActionOrdinal: 2, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: uncommitted, Topics: []*remotev1.ActorTopicPrefix{{Topic: "t",
+		{Action: ord(2), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: uncommitted, Topics: []*remotev1.ActorTopicPrefix{{Topic: "t",
 			Records: []*remotev1.CatalogueExpectedRecord{{Partition: 0, Offset: 0, Value: hello}}}}},
-		{ActionOrdinal: 3, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: uncommitted, Topic: "t", Partition: 0, Values: []string{hello}},
+		{Action: ord(3), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: uncommitted, Topic: "t", Partition: 0, Values: []string{hello}},
 	}}}}}
 
 	start := func(key string) (string, string) {
 		op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: kfakeTarget(),
-			RequiredFeatures: features, ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-reader"}})
+			RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-reader"}})
 		if err != nil {
 			t.Fatalf("creating the run: %v", err)
 		}
@@ -86,15 +86,15 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 		return id, bootstrap
 	}
 	signal := func(id string, reads ...*remotev1.ActorReadObservation) error {
-		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3, 4}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}, Reads: reads}, features...))
+		_, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: ords(1, 2, 3, 4), Actors: []*remotev1.ActorObservation{{Actor: "writer"}}, Reads: reads}, features...))
 		return err
 	}
 	// What the application's own consumer reads, as a client reports it.
 	readOf := func(bootstrap string) (*remotev1.ActorReadObservation, *remotev1.ActorReadObservation) {
 		records, _ := readWindow(t, bootstrap, 3*time.Second)
 		window, elapsed := readWindow(t, bootstrap, 150*time.Millisecond)
-		return &remotev1.ActorReadObservation{ActionOrdinal: 2, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: uncommitted, Records: records},
-			&remotev1.ActorReadObservation{ActionOrdinal: 3, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: uncommitted, ElapsedMillis: elapsed, Records: window}
+		return &remotev1.ActorReadObservation{Action: ord(2), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: uncommitted, Records: records},
+			&remotev1.ActorReadObservation{Action: ord(3), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READ_WINDOW, Isolation: uncommitted, ElapsedMillis: elapsed, Records: window}
 	}
 
 	omitted, _ := start("c220-omitted")
@@ -150,17 +150,17 @@ func TestC220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedR
 	short := proto.Clone(window).(*remotev1.ActorReadObservation)
 	short.ElapsedMillis = 99
 	misplaced := proto.Clone(readback).(*remotev1.ActorReadObservation)
-	misplaced.ActionOrdinal = 1
+	misplaced.Action = ord(1)
 	other := proto.Clone(readback).(*remotev1.ActorReadObservation)
 	other.Records = []*remotev1.ActorObservedRecord{{Topic: "other", Partition: 0, Offset: 0, Value: &hello}}
 	unstated := proto.Clone(readback).(*remotev1.ActorReadObservation)
 	unstated.Isolation = remotev1.ReadIsolation_READ_ISOLATION_UNSPECIFIED
 	for name, reads := range map[string][]*remotev1.ActorReadObservation{
 		"a window read for less than its declared duration": {readback, short},
-		"a receipt for an action that is not a read":         {misplaced, window},
-		"a topic the read does not declare":                  {other, window},
-		"an unstated isolation":                              {unstated, window},
-		"a read reported twice":                              {readback, readback, window},
+		"a receipt for an action that is not a read":        {misplaced, window},
+		"a topic the read does not declare":                 {other, window},
+		"an unstated isolation":                             {unstated, window},
+		"a read reported twice":                             {readback, readback, window},
 	} {
 		if err := signal(refused, reads...); err == nil {
 			t.Fatalf("%s must be refused", name)

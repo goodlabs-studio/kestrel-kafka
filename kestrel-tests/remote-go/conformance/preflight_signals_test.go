@@ -26,7 +26,7 @@ import (
 const preflightFeature = "scenario.preflight.v1"
 
 func externalPreflight(d *remotev1.ScenarioDefinition, features []string) *remotev1.PreflightRunRequest {
-	return &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: features,
+	return &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_External{External: &remotev1.ActorBinding{}}}
 }
 
@@ -74,7 +74,7 @@ func TestC227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFea
 	if established.GetRefusal() != nil {
 		t.Fatalf("an established request has no refusal: %v", established)
 	}
-	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: features})
+	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestC227_aRunIsJudgedBeforeItExistsPartByPartWithStatusDiagnosticsAndTheFea
 	}
 
 	// A well-formed request that does not fit is a normal answer naming the part: a declared workload with nothing to perform it.
-	none, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: features,
+	none, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_None{None: &emptypb.Empty{}}})
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestC228_aPreflightWithATargetAsksTheActualBackendRegistryAndTheBackendsSta
 		t.Fatalf("an unregistered backend is invalid in the target part: %v", answer)
 	}
 	// A request already refused before its target is not sent to a backend: its target part is not evaluated.
-	none := &remotev1.PreflightRunRequest{Definition: scenarioDefinition("c228d"), RequiredFeatures: features, Target: kfakeTarget(),
+	none := &remotev1.PreflightRunRequest{Definition: scenarioDefinition("c228d"), RequiredFeatures: withContract(features), Target: kfakeTarget(),
 		Binding: &remotev1.PreflightRunRequest_None{None: &emptypb.Empty{}}}
 	skipped, err := f.scenarios().PreflightRun(f.h.principal(), none)
 	if err != nil || checkOf(t, skipped, remotev1.PreflightPart_PREFLIGHT_PART_TARGET).GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
@@ -173,7 +173,7 @@ func TestC229_aPreflightIsRefusedBeforeItAnswersWhenItNamesNoBindingCannotBeDeco
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	d := scenarioDefinition("c229")
-	_, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: features})
+	_, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT) // there is no default lane
 	_, err = f.scenarios().PreflightRun(f.h.principal(), externalPreflight(&remotev1.ScenarioDefinition{}, features))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT) // as ValidateScenario refuses it
@@ -183,7 +183,7 @@ func TestC229_aPreflightIsRefusedBeforeItAnswersWhenItNamesNoBindingCannotBeDeco
 	stated.StatedCapabilityIds = []string{"a.capability"}
 	_, err = f.scenarios().PreflightRun(f.h.principal(), externalPreflight(stated, []string{preflightFeature}))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED) // an extension the definition needs and the request does not list
-	_, err = f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: features,
+	_, err = f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_ManagedExecutor{ManagedExecutor: &remotev1.ManagedExecutorReference{Id: "no-such", Revision: "1"}}})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED) // this host has no installed provider, so it does not offer the managed lane
 }
@@ -204,7 +204,7 @@ func TestC230_aSignalIsExactlyOneVariantAndNoneIsNeverTheWorkloadHavingFinishedA
 		{RunId: id, RequiredFeatures: []string{signalsFeature}, Signal: &remotev1.SignalRunRequest_LegacyCompletion{LegacyCompletion: &remotev1.LegacyCompletion{}}},
 		legacySignal(id, &remotev1.WorkloadReport{}),
 		legacySignal(id, workloadReport("a", 1)),
-		actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: []uint32{1}}, "scenario.actor-report.v1"),
+		actorSignal(id, &remotev1.ActorCompletionReport{Completed: ords(1)}, "scenario.actor-report.v1"),
 		{RunId: id, RequiredFeatures: []string{signalsFeature, "scenario.actor-report.v1"}, Signal: &remotev1.SignalRunRequest_ActorCompletion{ActorCompletion: &remotev1.ActorCompletion{}}},
 	}
 	for _, request := range refused {
@@ -218,7 +218,7 @@ func TestC230_aSignalIsExactlyOneVariantAndNoneIsNeverTheWorkloadHavingFinishedA
 
 	// A run with no external workload accepts no signal at all.
 	idle := scenarioDefinition("c230c")
-	idle.ExternalWorkload = false
+	idle.Workload = noWorkload()
 	idle.Steps = nil
 	_, err := f.signal(bareSignal(f.createRun(t, "k2", idle)))
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
@@ -304,7 +304,7 @@ func TestC233_theLanesAreSeparateRpcsSoAHostWithoutTheManagedLaneRefusesItBefore
 	features := f.hostFeatures(t)
 	// This host installs no provider: the managed lane is another rpc, so it is refused UNSUPPORTED naming its feature before any record.
 	managed := &remotev1.CreateManagedRunRequest{IdempotencyKey: "lane-1", Definition: scenarioDefinition("c233"), Target: kfakeTarget(),
-		Executor: &remotev1.ManagedExecutorReference{Id: "no-such", Revision: "1"}, RequiredFeatures: features}
+		Executor: &remotev1.ManagedExecutorReference{Id: "no-such", Revision: "1"}, RequiredFeatures: withContract(features)}
 	_, err := f.scenarios().CreateManagedRun(f.h.principal(), managed)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	if got := errorDetail(err).GetMissingCapabilityIds(); !contains(got, "scenario.managed-execution.v1") {

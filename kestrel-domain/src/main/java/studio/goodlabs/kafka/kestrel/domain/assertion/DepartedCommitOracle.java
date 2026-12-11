@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -11,8 +12,10 @@ import studio.goodlabs.kafka.kestrel.domain.fault.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Prove the effect of a held commit, the actual peer close and terminal non-delivery, then isolate two groups on a fresh connection. */
-public record DepartedCommitOracle(RuleId heldRule,RuleId rejectRule,String oldActor,int departedOrdinal,String freshActor,int fetchAOrdinal,int fetchBOrdinal,int rejectOrdinal,String groupA,String groupB,TopicPartition partition,long committed,String heldWitness,String finalA,String finalB) implements EvidenceAssertion {
-    public DepartedCommitOracle {Objects.requireNonNull(heldRule);Objects.requireNonNull(rejectRule);Objects.requireNonNull(partition);if(heldRule.equals(rejectRule)||oldActor.equals(freshActor)||groupA.equals(groupB)||committed<0||departedOrdinal<2||fetchAOrdinal<=departedOrdinal||fetchBOrdinal<=fetchAOrdinal||rejectOrdinal<=fetchBOrdinal||rejectOrdinal>256||java.util.stream.Stream.of(oldActor,freshActor,groupA,groupB,heldWitness,finalA,finalB).anyMatch(String::isBlank)||Set.of(heldWitness,finalA,finalB).size()!=3)throw new IllegalArgumentException("invalid departed commit assertion");}
+public record DepartedCommitOracle(RuleId heldRule,RuleId rejectRule,String oldActor,ActionRef departed,String freshActor,ActionRef fetchA,ActionRef fetchB,ActionRef reject,String groupA,String groupB,TopicPartition partition,long committed,String heldWitness,String finalA,String finalB) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(departed,fetchA,fetchB,reject);}
+    @Override public List<ActionRef> inPlanOrder(){return List.of(departed,fetchA,fetchB,reject);}
+    public DepartedCommitOracle {Objects.requireNonNull(heldRule);Objects.requireNonNull(rejectRule);Objects.requireNonNull(partition);if(heldRule.equals(rejectRule)||oldActor.equals(freshActor)||groupA.equals(groupB)||committed<0||java.util.stream.Stream.of(oldActor,freshActor,groupA,groupB,heldWitness,finalA,finalB).anyMatch(String::isBlank)||Set.of(heldWitness,finalA,finalB).size()!=3)throw new IllegalArgumentException("invalid departed commit assertion");}
     @Override public String name(){return "durable commit after peer departure "+groupA;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(heldWitness,finalA,finalB).stream().map(n->new WitnessRequirement(n,"committed-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
@@ -22,8 +25,8 @@ public record DepartedCommitOracle(RuleId heldRule,RuleId rejectRule,String oldA
     @Override public AssertionResult evaluate(Evidence e){
         long mid=GroupTrafficOracle.frontier(e,heldWitness),end=Math.min(GroupTrafficOracle.frontier(e,finalA),GroupTrafficOracle.frontier(e,finalB));if(mid>=end||end>e.trace().size())throw new AssertionEvidenceException("invalid offset frontiers");
         if(!offset(e,heldWitness,groupA,committed)||!offset(e,finalA,groupA,committed)||!offset(e,finalB,groupB,null))return fail("durable offsets disagree");
-        var receipts=e.workload(OffsetDepartureReport.class);var departed=receipts.receipt(oldActor,departedOrdinal);var a=receipts.receipt(freshActor,fetchAOrdinal);var b=receipts.receipt(freshActor,fetchBOrdinal);var denied=receipts.receipt(freshActor,rejectOrdinal);
-        if(!departed.group().equals(groupA)||departed.departedStartOrdinal()==0||!a.group().equals(groupA)||a.error().orElse(-1)!=0||a.offset().orElse(-1)!=committed||!b.group().equals(groupB)||!Set.of(0,69).contains(b.error().orElse(-1))||b.offset().isEmpty()||b.offset().getAsLong()!=-1||!denied.group().equals(groupB)||denied.error().orElse(-1)!=22||denied.offset().isPresent())return fail("client offset receipts disagree");
+        var receipts=e.workload(OffsetDepartureReport.class);var left=receipts.receipt(oldActor,departed);var a=receipts.receipt(freshActor,fetchA);var b=receipts.receipt(freshActor,fetchB);var denied=receipts.receipt(freshActor,reject);
+        if(!left.group().equals(groupA)||left.departedStart().isEmpty()||!a.group().equals(groupA)||a.error().orElse(-1)!=0||a.offset().orElse(-1)!=committed||!b.group().equals(groupB)||!Set.of(0,69).contains(b.error().orElse(-1))||b.offset().isEmpty()||b.offset().getAsLong()!=-1||!denied.group().equals(groupB)||denied.error().orElse(-1)!=22||denied.offset().isPresent())return fail("client offset receipts disagree");
         var f=events(e,ScenarioEvent.FaultApplied.class).stream().filter(x->x.ruleId().equals(heldRule)).toList();var g=events(e,ScenarioEvent.FaultApplied.class).stream().filter(x->x.ruleId().equals(rejectRule)).toList();if(f.size()!=1||g.size()!=1||f.get(0).phase()!=RequestPhase.BEFORE_SEND||!f.get(0).actionKind().equals("withhold-response")||g.get(0).phase()!=RequestPhase.BEFORE_APPLY||!g.get(0).actionKind().equals("return-error"))return fail("missing actual scoped fault applications");
         var selected=events(e,ScenarioEvent.RequestObserved.class).stream().filter(r->(r.api().value()==8||r.api().value()==9)&&(GroupTrafficOracle.names(r,groupA)||GroupTrafficOracle.names(r,groupB))).toList();if(selected.size()!=4)return fail("expected exactly one departed commit and three fresh exchanges");
         var old=selected.get(0);var fetchA=selected.get(1);var fetchB=selected.get(2);var reject=selected.get(3);var target=new PartitionReference(new TopicReference.Resolved(partition.topic()),partition.partition());

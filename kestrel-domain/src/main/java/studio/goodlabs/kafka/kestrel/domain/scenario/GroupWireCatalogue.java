@@ -163,7 +163,7 @@ final class GroupWireCatalogue {
         }
         actions.add(new Close("member")); steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private Step.Inject fault(RuleId id,int api,int error,RequestPhase phase) {
         return new Step.Inject(new FaultRule(id,RequestSelector.ofGroup(KafkaApiKey.of(api),group,new Occurrence(1,OccurrenceScope.CLUSTER)),phase,new RuleAction.ReturnError(KafkaErrorCode.of(error))));

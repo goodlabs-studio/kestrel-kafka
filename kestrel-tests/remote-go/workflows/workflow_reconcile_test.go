@@ -18,7 +18,7 @@ import (
 // the run or the run already stood as it says. Nothing is ever repeated blindly, so no effect is ever duplicated.
 func TestWorkflowReconcile_LostResponsesReplayEveryMutation(t *testing.T) {
 	s := connect(t)
-	create := &remotev1.CreateRunRequest{IdempotencyKey: "reconcile-1", Definition: definition("reconcile"), Target: target()}
+	create := &remotev1.CreateRunRequest{RequiredFeatures: withContract(nil), IdempotencyKey: "reconcile-1", Definition: definition("reconcile"), Target: target()}
 	first, err := s.scenarios.CreateRun(s.ctx, create)
 	if err != nil {
 		t.Fatal(err)

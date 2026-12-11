@@ -47,7 +47,7 @@ func (f *fixture) catalogueDefinition(t *testing.T, id, revision string, feature
 
 // managedPreflight asks the host, at target depth, whether the installed provider can execute the definition on the kfake backend.
 func managedPreflight(definition *remotev1.ScenarioDefinition, features []string) *remotev1.PreflightRunRequest {
-	return &remotev1.PreflightRunRequest{Definition: definition, Target: kfakeTarget(), RequiredFeatures: features,
+	return &remotev1.PreflightRunRequest{Definition: definition, Target: kfakeTarget(), RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_ManagedExecutor{ManagedExecutor: managedReference()}}
 }
 
@@ -79,7 +79,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 	}
 
 	request := &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-1", Definition: definition, Target: kfakeTarget(),
-		Executor: managedReference(), RequiredFeatures: features, EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL}
+		Executor: managedReference(), RequiredFeatures: withContract(features), EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL}
 	op, err := f.scenarios().CreateManagedRun(f.h.principal(), request)
 	if err != nil {
 		t.Fatalf("creating the managed run: %v", err)
@@ -100,7 +100,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 	if got := run.GetExecution().GetManagedExecutor().GetReference().GetId(); got != managedReference().GetId() {
 		t.Fatalf("the provider that executed is part of the run's provenance: %q", got)
 	}
-	if run.GetActorReport() == nil || len(run.GetActorReport().GetCompletedActions()) != len(definition.GetActorWorkload().GetActions()) {
+	if run.GetActorReport() == nil || len(run.GetActorReport().GetCompleted()) != len(definition.GetWorkload().GetActorPlan().GetActions()) {
 		t.Fatalf("the typed completion the provider produced is retained: %v", run.GetActorReport())
 	}
 	if run.GetEvidence() == nil {
@@ -121,7 +121,7 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 		t.Fatalf("a plan outside the provider's operations is refused at preflight: %v %v", preflight, err)
 	}
 	op, err := f.scenarios().CreateManagedRun(f.h.principal(), &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-unsupported",
-		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features})
+		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatalf("an admitted but unsupported plan is a terminal run, not a refusal: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) 
 		t.Fatalf("the transaction plan is admitted for the provider: %v %v", preflight, err)
 	}
 	op, err := f.scenarios().CreateManagedRun(f.h.principal(), &remotev1.CreateManagedRunRequest{IdempotencyKey: "go-managed-txn",
-		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: features,
+		Definition: definition, Target: kfakeTarget(), Executor: managedReference(), RequiredFeatures: withContract(features),
 		EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
 	if err != nil {
 		t.Fatalf("creating the managed run: %v", err)
@@ -161,9 +161,9 @@ func TestManaged_theLanesNeverShareAKeyAnUnknownExecutorIsNotFoundAndAManagedRun
 	f, features := managedHost(t)
 	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
 	managed := &remotev1.CreateManagedRunRequest{IdempotencyKey: "lane-1", Definition: definition, Target: kfakeTarget(),
-		Executor: managedReference(), RequiredFeatures: features}
+		Executor: managedReference(), RequiredFeatures: withContract(features)}
 	external := func(key string) *remotev1.CreateRunRequest {
-		return &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(), RequiredFeatures: features,
+		return &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(), RequiredFeatures: withContract(features),
 			ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-lane-test"}}
 	}
 	created, err := f.scenarios().CreateManagedRun(f.h.principal(), managed)
@@ -190,7 +190,7 @@ func TestManaged_theLanesNeverShareAKeyAnUnknownExecutorIsNotFoundAndAManagedRun
 	}
 	// An executor nobody installed is not found, in the preflight and in the creation.
 	unknown := &remotev1.ManagedExecutorReference{Id: "no-such", Revision: "1"}
-	_, err = f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: definition, RequiredFeatures: features,
+	_, err = f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: definition, RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_ManagedExecutor{ManagedExecutor: unknown}})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
 	missing := proto.Clone(managed).(*remotev1.CreateManagedRunRequest)

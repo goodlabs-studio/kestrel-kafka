@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -53,10 +54,10 @@ public final class ManagedActorExecution {
         Objects.requireNonNull(definition); Objects.requireNonNull(target); Objects.requireNonNull(executor);
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return found(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow());
-        if (definition.actorWorkload().isEmpty())
+        if (definition.actorPlan().isEmpty())
             return found(Preflight.Part.BINDING, "binding.typed-plan-required",
                     new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"), Preflight.Part.DEFINITION);
-        var plan = definition.actorWorkload().orElseThrow();
+        var plan = definition.actorPlan().orElseThrow();
         var before = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING};
         if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
             return found(Preflight.Part.EXECUTOR, "executor.external-interventions-unsupported",
@@ -86,7 +87,7 @@ public final class ManagedActorExecution {
 
     /**
      * Canonical plan order, checkpoint coordination and receipt admission on the run-owned workload thread. One session owns
-     * every native or exact-wire resource; actions run with their one-based original ordinals. The actual completion is
+     * every native or exact-wire resource; actions run under the ids the plan gave them. The actual completion is
      * validated against the plan before it is exposed, and delivered to {@code completed} only after the session has closed
      * successfully and the thread was never interrupted. A failed, partial or cancelled run never delivers a completion.
      */
@@ -99,14 +100,14 @@ public final class ManagedActorExecution {
                     Checkpoints checkpoints) throws Exception {
                 if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
                 final ActorReportContract.Completion completion;
-                var done = new ArrayList<Integer>();
+                var done = new ArrayList<ActionId>();
                 try (var session = executor.open(plan, endpoints)) {
-                    for (int i = 0; i < plan.actions().size(); i++) {
+                    for (var planned : plan.actions()) {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted");
-                        var action = plan.actions().get(i);
+                        var action = planned.action();
                         if (action instanceof ActorWorkload.Checkpoint checkpoint) checkpoints.checkpoint(checkpoint.name());
-                        else session.execute(i + 1, action);
-                        done.add(i + 1);
+                        else session.execute(planned.id(), action);
+                        done.add(planned.id());
                     }
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
                     completion = new ActorReportContract.Completion(done, plan.actors().stream().map(ActorWorkload.Actor::id).toList(), session.reports());

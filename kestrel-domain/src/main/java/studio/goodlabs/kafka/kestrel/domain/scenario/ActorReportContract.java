@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -12,7 +13,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 /** Transport-independent runtime admission. Shape/identity checks, not the Kafka correctness verdict. */
 public final class ActorReportContract {
     private ActorReportContract() {}
-    public record Completion(List<Integer> completedActions, List<String> actors, List<WorkloadObservations> reports) {
+    public record Completion(List<ActionId> completedActions, List<String> actors, List<WorkloadObservations> reports) {
         public Completion {
             completedActions = List.copyOf(completedActions); actors = List.copyOf(actors); reports = List.copyOf(reports);
             if (!reports.isEmpty()) new WorkloadObservationBundle(reports);
@@ -23,9 +24,9 @@ public final class ActorReportContract {
             return claims.isEmpty() ? Optional.empty() : Optional.of(claims.size() == 1 ? claims.get(0) : new WorkloadObservationBundle(claims));
         }
     }
-    public static void validateEnvelope(int actionCount, List<String> expectedActors, List<Integer> completed, List<String> actors) {
-        if (completed.size() != actionCount) throw new IllegalArgumentException("incomplete actor action report");
-        for (int i = 0; i < actionCount; i++) if (completed.get(i) != i+1) throw new IllegalArgumentException("actor action ordinal differs");
+    public static void validateEnvelope(List<ActionId> planIds, List<String> expectedActors, List<ActionId> completed, List<String> actors) {
+        if (completed.size() != planIds.size()) throw new IllegalArgumentException("incomplete actor action report");
+        for (int i = 0; i < planIds.size(); i++) if (!completed.get(i).equals(planIds.get(i))) throw new IllegalArgumentException("completed action differs from the plan order at '" + planIds.get(i) + "'");
         if (actors.size() != expectedActors.size() || !new HashSet<>(actors).equals(new HashSet<>(expectedActors)))
             throw new IllegalArgumentException("missing, foreign or duplicate actor observations");
     }
@@ -117,37 +118,37 @@ public final class ActorReportContract {
         }
     }
     public static boolean supportsJava(ActorWorkload plan) {
-        return plan.actions().stream().allMatch(a -> a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof WireConnect
+        return plan.operations().stream().allMatch(a -> a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof WireConnect
                 || a instanceof ScopedTopicExchange || a instanceof ProtocolProbePair || a instanceof ShareCoordinatorLookup
                 || a instanceof ControllerExchange || a instanceof WireAcksProduce || a instanceof WireBatchProduce || additional(a));
     }
-    private static void add(Map<Integer,Object> receipts, int ordinal, Object receipt) {
-        if (receipts.putIfAbsent(ordinal, receipt)!=null) throw new IllegalArgumentException("duplicate action receipt");
+    private static void add(Map<ActionId,Object> receipts, ActionId action, Object receipt) {
+        if (receipts.putIfAbsent(action, receipt)!=null) throw new IllegalArgumentException("duplicate action receipt");
     }
     public static void validateJava(ActorWorkload plan, Completion completion) {
         if (!supportsJava(plan)) throw new IllegalArgumentException("Java typed receipt vocabulary does not cover this plan");
-        validateEnvelope(plan.actions().size(), plan.actors().stream().map(Actor::id).toList(), completion.completedActions(), completion.actors());
+        validateEnvelope(plan.ids(), plan.actors().stream().map(Actor::id).toList(), completion.completedActions(), completion.actors());
         validateAdditional(plan,completion);
-        var receipts = new HashMap<Integer,Object>();
+        var receipts = new HashMap<ActionId,Object>();
         for (var report : completion.reports()) {
-            if (report instanceof ScopedTopicReport s) s.receipts().forEach(x -> add(receipts,x.ordinal(),x));
-            else if (report instanceof ProtocolProbeReport p) p.receipts().forEach(x -> add(receipts,x.ordinal(),x));
-            else if (report instanceof ShareCoordinatorReport s) s.receipts().forEach(x -> add(receipts,x.ordinal(),x));
-            else if (report instanceof ControllerExchangeReport c) c.receipts().forEach(x -> add(receipts,x.ordinal(),x));
-            else if (report instanceof WireAcksReport w) w.receipts().forEach(x -> add(receipts,x.ordinal(),x));
-            else if (report instanceof BatchProduceReport b) b.receipts().forEach(x -> add(receipts,x.ordinal(),x));
+            if (report instanceof ScopedTopicReport s) s.receipts().forEach(x -> add(receipts,x.action(),x));
+            else if (report instanceof ProtocolProbeReport p) p.receipts().forEach(x -> add(receipts,x.action(),x));
+            else if (report instanceof ShareCoordinatorReport s) s.receipts().forEach(x -> add(receipts,x.action(),x));
+            else if (report instanceof ControllerExchangeReport c) c.receipts().forEach(x -> add(receipts,x.action(),x));
+            else if (report instanceof WireAcksReport w) w.receipts().forEach(x -> add(receipts,x.action(),x));
+            else if (report instanceof BatchProduceReport b) b.receipts().forEach(x -> add(receipts,x.action(),x));
             else if (!additionalReport(report)) throw new IllegalArgumentException("foreign report type");
         }
-        for (int i=0; i<plan.actions().size(); i++) {
-            var action = plan.actions().get(i); var receipt = receipts.remove(i+1);
+        for (var planned : plan.actions()) {
+            var action = planned.action(); var receipt = receipts.remove(planned.id());
             if (action instanceof ScopedTopicExchange s && receipt instanceof ScopedTopicReport.Receipt x) validateScoped(s,x);
             else if (action instanceof ProtocolProbePair p && receipt instanceof ProtocolProbeReport.Receipt x) validateProbe(p,x);
             else if (action instanceof ShareCoordinatorLookup s && receipt instanceof ShareCoordinatorReport.Receipt x) validateShare(s.actor(),s.key(),x);
             else if (action instanceof ControllerExchange c && receipt instanceof ControllerExchangeReport.Receipt x) validateController(c.actor(),c.create(),c.broker(),c.topicPrefix(),c.attempts(),x);
             else if (action instanceof WireAcksProduce w && receipt instanceof WireAcksReport.Receipt x) validateAcks(w.actor(),w.mode(),x);
             else if (action instanceof WireBatchProduce b && receipt instanceof BatchProduceReport.Receipt x) validateBatchProduce(b.actor(),b.entities(),x);
-            else if ((action instanceof Open || action instanceof Close || action instanceof Checkpoint || action instanceof WireConnect || additional(action)) && receipt==null) { /* completion ordinal only */ }
-            else throw new IllegalArgumentException("missing or foreign receipt for action "+(i+1));
+            else if ((action instanceof Open || action instanceof Close || action instanceof Checkpoint || action instanceof WireConnect || additional(action)) && receipt==null) { /* completion only */ }
+            else throw new IllegalArgumentException("missing or foreign receipt for action '"+planned.id()+"'");
         }
         if (!receipts.isEmpty()) throw new IllegalArgumentException("foreign action receipt");
     }

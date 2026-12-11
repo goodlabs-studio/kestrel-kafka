@@ -5,6 +5,7 @@
 
 package example.consumer.workflows;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -52,7 +53,7 @@ final class RecipeClient {
     }
 
     static ExternalRun start(Kestrel kestrel, Path sidecarCache) {
-        var entry = kestrel.catalogue().instantiate(RECIPE, Map.of("topic", "orders", "prefix", "example-"));
+        var entry = kestrel.catalogue().instantiate(RECIPE, Arguments.of("topic", "orders", "prefix", "example-"));
         var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.2", Set.of()));
         return kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target(sidecarCache)).external(binding));
     }

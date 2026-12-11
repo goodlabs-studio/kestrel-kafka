@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import org.junit.jupiter.api.Test;
 import java.time.Instant;
 import java.util.*;
@@ -23,11 +25,11 @@ class CoordinatorDiscoveryOracleTest {
     private static ResponseErrors top(int code){return new ResponseErrors(Optional.of(KafkaErrorCode.of(code)),List.of(),false);}
     private static ResponseErrors batch(List<String> keys,List<Integer> codes){var entities=new ArrayList<ResponseErrors.EntityError>();for(int i=0;i<keys.size();i++)entities.add(new ResponseErrors.EntityError(new ResponseErrors.Entity.CoordinatorKey(keys.get(i)),KafkaErrorCode.of(codes.get(i)),Optional.empty()));return new ResponseErrors(Optional.empty(),entities,false);}
     private static StateSnapshot state(long frontier,int txn){return new StateSnapshot(new StateQuery.Topology(Set.of(),Set.of("same","a","b","c"),Set.of("same")),new StateAnswer.Present(new StateValue.TopologyValue(List.of(0,1),List.of(),List.of(new StateValue.GroupCoordinator("same",0),new StateValue.GroupCoordinator("a",0),new StateValue.GroupCoordinator("b",1),new StateValue.GroupCoordinator("c",1)),List.of(new StateValue.TransactionCoordinator("same",txn)))),OptionalLong.of(frontier),ConsistencyGuarantee.AT_LEAST_FRONTIER,"test");}
-    private static CoordinatorDiscoveryReport.Lookup scalar(int node){return new CoordinatorDiscoveryReport.Lookup("probe",1,CoordinatorKind.TRANSACTION,3,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("same",0,node,"broker:"+(9000+node))));}
+    private static CoordinatorDiscoveryReport.Lookup scalar(int node){return new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.TRANSACTION,3,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("same",0,node,"broker:"+(9000+node))));}
     private static Evidence evidence(List<ScenarioEvent> events,CoordinatorDiscoveryReport report){return new Evidence(events,Map.of("before",state(0,1),"after",state(events.size(),1)),Optional.of(report));}
     private static List<ScenarioEvent> scalarTrace(){return new ArrayList<>(List.of(request(1,10,3,0,1,List.of("same"),false,false),answer(2,1,top(0))));}
     @Test void scalarLookupRequiresActualNamespacePlacementAndResponse(){
-        var oracle=new CoordinatorLookupOracle("probe",1,"before","after",CoordinatorKind.TRANSACTION,3,List.of(new CoordinatorKey("same",0)),Optional.empty());
+        var oracle=new CoordinatorLookupOracle("probe",ActionRef.legacy(1),"before","after",CoordinatorKind.TRANSACTION,3,List.of(new CoordinatorKey("same",0)),Optional.empty());
         var report=new CoordinatorDiscoveryReport(List.of(scalar(1)),List.of());
         assertTrue(oracle.evaluate(evidence(scalarTrace(),report)).passed());
         assertFalse(oracle.evaluate(evidence(scalarTrace(),new CoordinatorDiscoveryReport(List.of(scalar(0)),List.of()))).passed());
@@ -36,7 +38,7 @@ class CoordinatorDiscoveryOracleTest {
         var ambiguous=scalarTrace();ambiguous.set(0,request(1,10,3,0,1,List.of("same"),false,true));assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(ambiguous,report)));
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(scalarTrace().subList(0,1),report)));
         var wrongCode=scalarTrace();wrongCode.set(1,answer(2,1,top(15)));assertFalse(oracle.evaluate(evidence(wrongCode,report)).passed());
-        var retry=new CoordinatorDiscoveryReport.Lookup("probe",1,CoordinatorKind.TRANSACTION,3,2,List.of(15),scalar(1).keys());
+        var retry=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.TRANSACTION,3,2,List.of(15),scalar(1).keys());
         var retryTrace=List.<ScenarioEvent>of(request(1,10,3,0,1,List.of("same"),false,false),answer(2,1,top(15)),request(3,10,3,0,1,List.of("same"),false,false),answer(4,3,top(0)));
         assertTrue(oracle.evaluate(evidence(retryTrace,new CoordinatorDiscoveryReport(List.of(retry),List.of()))).passed());
         assertFalse(oracle.evaluate(evidence(retryTrace,report)).passed());
@@ -44,8 +46,8 @@ class CoordinatorDiscoveryOracleTest {
     @Test void mixedBatchCannotSubstituteAnotherKeysResult(){
         var keys=List.of("a","b","c");var codes=List.of(0,15,0);
         var expected=List.of(new CoordinatorKey("a",0),new CoordinatorKey("b",15),new CoordinatorKey("c",0));
-        var oracle=new CoordinatorLookupOracle("probe",1,"before","after",CoordinatorKind.GROUP,4,expected,Optional.empty());
-        var lookup=new CoordinatorDiscoveryReport.Lookup("probe",1,CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("a",0,0,"a:9000"),new CoordinatorDiscoveryReport.Key("b",15,-1,""),new CoordinatorDiscoveryReport.Key("c",0,1,"c:9001")));
+        var oracle=new CoordinatorLookupOracle("probe",ActionRef.legacy(1),"before","after",CoordinatorKind.GROUP,4,expected,Optional.empty());
+        var lookup=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("a",0,0,"a:9000"),new CoordinatorDiscoveryReport.Key("b",15,-1,""),new CoordinatorDiscoveryReport.Key("c",0,1,"c:9001")));
         var report=new CoordinatorDiscoveryReport(List.of(lookup),List.of());
         var trace=new ArrayList<ScenarioEvent>(List.of(request(1,10,4,0,0,keys,false,false),answer(2,1,batch(keys,codes))));
         assertTrue(oracle.evaluate(evidence(trace,report)).passed());
@@ -56,28 +58,28 @@ class CoordinatorDiscoveryOracleTest {
         assertThrows(IllegalArgumentException.class,()->new CoordinatorDiscoveryReport(List.of(lookup,lookup),List.of()));
     }
     @Test void boundInitMustActuallyUseSelectedBrokerAndReceiveItsCode(){
-        var oracle=new CoordinatorInitOracle("probe",2,"before","after",1,"same",CoordinatorRoute.OTHER,16);
-        var init=new CoordinatorDiscoveryReport.Init("probe",2,1,"same",0,16,"broker:9000");
+        var oracle=new CoordinatorInitOracle("probe",ActionRef.legacy(2),"before","after",ActionRef.legacy(1),"same",CoordinatorRoute.OTHER,16);
+        var init=new CoordinatorDiscoveryReport.Init("probe",ActionId.legacy(2),ActionId.legacy(1),"same",0,16,"broker:9000");
         var report=new CoordinatorDiscoveryReport(List.of(scalar(1)),List.of(init));
         var trace=new ArrayList<ScenarioEvent>(List.of(request(1,22,1,0,0,List.of(),false,false),answer(2,1,top(16))));
         assertTrue(oracle.evaluate(evidence(trace,report)).passed());
         trace.set(0,request(1,22,1,1,0,List.of(),false,false));assertFalse(oracle.evaluate(evidence(trace,report)).passed());
         trace.set(0,request(1,22,3,0,0,List.of(),false,false));assertFalse(oracle.evaluate(evidence(trace,report)).passed());
         trace.set(0,request(1,22,1,0,0,List.of(),false,false));trace.set(1,answer(2,1,top(0)));assertFalse(oracle.evaluate(evidence(trace,report)).passed());
-        var wrong=new CoordinatorDiscoveryReport.Init("probe",2,1,"same",0,16,"broker:9001");assertFalse(oracle.evaluate(evidence(trace,new CoordinatorDiscoveryReport(List.of(scalar(1)),List.of(wrong)))).passed());
+        var wrong=new CoordinatorDiscoveryReport.Init("probe",ActionId.legacy(2),ActionId.legacy(1),"same",0,16,"broker:9001");assertFalse(oracle.evaluate(evidence(trace,new CoordinatorDiscoveryReport(List.of(scalar(1)),List.of(wrong)))).passed());
         var moved=new CoordinatorMovedOracle("same","before","after");assertFalse(moved.evaluate(evidence(trace,report)).passed());assertTrue(moved.evaluate(new Evidence(trace,Map.of("before",state(0,1),"after",state(2,0)),Optional.empty())).passed());
         var bundle=new WorkloadObservationBundle(List.of(report));assertEquals(report,new Evidence(trace,Map.of(),Optional.of(bundle)).workload(CoordinatorDiscoveryReport.class));
         assertThrows(IllegalArgumentException.class,()->new WorkloadObservationBundle(List.of(report,report)));
     }
     @Test void groupBindingRequiresTheActualSuccessfulEntryAndIndependentPlacement(){
-        var lookup=new CoordinatorDiscoveryReport.Lookup("probe",1,CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("a",0,0,"a:9000"),new CoordinatorDiscoveryReport.Key("b",15,-1,""),new CoordinatorDiscoveryReport.Key("c",0,1,"c:9001")));
-        var good=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"c",1,"c:9001");
-        var oracle=new GroupBindingOracle("member",2,"probe",1,"c",1,"before","after");
+        var lookup=new CoordinatorDiscoveryReport.Lookup("probe",ActionId.legacy(1),CoordinatorKind.GROUP,4,1,List.of(),List.of(new CoordinatorDiscoveryReport.Key("a",0,0,"a:9000"),new CoordinatorDiscoveryReport.Key("b",15,-1,""),new CoordinatorDiscoveryReport.Key("c",0,1,"c:9001")));
+        var good=new CoordinatorDiscoveryReport.GroupBinding("member",ActionId.legacy(2),"probe",ActionId.legacy(1),"c",1,"c:9001");
+        var oracle=new GroupBindingOracle("member",ActionRef.legacy(2),"probe",ActionRef.legacy(1),"c",1,"before","after");
         assertTrue(oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(good)))).passed());
-        var wrong=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"c",1,"a:9000");
+        var wrong=new CoordinatorDiscoveryReport.GroupBinding("member",ActionId.legacy(2),"probe",ActionId.legacy(1),"c",1,"a:9000");
         assertFalse(oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(wrong)))).passed());
-        var failed=new CoordinatorDiscoveryReport.GroupBinding("member",2,"probe",1,"b",1,"c:9001");
-        assertFalse(new GroupBindingOracle("member",2,"probe",1,"b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(failed)))).passed());
+        var failed=new CoordinatorDiscoveryReport.GroupBinding("member",ActionId.legacy(2),"probe",ActionId.legacy(1),"b",1,"c:9001");
+        assertFalse(new GroupBindingOracle("member",ActionRef.legacy(2),"probe",ActionRef.legacy(1),"b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(failed)))).passed());
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))));
         assertThrows(IllegalArgumentException.class,()->new CoordinatorDiscoveryReport(List.of(lookup),List.of(),List.of(good,good)));
         assertTrue(new CoordinatorPlacementOracle("b",1,"before","after").evaluate(evidence(List.of(),new CoordinatorDiscoveryReport(List.of(lookup),List.of()))).passed());

@@ -4,20 +4,22 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 /** Separate actual client endpoint observations from independent placement and unchanged wire-key evidence. */
-public record ShareCoordinatorOracle(String actor,int ordinal,ShareCoordinatorKey key,String before,String after) implements EvidenceAssertion {
-    public ShareCoordinatorOracle{Objects.requireNonNull(key);if(actor.isBlank()||ordinal<1||ordinal>256||before.isBlank()||after.isBlank()||before.equals(after))throw new IllegalArgumentException("invalid share coordinator evidence");}
+public record ShareCoordinatorOracle(String actor,ActionRef action,ShareCoordinatorKey key,String before,String after) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
+    public ShareCoordinatorOracle{Objects.requireNonNull(key);if(actor.isBlank()||before.isBlank()||after.isBlank()||before.equals(after))throw new IllegalArgumentException("invalid share coordinator evidence");}
     @Override public String name(){return "share and group coordinator isolation "+key;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var caps=new HashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.COORDINATOR_KEYS,ObservationCapabilities.REQUEST_CONNECTION,ObservationCapabilities.RESPONSE_CONNECTION,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS,new CapabilityId("state.field.topology.share-coordinator")))caps.add(new CapabilityRequirement(c));return Set.copyOf(caps);}
     private SharePlacement placement(Evidence e,String name){try{return SharePlacement.from(key,e.witness(name));}catch(IllegalArgumentException invalid){throw new AssertionEvidenceException(invalid.getMessage());}}
-    @Override public AssertionResult evaluate(Evidence e){var a=placement(e,before);var b=placement(e,after);var report=e.workload(ShareCoordinatorReport.class).receipt(actor,ordinal);
+    @Override public AssertionResult evaluate(Evidence e){var a=placement(e,before);var b=placement(e,after);var report=e.workload(ShareCoordinatorReport.class).receipt(actor,action);
         if(!report.key().equals(key)||!a.equals(b)||a.share()==a.group()||!report.topicId().equals(a.topicId())||report.share().node()!=a.share()||report.group().node()!=a.group())return fail("client result differs from independent stable placement");
         var requests=CoordinatorLookupOracle.requests(e,before,after,10);if(requests.size()!=2)return fail("expected one exact share and one exact group request");
         var r=requests.get(0);var s=requests.get(1);if(r.connection().isEmpty()||!r.connection().equals(s.connection())||r.broker()!=s.broker())return fail("lookup must retain one bootstrap connection");

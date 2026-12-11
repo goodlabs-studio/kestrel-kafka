@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -160,13 +161,16 @@ public final class Catalogue {
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
                      List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer,
                      Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
-            this(id, revision, description, new PortableScenario(statingJudged(scenario, actorWorkload), true, actorWorkload), parameters,
+            this(id, revision, description, new PortableScenario(statingJudged(scenario, actorWorkload), contract(actorWorkload)), parameters,
                     arguments, topic, group, phases, instructions, nonIdempotentProducer, maxClientTarget);
         }
         /**
          * Recipe construction states, explicitly and after the recipe's own assertions, the data-read and exact-wire obligations the plan
          * declares, because {@link PortableScenario} refuses a definition that omits them (#455). It never adds one an author wrote.
          */
+        static WorkloadContract contract(Optional<ActorWorkload> plan) {
+            return plan.<WorkloadContract>map(WorkloadContract.ActorPlan::new).orElseGet(WorkloadContract.Untyped::new);
+        }
         private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
             if (plan.isEmpty()) return scenario;
             var assertions = new ArrayList<>(scenario.assertions());
@@ -180,8 +184,8 @@ public final class Catalogue {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
             phases = List.copyOf(phases); instructions = List.copyOf(instructions);
             Objects.requireNonNull(maxClientTarget); Objects.requireNonNull(definition);
-            if (!definition.externalWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
-            if (definition.actorWorkload().isPresent() && (!phases.isEmpty() || !definition.actorWorkload().orElseThrow().topic().equals(topic)))
+            if (!definition.hasWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
+            if (definition.actorPlan().isPresent() && (!phases.isEmpty() || !definition.actorPlan().orElseThrow().topic().equals(topic)))
                 throw new IllegalArgumentException("actor workload must match the recipe topic and replace linear phases");
             // A legacy phase readback is a verdict-bearing obligation too (#455): the entry must state exactly the assertion that judges it.
             var judgedReadbacks = definition.scenario().assertions().stream().filter(ReadbackOracle.class::isInstance).toList();
@@ -191,7 +195,7 @@ public final class Catalogue {
                 throw new IllegalArgumentException("transactional producer must be idempotent");
         }
         public Scenario scenario() { return definition.scenario(); }
-        public Optional<ActorWorkload> actorWorkload() { return definition.actorWorkload(); }
+        public Optional<ActorWorkload> actorWorkload() { return definition.actorPlan(); }
         public boolean transactionalProducer() {
             return phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION);
         }
@@ -428,7 +432,7 @@ public final class Catalogue {
         }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
-        return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, true, built.actorWorkload()), built.parameters(), built.arguments(),
+        return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, Entry.contract(built.actorWorkload())), built.parameters(), built.arguments(),
                 built.topic(), built.group(), built.phases(), instructions, built.nonIdempotentProducer(), built.maxClientTarget());
     }
     private static Entry instantiateRegistered(String id, String revision, Map<String,String> arguments) {
@@ -581,7 +585,7 @@ public final class Catalogue {
     private static ExactLogOracle exact(String name,TopicPartition p,long end,long[] offsets,String... values) {
         List<StateValue.LogRecord> records = new ArrayList<>();
         for(int i=0;i<values.length;i++) { byte[] b=values[i].getBytes(StandardCharsets.UTF_8); records.add(new StateValue.LogRecord(offsets[i],b,b)); }
-        return new ExactLogOracle(name,p,0,end,records);
+        return new ExactLogOracle(WitnessRef.log(name),p,0,end,records);
     }
     private static ExactLogOracle exactRecords(String name,TopicPartition p,RecordInput... inputs) {
         List<StateValue.LogRecord> records = new ArrayList<>();
@@ -589,7 +593,7 @@ public final class Catalogue {
             var record = inputs[i];
             records.add(new StateValue.LogRecord(i,record.key()==null?null:record.key().getBytes(StandardCharsets.UTF_8),record.value().getBytes(StandardCharsets.UTF_8)));
         }
-        return new ExactLogOracle(name,p,0,inputs.length,records);
+        return new ExactLogOracle(WitnessRef.log(name),p,0,inputs.length,records);
     }
     /** Portable baseline contracts formerly independently specified by proxy consumers. */
     private static Entry baseline(String id,List<Fragment.Parameter> params,Map<String,String> args,String topic,String prefix) {
@@ -836,7 +840,7 @@ public final class Catalogue {
         List<RecordInput> records=new ArrayList<>(); List<StateValue.LogRecord> expected=new ArrayList<>();
         for(int i=0;i<offset;i++){ String v="record-"+i; records.add(record(0,v)); byte[] b=v.getBytes(StandardCharsets.UTF_8); expected.add(new StateValue.LogRecord(i,b,b)); }
         steps.add(log("records",p,ReadIsolation.READ_COMMITTED));
-        assertions.add(new ExactLogOracle("records",p,0,offset,expected));
+        assertions.add(new ExactLogOracle(WitnessRef.log("records"),p,0,offset,expected));
         if(move) assertions.add(new TopologyRecoveryOracle(p,Optional.of(group),"coordinator-before","coordinator-after","coordinator-final"));
         return entry(OFFSET,revision,move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry" : "After-apply OffsetCommit timeout; same group retries the same next offset",params,args,topic,group,move?2:1,1,steps,assertions,
                 List.of(phase(Operation.READY,"ready"),new Phase(Operation.PRODUCE,records,"",Optional.empty(),0),

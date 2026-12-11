@@ -48,9 +48,10 @@ class DefinitionDigestGoldenTest {
     /** Fixed legacy-shaped definitions that touch fields a catalogue entry may not: they are part of the baseline and never edited. */
     static Map<String, RemoteProto.ScenarioDefinition> handBuilt() {
         Map<String, RemoteProto.ScenarioDefinition> all = new LinkedHashMap<>();
-        var empty = RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("golden-empty").setRevision("1");
+        var empty = RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("golden-empty").setRevision("1")
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()));
         all.put("empty", empty.build());
-        all.put("external-workload", empty.clone().setName("golden-external").setExternalWorkload(true).setDeadlineMillis(30_000).build());
+        all.put("external-workload", empty.clone().setName("golden-external").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance())).setDeadlineMillis(30_000).build());
         all.put("cluster", empty.clone().setName("golden-cluster")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(3)
                         .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7))
@@ -142,7 +143,7 @@ class DefinitionDigestGoldenTest {
         Map<String, String> golden = parse(golden());
         var changed = handBuilt().get("cluster").toBuilder().setDeadlineMillis(1).build();
         assertThat(Fingerprint.ofDefinition(changed)).isNotEqualTo(golden.get("hand-built cluster"));
-        var changedFlag = handBuilt().get("assertions").toBuilder().setExternalWorkload(true).build();
+        var changedFlag = handBuilt().get("assertions").toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance())).build();
         assertThat(Fingerprint.ofDefinition(changedFlag)).isNotEqualTo(golden.get("hand-built assertions"));
     }
 

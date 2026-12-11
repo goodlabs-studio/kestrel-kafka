@@ -109,7 +109,7 @@ func TestC99_mutationAndWitnessStepsAndEvidenceAssertionsThatCannotMeanOneThingA
 	steps := func(s ...*remotev1.ScenarioStep) []*remotev1.ScenarioStep { return s }
 	noExternal := with(nil, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultEffectiveness{
 		FaultEffectiveness: &remotev1.FaultEffectivenessAssertion{Rules: []string{"r1"}}}})
-	noExternal.ExternalWorkload = false
+	noExternal.Workload = noWorkload()
 	noExternal.Steps = nil
 	noExternal.Assertions = noExternal.Assertions[1:]
 	invalid := map[string]*remotev1.ScenarioDefinition{

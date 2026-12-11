@@ -8,18 +8,19 @@ package studio.goodlabs.kafka.kestrel.domain.assertion;
 import java.util.List;
 import java.util.Objects;
 import studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 import studio.goodlabs.kafka.kestrel.domain.state.StateAnswer;
 import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
 
 /** Exact ordered record contents, including null versus empty bytes, within a complete log witness. */
-public record ExactLogOracle(String witness, TopicPartition partition, long expectedStart,
+public record ExactLogOracle(WitnessRef<StateQuery.LogRead> witness, TopicPartition partition, long expectedStart,
                              long expectedEnd, List<StateValue.LogRecord> records) implements EvidenceAssertion {
     public ExactLogOracle {
         Objects.requireNonNull(witness, "witness");
         Objects.requireNonNull(partition, "partition");
         records = List.copyOf(records);
-        if (witness.isBlank() || expectedStart < 0 || expectedEnd < expectedStart) {
+        if (expectedStart < 0 || expectedEnd < expectedStart) {
             throw new IllegalArgumentException("invalid expected log range or witness name");
         }
         long previous = expectedStart - 1;
@@ -31,14 +32,14 @@ public record ExactLogOracle(String witness, TopicPartition partition, long expe
         }
     }
 
-    @Override public String name() { return "exact-log:" + witness; }
+    @Override public String name() { return "exact-log:" + witness.name(); }
 
     @Override public List<WitnessRequirement> witnesses() {
-        return List.of(WitnessRequirement.unordered(witness, "log"));
+        return List.of(WitnessRequirement.unordered(witness.name(), "log"));
     }
 
     @Override public AssertionResult evaluate(Evidence evidence) {
-        var snapshot = evidence.witness(witness);
+        var snapshot = evidence.witness(witness.name());
         if (!(snapshot.query() instanceof StateQuery.LogRead read) || !partition.equals(read.partition())
                 || !(snapshot.answer() instanceof StateAnswer.Present present)
                 || !(present.value() instanceof StateValue.LogValue log) || !log.complete()) {

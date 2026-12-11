@@ -4,9 +4,11 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.util.Objects;
 import java.util.Optional;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActionReferences;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
@@ -33,10 +35,12 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * Catalogue construction states the assertions explicitly. Actions that remain completion ordinals (a native Produce, SeedRecord,
  * Begin/End/AbandonTransaction, Metadata, WaitInterval) claim no response and are scheduled to #526.
  */
-public record PortableScenario(Scenario scenario, boolean externalWorkload, Optional<ActorWorkload> actorWorkload) {
+public record PortableScenario(Scenario scenario, WorkloadContract workload) {
     public PortableScenario {
         Objects.requireNonNull(scenario, "scenario");
-        Objects.requireNonNull(actorWorkload, "actorWorkload");
+        Objects.requireNonNull(workload, "workload");
+        var actorWorkload = workload.actorPlan();
+        boolean externalWorkload = workload.declared();
         if (scenario.isResolved()) throw new IllegalArgumentException("submit all variants, not a resolved scenario");
         if (!scenario.cluster().endpoints().isDefault() || !scenario.cluster().security().equals(ClusterSecurity.NONE)) {
             throw new IllegalArgumentException("portable definitions cannot carry target endpoints or security");
@@ -55,6 +59,12 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
         }
     }
 
+    /** True when a client workload, typed or not, runs beside the definition. */
+    public boolean hasWorkload() { return workload.declared(); }
+
+    /** The typed plan, when the definition declares one. */
+    public Optional<ActorWorkload> actorPlan() { return workload.actorPlan(); }
+
     /** External barriers are declared over every alternative, not inferred from the selected workload. */
     public java.util.Set<String> externalBarriers() {
         var names = new java.util.TreeSet<String>();
@@ -69,15 +79,26 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
                 || assertion instanceof ShareCoordinatorOracle || assertion instanceof OverlappingInitOracle
                 || assertion instanceof DepartedCommitOracle || assertion instanceof TopicIdFetchOracle
                 || assertion instanceof KeyedLogOracle || assertion instanceof MetadataTopologyOracle
-                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle;
+                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle
+                || assertion instanceof ActionReferences;
     }
 
     private static void validateActor(Scenario scenario, ActorWorkload actorWorkload) {
         var assertions = scenario.assertions();
         if (!actorWorkload.checkpoints().equals(Steps.workloadCheckpoints(scenario.steps())))
             throw new IllegalArgumentException("actor workload checkpoints differ from scenario steps");
-        var indexed=new java.util.LinkedHashMap<Integer,ActorWorkload.Action>();
-        for(int i=0;i<actorWorkload.actions().size();i++)indexed.put(i+1,actorWorkload.actions().get(i));
+        for (var assertion : assertions) {
+            if (!(assertion instanceof ActionReferences referring)) continue;
+            for (var ref : referring.references())
+                if (actorWorkload.find(ref).isEmpty()) throw new IllegalArgumentException("'" + assertion.name() + "' references action '" + ref + "', which the plan does not have");
+            int previous = 0;
+            for (var ref : referring.inPlanOrder()) {
+                int at = actorWorkload.ordinal(ref.id());
+                if (at <= previous) throw new IllegalArgumentException("'" + assertion.name() + "' needs action '" + ref + "' to come after the actions it is ordered after");
+                previous = at;
+            }
+        }
+        var indexed=actorWorkload.index();
         for(var entry:NamedLogReadAdmission.expected(indexed).entrySet()){
             var w=entry.getValue();
             var witnesses=Steps.flatten(scenario.steps()).stream().filter(s->s instanceof Step.Witness v && v.name().equals(entry.getKey())).map(s->(Step.Witness)s).toList();
@@ -93,47 +114,45 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
             throw new IllegalArgumentException("the plan declares exact-wire responses but the definition has no actor wire assertion judging them");
         if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
             throw new IllegalArgumentException("the plan declares data reads but the definition has no actor read assertion judging them");
-        for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
-        for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}
-        for(var assertion:assertions) if(assertion instanceof ShareCoordinatorOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ShareCoordinatorLookup a)||!a.actor().equals(x.actor())||!a.key().equals(x.key()))throw new IllegalArgumentException("share assertion requires matching typed lookup");}
+        for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
+        for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}
+        for(var assertion:assertions) if(assertion instanceof ShareCoordinatorOracle x){if(!(actorWorkload.find(x.action()).orElse(null) instanceof ActorWorkload.ShareCoordinatorLookup a)||!a.actor().equals(x.actor())||!a.key().equals(x.key()))throw new IllegalArgumentException("share assertion requires matching typed lookup");}
         for(var assertion:assertions) if(assertion instanceof OverlappingInitOracle x){
-            var actions=actorWorkload.actions();
-            if(x.probeOrdinal()>actions.size() || !(actions.get(x.oldOrdinal()-1) instanceof ActorWorkload.AwaitTransactionInit old) || old.requireSuccess() || !old.actor().equals(x.oldActor()) || !(actions.get(x.newOrdinal()-1) instanceof ActorWorkload.AwaitTransactionInit newer) || !newer.requireSuccess() || !newer.actor().equals(x.newActor()) || !(actions.get(x.probeOrdinal()-1) instanceof ActorWorkload.ProbeSupersededTransaction probe) || !probe.actor().equals(x.oldActor()) || !probe.peerActor().equals(x.newActor()) || !actorWorkload.topic().equals(x.partition().topic()) || x.partition().partition()!=0 || actorWorkload.actors().stream().filter(a->a.id().equals(x.oldActor())||a.id().equals(x.newActor())).anyMatch(a->!a.transactionalId().equals(x.transactionalId())))throw new IllegalArgumentException("overlapping init assertion requires matching typed actor, tuple and probe actions");
+            var actions=actorWorkload;
+            if(!(actions.find(x.oldInit()).orElse(null) instanceof ActorWorkload.AwaitTransactionInit old) || old.requireSuccess() || !old.actor().equals(x.oldActor()) || !(actions.find(x.newInit()).orElse(null) instanceof ActorWorkload.AwaitTransactionInit newer) || !newer.requireSuccess() || !newer.actor().equals(x.newActor()) || !(actions.find(x.probe()).orElse(null) instanceof ActorWorkload.ProbeSupersededTransaction probe) || !probe.actor().equals(x.oldActor()) || !probe.peerActor().equals(x.newActor()) || !actorWorkload.topic().equals(x.partition().topic()) || x.partition().partition()!=0 || actorWorkload.actors().stream().filter(a->a.id().equals(x.oldActor())||a.id().equals(x.newActor())).anyMatch(a->!a.transactionalId().equals(x.transactionalId())))throw new IllegalArgumentException("overlapping init assertion requires matching typed actor, tuple and probe actions");
         }
         for (var assertion : assertions) if (assertion instanceof DepartedCommitOracle d) {
-            var actions = actorWorkload.actions();
+            var actions = actorWorkload;
             if (!actorWorkload.topic().equals(d.partition().topic()) || d.partition().partition() != 0
-                    || !offsetAction(actions, d.departedOrdinal(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.DEPART, 0, null)
-                    || !offsetAction(actions, d.fetchAOrdinal(), d.freshActor(), d.groupA(), ActorWorkload.OffsetMode.FETCH, 0, d.committed())
-                    || !offsetAction(actions, d.fetchBOrdinal(), d.freshActor(), d.groupB(), ActorWorkload.OffsetMode.FETCH, 0, -1L)
-                    || d.rejectOrdinal() > actions.size()
-                    || !(actions.get(d.rejectOrdinal() - 1) instanceof ActorWorkload.OffsetRequest rejected)
+                    || !offsetAction(actions, d.departed(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.DEPART, 0, null)
+                    || !offsetAction(actions, d.fetchA(), d.freshActor(), d.groupA(), ActorWorkload.OffsetMode.FETCH, 0, d.committed())
+                    || !offsetAction(actions, d.fetchB(), d.freshActor(), d.groupB(), ActorWorkload.OffsetMode.FETCH, 0, -1L)
+                    || !(actions.find(d.reject()).orElse(null) instanceof ActorWorkload.OffsetRequest rejected)
                     || !rejected.actor().equals(d.freshActor()) || !rejected.group().equals(d.groupB())
                     || rejected.mode() != ActorWorkload.OffsetMode.COMMIT || rejected.error() != 22) {
                 throw new IllegalArgumentException("departed commit assertion requires matching typed offset actions");
             }
-            var departure = (ActorWorkload.OffsetRequest) actions.get(d.departedOrdinal() - 1);
-            if (!offsetAction(actions, departure.startOrdinal(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.START_COMMIT, 0, d.committed()))
+            var departure = (ActorWorkload.OffsetRequest) actions.resolve(d.departed());
+            if (departure.start().isEmpty() || !offsetAction(actions, departure.start().get(), d.oldActor(), d.groupA(), ActorWorkload.OffsetMode.START_COMMIT, 0, d.committed()))
                 throw new IllegalArgumentException("departed commit assertion requires matching outstanding commit");
         }
         for(var assertion:assertions) if(assertion instanceof KeyedLogOracle k){
-            if(!k.topic().equals(actorWorkload.topic()) || k.produceOrdinals().stream().anyMatch(i->i>actorWorkload.actions().size() || !(actorWorkload.actions().get(i-1) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
+            if(!k.topic().equals(actorWorkload.topic()) || k.produces().stream().anyMatch(i->!(actorWorkload.find(i).orElse(null) instanceof ActorWorkload.ProduceKeyed a) || !a.actor().equals(k.actor())))throw new IllegalArgumentException("keyed log assertion requires matching Produce actions");
         }
         for(var assertion:assertions) if(assertion instanceof MetadataTopologyOracle m) {
-            if(m.ordinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(m.ordinal()-1) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || observation.expectedTopicError()!=0 || observation.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
+            if(!(actorWorkload.find(m.action()).orElse(null) instanceof ActorWorkload.WireMetadata observation) || !observation.actor().equals(m.actor()) || !observation.topic().equals(m.topic()) || observation.version()<10 || observation.expectedTopicError()!=0 || observation.partitions().isEmpty())throw new IllegalArgumentException("Metadata topology assertion has no matching successful identity-bearing action");
         }
         for(var assertion:assertions) if(assertion instanceof TopicIdFetchOracle f){
-            if(f.ordinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(f.ordinal()-1) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition() || f.error()!=a.expectedError() || !f.watermark().equals(a.expectedHighWatermark()) || f.requireRecords()!=a.requireRecords() || !f.token().equals(a.requiredToken()))throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
+            if(!(actorWorkload.find(f.action()).orElse(null) instanceof ActorWorkload.WirePartitionRead a) || !f.actor().equals(a.actor()) || a.version()!=13 || !f.partition().topic().equals(actorWorkload.topic()) || f.partition().partition()!=a.partition() || f.error()!=a.expectedError() || !f.watermark().equals(a.expectedHighWatermark()) || f.requireRecords()!=a.requireRecords() || !f.token().equals(a.requiredToken()))throw new IllegalArgumentException("topic-ID Fetch assertion requires matching exact action");
         }
         for(var assertion: assertions) if(assertion instanceof NativeProducerIdentityOracle n) {
-            if(n.actionOrdinal()>actorWorkload.actions().size() || !(actorWorkload.actions().get(n.actionOrdinal()-1) instanceof ActorWorkload.ObserveProducerIdentity observation) || !observation.actor().equals(n.actor()) || actorWorkload.actors().stream().noneMatch(a->a.id().equals(n.actor()) && a.transactionalId().equals(n.transactionalId()) && a.role()==ActorWorkload.Role.TRANSACTIONAL_PRODUCER))throw new IllegalArgumentException("native identity assertion has no matching producer observation action");
+            if(!(actorWorkload.find(n.action()).orElse(null) instanceof ActorWorkload.ObserveProducerIdentity observation) || !observation.actor().equals(n.actor()) || actorWorkload.actors().stream().noneMatch(a->a.id().equals(n.actor()) && a.transactionalId().equals(n.transactionalId()) && a.role()==ActorWorkload.Role.TRANSACTIONAL_PRODUCER))throw new IllegalArgumentException("native identity assertion has no matching producer observation action");
         }
     }
 
-    private static boolean offsetAction(java.util.List<ActorWorkload.Action> actions, int ordinal, String actor,
+    private static boolean offsetAction(ActorWorkload plan, ActionRef ref, String actor,
             String group, ActorWorkload.OffsetMode mode, int error, Long offset) {
-        return ordinal > 0 && ordinal <= actions.size()
-                && actions.get(ordinal - 1) instanceof ActorWorkload.OffsetRequest request
+        return plan.find(ref).orElse(null) instanceof ActorWorkload.OffsetRequest request
                 && request.actor().equals(actor) && request.group().equals(group) && request.mode() == mode
                 && request.error() == error && (offset == null ? request.offset().isEmpty()
                         : request.offset().isPresent() && request.offset().getAsLong() == offset);

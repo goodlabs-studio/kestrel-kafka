@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.*;
 
 /** Actual topic-ID Fetch responses. Extent is present only for the explicit v13 exchange. */
@@ -16,13 +18,13 @@ public record TopicIdFetchReport(List<Receipt> receipts) implements WorkloadObse
                 throw new IllegalArgumentException("invalid Fetch extent");
         }
     }
-    public record Receipt(String actor,int ordinal,int partition,String topicId,int error,Optional<Extent> extent) {
-        public Receipt(String actor,int ordinal,int partition,String topicId,int error,long highWatermark,int recordBytes,String matchedToken) {
-            this(actor,ordinal,partition,topicId,error,Optional.of(new Extent(highWatermark,recordBytes,matchedToken)));
+    public record Receipt(String actor,ActionId action,int partition,String topicId,int error,Optional<Extent> extent) {
+        public Receipt(String actor,ActionId action,int partition,String topicId,int error,long highWatermark,int recordBytes,String matchedToken) {
+            this(actor,action,partition,topicId,error,Optional.of(new Extent(highWatermark,recordBytes,matchedToken)));
         }
         public Receipt {
             Objects.requireNonNull(extent);
-            if(actor.isBlank() || ordinal<1 || ordinal>256 || partition<0 || error<0 || error>Short.MAX_VALUE || !topicId.matches("[0-9a-f]{32}") || topicId.equals("0".repeat(32)))
+            if(actor.isBlank() || partition<0 || error<0 || error>Short.MAX_VALUE || !topicId.matches("[0-9a-f]{32}") || topicId.equals("0".repeat(32)))
                 throw new IllegalArgumentException("invalid topic-ID Fetch receipt");
         }
         private Extent requiredExtent(){return extent.orElseThrow(()->new AssertionEvidenceException("missing Fetch extent"));}
@@ -30,6 +32,6 @@ public record TopicIdFetchReport(List<Receipt> receipts) implements WorkloadObse
         public int recordBytes(){return requiredExtent().recordBytes();}
         public String matchedToken(){return requiredExtent().matchedToken();}
     }
-    public TopicIdFetchReport {receipts=List.copyOf(receipts);if(receipts.isEmpty() || receipts.stream().map(Receipt::ordinal).distinct().count()!=receipts.size())throw new IllegalArgumentException("invalid Fetch receipts");}
-    public Receipt receipt(String actor,int ordinal){return receipts.stream().filter(r->r.actor().equals(actor) && r.ordinal()==ordinal).findFirst().orElseThrow(()->new AssertionEvidenceException("missing topic-ID Fetch receipt"));}
+    public TopicIdFetchReport {receipts=List.copyOf(receipts);if(receipts.isEmpty() || receipts.stream().map(Receipt::action).distinct().count()!=receipts.size())throw new IllegalArgumentException("invalid Fetch receipts");}
+    public Receipt receipt(String actor,ActionRef action){return receipts.stream().filter(r->r.actor().equals(actor) && r.action().equals(action.id())).findFirst().orElseThrow(()->new AssertionEvidenceException("missing topic-ID Fetch receipt"));}
 }

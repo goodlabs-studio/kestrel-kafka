@@ -113,7 +113,7 @@ final class PartitionRecoveryCatalogue {
         steps.add(new Step.Witness("complete-offset",new StateRequest(new StateQuery.PartitionOffsets(Set.of(partition)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.AFTER_WORKLOAD));
         assertions.add(new StateInvariantOracle("no missing or extra appends",List.of(new StateInvariant.EndOffset("complete-offset",partition,Comparison.EXACTLY,values.size()))));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private ActorWorkload.Record record(String v) {return new ActorWorkload.Record(new Fixed(0),v);}
     private void write(String v) {values.add(v);actions.add(new Produce("writer",List.of(record(v)),45000));}

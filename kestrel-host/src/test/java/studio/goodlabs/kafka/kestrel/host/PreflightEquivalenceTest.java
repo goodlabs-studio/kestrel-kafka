@@ -158,7 +158,7 @@ class PreflightEquivalenceTest {
     }
 
     private RemoteProto.PreflightRunResponse remoteAnswer(Catalogue.Entry entry, Lane lane, String backend, Preflight.Depth depth) {
-        var request = RemoteProto.PreflightRunRequest.newBuilder().setDefinition(DefinitionEncoder.definition(entry))
+        var request = RemoteProto.PreflightRunRequest.newBuilder().setDefinition(DefinitionEncoder.definition(entry)).addRequiredFeatures("scenario.workload-contract.v1")
                 .addAllRequiredFeatures(remote.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList());
         if (depth == Preflight.Depth.TARGET) request.setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend(backend));
         switch (lane) {

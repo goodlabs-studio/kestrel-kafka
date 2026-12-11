@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
@@ -22,14 +24,14 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Open;
 class StaticMembershipConfigTest {
     private static Map<String, Object> configOf(Actor actor) throws Exception {
         var captured = new AtomicReference<Map<String, Object>>();
-        var plan = new ActorWorkload("orders", List.of(actor), List.of(new Open(actor.id()), new Close(actor.id())));
+        var plan = PlanBuilder.legacy("orders", List.of(actor), List.of(new Open(actor.id()), new Close(actor.id())));
         var session = new KafkaActorSession(plan, new BootstrapEndpoints(List.of("127.0.0.1:1")), (id, topic, config) -> {
             captured.set(Map.copyOf(config));
             return new GroupMember(id, topic, new FakeMemberConsumer(id, new ArrayList<>()), 4096);
         });
         try {
-            session.execute(1, new Open(actor.id()));
-            session.execute(2, new Close(actor.id()));
+            session.execute(ActionId.legacy(1), new Open(actor.id()));
+            session.execute(ActionId.legacy(2), new Close(actor.id()));
         } finally {
             session.close();
         }

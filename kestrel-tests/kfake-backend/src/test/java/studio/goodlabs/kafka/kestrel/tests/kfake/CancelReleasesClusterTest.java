@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
@@ -49,7 +50,7 @@ class CancelReleasesClusterTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Map.of("topic", "orders"));
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference(Catalogue.PRODUCE, "8"), Arguments.of("topic", "orders"));
             var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java", Set.of()));
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(binding))) {

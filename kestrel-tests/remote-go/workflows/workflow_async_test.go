@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
 )
@@ -77,11 +78,11 @@ func step(kind func(*remotev1.ScenarioStep)) *remotev1.ScenarioStep {
 func definition(name string) *remotev1.ScenarioDefinition {
 	atLeast, api := uint32(1), int32(0)
 	return &remotev1.ScenarioDefinition{
-		SchemaVersion:    1,
-		Name:             name,
-		Cluster:          &remotev1.ClusterSpec{Brokers: 1, Topics: []*remotev1.TopicSpec{{Name: "t", Partitions: 1}}, KafkaRelease: &remotev1.KafkaRelease{Major: 3, Minor: 7}},
-		DeadlineMillis:   120000,
-		ExternalWorkload: true,
+		SchemaVersion:  1,
+		Name:           name,
+		Cluster:        &remotev1.ClusterSpec{Brokers: 1, Topics: []*remotev1.TopicSpec{{Name: "t", Partitions: 1}}, KafkaRelease: &remotev1.KafkaRelease{Major: 3, Minor: 7}},
+		DeadlineMillis: 120000,
+		Workload:       untypedWorkload(),
 		Assertions: []*remotev1.ScenarioAssertion{{Kind: &remotev1.ScenarioAssertion_RequestObserved{
 			RequestObserved: &remotev1.RequestObservedAssertion{ApiKey: &api, AtLeast: &atLeast}}}},
 		Steps: []*remotev1.ScenarioStep{
@@ -106,7 +107,7 @@ func definition(name string) *remotev1.ScenarioDefinition {
 
 func (s *session) create(key string, d *remotev1.ScenarioDefinition) (runID string, events remotev1.Scenarios_StreamRunEventsClient) {
 	s.t.Helper()
-	created, err := s.scenarios.CreateRun(s.ctx, &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target()})
+	created, err := s.scenarios.CreateRun(s.ctx, &remotev1.CreateRunRequest{RequiredFeatures: withContract(nil), IdempotencyKey: key, Definition: d, Target: target()})
 	if err != nil || created.GetCreateRun().GetRunId() == "" {
 		s.t.Fatalf("creating the run: %v %v", created, err)
 	}
@@ -203,4 +204,15 @@ func canDial(address string) bool {
 	}
 	_ = conn.Close()
 	return true
+}
+
+// The workload a definition declares is the WorkloadContract union (feature scenario.workload-contract.v1); a consumer-driven workload
+// without a typed plan is "untyped".
+func untypedWorkload() *remotev1.WorkloadContract {
+	return &remotev1.WorkloadContract{Kind: &remotev1.WorkloadContract_Untyped{Untyped: &emptypb.Empty{}}}
+}
+
+// withContract adds the feature every definition needs (scenario.workload-contract.v1) to the features a request lists.
+func withContract(features []string) []string {
+	return append(slices.Clone(features), "scenario.workload-contract.v1")
 }

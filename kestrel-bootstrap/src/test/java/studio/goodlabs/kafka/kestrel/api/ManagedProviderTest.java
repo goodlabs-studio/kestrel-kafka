@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.List;
@@ -140,7 +141,7 @@ class ManagedProviderTest {
                 assertEquals(DefinitionDigest.of(definition), provenance.definitionDigest());
                 assertEquals(Optional.of("7.1.0"), provenance.implementationVersion(), "the version the backend reports");
             }
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of("topic", "orders"));
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Arguments.of("topic", "orders"));
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT)))) {
                 assertEquals(DefinitionDigest.of(entry), run.provenance().definitionDigest(), "a catalogue entry's digest is of the entry's own definition");
                 assertNotEquals(DefinitionDigest.of(entry.definition()), run.provenance().definitionDigest(), "not of its anonymous definition");
@@ -167,7 +168,7 @@ class ManagedProviderTest {
                 var kestrel = Kestrel.builder().sharedRegistry(backends)
                         .actorExecutor(provider(unsupported, () -> new ExternalRunCases.ManagedExecutor(true, false, false, false, true))).build()) {
             var target = ExecutionTarget.of(provider.name());
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of("topic", "orders"));
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Arguments.of("topic", "orders"));
             try (var run = kestrel.scenarios().start(ExecutionRequest.of(entry).on(target).managed(unsupported))) {
                 var result = run.await(ExternalRunCases.BOUND);
                 assertInstanceOf(ScenarioOutcome.Unsupported.class, result.scenario().outcome());
@@ -192,7 +193,7 @@ class ManagedProviderTest {
         try (var backends = BackendRegistry.of(List.of(provider));
                 var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
             var target = ExecutionTarget.of(provider.name());
-            var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of());
+            var real = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Arguments.none());
             var forged = new Catalogue.Entry(real.id(), real.revision(), real.description(), ExternalRunCases.managedDefinition(),
                     real.parameters(), real.arguments(), "plain", real.group(), List.of(), real.instructions(),
                     real.nonIdempotentProducer(), real.maxClientTarget());

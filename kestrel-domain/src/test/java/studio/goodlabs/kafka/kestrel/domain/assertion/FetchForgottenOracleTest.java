@@ -39,9 +39,9 @@ class FetchForgottenOracleTest {
         var pause=new ActorWorkload.SetFetchPaused("reader",List.of(1),true);
         var resume=new ActorWorkload.SetFetchPaused("reader",List.of(1),false);
         var open=new ActorWorkload.Open("reader");var close=new ActorWorkload.Close("reader");
-        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(a),List.of(open,resume,close)));
-        assertThrows(IllegalArgumentException.class,()->new ActorWorkload("t",List.of(a),List.of(open,pause,pause,close)));
-        var valid=new ActorWorkload("t",List.of(a),List.of(open,pause,resume,close));
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(open,resume,close)));
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy("t",List.of(a),List.of(open,pause,pause,close)));
+        var valid=PlanBuilder.legacy("t",List.of(a),List.of(open,pause,resume,close));
         assertThrows(IllegalArgumentException.class,()->valid.validateAgainst(List.of(),1));
     }
 }

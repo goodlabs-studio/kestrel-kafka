@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -48,7 +49,7 @@ final class ManagedQualification {
     /** Establishes one revision or throws AssertionError; a revision neither run-and-Passed nor refused with a blocker is never returned. */
     static Established establish(Kestrel kestrel, Catalogue.Reference reference, ExecutionTarget target, RunPolicy policy, ActorExecutorProvider.Reference provider,
             Duration timeout) throws Exception {
-        var entry = kestrel.catalogue().instantiate(reference, Map.of());
+        var entry = kestrel.catalogue().instantiate(reference, Arguments.none());
         var request = ExecutionRequest.of(entry).on(target).policy(policy).managed(provider);
         var refusal = kestrel.scenarios().preflight(request).refusal();
         if (refusal.isPresent()) {

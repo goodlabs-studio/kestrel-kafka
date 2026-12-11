@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
@@ -83,7 +84,7 @@ class RequiredReadbackTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var entry = kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", TOPIC));
+            var entry = kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", TOPIC));
             var binding = ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java", Set.of()));
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target)

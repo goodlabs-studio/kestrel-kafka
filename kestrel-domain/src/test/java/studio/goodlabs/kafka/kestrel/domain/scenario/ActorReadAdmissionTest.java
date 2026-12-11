@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +32,9 @@ class ActorReadAdmissionTest {
             new ReadValuesWindow(0, U, List.of("v"), 1000, Set.of(), "named"),                               // 6
             new Close("w"));
 
-    private static Map<Integer, Action> indexed() {
-        var all = new java.util.TreeMap<Integer, Action>();
-        for (int i = 0; i < ACTIONS.size(); i++) all.put(i + 1, ACTIONS.get(i));
+    private static Map<ActionId, Action> indexed() {
+        var all = new java.util.LinkedHashMap<ActionId, Action>();
+        for (int i = 0; i < ACTIONS.size(); i++) all.put(ActionId.legacy(i + 1), ACTIONS.get(i));
         return all;
     }
     private static ActorReadReport.ObservedRecord seen(String topic, int partition, long offset, String key, String value) {
@@ -40,14 +42,14 @@ class ActorReadAdmissionTest {
     }
     private static List<ActorReadReport.Read> valid() {
         return List.of(
-                new ActorReadReport.Read(2, Kind.READBACK, C, 0, List.of(seen("t", 0, 0, null, "a"))),
-                new ActorReadReport.Read(3, Kind.READ_TOPICS, U, 0, List.of(seen("x", 0, 0, "k", "x0"), seen("y", 1, 0, null, "y0"))),
-                new ActorReadReport.Read(4, Kind.READ_WINDOW, C, 2000, List.of(seen("t", 1, 0, null, "p"))),
-                new ActorReadReport.Read(5, Kind.NO_COMMITTED_RECORDS, C, 3000, List.of()));
+                new ActorReadReport.Read(ActionId.legacy(2), Kind.READBACK, C, 0, List.of(seen("t", 0, 0, null, "a"))),
+                new ActorReadReport.Read(ActionId.legacy(3), Kind.READ_TOPICS, U, 0, List.of(seen("x", 0, 0, "k", "x0"), seen("y", 1, 0, null, "y0"))),
+                new ActorReadReport.Read(ActionId.legacy(4), Kind.READ_WINDOW, C, 2000, List.of(seen("t", 1, 0, null, "p"))),
+                new ActorReadReport.Read(ActionId.legacy(5), Kind.NO_COMMITTED_RECORDS, C, 3000, List.of()));
     }
     private static List<ActorReadReport.Read> replacing(int ordinal, ActorReadReport.Read read) {
         var all = new ArrayList<ActorReadReport.Read>();
-        for (var r : valid()) all.add(r.ordinal() == ordinal ? read : r);
+        for (var r : valid()) all.add(r.action().equals(ActionId.legacy(ordinal)) ? read : r);
         return all;
     }
     private static void rejected(List<ActorReadReport.Read> reads) {
@@ -60,20 +62,20 @@ class ActorReadAdmissionTest {
         var expected = oracle.reads();
         if (expected.size() != 4) throw new AssertionError(expected.toString());
         var readback = (ActorReadOracle.Prefix) expected.get(0);
-        if (readback.ordinal() != 2 || readback.kind() != Kind.READBACK || readback.isolation() != C
+        if (!readback.action().equals(ActionRef.legacy(2)) || readback.kind() != Kind.READBACK || readback.isolation() != C
                 || !readback.topics().get(0).topic().equals("t")) throw new AssertionError(readback.toString());
         var topics = (ActorReadOracle.Prefix) expected.get(1);
-        if (topics.ordinal() != 3 || topics.topics().size() != 2 || topics.kind() != Kind.READ_TOPICS) throw new AssertionError(topics.toString());
+        if (!topics.action().equals(ActionRef.legacy(3)) || topics.topics().size() != 2 || topics.kind() != Kind.READ_TOPICS) throw new AssertionError(topics.toString());
         var window = (ActorReadOracle.Window) expected.get(2);
-        if (window.ordinal() != 4 || window.partition() != 1 || !window.values().equals(List.of("p"))) throw new AssertionError(window.toString());
+        if (!window.action().equals(ActionRef.legacy(4)) || window.partition() != 1 || !window.values().equals(List.of("p"))) throw new AssertionError(window.toString());
         var none = (ActorReadOracle.Window) expected.get(3);
-        if (none.ordinal() != 5 || none.isolation() != C || !none.values().isEmpty()) throw new AssertionError(none.toString());
+        if (!none.action().equals(ActionRef.legacy(5)) || none.isolation() != C || !none.values().isEmpty()) throw new AssertionError(none.toString());
         // the named window is judged through its log witness, not here
-        if (expected.stream().anyMatch(e -> e.ordinal() == 6)) throw new AssertionError("the named read witness is not an actor read");
+        if (expected.stream().anyMatch(e -> e.action().equals(ActionRef.legacy(6)))) throw new AssertionError("the named read witness is not an actor read");
     }
 
     @Test void aPlanWithoutReadsDeclaresNoObligation() {
-        if (ActorReadAdmission.oracle("t", Map.of(1, new Open("w"), 2, new Close("w"))).isPresent()) throw new AssertionError();
+        if (ActorReadAdmission.oracle("t", Map.of(ActionId.legacy(1), new Open("w"), ActionId.legacy(2), new Close("w"))).isPresent()) throw new AssertionError();
     }
 
     @Test void exactlyTheDeclaredReceiptsAreAdmitted() {
@@ -84,23 +86,23 @@ class ActorReadAdmissionTest {
     }
 
     @Test void aReceiptForAnotherActionOrKindIsRejected() {
-        rejected(replacing(2, new ActorReadReport.Read(1, Kind.READBACK, C, 0, List.of())));       // not a read action
-        rejected(replacing(2, new ActorReadReport.Read(9, Kind.READBACK, C, 0, List.of())));       // no such action
-        rejected(replacing(2, new ActorReadReport.Read(2, Kind.READ_TOPICS, C, 0, List.of())));    // another kind
-        rejected(replacing(5, new ActorReadReport.Read(5, Kind.READ_WINDOW, C, 3000, List.of()))); // another kind
-        rejected(replacing(4, new ActorReadReport.Read(6, Kind.READ_WINDOW, U, 1000, List.of()))); // a named witness read
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(1), Kind.READBACK, C, 0, List.of())));       // not a read action
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(9), Kind.READBACK, C, 0, List.of())));       // no such action
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(2), Kind.READ_TOPICS, C, 0, List.of())));    // another kind
+        rejected(replacing(5, new ActorReadReport.Read(ActionId.legacy(5), Kind.READ_WINDOW, C, 3000, List.of()))); // another kind
+        rejected(replacing(4, new ActorReadReport.Read(ActionId.legacy(6), Kind.READ_WINDOW, U, 1000, List.of()))); // a named witness read
     }
 
     @Test void aRecordOfAnUndeclaredTopicOrPartitionIsRejected() {
-        rejected(replacing(2, new ActorReadReport.Read(2, Kind.READBACK, C, 0, List.of(seen("other", 0, 0, null, "a")))));
-        rejected(replacing(3, new ActorReadReport.Read(3, Kind.READ_TOPICS, U, 0, List.of(seen("z", 0, 0, null, "a")))));
-        rejected(replacing(4, new ActorReadReport.Read(4, Kind.READ_WINDOW, C, 2000, List.of(seen("t", 0, 0, null, "p")))));
-        rejected(replacing(5, new ActorReadReport.Read(5, Kind.NO_COMMITTED_RECORDS, C, 3000, List.of(seen("u", 0, 0, null, "p")))));
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(2), Kind.READBACK, C, 0, List.of(seen("other", 0, 0, null, "a")))));
+        rejected(replacing(3, new ActorReadReport.Read(ActionId.legacy(3), Kind.READ_TOPICS, U, 0, List.of(seen("z", 0, 0, null, "a")))));
+        rejected(replacing(4, new ActorReadReport.Read(ActionId.legacy(4), Kind.READ_WINDOW, C, 2000, List.of(seen("t", 0, 0, null, "p")))));
+        rejected(replacing(5, new ActorReadReport.Read(ActionId.legacy(5), Kind.NO_COMMITTED_RECORDS, C, 3000, List.of(seen("u", 0, 0, null, "p")))));
     }
 
     @Test void aWindowReadForLessThanItsDeclaredDurationIsRejected() {
-        rejected(replacing(4, new ActorReadReport.Read(4, Kind.READ_WINDOW, C, 1999, List.of(seen("t", 1, 0, null, "p")))));
-        rejected(replacing(5, new ActorReadReport.Read(5, Kind.NO_COMMITTED_RECORDS, C, 0, List.of())));
-        rejected(replacing(2, new ActorReadReport.Read(2, Kind.READBACK, C, 5, List.of(seen("t", 0, 0, null, "a")))));
+        rejected(replacing(4, new ActorReadReport.Read(ActionId.legacy(4), Kind.READ_WINDOW, C, 1999, List.of(seen("t", 1, 0, null, "p")))));
+        rejected(replacing(5, new ActorReadReport.Read(ActionId.legacy(5), Kind.NO_COMMITTED_RECORDS, C, 0, List.of())));
+        rejected(replacing(2, new ActorReadReport.Read(ActionId.legacy(2), Kind.READBACK, C, 5, List.of(seen("t", 0, 0, null, "a")))));
     }
 }

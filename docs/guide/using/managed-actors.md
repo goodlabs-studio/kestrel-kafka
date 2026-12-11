@@ -101,8 +101,7 @@ for the actual default plans. For a packaged-consumer example that does not requ
 ## Implement a reusable executor
 
 The `ActorExecutor` preflight is pure: inspect the whole definition and target without opening clients or a backend.
-Its `Session` receives bootstrap endpoints and each declared non-checkpoint action with its original one-based
-ordinal. Execute actual native operations; retain observations at their proper boundaries, respect interruption,
+Its `Session` receives bootstrap endpoints and each declared non-checkpoint action under the stable id the plan gave it. Execute actual native operations; retain observations at their proper boundaries, respect interruption,
 and report immutable typed claims only after the actions complete. Do not dispatch on catalogue IDs, convert
 expected values into observations, or reinterpret a local timeout as a Kafka response. The engine, not the adapter,
 coordinates checkpoints and evaluates the semantic report contract. External control remains available when an

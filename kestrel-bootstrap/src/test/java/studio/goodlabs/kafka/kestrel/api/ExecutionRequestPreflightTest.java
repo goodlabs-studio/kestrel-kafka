@@ -168,7 +168,7 @@ class ExecutionRequestPreflightTest {
                     .deadline(base.scenario().deadline())
                     .compatibility(new ScenarioCompatibility(CompatibilityRequirements.of(
                             new CompatibilityRequirement.ApiVersions(KnownKafkaIds.PRODUCE, ApiVersionRange.of(3, 9))), ClientProfile.undeclared()))
-                    .buildPortable(base.actorWorkload().orElseThrow());
+                    .buildPortable(base.actorPlan().orElseThrow());
             var preflight = f.kestrel.scenarios().preflight(ExecutionRequest.of(needy).on(f.target()).managed(REF));
             assertEquals(Preflight.Status.UNDETERMINABLE, preflight.status());
             assertEquals(Preflight.Status.UNDETERMINABLE, preflight.target().status());

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -79,13 +80,13 @@ class KafkaActorExecutorTest {
      */
     @Test void anAuthoredPlanQueueingSeveralRecordsBesideAHeldIdentityIsSentInOrderOnceItIsReleased() throws Exception {
         var base = Catalogue.list().stream().filter(e -> e.id().equals("transaction.init-response-loss")).findFirst().orElseThrow().definition();
-        var workload = base.actorWorkload().orElseThrow();
+        var workload = base.actorPlan().orElseThrow();
         var values = List.of("first", "second", "third");
         var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(workload.topic(), 0);
         var queued = values.stream().map(v -> new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Record(
                 new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Fixed(0), v)).toList();
         var actions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action>();
-        for (var action : workload.actions()) {
+        for (var action : workload.operations()) {
             if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce q) {
                 actions.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.QueueProduce(q.actor(), queued));
             } else if (action instanceof studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Readback r) {
@@ -95,7 +96,7 @@ class KafkaActorExecutorTest {
         }
         var expectedLog = java.util.stream.IntStream.range(0, values.size()).mapToObj(i -> new studio.goodlabs.kafka.kestrel.domain.state.StateValue.LogRecord(
                 i, null, values.get(i).getBytes(java.nio.charset.StandardCharsets.UTF_8))).toList();
-        var authoredPlan = new studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload(workload.topic(), workload.actors(), actions);
+        var authoredPlan = studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder.legacy(workload.topic(), workload.actors(), actions);
         var assertions = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
         for (var assertion : base.scenario().assertions()) {
             // the reads the authored plan declares are its own, not those of the plan it was derived from
@@ -109,7 +110,7 @@ class KafkaActorExecutorTest {
         var scenario = base.scenario();
         var authored = new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(
                 "authored.deferred-identity-ordering", scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline()),
-                true, java.util.Optional.of(authoredPlan));
+                new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan(authoredPlan));
         run("authored.deferred-identity-ordering", authored);
     }
 
@@ -125,7 +126,7 @@ class KafkaActorExecutorTest {
             @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
                 var session = real.open(plan, endpoints);
                 return new Session() {
-                    @Override public void execute(int ordinal, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
+                    @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
                     @Override public List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations> reports() { return change.apply(session.reports()); }
                     @Override public void close() { session.close(); }
                 };
@@ -146,7 +147,7 @@ class KafkaActorExecutorTest {
     @Test void anExecutorThatReportsARecordTheClientDidNotReceiveFailsAndOneThatReportsNoReadIsInvalid() throws Exception {
         var tampered = altering(reports -> reports.stream().map(r -> r instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads
                 ? (studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations) new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport(reads.reads().stream()
-                        .map(read -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Read(read.ordinal(), read.kind(), read.isolation(), read.elapsedMillis(),
+                        .map(read -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Read(read.action(), read.kind(), read.isolation(), read.elapsedMillis(),
                                 read.records().stream().map(x -> new studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.ObservedRecord(x.topic(), x.partition(), x.offset(), x.key(), "tampered")).toList()))
                         .toList())
                 : r).toList());

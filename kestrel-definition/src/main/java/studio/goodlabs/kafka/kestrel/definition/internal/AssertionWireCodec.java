@@ -34,10 +34,10 @@ public final class AssertionWireCodec {
                 : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
     }
 
-    public static RemoteProto.ActorReadAssertion actorReadAssertion(ActorReadOracle oracle) {
+    public static RemoteProto.ActorReadAssertion actorReadAssertion(ActorReadOracle oracle, ActionRefs.Form form) {
         var wire = RemoteProto.ActorReadAssertion.newBuilder();
         for (var read : oracle.reads()) {
-            var e = RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(read.ordinal()).setKind(actorReadKind(read.kind())).setIsolation(readIsolation(read.isolation()));
+            var e = RemoteProto.ActorReadExpectation.newBuilder().setAction(ActionRefs.encode(read.action(),form)).setKind(actorReadKind(read.kind())).setIsolation(readIsolation(read.isolation()));
             if (read instanceof ActorReadOracle.Prefix prefix) {
                 for (var topic : prefix.topics()) {
                     var t = RemoteProto.ActorTopicPrefix.newBuilder().setTopic(topic.topic());
@@ -67,10 +67,10 @@ public final class AssertionWireCodec {
         };
     }
 
-    public static RemoteProto.ActorWireAssertion actorWireAssertion(ActorWireOracle oracle) {
+    public static RemoteProto.ActorWireAssertion actorWireAssertion(ActorWireOracle oracle, ActionRefs.Form form) {
         var wire = RemoteProto.ActorWireAssertion.newBuilder();
         for (var expected : oracle.responses()) {
-            var e = RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(expected.ordinal()).setKind(actorWireKind(expected.kind()))
+            var e = RemoteProto.ActorWireExpectation.newBuilder().setAction(ActionRefs.encode(expected.action(),form)).setKind(actorWireKind(expected.kind()))
                     .setMatch(switch (expected.match()) {
                         case EXACT -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT;
                         case NONZERO -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_NONZERO;

@@ -170,7 +170,7 @@ func TestQuickstart_aProducerThatRetriesRecoversFromARetriableErrorAndTheRunPass
 		backendOptions["executable"] = executable
 	}
 
-	created, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{
+	created, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{RequiredFeatures: withContract(nil),
 		IdempotencyKey: "quickstart-1",
 		Definition:     definition,
 		Target:         &remotev1.ExecutionTarget{Backend: "kfake", BackendOptions: backendOptions},
@@ -251,4 +251,9 @@ func TestQuickstart_aProducerThatRetriesRecoversFromARetriableErrorAndTheRunPass
 		}
 	}
 	// --8<-- [end:quickstart-verdict]
+}
+
+// withContract adds the feature every definition needs (scenario.workload-contract.v1) to the features a request lists.
+func withContract(features []string) []string {
+	return append(append([]string(nil), features...), "scenario.workload-contract.v1")
 }

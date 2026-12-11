@@ -96,10 +96,10 @@ class CrossClientScenarioTest {
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
 
                 RemoteProto.ValidateScenarioResponse validation = scenarios.validateScenario(
-                        RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).build());
+                        RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").build());
                 assertThat(validation.getDefinitionDigest()).isNotBlank();
                 RemoteProto.Operation created = scenarios.createRun(
-                        RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1").setDefinition(definition)
+                        RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                                 .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kfake")
                                         .putBackendOptions("executable", System.getProperty("kestrel.sidecar")))
                                 .build());

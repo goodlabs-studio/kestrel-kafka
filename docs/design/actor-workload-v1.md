@@ -5,7 +5,9 @@
 Implementation increment of the consumer API and portable workload proposals.
 Not the final Java API, general composition model, or complete portable workload API.
 
-A concrete remote `ScenarioDefinition.actor_workload` describes one topic, named
+Every action has a stable id (the id form) or is identified by its one-based position (the legacy-ordinal form the catalogue revisions keep), and every reference to an earlier action, every receipt and the completion list use the plan's own form; see [the portable model revision](java-remote-mapping.md#the-portable-model-revision-issue-525-s5).
+
+A concrete remote `ScenarioDefinition.workload.actor_plan` (the `WorkloadContract` union) describes one topic, named
 native client actors and a finite ordered control lane. Producers can have several
 outstanding operations; group members poll concurrently until explicitly closed.
 The actor identity is not a broker connection. Every actor must open once and

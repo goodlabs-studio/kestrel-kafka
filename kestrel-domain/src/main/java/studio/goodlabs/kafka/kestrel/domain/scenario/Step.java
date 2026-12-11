@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.ObservationRef;
 
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
@@ -58,6 +60,9 @@ public sealed interface Step {
             Objects.requireNonNull(selector, "selector");
         }
 
+        /** The reference {@code AwaitObservation} waits for. */
+        public ObservationRef observation() { return new ObservationRef(id); }
+
         @Override
         public Set<CapabilityId> requiredCapabilities() {
             var required = new java.util.HashSet<>(new FaultRule(id, selector,
@@ -72,6 +77,8 @@ public sealed interface Step {
     /** Await the recorded match of a definitely prepared observation. Does not arm or consume a rule or match. */
     record AwaitObservation(RuleId id, Optional<Duration> timeout) implements Step {
         public AwaitObservation(RuleId id) { this(id, Optional.empty()); }
+        /** Waits for the observation a {@link PrepareObservation} prepared. */
+        public static AwaitObservation on(ObservationRef observation) { return new AwaitObservation(observation.rule()); }
         public AwaitObservation {
             Objects.requireNonNull(id, "id"); Objects.requireNonNull(timeout);
             timeout.ifPresent(t -> { if(t.isZero() || t.isNegative() || t.compareTo(Duration.ofMillis(120000))>0 || t.toMillis()==0) throw new IllegalArgumentException("invalid observation timeout"); });
@@ -320,6 +327,16 @@ public sealed interface Step {
      * session is never read after it has closed.
      */
     record Witness(String name, StateRequest request, WitnessTiming timing) implements Step {
+        /** A witness step together with the typed reference an oracle takes, so the name and the kind of its query are written once. */
+        public record Declared<Q extends studio.goodlabs.kafka.kestrel.domain.state.StateQuery>(Witness step, WitnessRef<Q> ref) {}
+
+        /** Declares a witness of a query: the step to add to the definition and the {@link WitnessRef} that names it, of the query's own kind. */
+        public static <Q extends studio.goodlabs.kafka.kestrel.domain.state.StateQuery> Declared<Q> of(String name, Q query,
+                WitnessTiming timing) {
+            @SuppressWarnings("unchecked") var kind = (Class<Q>) query.getClass();
+            return new Declared<>(new Witness(name, StateRequest.unordered(query), timing), new WitnessRef<>(name, kind));
+        }
+
         public Witness {
             Objects.requireNonNull(name, "name");
             if (name.isBlank()) {

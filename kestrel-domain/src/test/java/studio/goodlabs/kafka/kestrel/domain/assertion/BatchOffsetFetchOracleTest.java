@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -23,9 +25,9 @@ class BatchOffsetFetchOracleTest {
     private static ResponseErrors.EntityError group(String g,int code){return new ResponseErrors.EntityError(new ResponseErrors.Entity.Group(g),KafkaErrorCode.of(code));}
     private static ResponseErrors.EntityError part(String g,int code){return new ResponseErrors.EntityError(new ResponseErrors.Entity.Partition(new PartitionReference(new TopicReference.Resolved(P.topic()),P.partition())),KafkaErrorCode.of(code),Optional.of(g));}
     private static ScenarioEvent.ResponseWritten answer(List<ResponseErrors.EntityError> codes,boolean truncated){return new ScenarioEvent.ResponseWritten(new EventId("e2"),2,Instant.EPOCH,new RequestId("r1"),Optional.empty(),Optional.of(new ResponseErrors(Optional.empty(),codes,truncated)),OptionalInt.empty(),Optional.empty(),Optional.of(new EventId("e1")));}
-    private static Evidence evidence(List<ScenarioEvent> trace,List<GroupOffsetResult> results){return new Evidence(trace,Map.of("before",topology(0),"after",topology(trace.size())),Optional.of(new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",1,results)))));}
+    private static Evidence evidence(List<ScenarioEvent> trace,List<GroupOffsetResult> results){return new Evidence(trace,Map.of("before",topology(0),"after",topology(trace.size())),Optional.of(new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",ActionId.legacy(1),results)))));}
     @Test void mixedBatchRequiresExactOrderedAndAttributedEvidence(){
-        var oracle=new BatchOffsetFetchOracle("reader",1,P,0,"before","after",MIXED,Optional.empty(),Optional.empty());
+        var oracle=new BatchOffsetFetchOracle("reader",ActionRef.legacy(1),P,0,"before","after",MIXED,Optional.empty(),Optional.empty());
         var r=req(List.of("a","b","c"),false,false,0);
         var codes=List.of(group("a",0),part("a",0),group("b",14),group("c",16));
         assertTrue(oracle.evaluate(evidence(List.of(r,answer(codes,false)),MIXED)).passed());
@@ -45,7 +47,7 @@ class BatchOffsetFetchOracleTest {
     private static ScenarioEvent.ResponseWritten response(long n,long r,List<ResponseErrors.EntityError> codes){return new ScenarioEvent.ResponseWritten(new EventId("e"+n),n,Instant.EPOCH,new RequestId("r"+r),Optional.empty(),Optional.of(new ResponseErrors(Optional.empty(),codes,false)),OptionalInt.empty(),Optional.empty(),Optional.of(new EventId("e"+r)));}
     private static ScenarioEvent.FaultApplied applied(RuleId rule,RequestPhase phase,long r){return new ScenarioEvent.FaultApplied(new EventId("e2"),2,Instant.EPOCH,rule,new RequestId("r"+r),phase,"return-partition-error",Optional.of(new EventId("e1")));}
     @Test void faultMustActuallyApplyToTheBatchBeforeItsResponse(){
-        var rule=new RuleId("loading");var oracle=new BatchOffsetFetchOracle("reader",1,P,0,"before","after",MIXED,Optional.of(rule),Optional.empty());
+        var rule=new RuleId("loading");var oracle=new BatchOffsetFetchOracle("reader",ActionRef.legacy(1),P,0,"before","after",MIXED,Optional.of(rule),Optional.empty());
         var request=request(1,List.of("a","b","c"),"conn");var codes=List.of(group("a",0),part("a",0),group("b",14),group("c",16));
         var answer=response(3,1,codes);
         assertTrue(oracle.evaluate(evidence(List.of(request,applied(rule,RequestPhase.BEFORE_APPLY,1),answer),MIXED)).passed());
@@ -55,12 +57,12 @@ class BatchOffsetFetchOracleTest {
     }
     @Test void retryCannotUseAnotherConnectionOnTheSameBroker(){
         var retry=List.of(MIXED.get(0),new GroupOffsetResult("b",0,OptionalLong.of(11)));
-        var oracle=new BatchOffsetFetchOracle("reader",2,P,0,"before","after",retry,Optional.empty(),Optional.of("previous"));
+        var oracle=new BatchOffsetFetchOracle("reader",ActionRef.legacy(2),P,0,"before","after",retry,Optional.empty(),Optional.of("previous"));
         var events=new ArrayList<ScenarioEvent>(List.of(request(1,List.of("a","b","c"),"conn"),response(2,1,List.of(group("a",0),part("a",0),group("b",14),group("c",16))),request(3,List.of("a","b"),"conn"),response(4,3,List.of(group("a",0),part("a",0),group("b",0),part("b",0)))));
-        var snapshots=Map.of("previous",topology(0),"before",topology(2),"after",topology(4));var report=Optional.<WorkloadObservations>of(new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",2,retry))));
+        var snapshots=Map.of("previous",topology(0),"before",topology(2),"after",topology(4));var report=Optional.<WorkloadObservations>of(new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",ActionId.legacy(2),retry))));
         assertTrue(oracle.evaluate(new Evidence(events,snapshots,report)).passed());
         events.set(2,request(3,List.of("a","b"),"other"));assertFalse(oracle.evaluate(new Evidence(events,snapshots,report)).passed());
         assertThrows(AssertionEvidenceException.class,()->oracle.evaluate(new Evidence(events,snapshots,Optional.empty())));
-        assertThrows(IllegalArgumentException.class,()->new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",2,retry),new BatchOffsetFetchReport.Receipt("other",2,retry))));
+        assertThrows(IllegalArgumentException.class,()->new BatchOffsetFetchReport(List.of(new BatchOffsetFetchReport.Receipt("reader",ActionId.legacy(2),retry),new BatchOffsetFetchReport.Receipt("other",ActionId.legacy(2),retry))));
     }
 }

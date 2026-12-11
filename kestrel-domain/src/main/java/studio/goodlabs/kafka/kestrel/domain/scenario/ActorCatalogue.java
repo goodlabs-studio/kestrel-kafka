@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -90,7 +91,7 @@ final class ActorCatalogue {
         actions.add(new Close("first")); actions.add(new Close("writer")); steps.add(new Step.AwaitWorkload());
         assertions.add(new GroupChurnOracle(group,topic,2,"routing-start","split","after","routing-end",!coop));
         String description=coop?"Cooperative member add/remove retains the unrevoked partition and the coordinator.":"Explicit LeaveGroup removes one member and the surviving member rejoins and consumes every partition on the same coordinator.";
-        return entry(id,description,parameters,args,topic,group,2,steps,assertions,new ActorWorkload(topic,actors,actions));
+        return entry(id,description,parameters,args,topic,group,2,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
     private static Catalogue.Entry pipeline(List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"); var partition=new TopicPartition(topic,0); var hold=new RuleId("held-head");
@@ -118,9 +119,9 @@ final class ActorCatalogue {
         assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),partition,"warm","final",1,5));
         List<StateValue.LogRecord> records=new ArrayList<>(); records.add(new StateValue.LogRecord(0,null,"warm".getBytes(StandardCharsets.UTF_8)));
         for(int i=0;i<5;i++) records.add(new StateValue.LogRecord(i+1,null,("b"+i).getBytes(StandardCharsets.UTF_8)));
-        assertions.add(new ExactLogOracle("records",partition,0,6,records));
+        assertions.add(new ExactLogOracle(WitnessRef.log("records"),partition,0,6,records));
         return entry(PIPELINE,"A non-idempotent producer pipelines five records behind an applied held response, receives no early callback, then completes in send order.",parameters,args,topic,"",1,steps,assertions,
-                new ActorWorkload(topic,List.of(Actor.producer("writer",5)),actions));
+                PlanBuilder.legacy(topic,List.of(Actor.producer("writer",5)),actions));
     }
     private static Catalogue.Entry produceRecovery(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"); var p=new TopicPartition(topic,0);
@@ -159,9 +160,9 @@ final class ActorCatalogue {
             expected.add(expected(3,"raw-ambiguous"));
         }
         steps.add(new Step.AwaitWorkload()); steps.add(txLog("records",p,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
-        assertions.add(new ExactLogOracle("records",p,0,expected.size(),logRecords(expected)));
+        assertions.add(new ExactLogOracle(WitnessRef.log("records"),p,0,expected.size(),logRecords(expected)));
         String description=shortfall?"Applied replica shortfall: identical retry and continued native producer, followed by one exact Produce v7 receiving the actual error despite a durable append.":"Before-apply disconnect with native retry and one durable copy, using the declared producer profile.";
-        return entry(id,description,parameters,args,topic,"",1,steps,assertions,new ActorWorkload(topic,actors,actions));
+        return entry(id,description,parameters,args,topic,"",1,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
     private static Catalogue.Entry duplicateSequence(List<Fragment.Parameter> parameters, Map<String,String> args) {
         String topic=args.get("topic"); var p=new TopicPartition(topic,0);
@@ -181,8 +182,8 @@ final class ActorCatalogue {
         assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"before-raw","after-raw",1,1));
         assertions.add(new PartitionRequestWindowOracle(KafkaApiKey.of(0),p,"after-raw","after-native",1,1));
         // These are synthetic before-apply errors: the native client's success is not evidence of a durable append.
-        assertions.add(new ExactLogOracle("records",p,0,1,logRecords(List.of(expected(0,"seed")))));
-        return entry(DUPLICATE,"Exact Produce v7 relays DUPLICATE_SEQUENCE_NUMBER once; a fresh native idempotent client completes on that error without resending.",parameters,args,topic,"",1,steps,assertions,new ActorWorkload(topic,actors,actions));
+        assertions.add(new ExactLogOracle(WitnessRef.log("records"),p,0,1,logRecords(List.of(expected(0,"seed")))));
+        return entry(DUPLICATE,"Exact Produce v7 relays DUPLICATE_SEQUENCE_NUMBER once; a fresh native idempotent client completes on that error without resending.",parameters,args,topic,"",1,steps,assertions,PlanBuilder.legacy(topic,actors,actions));
     }
     private static FaultRule duplicateRule(RuleId rule,TopicPartition p) {
         return new FaultRule(rule,RequestSelector.of(KafkaApiKey.of(0),p.topic(),p.partition(),new Occurrence(1,OccurrenceScope.CLUSTER)),
@@ -208,10 +209,10 @@ final class ActorCatalogue {
         actions.add(new AwaitAcks("writer",60000)); actions.add(new EndTransaction("writer",true,60000,0)); actions.add(new Close("writer"));
         var expected=List.of(expected(0,value)); actions.add(new Readback(ReadIsolation.READ_COMMITTED,expected)); steps.add(new Step.AwaitWorkload());
         steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
-        List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle("visible",partition,0,2,logRecords(expected)));
+        List<Assertion> assertions=List.of(new FaultAppliedAssertion(rule,1),new ExactLogOracle(WitnessRef.log("visible"),partition,0,2,logRecords(expected)));
         String description="The coordinator applies the request, all its admitted sockets are severed while the response is held, and the hold is independently proven discarded with the lost connection. Native Produce succeeds, commit succeeds, and the committed record appears exactly once.";
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.transactionalProducer("writer",txn)),actions)));
     }
     private static Catalogue.Entry transaction(String id,List<Fragment.Parameter> parameters,Map<String,String> args) {
         String topic=args.get("topic"), txn=topic+"-txn";
@@ -255,7 +256,7 @@ final class ActorCatalogue {
             } else {
                 actions.add(new NoCommittedRecords(0,4000));
                 at(actions,steps,"aborted",List.of(txLog("aborted",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.WHEN_REACHED)));
-                assertions.add(new ExactLogOracle("aborted",partition,0,2,List.of()));
+                assertions.add(new ExactLogOracle(WitnessRef.log("aborted"),partition,0,2,List.of()));
                 txWrite(actions,"writer","kept"); actions.add(new EndTransaction("writer",true,60000,0));
                 physical.add(expected(2,"kept")); visible.add(expected(2,"kept"));
                 description="Applied abort response lost; abort completes, nothing is read_committed before the same producer's next transaction, then only the new committed record is visible.";
@@ -268,10 +269,10 @@ final class ActorCatalogue {
         steps.add(txLog("physical",partition,ReadIsolation.READ_UNCOMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         steps.add(txLog("visible",partition,ReadIsolation.READ_COMMITTED,Step.WitnessTiming.AFTER_WORKLOAD));
         long end=physical.size()*2L;
-        assertions.add(new ExactLogOracle("physical",partition,0,end,logRecords(physical)));
-        assertions.add(new ExactLogOracle("visible",partition,0,end,logRecords(visible)));
+        assertions.add(new ExactLogOracle(WitnessRef.log("physical"),partition,0,end,logRecords(physical)));
+        assertions.add(new ExactLogOracle(WitnessRef.log("visible"),partition,0,end,logRecords(visible)));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,parameters,args,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private static void txWrite(List<Action> actions,String actor,String value) {
         actions.add(new BeginTransaction(actor)); actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value)),60000));

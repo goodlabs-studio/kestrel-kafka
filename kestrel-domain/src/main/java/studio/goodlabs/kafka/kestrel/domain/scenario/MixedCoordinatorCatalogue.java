@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.*;
@@ -31,7 +32,7 @@ final class MixedCoordinatorCatalogue {
         var keys=List.of(new CoordinatorKey(a,0),new CoordinatorKey(b,15),new CoordinatorKey(c,0));int first=actions.size()+1;
         actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,keys,false,20000));
         at(actions,steps,"mixed",topology("mixed",groups));
-        assertions.add(new CoordinatorLookupOracle("probe",first,"before","mixed",CoordinatorKind.GROUP,4,keys,Optional.of(fault)));
+        assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(first),"before","mixed",CoordinatorKind.GROUP,4,keys,Optional.of(fault)));
         join(actions,steps,assertions,"member-a",a,0,first,"mixed","joined-a",groups);
         join(actions,steps,assertions,"member-c",c,1,first,"joined-a","joined-c",groups);
         // Check the first member again after the second has joined, as in the original test.
@@ -39,21 +40,21 @@ final class MixedCoordinatorCatalogue {
         assertions.add(new GroupMembershipOracle(a,"both-members-a",1,"joined-a-membership",GroupMembershipOracle.Relation.SAME,""));
         int retry=actions.size()+1;var retryKeys=List.of(new CoordinatorKey(b,0));actions.add(new LookupCoordinator("probe",CoordinatorKind.GROUP,4,retryKeys,false,20000));
         at(actions,steps,"recovered",topology("recovered",groups));
-        assertions.add(new CoordinatorLookupOracle("probe",retry,"joined-c","recovered",CoordinatorKind.GROUP,4,retryKeys,Optional.empty()));
+        assertions.add(new CoordinatorLookupOracle("probe",ActionRef.legacy(retry),"joined-c","recovered",CoordinatorKind.GROUP,4,retryKeys,Optional.empty()));
         // B was deliberately failed and must later name broker 1; use an explicit placement verdict on the successful retry.
         assertions.add(new CoordinatorPlacementOracle(b,1,"before","recovered"));
         actions.add(new Close("member-a"));actions.add(new Close("member-c"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="An exact FindCoordinator v4 batch spans two independently established group coordinators and one per-key failure. Both successful entries bind classic group actors directly, and exact JoinGroup/SyncGroup and membership evidence prove they work there. A later lookup for the failed group succeeds on its own coordinator.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("member-a",a),Actor.classicGroupWire("member-c",c)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("member-a",a),Actor.classicGroupWire("member-c",c)),actions)));
     }
     private static void join(List<Action> a,List<Step> s,List<Assertion> verdicts,String actor,String group,int broker,int lookup,String before,String after,Set<String> groups){
-        a.add(new Open(actor));int ordinal=a.size()+1;a.add(new BindGroupCoordinator(actor,"probe",lookup,20000));
+        a.add(new Open(actor));int ordinal=a.size()+1;a.add(new BindGroupCoordinator(actor,"probe",ActionRef.legacy(lookup),20000));
         a.add(new GroupExchange(actor,GroupOperation.JOIN_PHASE_ONE,79,OptionalLong.empty(),false,20000,""));
         a.add(new GroupExchange(actor,GroupOperation.JOIN,0,OptionalLong.empty(),false,20000,""));
         a.add(new GroupExchange(actor,GroupOperation.SYNC,0,OptionalLong.empty(),false,20000,""));
         at(a,s,after,topology(after,groups),witness(after+"-membership",new StateQuery.GroupState(group)));
-        verdicts.add(new GroupBindingOracle(actor,ordinal,"probe",lookup,group,broker,before,after));
+        verdicts.add(new GroupBindingOracle(actor,ActionRef.legacy(ordinal),"probe",ActionRef.legacy(lookup),group,broker,before,after));
         verdicts.add(new GroupTrafficOracle(group,before,after,List.of(new GroupTrafficOracle.Expected(11,2,2,before,Set.of(0,79)),new GroupTrafficOracle.Expected(14,1,1,before,Set.of(0))),List.of(11,11,14),false));
         verdicts.add(new GroupMembershipOracle(group,after+"-membership",1,"",GroupMembershipOracle.Relation.ANY,before));
     }

@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -27,16 +28,16 @@ final class ControllerCatalogue {
         probe("retained",0);at("before-first",offsets("before-first"));int first=actions.size()+1;
         actions.add(new ControllerExchange("native",true,0,topic+"-first",1,false,20000));
         at("advertise",offsets("first-done"),patch(metadata,3));
-        assertions.add(new ControllerCreateOracle("native",first,"before-first","first-done",0,0));
+        assertions.add(new ControllerCreateOracle("native",ActionRef.legacy(first),"before-first","first-done",0,0));
         probe("retained",1);probe("fresh",1);actions.add(new Close("fresh"));steps.add(new Step.AwaitFaultApplied(metadata,Duration.ofSeconds(20)));
         at("before-follow",offsets("before-follow"));int follow=actions.size()+1;
         actions.add(new ControllerExchange("native",true,1,topic+"-follow",64,true,45000));
         at("withdraw",offsets("follow-done"),new Step.DisarmFault(metadata));
-        assertions.add(new ControllerCreateOracle("native",follow,"before-follow","follow-done",1,0));
+        assertions.add(new ControllerCreateOracle("native",ActionRef.legacy(follow),"before-follow","follow-done",1,0));
         probe("retained",0);actions.add(new Close("retained"));actions.add(new Close("native"));steps.add(new Step.AwaitWorkload());
         String description="The native controller remains broker zero. A persistent Metadata advertisement patch names broker one (the original also armed a DescribeCluster patch, but no client request or assertion of the scenario ever exercised it, and a rule that never matches leaves a run INVALID); exact retained and fresh all-topics Metadata observe the change, and the same refreshing native admin client sends a successful creation to broker one, independently correlated with actual delegation to broker zero. Withdrawal restores the next retained answer.";
         var scenario=new Scenario(ID,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(ID,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.wire("retained"),Actor.wire("native"),Actor.wire("fresh")),actions)));
+        return new Catalogue.Entry(ID,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("retained"),Actor.wire("native"),Actor.wire("fresh")),actions)));
     }
     private void probe(String actor,int broker){actions.add(new ControllerExchange(actor,false,broker,"",0,false,10000));}
     private Step.Inject patch(RuleId id,int api){return new Step.Inject(new FaultRule(id,new RequestSelector(KafkaApiKey.of(api),Optional.empty(),Optional.empty(),Occurrence.persistent(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_SEND,new RuleAction.PatchResponse(List.of(new ResponsePatch.SetControllerId(1)))));}

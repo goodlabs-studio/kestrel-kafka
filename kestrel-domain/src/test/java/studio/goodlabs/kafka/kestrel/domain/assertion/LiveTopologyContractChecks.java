@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Instant;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -41,16 +43,16 @@ public final class LiveTopologyContractChecks {
         var d=fixture(BrokerLifecycleOracle.Kind.ADD);d.trace.set(4,req(5,0,2,"new",0,true));invalid(()->d.oracle.evaluate(d.evidence()));
         var e=fixture(BrokerLifecycleOracle.Kind.ADD);e.trace.set(5,response(6,5,6));check(!e.oracle.evaluate(e.evidence()).passed());
         var g=fixture(BrokerLifecycleOracle.Kind.ADD);g.witnesses.remove("ready");invalid(()->g.oracle.evaluate(g.evidence()));
-        var report=new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("writer",2,List.of(new KeyedBatchReport.Record(0,0,"key-a","a"),new KeyedBatchReport.Record(1,0,"key-b","b")))));
-        var oracle=new KeyedLogOracle("writer",List.of(2),"t",List.of("p0","p1"));
+        var report=new KeyedBatchReport(List.of(new KeyedBatchReport.Receipt("writer",ActionId.legacy(2),List.of(new KeyedBatchReport.Record(0,0,"key-a","a"),new KeyedBatchReport.Record(1,0,"key-b","b")))));
+        var oracle=new KeyedLogOracle("writer",List.of(ActionRef.legacy(2)),"t",List.of("p0","p1"));
         var logs=new HashMap<String,StateSnapshot>();logs.put("p0",log(0,List.of(new StateValue.LogRecord(0,"key-a".getBytes(),"a".getBytes())),true));logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"key-b".getBytes(),"b".getBytes())),true));
         check(oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))).passed());invalid(()->oracle.evaluate(new Evidence(List.of(),logs,Optional.empty())));
         logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"wrong".getBytes(),"b".getBytes())),true));check(!oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))).passed());logs.put("p1",log(1,List.of(new StateValue.LogRecord(0,"key-b".getBytes(),"b".getBytes())),false));invalid(()->oracle.evaluate(new Evidence(List.of(),logs,Optional.of(report))));
         var batch=new ProduceKeyed("writer",List.of(new KeyedRecord("k","v")),1,2,List.of(1),1000);
         invalid(()->new ProduceKeyed("writer",batch.records(),1,2,List.of(2),1000));invalid(()->new ProduceKeyed("writer",batch.records(),2,2,List.of(1),1000));invalid(()->new OpenKeyedProducer("writer",2000,1000));
-        invalid(()->new ActorWorkload("t",List.of(Actor.producer("writer",1)),List.of(new Open("writer"),batch,new Close("writer"))));
-        invalid(()->new ActorWorkload("t",List.of(Actor.producer("writer",1),Actor.manualGroupConsumer("reader","g")),List.of(new OpenKeyedProducer("writer",200,2000),new OpenGroupConsumer("reader",ResetPolicy.EARLIEST),new PollProduced("reader","writer",4,1000),batch,new Close("reader"),new Close("writer"))));
-        var keyed=new ActorWorkload("t",List.of(Actor.producer("writer",1)),List.of(new OpenKeyedProducer("writer",200,2000),batch,new Close("writer")));invalid(()->keyed.validateAgainst(List.of(),1));
+        invalid(()->PlanBuilder.legacy("t",List.of(Actor.producer("writer",1)),List.of(new Open("writer"),batch,new Close("writer"))));
+        invalid(()->PlanBuilder.legacy("t",List.of(Actor.producer("writer",1),Actor.manualGroupConsumer("reader","g")),List.of(new OpenKeyedProducer("writer",200,2000),new OpenGroupConsumer("reader",ResetPolicy.EARLIEST),new PollProduced("reader","writer",ActionRef.legacy(4),1000),batch,new Close("reader"),new Close("writer"))));
+        var keyed=PlanBuilder.legacy("t",List.of(Actor.producer("writer",1)),List.of(new OpenKeyedProducer("writer",200,2000),batch,new Close("writer")));invalid(()->keyed.validateAgainst(List.of(),1));
         System.out.println(count+" live topology contract checks passed");
     }
     public static void main(String[] args){run();}

@@ -116,7 +116,7 @@ class RemoteScenariosTest {
     }
 
     private static RemoteProto.ScenarioDefinition.Builder definition() {
-        return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n")
+        return RemoteProto.ScenarioDefinition.newBuilder().setSchemaVersion(1).setName("n").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()))
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
                 .setDeadlineMillis(1000)
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
@@ -139,7 +139,7 @@ class RemoteScenariosTest {
                 .isEqualTo(Fingerprint.ofDefinition(definition().putArguments("b", "2").putArguments("a", "1").build()));
         assertThat(Fingerprint.ofDefinition(definition().setName("m").build())).isNotEqualTo(base);
         assertThat(Fingerprint.ofDefinition(definition().setDeadlineMillis(1001).build())).isNotEqualTo(base);
-        assertThat(Fingerprint.ofDefinition(definition().setExternalWorkload(true).build())).isNotEqualTo(base);
+        assertThat(Fingerprint.ofDefinition(definition().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance())).build())).isNotEqualTo(base);
         assertThat(Fingerprint.ofDefinition(definition().putArguments("a", "1").build())).isNotEqualTo(base);
         RemoteProto.ScenarioStep await = RemoteProto.ScenarioStep.newBuilder()
                 .setAwaitObservation(RemoteProto.AwaitObservationStep.newBuilder().setRuleId("obs")).build();

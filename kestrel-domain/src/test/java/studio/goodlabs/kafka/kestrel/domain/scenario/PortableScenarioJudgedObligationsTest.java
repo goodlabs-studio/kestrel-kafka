@@ -47,7 +47,7 @@ class PortableScenarioJudgedObligationsTest {
             var plan = entry.actorWorkload();
             if (plan.isEmpty() || ActorReadAdmission.oracle(plan.get()).isEmpty()) continue;
             var stripped = without(entry.scenario(), ActorReadOracle.class, other(entry));
-            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, true, plan), entry.id());
+            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
             assertTrue(e.getMessage().contains("read"), e.getMessage());
             checked++;
         }
@@ -60,7 +60,7 @@ class PortableScenarioJudgedObligationsTest {
             var plan = entry.actorWorkload();
             if (plan.isEmpty() || ActorWireAdmission.oracle(plan.get()).isEmpty()) continue;
             var stripped = without(entry.scenario(), ActorWireOracle.class, other(entry));
-            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, true, plan), entry.id());
+            var e = assertThrows(IllegalArgumentException.class, () -> new PortableScenario(stripped, new WorkloadContract.ActorPlan(plan.get())), entry.id());
             assertTrue(e.getMessage().contains("wire"), e.getMessage());
             checked++;
         }
@@ -71,7 +71,7 @@ class PortableScenarioJudgedObligationsTest {
         var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "3", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
         assertTrue(ActorReadAdmission.oracle(plan).isPresent() && ActorWireAdmission.oracle(plan).isPresent());
-        var again = new PortableScenario(entry.scenario(), true, Optional.of(plan));
+        var again = new PortableScenario(entry.scenario(), new WorkloadContract.ActorPlan(plan));
         assertEquals(entry.definition(), again);
     }
 

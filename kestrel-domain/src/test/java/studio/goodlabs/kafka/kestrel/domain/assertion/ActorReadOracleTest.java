@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -21,20 +23,20 @@ class ActorReadOracleTest {
     private static final ReadIsolation U = ReadIsolation.READ_UNCOMMITTED;
     private static final ReadIsolation C = ReadIsolation.READ_COMMITTED;
     private static final ActorReadOracle ORACLE = new ActorReadOracle(List.of(
-            new ActorReadOracle.Prefix(4, Kind.READBACK, U, List.of(new ActorReadOracle.TopicPrefix("t", List.of(
+            new ActorReadOracle.Prefix(ActionRef.legacy(4), Kind.READBACK, U, List.of(new ActorReadOracle.TopicPrefix("t", List.of(
                     new ReadbackOracle.ExpectedRecord(0, 0, null, "a"), new ReadbackOracle.ExpectedRecord(0, 2, "", "b"),
                     new ReadbackOracle.ExpectedRecord(1, 0, "k", "c"))))),
-            new ActorReadOracle.Prefix(6, Kind.READ_TOPICS, C, List.of(
+            new ActorReadOracle.Prefix(ActionRef.legacy(6), Kind.READ_TOPICS, C, List.of(
                     new ActorReadOracle.TopicPrefix("x", List.of(new ReadbackOracle.ExpectedRecord(0, 0, null, "x0"))),
                     new ActorReadOracle.TopicPrefix("y", List.of(new ReadbackOracle.ExpectedRecord(0, 0, null, "y0"))))),
-            new ActorReadOracle.Window(8, Kind.READ_WINDOW, C, "t", 0, List.of("p", "q")),
-            new ActorReadOracle.Window(9, Kind.NO_COMMITTED_RECORDS, C, "t", 1, List.of())));
+            new ActorReadOracle.Window(ActionRef.legacy(8), Kind.READ_WINDOW, C, "t", 0, List.of("p", "q")),
+            new ActorReadOracle.Window(ActionRef.legacy(9), Kind.NO_COMMITTED_RECORDS, C, "t", 1, List.of())));
 
     private static ActorReadReport.ObservedRecord seen(String t, int p, long o, String k, String v) {
         return new ActorReadReport.ObservedRecord(t, p, o, k, v);
     }
     private static ActorReadReport.Read read(int ordinal, Kind kind, ReadIsolation iso, long elapsed, ActorReadReport.ObservedRecord... records) {
-        return new ActorReadReport.Read(ordinal, kind, iso, elapsed, List.of(records));
+        return new ActorReadReport.Read(ActionId.legacy(ordinal), kind, iso, elapsed, List.of(records));
     }
     private static ActorReadReport.Read readback(ReadIsolation iso, ActorReadReport.ObservedRecord... records) { return read(4, Kind.READBACK, iso, 0, records); }
     private static ActorReadReport.Read topics(ActorReadReport.ObservedRecord... records) { return read(6, Kind.READ_TOPICS, C, 0, records); }
@@ -52,11 +54,11 @@ class ActorReadOracleTest {
     }
     private static List<ActorReadReport.Read> with(int ordinal, ActorReadReport.Read replacement) {
         var all = new ArrayList<ActorReadReport.Read>();
-        for (var r : complete()) all.add(r.ordinal() == ordinal ? replacement : r);
+        for (var r : complete()) all.add(r.action().equals(ActionId.legacy(ordinal)) ? replacement : r);
         return all;
     }
     private static List<ActorReadReport.Read> without(int ordinal) {
-        return complete().stream().filter(r -> r.ordinal() != ordinal).toList();
+        return complete().stream().filter(r -> !r.action().equals(ActionId.legacy(ordinal))).toList();
     }
     private static boolean passes(List<ActorReadReport.Read> reads) { return ORACLE.evaluate(evidence(reads)).passed(); }
     private static void check(boolean condition) { if (!condition) throw new AssertionError(); }

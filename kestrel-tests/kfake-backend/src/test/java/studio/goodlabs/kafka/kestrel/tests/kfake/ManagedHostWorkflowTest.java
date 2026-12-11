@@ -92,7 +92,7 @@ class ManagedHostWorkflowTest {
 
     /** The catalogue scenario at exactly this (id, revision); there is no default revision. */
     private static RemoteProto.CatalogueScenario instantiate(Wire wire, String id, String revision) {
-        return wire.catalogue().instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().setId(id).setRevision(revision)
+        return wire.catalogue().instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(id).setRevision(revision)
                 .addAllRequiredFeatures(wire.features()).build());
     }
 
@@ -106,7 +106,7 @@ class ManagedHostWorkflowTest {
 
     /** The consumer-owned lane for a typed plan: an explicit binding naming the client that will drive it. */
     private static RemoteProto.CreateRunRequest external(String key, RemoteProto.ScenarioDefinition definition, Wire wire) {
-        return RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target())
+        return RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target())
                 .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("consumer-client"))
                 .addAllRequiredFeatures(wire.features()).build();
     }
@@ -137,14 +137,14 @@ class ManagedHostWorkflowTest {
             assertThat(providers.getExecutors(0).getClientProfile().getLibrary()).startsWith("apache-kafka-java/");
 
             var definition = definition(wire, LOST_RESPONSE, "2");
-            var ready = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition)
+            var ready = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             // At target depth the host asked the real kfake backend its static question: established, never qualification.
             assertThat(ready.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
             assertThat(ready.getDepth()).isEqualTo(RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_TARGET);
             assertThat(ready.getInspection().getDefinitionDigest()).isNotBlank();
 
-            var request = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("reuse-1").setDefinition(definition)
+            var request = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("reuse-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
                     .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build();
             var created = wire.scenarios().createManagedRun(request);
@@ -160,7 +160,7 @@ class ManagedHostWorkflowTest {
             assertThat(done.getExecution().getManagedExecutor().getReference()).isEqualTo(reference());
             // The typed completion the provider actually produced is retained, with the independent evidence of the run.
             assertThat(done.hasActorReport()).isTrue();
-            assertThat(done.getActorReport().getCompletedActionsCount()).isEqualTo(definition.getActorWorkload().getActionsCount());
+            assertThat(done.getActorReport().getCompletedCount()).isEqualTo(definition.getWorkload().getActorPlan().getActionsCount());
             assertThat(done.hasEvidence()).isTrue();
             var export = wire.scenarios().exportRunReport(RemoteProto.ExportRunReportRequest.newBuilder().setRunId(runId).build());
             assertThat(export.getActorReport()).isEqualTo(done.getActorReport());
@@ -175,7 +175,7 @@ class ManagedHostWorkflowTest {
     @Test void theSameKeyWithAnotherModeOrProviderConflictsAndAnUnknownProviderCreatesNothing() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
             var definition = definition(wire, LOST_RESPONSE, "2");
-            var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition)
+            var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("conflict-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build();
             var created = wire.scenarios().createManagedRun(managed);
             var runId = created.getCreateRun().getRunId();
@@ -198,13 +198,13 @@ class ManagedHostWorkflowTest {
     @Test void aPlanTheProviderCannotExecuteIsUnsupportedAtPreflightAndATerminalUnsupportedRunNeverAPass() throws Exception {
         withHost(List.of(new KafkaActorExecutorProvider()), wire -> {
             var definition = definition(wire, "consumer.concurrent-produce-poll", "1");
-            var preflight = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition)
+            var preflight = wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                     .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             assertThat(preflight.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
             assertThat(preflight.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
             assertThat(preflight.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("unsupported-1")
-                    .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
             var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
             assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
             assertThat(done.hasActorReport()).as("no completion is invented for a run that executed nothing").isFalse();
@@ -238,7 +238,7 @@ class ManagedHostWorkflowTest {
                 }
                 @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) {
                     return new Session() {
-                        @Override public void execute(int ordinal, ActorWorkload.Action action) throws Exception {
+                        @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, ActorWorkload.Action action) throws Exception {
                             entered.countDown();
                             new CountDownLatch(1).await();
                         }
@@ -256,7 +256,7 @@ class ManagedHostWorkflowTest {
             var definition = definition(wire, LOST_RESPONSE, "2");
             var ref = RemoteProto.ManagedExecutorReference.newBuilder().setId("blocking-test").setRevision("1").build();
             var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("cancel-1")
-                    .setDefinition(definition).setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());
+                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(ref).addAllRequiredFeatures(wire.features()).build());
             var runId = created.getCreateRun().getRunId();
             assertThat(blocking.entered.await(60, TimeUnit.SECONDS)).as("the provider started its first action").isTrue();
             var cancelled = wire.scenarios().cancelRun(RemoteProto.CancelRunRequest.newBuilder().setRunId(runId).build());
@@ -286,13 +286,13 @@ class ManagedHostWorkflowTest {
     @Test void aPlanWhoseCompletionTheHostCannotExportIsRefusedBeforeProvisioningAndTheCanonicalAdmissionIsNotNarrowed() throws Exception {
         withHost(List.of(permissive()), wire -> {
             var executor = RemoteProto.ManagedExecutorReference.newBuilder().setId("permissive-test").setRevision("1").build();
-            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(wire.features()).build());
+            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build());
             int refused = 0, admitted = 0;
             for (var entry : listed.getScenariosList()) {
                 var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
                         .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
                 if (known.actorWorkload().isEmpty()) continue;
-                var request = RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision()))
+                var request = RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, entry.getId(), entry.getRevision())).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(target()).setManagedExecutor(executor).addAllRequiredFeatures(wire.features()).build();
                 var canonical = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(known.definition(),
                         new ExecutionTarget("kfake", java.util.Map.of()),
@@ -305,7 +305,7 @@ class ManagedHostWorkflowTest {
                     assertThat(response.getRefusal().getDetail()).contains("cannot export");
                     // Creating the run is the same refusal as a terminal UNSUPPORTED run: nothing provisioned, nothing opened.
                     var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder()
-                            .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).setTarget(target())
+                            .setIdempotencyKey("refused-" + entry.getId() + "@" + entry.getRevision()).setDefinition(request.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target())
                             .setExecutor(executor).addAllRequiredFeatures(wire.features()).build());
                     var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
                     assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
@@ -336,7 +336,7 @@ class ManagedHostWorkflowTest {
     private static String label(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) { return ref.id() + "@" + ref.revision(); }
 
     private static RemoteProto.PreflightRunResponse preflight(Wire wire, studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Reference ref) {
-        return wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, ref.id(), ref.revision()))
+        return wire.scenarios().preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(definition(wire, ref.id(), ref.revision())).addRequiredFeatures("scenario.workload-contract.v1")
                 .setTarget(target()).setManagedExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
     }
 
@@ -350,7 +350,7 @@ class ManagedHostWorkflowTest {
             var revisions = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors().stream()
                     .filter(d -> d.reference().id().equals(id)).map(d -> d.reference().revision()).toList();
             assertThat(revisions).as("an id with several registered revisions").hasSizeGreaterThan(1);
-            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(wire.features()).build())
+            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build())
                     .getScenariosList().stream().filter(s -> s.getId().equals(id))
                     .collect(java.util.stream.Collectors.toMap(RemoteProto.CatalogueScenario::getRevision, RemoteProto.CatalogueScenario::getDefinitionDigest));
             var definitions = new java.util.ArrayList<RemoteProto.ScenarioDefinition>();
@@ -395,20 +395,20 @@ class ManagedHostWorkflowTest {
                 var id = label(ref);
                 if (REFUSED_BY_THE_HOST.contains(id)) {
                     var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("refused-" + id)
-                            .setDefinition(definition(wire, ref.id(), ref.revision())).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
+                            .setDefinition(definition(wire, ref.id(), ref.revision())).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features()).build());
                     var refused = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
                     assertThat(refused.getOutcome().getKind()).as(id).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
                     continue;
                 }
                 var definition = definition(wire, ref.id(), ref.revision());
                 var created = wire.scenarios().createManagedRun(RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("parity-" + id)
-                        .setDefinition(definition).setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
+                        .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target()).setExecutor(reference()).addAllRequiredFeatures(wire.features())
                         .setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL).build());
                 var done = await(wire, created.getCreateRun().getRunId(), r -> r.getState() == RemoteProto.RunState.RUN_STATE_TERMINAL);
                 assertThat(done.getOutcome().getKind()).as(id + ": " + done.getOutcome().getDetail())
                         .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
                 assertThat(done.hasEvidence()).as(id + " has judged evidence").isTrue();
-                assertThat(done.getActorReport().getCompletedActionsCount()).as(id).isEqualTo(definition.getActorWorkload().getActionsCount());
+                assertThat(done.getActorReport().getCompletedCount()).as(id).isEqualTo(definition.getWorkload().getActorPlan().getActionsCount());
             }
         });
     }

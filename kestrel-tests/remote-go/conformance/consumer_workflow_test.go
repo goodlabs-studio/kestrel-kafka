@@ -72,7 +72,7 @@ func (f *fixture) arriveAt(t *testing.T, id, checkpoint string, receipt *remotev
 func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remotev1.ScenarioDefinition, features []string, resilient bool) *remotev1.Run {
 	t.Helper()
 	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(),
-		RequiredFeatures: features, ActorBinding: &remotev1.ActorBinding{ClientProfile: goClientProfile,
+		RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: goClientProfile,
 			Interventions: []*remotev1.InterventionBinding{flushIntervention}}})
 	if err != nil {
 		t.Fatalf("creating the run: %v", err)
@@ -107,12 +107,12 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 	send("retried")
 	f.arriveAt(t, id, "retried", nil, features)
 
-	completed := []uint32{1, 2, 3, 4, 5, 6, 7}
+	completed := ords(1, 2, 3, 4, 5, 6, 7)
 	// Action 6 declares a read back of both records: report what this application's own consumer actually read (#455), never the
 	// expectation. The defective application read back one record, and says so.
-	read := &remotev1.ActorReadObservation{ActionOrdinal: 6, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK,
+	read := &remotev1.ActorReadObservation{Action: ord(6), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK,
 		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, 2)}
-	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{CompletedActions: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
+	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
 		Reads: []*remotev1.ActorReadObservation{read}}, features...)); err != nil {
 		t.Fatalf("reporting completion: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestWorkflow_aGoConsumerComposesACatalogueScenarioWithItsOwnObligationAndTe
 		t.Fatalf("instantiating the base: %v", err)
 	}
 	composed, err := f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{
-		Base: base.GetDefinition(), Extension: consumerExtension(1), RequiredFeatures: features})
+		Base: base.GetDefinition(), Extension: consumerExtension(1), RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatalf("composing: %v", err)
 	}
@@ -169,8 +169,8 @@ func TestWorkflow_aGoConsumerComposesACatalogueScenarioWithItsOwnObligationAndTe
 	if got, want := len(composed.GetDefinition().GetAssertions()), len(base.GetDefinition().GetAssertions())+1; got != want {
 		t.Fatalf("the consumer's obligation is added to, never replaces, the base's: %d assertions, wanted %d", got, want)
 	}
-	if !slices.Equal(composed.GetDefinition().GetActorWorkload().GetInterventionCheckpoints(), []string{"baseline"}) {
-		t.Fatalf("the intervention is declared on the existing checkpoint: %v", composed.GetDefinition().GetActorWorkload().GetInterventionCheckpoints())
+	if !slices.Equal(composed.GetDefinition().GetWorkload().GetActorPlan().GetInterventionCheckpoints(), []string{"baseline"}) {
+		t.Fatalf("the intervention is declared on the existing checkpoint: %v", composed.GetDefinition().GetWorkload().GetActorPlan().GetInterventionCheckpoints())
 	}
 
 	// The correct application satisfies the generic and the consumer's obligations, each judged by the host.
@@ -191,6 +191,6 @@ func TestWorkflow_aGoConsumerComposesACatalogueScenarioWithItsOwnObligationAndTe
 	// An absent anchor is refused atomically.
 	bad := consumerExtension(1)
 	bad.Checkpoints[0].Checkpoint = "no-such-checkpoint"
-	_, err = f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: base.GetDefinition(), Extension: bad, RequiredFeatures: features})
+	_, err = f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: base.GetDefinition(), Extension: bad, RequiredFeatures: withContract(features)})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 }

@@ -112,7 +112,7 @@ final class RecoveryContinuationCatalogue {
         } else throw new IllegalArgumentException("unknown recovery continuation recipe");
         steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(7));
-        return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,params,bound,topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private List<OffsetValue> range(int start,int end){var v=new ArrayList<OffsetValue>();for(int i=start;i<end;i++)v.add(new OffsetValue(0,i,"r"+i));return v;}
     private void write(String value){actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value))));}

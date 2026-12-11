@@ -156,7 +156,11 @@ public final class HostCore {
     static final String FEATURE_ASSERT_TRANSACTION_VISIBILITY = "scenario.assert.transaction-visibility.v1";
     /** The report of a terminal run (D7-18, #205; before #205 the evidence export, scenario.export.v1). */
     static final String FEATURE_REPORT = "scenario.report.v1";
-    static final int PROTOCOL_MINOR = 1;
+    /** Every definition carries its workload as the WorkloadContract union (#525, S5; the old flag and plan fields are reserved). */
+    static final String FEATURE_WORKLOAD_CONTRACT = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.WORKLOAD_CONTRACT;
+    /** A typed plan's actions have stable ids and every reference to one is an ActionRef (#525, S5; the ordinal fields are reserved). */
+    static final String FEATURE_ACTION_IDS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTION_IDS;
+    static final int PROTOCOL_MINOR = 2;
 
     private final String instanceId = UUID.randomUUID().toString();
     private final BackendRegistry registry;
@@ -244,6 +248,8 @@ public final class HostCore {
             all.add(FEATURE_RUN_SYNC);
             all.add(FEATURE_SIGNALS);
             all.add(FEATURE_PREFLIGHT);
+            all.add(FEATURE_WORKLOAD_CONTRACT);
+            all.add(FEATURE_ACTION_IDS);
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
@@ -1662,7 +1668,7 @@ public final class HostCore {
 
     private AdmittedScenario admitScenario(RemoteProto.ScenarioDefinition definition, List<String> declared) {
         RemoteScenarios.Plan plan = plan(definition);
-        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.actorWorkload());
+        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.definition().workload());
         List<String> missing = ScenarioFeatureRequirements.missing(required, declared);
         if (!missing.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(missing);
         return new AdmittedScenario(plan, required);
@@ -1786,7 +1792,7 @@ public final class HostCore {
             }
             case EXTERNAL -> judged = draft.external(new studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding(
                     definition.scenario().compatibility().client(),
-                    ActorReports.externalBinding(request.getExternal(), definition.actorWorkload().isPresent())));
+                    ActorReports.externalBinding(request.getExternal(), definition.actorPlan().isPresent())));
             default -> throw new IllegalStateException("unreachable: the binding is set");
         }
         studio.goodlabs.kafka.kestrel.api.Preflight preflight;
