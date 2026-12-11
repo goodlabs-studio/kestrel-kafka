@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -16,7 +17,7 @@ class ExactLogOracleTest {
     private static final TopicPartition TP = new TopicPartition("t", 0);
     private static final StateValue.LogRecord A = new StateValue.LogRecord(0, null, new byte[0]);
     private static final StateValue.LogRecord B = new StateValue.LogRecord(2, new byte[0], null);
-    private static final ExactLogOracle ORACLE = new ExactLogOracle("log", TP, 0, 4, List.of(A, B));
+    private static final ExactLogOracle ORACLE = new ExactLogOracle(WitnessRef.log("log"), TP, 0, 4, List.of(A, B));
 
     private static Evidence evidence(List<StateValue.LogRecord> records, boolean complete, long end) {
         return new Evidence(List.of(), Map.of("log", StateSnapshot.unordered(new StateQuery.LogRead(TP, 10, ReadIsolation.READ_COMMITTED),
@@ -41,8 +42,8 @@ class ExactLogOracleTest {
                 studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.PRODUCE, "8", Map.of());
         var exact = recipe.scenario().assertions().stream().filter(ExactLogOracle.class::isInstance)
                 .map(ExactLogOracle.class::cast).toList();
-        var terminal = exact.stream().filter(x -> x.witness().equals("records")).findFirst().orElseThrow();
-        var intermediate = exact.stream().filter(x -> x.witness().equals("retry-records")).findFirst().orElseThrow();
+        var terminal = exact.stream().filter(x -> x.witness().name().equals("records")).findFirst().orElseThrow();
+        var intermediate = exact.stream().filter(x -> x.witness().name().equals("retry-records")).findFirst().orElseThrow();
         var query = new StateQuery.LogRead(TP, 32, ReadIsolation.READ_UNCOMMITTED);
         var good = StateSnapshot.unordered(query, new StateValue.LogValue(0, 3, terminal.records(), true), "test");
         var wrong = StateSnapshot.unordered(query, new StateValue.LogValue(0, 2,

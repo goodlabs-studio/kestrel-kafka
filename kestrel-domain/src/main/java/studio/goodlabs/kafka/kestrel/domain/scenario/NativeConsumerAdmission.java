@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -54,18 +55,18 @@ public final class NativeConsumerAdmission {
         require(r.records().size()==want.size() && r.errors().size()<=4096 && r.errors().stream().noneMatch(String::isBlank) && (a.tolerateErrors() || r.errors().isEmpty())
                 && group(want).equals(group(r.records())),"topic poll differs from declared exact delivery");
     }
-    private static <T extends Receipt> T take(Map<Integer,Receipt> receipts,int ordinal,String actor,Class<T> type){
+    private static <T extends Receipt> T take(Map<ActionId,Receipt> receipts,ActionId ordinal,String actor,Class<T> type){
         var value=receipts.remove(ordinal);require(type.isInstance(value) && actor.equals(value.actor()),"missing or foreign native consumer receipt "+ordinal);return type.cast(value);
     }
-    public static void validate(Map<Integer,Action> actions,Optional<NativeConsumerReport> report){
-        var remaining=new HashMap<Integer,Receipt>();var ordered=report.map(NativeConsumerReport::receipts).orElse(List.of());for(var r:ordered)remaining.put(r.ordinal(),r);
+    public static void validate(Map<ActionId,Action> actions,Optional<NativeConsumerReport> report){
+        var remaining=new HashMap<ActionId,Receipt>();var ordered=report.map(NativeConsumerReport::receipts).orElse(List.of());for(var r:ordered)remaining.put(r.action(),r);
         // These wire lists were ordered, unlike independent per-action receipts. Preserve that guarantee per actor.
         for(var type:List.of(Commit.class,Window.class,Errors.class)){
-            var prior=new HashMap<String,Integer>();for(var r:ordered)if(type.isInstance(r)){require(r.ordinal()>prior.getOrDefault(r.actor(),0),"out-of-order native receipt");prior.put(r.actor(),r.ordinal());}
+            var prior=new HashMap<String,Integer>();var position=new HashMap<ActionId,Integer>();for(var id:actions.keySet())position.put(id,position.size());for(var r:ordered)if(type.isInstance(r)){var at=position.get(r.action());require(at!=null && at>prior.getOrDefault(r.actor(),-1),"out-of-order native receipt");prior.put(r.actor(),at);}
         }
-        var priorPolls=new HashMap<String,List<NativeConsumerReport.Record>>();var starts=new HashMap<String,Map.Entry<Integer,StartPollWindow>>();var previousErrors=new HashMap<String,List<NativeConsumerReport.Error>>();
-        for(var entry:new TreeMap<>(actions).entrySet()){
-            int i=entry.getKey();var action=entry.getValue();
+        var priorPolls=new HashMap<String,List<NativeConsumerReport.Record>>();var starts=new HashMap<String,Map.Entry<ActionId,StartPollWindow>>();var previousErrors=new HashMap<String,List<NativeConsumerReport.Error>>();
+        for(var entry:new LinkedHashMap<>(actions).entrySet()){
+            var i=entry.getKey();var action=entry.getValue();
             if(action instanceof PollRecords a){var r=take(remaining,i,a.actor(),Poll.class);require(r.records().size()<=4096,"poll record bound");exact(a,r);priorPolls.computeIfAbsent(a.actor(),x->new ArrayList<>()).addAll(r.records());}
             else if(action instanceof PollNative a){var r=take(remaining,i,a.actor(),Poll.class);require(r.records().size()<=4096 && (a.tolerateErrors() || r.errors().isEmpty()) && switch(a.mode()){case ONE_CALL->true;case EMPTY_CALL->r.records().isEmpty();case NONEMPTY->!r.records().isEmpty();case CONTAINS_VALUE->r.records().stream().anyMatch(x->x.value().equals(a.value()));},"native poll did not meet expectation");priorPolls.computeIfAbsent(a.actor(),x->new ArrayList<>()).addAll(r.records());}
             else if(action instanceof PollTopicRecords a)topic(a,take(remaining,i,a.actor(),TopicPoll.class));
@@ -73,7 +74,7 @@ public final class NativeConsumerAdmission {
             else if(action instanceof CommitRecord a){var r=take(remaining,i,a.actor(),SelectedCommit.class);require(r.partition()==a.partition() && r.offset()==a.offset() && priorPolls.getOrDefault(a.actor(),List.of()).stream().anyMatch(x->x.partition()==r.partition() && x.offset()==r.offset()),"selected commit lacks preceding consumed record evidence");}
             else if(action instanceof NativeListOffset a){var r=take(remaining,i,a.actor(),ListOffset.class);require(r.partition()==a.partition() && r.offset()==a.expectedOffset(),"native ListOffsets differs");}
             else if(action instanceof StartPollWindow a)require(starts.putIfAbsent(a.actor(),Map.entry(i,a))==null,"overlapping poll windows");
-            else if(action instanceof JoinPollWindow a){var start=starts.remove(a.actor());var r=take(remaining,i,a.actor(),Window.class);require(start!=null && r.startOrdinal()==start.getKey() && r.elapsedMillis()>=start.getValue().durationMillis() && r.elapsedMillis()<=start.getValue().durationMillis()+120000L && r.polls()>0,"incomplete native polling window");}
+            else if(action instanceof JoinPollWindow a){var start=starts.remove(a.actor());var r=take(remaining,i,a.actor(),Window.class);require(start!=null && r.start().equals(start.getKey()) && r.elapsedMillis()>=start.getValue().durationMillis() && r.elapsedMillis()<=start.getValue().durationMillis()+120000L && r.polls()>0,"incomplete native polling window");}
             else if(action instanceof AwaitDirectFetch a){var r=take(remaining,i,a.actor(),FetchStart.class);require(r.written() && r.pollCalls()>0,"invalid first Fetch readiness");}
             else if(action instanceof ResetAbandonablePoll a){var r=take(remaining,i,a.actor(),Reset.class);require(r.socketsReset()>0 && r.pollPending() && r.joined(),"invalid reset poll receipt");}
             else if(action instanceof AwaitDiscovery a){var r=take(remaining,i,a.actor(),Discovery.class);require(r.metadataReads()>0 && r.pendingProduce().isPresent()==a.requirePendingProduce() && (!a.requirePendingProduce() || r.pendingProduce().orElseThrow()),"invalid native discovery receipt");}

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -55,7 +56,7 @@ final class WireOperations {
      * the broker itself advertised in Metadata (v12), never supplied by the plan; the share key is the v6 wire key built from it,
      * with key type 2, and the group lookup is the ordinary v4 request. Nothing is retried or reinterpreted.
      */
-    static studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt shareCoordinator(WireConnection wire, int ordinal,
+    static studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport.Receipt shareCoordinator(WireConnection wire, ActionId ordinal,
             studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.ShareCoordinatorLookup a) throws IOException {
         var key = a.key();
         var topic = metadataOf(wire, key.topic(), 12, false, a.timeoutMillis()).data().topics().stream()
@@ -82,7 +83,7 @@ final class WireOperations {
     }
 
     /** One exact named Metadata request and its response as typed observations. */
-    static ProtocolExchangeReport.Metadata metadata(WireConnection wire, int ordinal, WireMetadata a) throws IOException {
+    static ProtocolExchangeReport.Metadata metadata(WireConnection wire, ActionId ordinal, WireMetadata a) throws IOException {
         var response = metadataOf(wire, a.topic(), a.version(), a.allowAutoCreation(), a.timeoutMillis());
         var topic = response.data().topics().stream().filter(t -> a.topic().equals(t.name())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Metadata response does not name " + a.topic()));

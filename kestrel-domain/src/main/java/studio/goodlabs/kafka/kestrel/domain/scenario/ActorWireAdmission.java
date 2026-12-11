@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
@@ -36,54 +38,54 @@ public final class ActorWireAdmission {
 
     public static boolean supports(Action a) { return kind(a) != null; }
 
-    private static ActorWireOracle.Expected expected(int ordinal, Action a) {
+    private static ActorWireOracle.Expected expected(ActionId id, Action a) {
         var kind = kind(a);
         var exact = ActorWireOracle.Match.EXACT;
-        if (a instanceof WireProduce p) return new ActorWireOracle.Expected(ordinal, kind, exact, List.of(p.expectedError()), OptionalLong.empty());
-        if (a instanceof WireListOffset l) return new ActorWireOracle.Expected(ordinal, kind, exact, List.of(0), OptionalLong.of(l.expectedOffset()));
-        if (a instanceof WirePartitionRead r) return new ActorWireOracle.Expected(ordinal, kind, exact, List.of(r.expectedError()), OptionalLong.empty());
+        if (a instanceof WireProduce p) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(p.expectedError()), OptionalLong.empty());
+        if (a instanceof WireListOffset l) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(0), OptionalLong.of(l.expectedOffset()));
+        if (a instanceof WirePartitionRead r) return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(r.expectedError()), OptionalLong.empty());
         if (a instanceof GroupExchange g) {
             boolean fetched = g.operation() == GroupOperation.FETCH && g.expectedError() == 0;
-            return new ActorWireOracle.Expected(ordinal, kind, exact, List.of(g.expectedError()), fetched ? g.offset() : OptionalLong.empty());
+            return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(g.expectedError()), fetched ? g.offset() : OptionalLong.empty());
         }
         if (a instanceof TransactionExchange t) {
             return switch (t.outcome()) {
-                case EXACT -> new ActorWireOracle.Expected(ordinal, kind, exact, List.of(t.errorCode()), OptionalLong.empty());
-                case NONZERO -> new ActorWireOracle.Expected(ordinal, kind, ActorWireOracle.Match.NONZERO, List.of(), OptionalLong.empty());
-                case ANY -> new ActorWireOracle.Expected(ordinal, kind, ActorWireOracle.Match.ANY, List.of(), OptionalLong.empty());
+                case EXACT -> new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(t.errorCode()), OptionalLong.empty());
+                case NONZERO -> new ActorWireOracle.Expected(new ActionRef(id), kind, ActorWireOracle.Match.NONZERO, List.of(), OptionalLong.empty());
+                case ANY -> new ActorWireOracle.Expected(new ActionRef(id), kind, ActorWireOracle.Match.ANY, List.of(), OptionalLong.empty());
             };
         }
-        return new ActorWireOracle.Expected(ordinal, kind, exact, List.of(0, 0), OptionalLong.empty());
+        return new ActorWireOracle.Expected(new ActionRef(id), kind, exact, List.of(0, 0), OptionalLong.empty());
     }
 
     /** The obligation every exact-wire response of the plan states, by action ordinal; empty when the plan declares none. */
-    public static Optional<ActorWireOracle> oracle(Map<Integer, Action> actions) {
+    public static Optional<ActorWireOracle> oracle(Map<ActionId, Action> actions) {
         var responses = new ArrayList<ActorWireOracle.Expected>();
-        for (var entry : new TreeMap<>(actions).entrySet()) {
+        for (var entry : new LinkedHashMap<>(actions).entrySet()) {
             if (kind(entry.getValue()) != null) responses.add(expected(entry.getKey(), entry.getValue()));
         }
         return responses.isEmpty() ? Optional.empty() : Optional.of(new ActorWireOracle(responses));
     }
 
     public static Optional<ActorWireOracle> oracle(ActorWorkload plan) {
-        var indexed = new TreeMap<Integer, Action>();
-        for (int i = 0; i < plan.actions().size(); i++) indexed.put(i + 1, plan.actions().get(i));
+        var indexed = new LinkedHashMap<ActionId, Action>();
+        for (var planned : plan.actions()) indexed.put(planned.id(), planned.action());
         return oracle(indexed);
     }
 
     /** Admit exactly the receipts the plan's exact-wire requests can have. A missing receipt is left to the oracle. */
-    public static void validate(Map<Integer, Action> actions, List<ActorWireReport.Response> responses) {
-        var seen = new HashSet<Integer>();
+    public static void validate(Map<ActionId, Action> actions, List<ActorWireReport.Response> responses) {
+        var seen = new HashSet<ActionId>();
         for (var response : responses) {
-            var action = actions.get(response.ordinal());
-            require(action != null && response.kind() == kind(action) && seen.add(response.ordinal()),
-                    "foreign or misattributed wire response receipt " + response.ordinal());
-            var declared = expected(response.ordinal(), action);
+            var action = actions.get(response.action());
+            require(action != null && response.kind() == kind(action) && seen.add(response.action()),
+                    "foreign or misattributed wire response receipt " + response.action());
+            var declared = expected(response.action(), action);
             int answers = declared.kind() == ActorWireReport.Kind.ROUTING ? 2 : 1;
-            require(response.errors().size() == answers, "wire response receipt " + response.ordinal() + " must state " + answers + " error code(s)");
+            require(response.errors().size() == answers, "wire response receipt " + response.action() + " must state " + answers + " error code(s)");
             // A response answers an offset only to ListOffsets and to a group offset fetch; whether it is the declared one is the oracle's verdict.
             boolean carries = action instanceof WireListOffset || action instanceof GroupExchange g && g.operation() == GroupOperation.FETCH;
-            require(carries || response.offset().isEmpty(), "wire response receipt " + response.ordinal() + " carries an offset the response cannot have");
+            require(carries || response.offset().isEmpty(), "wire response receipt " + response.action() + " carries an offset the response cannot have");
         }
     }
 }

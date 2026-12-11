@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -104,7 +105,7 @@ class ManagedQualificationTest {
             @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) throws Exception {
                 var session = real.open(plan, endpoints);
                 return new Session() {
-                    @Override public void execute(int ordinal, ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
+                    @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
                     @Override public List<WorkloadObservations> reports() { return reports.apply(session.reports()); }
                     @Override public void close() { session.close(); }
                 };

@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolExchangeReport;
@@ -30,12 +31,12 @@ public final class ProtocolExchangeAdmission {
         for(var v:r.verdicts())require(v.equals(expected.remove(v.topic())),"topic admin verdict differs");
         require(expected.isEmpty(),"missing topic admin verdict");
     }
-    private static <T extends Receipt> T take(Map<Integer,Receipt> receipts,int i,String actor,Class<T> type){var r=receipts.remove(i);require(type.isInstance(r) && actor.equals(r.actor()),"missing or foreign protocol receipt "+i);return type.cast(r);}
-    public static void validate(Map<Integer,Action> actions,Optional<ProtocolExchangeReport> report){
-        var remaining=new HashMap<Integer,Receipt>();for(var r:report.map(ProtocolExchangeReport::receipts).orElse(List.of()))remaining.put(r.ordinal(),r);
+    private static <T extends Receipt> T take(Map<ActionId,Receipt> receipts,ActionId i,String actor,Class<T> type){var r=receipts.remove(i);require(type.isInstance(r) && actor.equals(r.actor()),"missing or foreign protocol receipt "+i);return type.cast(r);}
+    public static void validate(Map<ActionId,Action> actions,Optional<ProtocolExchangeReport> report){
+        var remaining=new HashMap<ActionId,Receipt>();for(var r:report.map(ProtocolExchangeReport::receipts).orElse(List.of()))remaining.put(r.action(),r);
         var pending=new HashMap<String,List<Integer>>();
-        for(var entry:new TreeMap<>(actions).entrySet()){
-            int i=entry.getKey();var action=entry.getValue();
+        for(var entry:new LinkedHashMap<>(actions).entrySet()){
+            var i=entry.getKey();var action=entry.getValue();
             if(action instanceof WireMetadata a)metadata(a,take(remaining,i,a.actor(),ProtocolExchangeReport.Metadata.class));
             else if(action instanceof CreateTopics a){var expected=new HashMap<String,Verdict>();for(var t:a.topics())expected.put(t.topic(),new Verdict(t.topic(),t.expectedError(),Optional.empty()));admin(expected,Route.NATIVE,OptionalInt.empty(),take(remaining,i,a.actor(),Admin.class));}
             else if(action instanceof TopicAdmin a){var expected=new HashMap<String,Verdict>();for(var t:a.resources())expected.put(t.topic(),new Verdict(t.topic(),t.expectedError(),a.kind()==TopicAdminKind.DESCRIBE_CONFIG?Optional.of(t.configValue()):Optional.empty()));admin(expected,Route.valueOf(a.route().name()),a.version(),take(remaining,i,a.actor(),Admin.class));}

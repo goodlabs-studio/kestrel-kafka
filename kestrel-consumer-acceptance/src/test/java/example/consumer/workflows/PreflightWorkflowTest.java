@@ -5,6 +5,7 @@
 
 package example.consumer.workflows;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -57,14 +58,14 @@ class PreflightWorkflowTest {
             var executor = KafkaActorExecutorProvider.REFERENCE;
 
             // A request the executor admits is established, part by part: no known refusal, which is not a pass.
-            var typed = kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of("topic", "orders"));
+            var typed = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", "orders"));
             var established = kestrel.scenarios().preflight(ExecutionRequest.of(typed).on(target).managed(executor));
             assertThat(established.status()).isEqualTo(Preflight.Status.ESTABLISHED);
             assertThat(established.refusal()).isEmpty();
             assertThat(established.definitionDigest()).isPresent();
 
             // A plan the executor cannot honour is Unsupported at PREFLIGHT, in the executor part.
-            var unsupported = kestrel.catalogue().instantiate(UNSUPPORTED_PLAN, Map.of());
+            var unsupported = kestrel.catalogue().instantiate(UNSUPPORTED_PLAN, Arguments.none());
             var capability = kestrel.scenarios().preflight(ExecutionRequest.of(unsupported).on(target).managed(executor));
             assertThat(capability.status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(capability.definition().status()).isEqualTo(Preflight.Status.ESTABLISHED);
@@ -73,7 +74,7 @@ class PreflightWorkflowTest {
                     outcome -> assertThat(outcome.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));
 
             // A combination that cannot be executed is Invalid in the binding part, not an exception: a legacy phase recipe is not a typed plan.
-            var legacy = kestrel.catalogue().instantiate(LEGACY_PHASES, Map.of("topic", "orders", "prefix", "example-"));
+            var legacy = kestrel.catalogue().instantiate(LEGACY_PHASES, Arguments.of("topic", "orders", "prefix", "example-"));
             var incompatible = kestrel.scenarios().preflight(ExecutionRequest.of(legacy).on(target).managed(executor));
             assertThat(incompatible.binding().status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(incompatible.refusal().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);

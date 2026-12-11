@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
@@ -40,45 +42,45 @@ public final class ActorReadAdmission {
         return new ReadbackOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
     }
 
-    private static ActorReadOracle.Expected expected(String topic, int ordinal, Action a) {
+    private static ActorReadOracle.Expected expected(String topic, ActionId id, Action a) {
         if (a instanceof Readback r) {
-            return new ActorReadOracle.Prefix(ordinal, ActorReadReport.Kind.READBACK, r.isolation(),
+            return new ActorReadOracle.Prefix(new ActionRef(id), ActorReadReport.Kind.READBACK, r.isolation(),
                     List.of(new ActorReadOracle.TopicPrefix(topic, r.records().stream().map(ActorReadAdmission::record).toList())));
         }
         if (a instanceof ReadTopics r) {
-            return new ActorReadOracle.Prefix(ordinal, ActorReadReport.Kind.READ_TOPICS, r.isolation(), r.topics().stream()
+            return new ActorReadOracle.Prefix(new ActionRef(id), ActorReadReport.Kind.READ_TOPICS, r.isolation(), r.topics().stream()
                     .map(t -> new ActorReadOracle.TopicPrefix(t.topic(), t.records().stream().map(ActorReadAdmission::record).toList())).toList());
         }
         if (a instanceof NoCommittedRecords r) {
-            return new ActorReadOracle.Window(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS,
+            return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.NO_COMMITTED_RECORDS,
                     studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, topic, r.partition(), List.of());
         }
         var w = (ReadValuesWindow) a;
-        return new ActorReadOracle.Window(ordinal, ActorReadReport.Kind.READ_WINDOW, w.isolation(), w.topic().isEmpty() ? topic : w.topic(), w.partition(), w.values());
+        return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.READ_WINDOW, w.isolation(), w.topic().isEmpty() ? topic : w.topic(), w.partition(), w.values());
     }
 
     /** The obligation every data read of the plan states, by action ordinal; empty when the plan reads nothing. */
-    public static Optional<ActorReadOracle> oracle(String topic, Map<Integer, Action> actions) {
+    public static Optional<ActorReadOracle> oracle(String topic, Map<ActionId, Action> actions) {
         var reads = new ArrayList<ActorReadOracle.Expected>();
-        for (var entry : new TreeMap<>(actions).entrySet()) {
+        for (var entry : new LinkedHashMap<>(actions).entrySet()) {
             if (kind(entry.getValue()) != null) reads.add(expected(topic, entry.getKey(), entry.getValue()));
         }
         return reads.isEmpty() ? Optional.empty() : Optional.of(new ActorReadOracle(reads));
     }
 
     public static Optional<ActorReadOracle> oracle(ActorWorkload plan) {
-        var indexed = new TreeMap<Integer, Action>();
-        for (int i = 0; i < plan.actions().size(); i++) indexed.put(i + 1, plan.actions().get(i));
+        var indexed = new LinkedHashMap<ActionId, Action>();
+        for (var planned : plan.actions()) indexed.put(planned.id(), planned.action());
         return oracle(plan.topic(), indexed);
     }
 
     /** Admit exactly the receipts the plan's reads can have. A missing receipt is left to the oracle. */
-    public static void validate(String topic, Map<Integer, Action> actions, List<ActorReadReport.Read> reads) {
-        var seen = new HashSet<Integer>();
+    public static void validate(String topic, Map<ActionId, Action> actions, List<ActorReadReport.Read> reads) {
+        var seen = new HashSet<ActionId>();
         for (var read : reads) {
-            var action = actions.get(read.ordinal());
-            require(action != null && read.kind() == kind(action) && seen.add(read.ordinal()), "foreign or misattributed read receipt " + read.ordinal());
-            var declared = expected(topic, read.ordinal(), action);
+            var action = actions.get(read.action());
+            require(action != null && read.kind() == kind(action) && seen.add(read.action()), "foreign or misattributed read receipt " + read.action());
+            var declared = expected(topic, read.action(), action);
             if (declared instanceof ActorReadOracle.Prefix prefix) {
                 var topics = new HashSet<String>();
                 prefix.topics().forEach(t -> topics.add(t.topic()));

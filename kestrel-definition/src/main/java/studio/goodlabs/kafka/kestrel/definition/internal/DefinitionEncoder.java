@@ -36,10 +36,18 @@ public final class DefinitionEncoder {
     }
 
     /** A closed projection of the supported catalogue vocabulary, not a general serializer of arbitrary Java scenarios. */
+    /** The workload a definition declares, as the union the wire carries; a typed plan is encoded in its own canonical form. */
+    public static WorkloadContract workload(studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract contract) {
+        if (contract instanceof studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan plan) return WorkloadContract.newBuilder().setActorPlan(ActorWorkloadCodec.encode(plan.plan())).build();
+        if (contract instanceof studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped) return WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance()).build();
+        return WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()).build();
+    }
+
     public static ScenarioDefinition definition(Catalogue.Entry entry) {
         var portable=entry.definition(); var s=portable.scenario(); var cluster=s.cluster(); var release=cluster.target().release();
         var d=ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(entry.id()).setRevision(entry.revision())
-                .setDeadlineMillis(Math.toIntExact(s.deadline().toMillis())).setExternalWorkload(portable.externalWorkload());
+                .setDeadlineMillis(Math.toIntExact(s.deadline().toMillis())).setWorkload(workload(portable.workload()));
+        var form=ActionRefs.formOf(portable.actorPlan());
         var c=ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder().setMajor(release.major()).setMinor(release.minor())).putAllBrokerSettings(cluster.target().brokerSettings());
         for(var topic:cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
         if(cluster.autoCreation().enabled())c.setTopicAutoCreation(TopicAutoCreation.newBuilder().setEnabled(true).setPartitions(cluster.autoCreation().partitions()));
@@ -47,8 +55,7 @@ public final class DefinitionEncoder {
         for(var parameter:entry.parameters()) d.addParameters(parameter(parameter));
         d.putAllArguments(entry.arguments());
         for(var step:s.steps()) d.addSteps(step(step));
-        for(var assertion:s.assertions()) d.addAssertions(assertion(assertion));
-        portable.actorWorkload().ifPresent(plan->d.setActorWorkload(ActorWorkloadCodec.encode(plan)));
+        for(var assertion:s.assertions()) d.addAssertions(assertion(assertion,form));
         s.requirements().stream().map(r->r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
         return d.build();
     }
@@ -91,7 +98,8 @@ public final class DefinitionEncoder {
         if (s.deadline().toMillis() > Integer.MAX_VALUE) throw new IllegalArgumentException("the deadline does not fit the wire");
         var cluster = s.cluster(); var release = cluster.target().release();
         var d = ScenarioDefinition.newBuilder().setSchemaVersion(1).setName(s.name())
-                .setDeadlineMillis((int) s.deadline().toMillis()).setExternalWorkload(portable.externalWorkload());
+                .setDeadlineMillis((int) s.deadline().toMillis()).setWorkload(workload(portable.workload()));
+        var form = ActionRefs.formOf(portable.actorPlan());
         var c = ClusterSpec.newBuilder().setBrokers(cluster.brokers()).setKafkaRelease(KafkaRelease.newBuilder()
                 .setMajor(release.major()).setMinor(release.minor())).putAllBrokerSettings(cluster.target().brokerSettings());
         for (var topic : cluster.topics()) c.addTopics(TopicSpec.newBuilder().setName(topic.name()).setPartitions(topic.partitions()).putAllConfigs(topic.configs()));
@@ -113,11 +121,10 @@ public final class DefinitionEncoder {
                 d.addVariants(v);
             }
             for (var step : s.steps()) d.addSteps(step(step));
-            for (var assertion : s.assertions()) d.addAssertions(assertion(assertion));
+            for (var assertion : s.assertions()) d.addAssertions(assertion(assertion, form));
         } catch (IllegalStateException outside) {
             throw new IllegalArgumentException(outside.getMessage());
         }
-        portable.actorWorkload().ifPresent(plan -> d.setActorWorkload(ActorWorkloadCodec.encode(plan)));
         return d.build();
     }
 
@@ -250,7 +257,7 @@ public final class DefinitionEncoder {
         } else throw new IllegalStateException("unsupported catalogue step "+step);
         return b.build();
     }
-    public static ScenarioAssertion assertion(Assertion a) {
+    public static ScenarioAssertion assertion(Assertion a, ActionRefs.Form form) {
         var b=ScenarioAssertion.newBuilder();
         if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.FaultAppliedAssertion fault) b.setFaultApplied(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.FaultAppliedAssertion.newBuilder().setRuleId(fault.rule().value()).setExactly(fault.exactly()));
         else if(a instanceof FaultApplicationWindowOracle x) b.setFaultApplicationWindow(FaultApplicationWindowAssertion.newBuilder().setRuleId(x.rule().value()).setApiKey(x.api().value()).setExactly(x.exactly()).setAfterWitness(x.afterWitness()).setThroughWitness(x.throughWitness()));
@@ -262,7 +269,7 @@ public final class DefinitionEncoder {
                 .setPartitions(churn.partitions()).setRoutingStart(churn.routingStart()).setBefore(churn.before()).setAfter(churn.after())
                 .setTopologyAfter(churn.topologyAfter()).setRequireRejoin(churn.requireRejoin()));
         else if(a instanceof RequestApiAllowlistOracle r) b.setRequestApiAllowlist(RequestApiAllowlistAssertion.newBuilder().setAfterWitness(r.after()).setThroughWitness(r.through()).addAllAllowedApiKeys(r.allowed().stream().map(k->(int)k.value()).toList()));
-        else if(a instanceof MetadataTopologyOracle m) b.setMetadataTopology(MetadataTopologyAssertion.newBuilder().setActor(m.actor()).setActionOrdinal(m.ordinal()).setTopic(m.topic()).setWitness(m.witness()));
+        else if(a instanceof MetadataTopologyOracle m) b.setMetadataTopology(MetadataTopologyAssertion.newBuilder().setActor(m.actor()).setAction(ActionRefs.encode(m.action(),form)).setTopic(m.topic()).setWitness(m.witness()));
         else if(a instanceof LogValuesOracle log) b.setLogValues(LogValuesAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).addAllRequired(log.required()).addAllOptionalValues(log.optionalValues().stream().sorted().toList()).setUnorderedRequired(log.unorderedRequired()));
         else if(a instanceof TransactionProtocolOracle x) b.setTransactionProtocol(TransactionProtocolAssertion.newBuilder().setTransactionalId(x.txn()).setPartition(partition(x.partition())).setGroup(x.group()).setFrom(x.from()).setTo(x.to()).setImplicit(x.implicit()).setInitial(x.initial()).setCommit(x.commit()).setOffsetCommit(x.offsetCommit()));
         else if(a instanceof GroupRecoveryOracle recovery) {
@@ -284,45 +291,45 @@ public final class DefinitionEncoder {
         else if(a instanceof CompressionRetryOracle x) b.setCompressionRetry(CompressionRetryAssertion.newBuilder().setPartition(partition(x.partition())).setBefore(x.before()).setAfter(x.after()).setCodec(x.codec()).setOldBroker(x.oldBroker()));
         else if(a instanceof TransactionPlacementOracle x)b.setTransactionPlacement(TransactionPlacementAssertion.newBuilder().setTransactionalId(x.transactionalId()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
         else if(a instanceof CoordinatorPlacementOracle x)b.setGroupPlacement(GroupPlacementAssertion.newBuilder().setGroup(x.group()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
-        else if(a instanceof BatchOffsetFetchOracle x){var c=BatchOffsetFetchAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setPartition(partition(x.partition())).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()).addAllGroups(x.expected().stream().map(ActorWorkloadCodec::groupOffset).toList());x.fault().ifPresent(f->c.setFaultRuleId(f.value()));x.previousWindow().ifPresent(c::setPreviousWindow);b.setBatchOffsetFetch(c);}
-        else if(a instanceof GroupBindingOracle x)b.setGroupBinding(GroupBindingAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setLookupActor(x.lookupActor()).setLookupOrdinal(x.lookupOrdinal()).setGroup(x.group()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
+        else if(a instanceof BatchOffsetFetchOracle x){var c=BatchOffsetFetchAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setPartition(partition(x.partition())).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()).addAllGroups(x.expected().stream().map(ActorWorkloadCodec::groupOffset).toList());x.fault().ifPresent(f->c.setFaultRuleId(f.value()));x.previousWindow().ifPresent(c::setPreviousWindow);b.setBatchOffsetFetch(c);}
+        else if(a instanceof GroupBindingOracle x)b.setGroupBinding(GroupBindingAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setLookupActor(x.lookupActor()).setLookup(ActionRefs.encode(x.lookup(),form)).setGroup(x.group()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
         else if(a instanceof CoordinatorLookupOracle x) {
-            var c=CoordinatorLookupAssertion.newBuilder().setActor(x.actor()).setActionOrdinal(x.actionOrdinal()).setBefore(x.before()).setAfter(x.after()).setKind(CoordinatorKind.valueOf("COORDINATOR_KIND_"+x.kind().name())).setVersion(x.version());
+            var c=CoordinatorLookupAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setKind(CoordinatorKind.valueOf("COORDINATOR_KIND_"+x.kind().name())).setVersion(x.version());
             x.expected().forEach(key->c.addKeys(CoordinatorKeyExpectation.newBuilder().setKey(key.key()).setExpectedError(key.expectedError())));x.fault().ifPresent(r->c.setFaultRuleId(r.value()));b.setCoordinatorLookup(c);
         }
-        else if(a instanceof CoordinatorInitOracle x)b.setCoordinatorInit(CoordinatorInitAssertion.newBuilder().setActor(x.actor()).setActionOrdinal(x.actionOrdinal()).setBefore(x.before()).setAfter(x.after()).setLookupOrdinal(x.lookupOrdinal()).setKey(x.key()).setRoute(CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+x.route().name())).setExpectedError(x.expectedError()));
+        else if(a instanceof CoordinatorInitOracle x)b.setCoordinatorInit(CoordinatorInitAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setLookup(ActionRefs.encode(x.lookup(),form)).setKey(x.key()).setRoute(CoordinatorRoute.valueOf("COORDINATOR_ROUTE_"+x.route().name())).setExpectedError(x.expectedError()));
         else if(a instanceof CoordinatorMovedOracle x)b.setCoordinatorMoved(CoordinatorMovedAssertion.newBuilder().setTransactionalId(x.transactionalId()).setBefore(x.before()).setAfter(x.after()));
         else if(a instanceof TransactionCoordinatorRecoveryOracle x) b.setTransactionCoordinatorRecovery(TransactionCoordinatorRecoveryAssertion.newBuilder().setTransactionalId(x.transactionalId()).setBefore(x.before()).setMoved(x.moved()).setAfter(x.after()).setRuleId(x.rule().value()));
         else if(a instanceof CoordinatorRouteOracle x) b.setCoordinatorRoute(CoordinatorRouteAssertion.newBuilder().setKey(x.key()).setTransactional(x.transactional()).setTopology(x.topology()).setFrom(x.from()).setTo(x.to()).addAllApis(x.apis().stream().sorted().toList()));
-        else if(a instanceof ControllerCreateOracle x)b.setControllerCreate(ControllerCreateAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setBefore(x.before()).setAfter(x.after()).setReceiving(x.receiving()).setNativeController(x.nativeController()));
-        else if(a instanceof NegotiatedVersionsOracle x)b.setNegotiatedVersions(NegotiatedVersionsAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setBefore(x.before()).setAfter(x.after()).setApi(x.api()).setMinimumHighest(x.minimumHighest()));
+        else if(a instanceof ControllerCreateOracle x)b.setControllerCreate(ControllerCreateAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setReceiving(x.receiving()).setNativeController(x.nativeController()));
+        else if(a instanceof NegotiatedVersionsOracle x)b.setNegotiatedVersions(NegotiatedVersionsAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setApi(x.api()).setMinimumHighest(x.minimumHighest()));
         else if(a instanceof MetadataPipelineOracle x){var q=MetadataPipelineAssertion.newBuilder().setRuleId(x.rule().value()).setHead(x.head());x.bystander().ifPresent(q::setBystander);b.setMetadataPipeline(q);}
-        else if(a instanceof MemberRequestOracle x)b.setMemberRequest(MemberRequestAssertion.newBuilder().setGroup(x.group()).setActor(x.actor()).setOrdinal(x.ordinal()).setApi(x.api()).setErrorCode(x.error()).setBefore(x.before()).setAfter(x.after()).setMemberWitness(x.memberWitness()).setGenerationWitness(x.generationWitness()).setJoinedWitness(x.joinedWitness()));
-        else if(a instanceof HeldMemberResponseOracle x)b.setHeldMemberResponse(HeldMemberResponseAssertion.newBuilder().setGroup(x.group()).setRuleId(x.rule().value()).setActor(x.actor()).setOrdinal(x.ordinal()).setApi(x.api()).setRemover(x.remover()).setRemovalOrdinal(x.removalOrdinal()).setBefore(x.before()).setHeld(x.held()).setRemoved(x.removed()).setReleaseAfter(x.releaseAfter()).setAfter(x.after()).setReplacement(x.replacement()));
-        else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle x)b.setProtocolProbe(ProtocolProbeAssertion.newBuilder().setExchange(ProtocolProbeCodec.encode(x.exchange())).setOrdinal(x.ordinal()));
-        else if(a instanceof ScopedTopicOracle x)b.setScopedTopic(ScopedTopicAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).addAllExpected(AssertionWireCodec.scopedTopicVerdicts(x.expected())));
-        else if(a instanceof ShareCoordinatorOracle x)b.setShareCoordinator(ShareCoordinatorAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setKey(StateQueryCodec.shareKey(x.key())).setBefore(x.before()).setAfter(x.after()));
-        else if(a instanceof OverlappingInitOracle x)b.setOverlappingInit(OverlappingInitAssertion.newBuilder().setRule(x.rule().value()).setTransactionalId(x.transactionalId()).setPartition(partition(x.partition())).setOldActor(x.oldActor()).setOldOrdinal(x.oldOrdinal()).setNewActor(x.newActor()).setNewOrdinal(x.newOrdinal()).setProbeOrdinal(x.probeOrdinal()).setHeld(x.held()).setInitialized(x.initialized()).setCommitted(x.committed()).setLate(x.late()).setProbed(x.probed()).setEnd(x.end()).setOldState(x.oldState()).setNewState(x.newState()));
-        else if(a instanceof DepartedCommitOracle x)b.setDepartedCommit(DepartedCommitAssertion.newBuilder().setHeldRule(x.heldRule().value()).setRejectRule(x.rejectRule().value()).setOldActor(x.oldActor()).setDepartedOrdinal(x.departedOrdinal()).setFreshActor(x.freshActor()).setFetchAOrdinal(x.fetchAOrdinal()).setFetchBOrdinal(x.fetchBOrdinal()).setRejectOrdinal(x.rejectOrdinal()).setGroupA(x.groupA()).setGroupB(x.groupB()).setPartition(partition(x.partition())).setCommitted(x.committed()).setHeldWitness(x.heldWitness()).setFinalA(x.finalA()).setFinalB(x.finalB()));
-        else if(a instanceof TopicIdFetchOracle x){var c=TopicIdFetchAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setPartition(partition(x.partition())).setSource(x.source()).setCurrent(x.current()).setBefore(x.before()).setAfter(x.after()).setErrorCode(x.error()).setRequireRecords(x.requireRecords()).setRequiredToken(x.token());x.watermark().ifPresent(c::setHighWatermark);b.setTopicIdFetch(c);}
-        else if(a instanceof RawDisconnectOracle x)b.setRawDisconnect(RawDisconnectAssertion.newBuilder().setRuleId(x.rule().value()).setActor(x.actor()).setOrdinal(x.ordinal()).setPartition(partition(x.partition())).setBefore(x.before()).setCompleted(x.completed()).setAfter(x.after()).setResponseError(x.responseError()).setTimeoutMillis(x.timeoutMillis()));
-        else if(a instanceof WireAcksOracle x)b.setWireAcks(WireAcksAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setBefore(x.before()).setAfter(x.after()).setPartition(partition(x.partition())).setBroker(x.broker()).setVersion(x.version()).setAcks(x.acks()).setUnavailable(x.unavailable()));
-        else if(a instanceof TransactionResolutionOracle x){var c=TransactionResolutionAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal());for(var l:x.logs())c.addLogs(ResolutionLog.newBuilder().setWitness(l.witness()).setPartition(partition(l.partition())).addAllCommitted(l.committed()).addAllUncommitted(l.uncommitted()));x.offset().ifPresent(o->c.setOffset(ResolutionOffset.newBuilder().setWitness(o.witness()).setGroup(o.group()).setPartition(partition(o.partition())).setCommittedOffset(o.committedOffset())));b.setTransactionResolution(c);}
+        else if(a instanceof MemberRequestOracle x)b.setMemberRequest(MemberRequestAssertion.newBuilder().setGroup(x.group()).setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setApi(x.api()).setErrorCode(x.error()).setBefore(x.before()).setAfter(x.after()).setMemberWitness(x.memberWitness()).setGenerationWitness(x.generationWitness()).setJoinedWitness(x.joinedWitness()));
+        else if(a instanceof HeldMemberResponseOracle x)b.setHeldMemberResponse(HeldMemberResponseAssertion.newBuilder().setGroup(x.group()).setRuleId(x.rule().value()).setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setApi(x.api()).setRemover(x.remover()).setRemoval(ActionRefs.encode(x.removal(),form)).setBefore(x.before()).setHeld(x.held()).setRemoved(x.removed()).setReleaseAfter(x.releaseAfter()).setAfter(x.after()).setReplacement(x.replacement()));
+        else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeOracle x)b.setProtocolProbe(ProtocolProbeAssertion.newBuilder().setExchange(ProtocolProbeCodec.encode(x.exchange())).setAction(ActionRefs.encode(x.action(),form)));
+        else if(a instanceof ScopedTopicOracle x)b.setScopedTopic(ScopedTopicAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).addAllExpected(AssertionWireCodec.scopedTopicVerdicts(x.expected())));
+        else if(a instanceof ShareCoordinatorOracle x)b.setShareCoordinator(ShareCoordinatorAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setKey(StateQueryCodec.shareKey(x.key())).setBefore(x.before()).setAfter(x.after()));
+        else if(a instanceof OverlappingInitOracle x)b.setOverlappingInit(OverlappingInitAssertion.newBuilder().setRule(x.rule().value()).setTransactionalId(x.transactionalId()).setPartition(partition(x.partition())).setOldActor(x.oldActor()).setOld(ActionRefs.encode(x.oldInit(),form)).setNewActor(x.newActor()).setNew(ActionRefs.encode(x.newInit(),form)).setProbe(ActionRefs.encode(x.probe(),form)).setHeld(x.held()).setInitialized(x.initialized()).setCommitted(x.committed()).setLate(x.late()).setProbed(x.probed()).setEnd(x.end()).setOldState(x.oldState()).setNewState(x.newState()));
+        else if(a instanceof DepartedCommitOracle x)b.setDepartedCommit(DepartedCommitAssertion.newBuilder().setHeldRule(x.heldRule().value()).setRejectRule(x.rejectRule().value()).setOldActor(x.oldActor()).setDeparted(ActionRefs.encode(x.departed(),form)).setFreshActor(x.freshActor()).setFetchA(ActionRefs.encode(x.fetchA(),form)).setFetchB(ActionRefs.encode(x.fetchB(),form)).setReject(ActionRefs.encode(x.reject(),form)).setGroupA(x.groupA()).setGroupB(x.groupB()).setPartition(partition(x.partition())).setCommitted(x.committed()).setHeldWitness(x.heldWitness()).setFinalA(x.finalA()).setFinalB(x.finalB()));
+        else if(a instanceof TopicIdFetchOracle x){var c=TopicIdFetchAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setPartition(partition(x.partition())).setSource(x.source()).setCurrent(x.current()).setBefore(x.before()).setAfter(x.after()).setErrorCode(x.error()).setRequireRecords(x.requireRecords()).setRequiredToken(x.token());x.watermark().ifPresent(c::setHighWatermark);b.setTopicIdFetch(c);}
+        else if(a instanceof RawDisconnectOracle x)b.setRawDisconnect(RawDisconnectAssertion.newBuilder().setRuleId(x.rule().value()).setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setPartition(partition(x.partition())).setBefore(x.before()).setCompleted(x.completed()).setAfter(x.after()).setResponseError(x.responseError()).setTimeoutMillis(x.timeoutMillis()));
+        else if(a instanceof WireAcksOracle x)b.setWireAcks(WireAcksAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setPartition(partition(x.partition())).setBroker(x.broker()).setVersion(x.version()).setAcks(x.acks()).setUnavailable(x.unavailable()));
+        else if(a instanceof TransactionResolutionOracle x){var c=TransactionResolutionAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form));for(var l:x.logs())c.addLogs(ResolutionLog.newBuilder().setWitness(l.witness()).setPartition(partition(l.partition())).addAllCommitted(l.committed()).addAllUncommitted(l.uncommitted()));x.offset().ifPresent(o->c.setOffset(ResolutionOffset.newBuilder().setWitness(o.witness()).setGroup(o.group()).setPartition(partition(o.partition())).setCommittedOffset(o.committedOffset())));b.setTransactionResolution(c);}
         else if(a instanceof GroupMoveTriggerOracle x)b.setGroupMoveTrigger(GroupMoveTriggerAssertion.newBuilder().setGroup(x.group()).setApi(x.api()).setBefore(x.before()).setAfter(x.after()).setRuleId(x.rule().value()));
         else if(a instanceof TransactionClosedOracle x)b.setTransactionClosed(TransactionClosedAssertion.newBuilder().setWitness(x.witness()).setTransactionalId(x.transactionalId()));
         else if(a instanceof AppliedResponseOracle x){var c=AppliedResponseAssertion.newBuilder().setRuleId(x.rule().value()).setApiKey(x.api().value()).setPartition(partition(x.partition())).setBefore(x.before()).setAfter(x.after()).setBroker(x.broker());x.version().ifPresent(c::setVersion);b.setAppliedResponse(c);}
-        else if(a instanceof BatchProduceOracle x){var c=BatchProduceAssertion.newBuilder().setActor(x.actor()).setOrdinal(x.ordinal()).setBefore(x.before()).setAfter(x.after()).setBroker(x.broker()).setVersion(x.version()).setAcks(x.acks());x.partitions().stream().sorted(java.util.Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition)).forEach(p->c.addPartitions(partition(p)));b.setBatchProduce(c);}
+        else if(a instanceof BatchProduceOracle x){var c=BatchProduceAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setBroker(x.broker()).setVersion(x.version()).setAcks(x.acks());x.partitions().stream().sorted(java.util.Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition)).forEach(p->c.addPartitions(partition(p)));b.setBatchProduce(c);}
         else if(a instanceof ConnectionRejectionOracle x)b.setConnectionRejection(ConnectionRejectionAssertion.newBuilder().setBefore(x.before()).setAfter(x.after()).setBroker(x.broker()).setMinimum(x.minimum()));
         else if(a instanceof FaultResultOracle x){var c=FaultResultAssertion.newBuilder().setRuleId(x.rule().value()).setApiKey(x.api().value()).setPhase(RequestPhase.valueOf("REQUEST_PHASE_"+x.phase().name()));x.partition().ifPresent(v->c.setPartition(partition(v)));x.code().ifPresent(c::setErrorCode);b.setFaultResult(c);}
         else if(a instanceof GroupResponseOracle x)b.setGroupResponse(GroupResponseAssertion.newBuilder().setGroup(x.group()).setBefore(x.before()).setAfter(x.after()).setRoute(x.route()).addAllApis(x.apis()).setErrorCode(x.error()).addAllForbiddenAfter(x.forbiddenAfter()));
         else if(a instanceof GroupOutageOracle x)b.setGroupOutage(GroupOutageAssertion.newBuilder().setGroup(x.group()).setBefore(x.before()).setExpired(x.expired()).setRoute(x.route()));
-        else if(a instanceof LeaderEpochHistoryOracle x)b.setLeaderEpochHistory(LeaderEpochHistoryAssertion.newBuilder().setActor(x.actor()).setPartition(partition(x.partition())).setBeforeOrdinal(x.beforeOrdinal()).setAfterOrdinal(x.afterOrdinal()).setBefore(x.before()).setAfter(x.after()).setThrough(x.through()).setBroker(x.broker()).setRequests(x.requests()));
+        else if(a instanceof LeaderEpochHistoryOracle x)b.setLeaderEpochHistory(LeaderEpochHistoryAssertion.newBuilder().setActor(x.actor()).setPartition(partition(x.partition())).setBeforeRef(ActionRefs.encode(x.beforeCapture(),form)).setAfterRef(ActionRefs.encode(x.afterCapture(),form)).setBefore(x.before()).setAfter(x.after()).setThrough(x.through()).setBroker(x.broker()).setRequests(x.requests()));
         else if(a instanceof FetchForgottenOracle f)b.setFetchForgotten(FetchForgottenAssertion.newBuilder().setPartition(partition(f.partition())).setBroker(f.broker()).setBefore(f.before()).setAfter(f.after()).setMinimumForgotten(f.minimumForgotten()));
         else if(a instanceof FetchSessionMoveOracle f)b.setFetchSessionMove(FetchSessionMoveAssertion.newBuilder().setPartition(partition(f.partition())).setOldBroker(f.oldBroker()).setNewBroker(f.newBroker()).setBefore(f.before()).setAfter(f.after()).setThrough(f.through()).setRuleId(f.rule().value()));
         else if(a instanceof FetchLeaderTransitionOracle x) {
             var f=FetchLeaderTransitionAssertion.newBuilder().setPartition(partition(x.partition())).setOldBroker(x.oldBroker()).setNewBroker(x.newBroker()).setBefore(x.before()).setAfter(x.after()).setRequireFreshSuccessor(x.requireFreshSuccessor()); x.heldResponse().ifPresent(r->f.setHeldResponseRuleId(r.value())); b.setFetchLeaderTransition(f);
         }
-        else if(a instanceof NativeProducerIdentityOracle x) b.setNativeProducerIdentity(NativeProducerIdentityAssertion.newBuilder().setPartition(partition(x.partition())).setTransactionalId(x.transactionalId()).setActor(x.actor()).setActionOrdinal(x.actionOrdinal()).setBefore(x.before()).setAfter(x.after()).setBatchCount(x.batchCount()));
+        else if(a instanceof NativeProducerIdentityOracle x) b.setNativeProducerIdentity(NativeProducerIdentityAssertion.newBuilder().setPartition(partition(x.partition())).setTransactionalId(x.transactionalId()).setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setBefore(x.before()).setAfter(x.after()).setBatchCount(x.batchCount()));
         else if(a instanceof FetchSessionWindowsOracle x) {
             var f=FetchSessionWindowsAssertion.newBuilder().setPartition(partition(x.partition())).setBroker(x.broker());
             x.windows().forEach(w->f.addWindows(FetchSessionWindowsAssertion.Window.newBuilder().setStart(w.start()).setEnd(w.end()).setMinimumConnections(w.minimumConnections())));b.setFetchSessionWindows(f);
@@ -341,7 +348,7 @@ public final class DefinitionEncoder {
         else if(a instanceof PartitionRequestWindowOracle count) b.setPartitionRequestWindow(PartitionRequestWindowAssertion.newBuilder()
                 .setApiKey(count.api().value()).setPartition(partition(count.partition())).setBefore(count.before()).setAfter(count.after())
                 .setMinimum(count.minimum()).setMaximum(count.maximum()));
-        else if(a instanceof KeyedLogOracle x)b.setKeyedLog(KeyedLogAssertion.newBuilder().setActor(x.actor()).addAllProduceOrdinals(x.produceOrdinals()).setTopic(x.topic()).addAllLogWitnesses(x.logWitnesses()));
+        else if(a instanceof KeyedLogOracle x)b.setKeyedLog(KeyedLogAssertion.newBuilder().setActor(x.actor()).addAllProduce(x.produces().stream().map(r->ActionRefs.encode(r,form)).toList()).setTopic(x.topic()).addAllLogWitnesses(x.logWitnesses()));
         else if(a instanceof BrokerLifecycleOracle x) b.setBrokerLifecycle(BrokerLifecycleAssertion.newBuilder().setPartition(partition(x.partition())).setChangedBroker(x.changedBroker()).setOldLeader(x.oldLeader()).setNewLeader(x.newLeader()).setKind(BrokerLifecycleAssertion.Kind.valueOf("KIND_"+x.kind().name())).setBefore(x.before()).setAbsent(x.absent()).setReady(x.ready()).setRecovered(x.recovered()).setTerminal(x.terminal()));
         else if(a instanceof TopologyRecoveryOracle recovery) {
             var r=TopologyRecoveryAssertion.newBuilder().setPartition(partition(recovery.partition()))
@@ -369,7 +376,7 @@ public final class DefinitionEncoder {
                 s.addInvariants(i);
             } b.setStateInvariant(s);
         } else if(a instanceof ExactLogOracle log) {
-            var x=ExactLogAssertion.newBuilder().setWitness(log.witness()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
+            var x=ExactLogAssertion.newBuilder().setWitness(log.witness().name()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
             for(var record:log.records()) { var r=ExpectedLogRecord.newBuilder().setOffset(record.offset()); if(record.key()!=null) r.setKey(ByteString.copyFrom(record.key())); if(record.value()!=null) r.setValue(ByteString.copyFrom(record.value())); x.addRecords(r); }
             b.setExactLog(x);
         } else if(a instanceof ReadbackOracle readback) {
@@ -381,9 +388,9 @@ public final class DefinitionEncoder {
             }
             b.setReadback(x);
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle reads) {
-            b.setActorRead(AssertionWireCodec.actorReadAssertion(reads));
+            b.setActorRead(AssertionWireCodec.actorReadAssertion(reads, form));
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle wire) {
-            b.setActorWire(AssertionWireCodec.actorWireAssertion(wire));
+            b.setActorWire(AssertionWireCodec.actorWireAssertion(wire, form));
         } else if(a instanceof TransactionVisibilityOracle v) {
             b.setTransactionVisibility(TransactionVisibilityAssertion.newBuilder().setDuring(v.during()).setAfter(v.after()).setPartition(partition(v.partition())));
         } else throw new IllegalStateException("unsupported catalogue assertion "+a);

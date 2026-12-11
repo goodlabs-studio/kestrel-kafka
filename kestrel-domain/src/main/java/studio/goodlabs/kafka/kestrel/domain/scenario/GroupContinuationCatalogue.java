@@ -98,7 +98,7 @@ final class GroupContinuationCatalogue {
         }
         actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC,GROUP),Map.of("topic",topic,"group",group),topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC,GROUP),Map.of("topic",topic,"group",group),topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private List<GroupTrafficOracle.Expected> groupTraffic(String route,boolean rediscovery,boolean rejoin,boolean clean) {
         var result=new ArrayList<GroupTrafficOracle.Expected>();

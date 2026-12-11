@@ -32,7 +32,7 @@ final class TransactionExpiryCatalogue {
         List<Assertion> assertions=List.of(new LogValuesOracle("aborted-log",p,List.of(),Set.of()),new LogValuesOracle("recovered-log",p,List.of("after"),Set.of()));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
         String description="An independently witnessed open two-second transaction expires on the broker before the original producer's commit is refused. No timed-out record is visible; a replacement with the same transactional ID commits successfully.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.timedTransactionalProducer("expired",txn,2000),Actor.transactionalProducer("replacement",txn)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.timedTransactionalProducer("expired",txn,2000),Actor.transactionalProducer("replacement",txn)),actions)));
     }
     private static Step.Witness log(String name,TopicPartition p,Step.WitnessTiming timing) {return new Step.Witness(name,StateRequest.unordered(new StateQuery.LogRead(p,32,READ_COMMITTED)),timing);}
 }

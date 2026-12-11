@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import java.util.ArrayList;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
@@ -57,7 +58,7 @@ final class ActorReadReports {
                     records.add(new ActorReadReport.ObservedRecord(r.getTopic(), r.getPartition(), r.getOffset(),
                             r.hasKey() ? r.getKey() : null, r.hasValue() ? r.getValue() : null));
                 }
-                reads.add(new ActorReadReport.Read(read.getActionOrdinal(), kind(read.getKind()), isolation(read.getIsolation()), read.getElapsedMillis(), records));
+                reads.add(new ActorReadReport.Read(ActionRefs.idOf(read.getAction()), kind(read.getKind()), isolation(read.getIsolation()), read.getElapsedMillis(), records));
             }
             var actions = ReportActions.select(plan, ActorReadReports::isRead);
             ActorReadAdmission.validate(plan.getTopic(), actions, reads);
@@ -67,8 +68,8 @@ final class ActorReadReports {
         }
     }
 
-    static RemoteProto.ActorReadObservation.Builder encode(ActorReadReport.Read read) {
-        var wire = RemoteProto.ActorReadObservation.newBuilder().setActionOrdinal(read.ordinal()).setKind(switch (read.kind()) {
+    static RemoteProto.ActorReadObservation.Builder encode(ActorReadReport.Read read, ActionRefs.Form form) {
+        var wire = RemoteProto.ActorReadObservation.newBuilder().setAction(ActionRefs.encode(read.action(), form)).setKind(switch (read.kind()) {
             case READBACK -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK;
             case READ_TOPICS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_TOPICS;
             case READ_WINDOW -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW;
@@ -87,8 +88,8 @@ final class ActorReadReports {
 
 
 
-    static RemoteProto.ActorReadAssertion assertion(ActorReadOracle oracle) {
-        return AssertionWireCodec.actorReadAssertion(oracle);
+    static RemoteProto.ActorReadAssertion assertion(ActorReadOracle oracle, ActionRefs.Form form) {
+        return AssertionWireCodec.actorReadAssertion(oracle, form);
     }
 
     static ActorReadOracle oracle(RemoteProto.ActorReadAssertion wire) {
@@ -102,9 +103,9 @@ final class ActorReadReports {
                     topics.add(new ActorReadOracle.TopicPrefix(t.getTopic(), t.getRecordsList().stream().map(r ->
                             new ReadbackOracle.ExpectedRecord(r.getPartition(), r.getOffset(), r.hasKey() ? r.getKey() : null, r.getValue())).toList()));
                 }
-                reads.add(new ActorReadOracle.Prefix(e.getActionOrdinal(), kind, isolation, topics));
+                reads.add(new ActorReadOracle.Prefix(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind, isolation, topics));
             } else {
-                reads.add(new ActorReadOracle.Window(e.getActionOrdinal(), kind, isolation, e.getTopic(), e.getPartition(), e.getValuesList()));
+                reads.add(new ActorReadOracle.Window(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind, isolation, e.getTopic(), e.getPartition(), e.getValuesList()));
             }
         }
         return new ActorReadOracle(reads);

@@ -5,6 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
+import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
@@ -161,8 +165,8 @@ class ConsumerWorkflowsTest {
             // The defective application received one, and says so; the host's own judgment of the read does not take the report on trust.
             var seen = readBack(bootstrap, TOPIC, 2);
             if (resilient) assertThat(seen).extracting(ActorReadReport.ObservedRecord::value).as("the application's own readback").containsExactly("before", "retried");
-            run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1, 2, 3, 4, 5, 6, 7), List.of("writer"),
-                    List.of(new ActorReadReport(List.of(new ActorReadReport.Read(6, ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0, seen)))))));
+            run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(java.util.stream.IntStream.rangeClosed(1, 7).mapToObj(studio.goodlabs.kafka.kestrel.domain.identity.ActionId::legacy).toList(), List.of("writer"),
+                    List.of(new ActorReadReport(List.of(new ActorReadReport.Read(ActionId.legacy(6), ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0, seen)))))));
             return run.await(BOUND);
         }
     }
@@ -173,7 +177,7 @@ class ConsumerWorkflowsTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // --8<-- [start:test-an-implementation]
-            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of("topic", TOPIC));
+            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             var result = driveLostResponse(kestrel, sidecar, entry.definition(), true, false);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:test-an-implementation]
@@ -196,7 +200,7 @@ class ConsumerWorkflowsTest {
                 new StateInvariant.EndOffset("application-check", partition, Comparison.EXACTLY, expectedEndOffset)));
         // Add the consumer's step and assertion at the existing pause, declaring that the application intervenes there.
         return new ScenarioExtension("order-publisher-recovery", List.of(
-                new ScenarioExtension.Checkpoint("baseline", List.of(witness), true)), List.of(obligation));
+                new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(witness), true)), List.of(obligation));
     }
     // --8<-- [end:consumer-extension]
 
@@ -204,7 +208,7 @@ class ConsumerWorkflowsTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var base = kestrel.catalogue().instantiate(LOST_RESPONSE, Map.of("topic", TOPIC)).definition();
+            var base = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC)).definition();
             // --8<-- [start:compose]
             var composed = kestrel.scenarios().compose(base, consumerObligation(1));
             var requirements = kestrel.scenarios().inspect(composed);
@@ -256,7 +260,7 @@ class ConsumerWorkflowsTest {
                         ConsistencyGuarantee.UNORDERED), Step.WitnessTiming.AFTER_WORKLOAD))
                 .assertions(new StateInvariantOracle("every acknowledged append is durable", List.of(
                         new StateInvariant.EndOffset("end-ledger", partition, Comparison.EXACTLY, expectedRecords))),
-                        new ExactLogOracle("records", partition, 0, expectedRecords, records))
+                        new ExactLogOracle(WitnessRef.log("records"), partition, 0, expectedRecords, records))
                 .deadline(BOUND);
     }
     // --8<-- [end:author-experiment]

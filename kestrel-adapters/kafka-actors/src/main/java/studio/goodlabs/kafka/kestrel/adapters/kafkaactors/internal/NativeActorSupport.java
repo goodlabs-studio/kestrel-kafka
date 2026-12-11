@@ -39,7 +39,7 @@ public final class NativeActorSupport {
     static List<String> unproducibleReads(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
             Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind> producible) {
         var reasons = new LinkedHashSet<String>();
-        for (var action : plan.actions()) {
+        for (var action : plan.operations()) {
             var kind = studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(action);
             if (kind != null && !producible.contains(kind))
                 reasons.add("[not implemented] the executor does not report the records of " + kind + ", which the plan's read obligation is judged from");
@@ -55,7 +55,7 @@ public final class NativeActorSupport {
     static List<String> unproducibleResponses(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
             Set<studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport.Kind> producible) {
         var reasons = new LinkedHashSet<String>();
-        for (var action : plan.actions()) {
+        for (var action : plan.operations()) {
             var kind = studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(action);
             if (kind != null && !producible.contains(kind))
                 reasons.add("[not implemented] the executor does not report the " + kind + " response, which the plan's wire obligation is judged from");
@@ -72,10 +72,10 @@ public final class NativeActorSupport {
     /** Every distinct reason, in plan order; empty exactly when {@link #unsupported} is empty. */
     public static List<String> blockers(PortableScenario definition, ExecutionTarget target) {
         var reasons = new LinkedHashSet<String>();
-        if (definition.actorWorkload().isEmpty()) return List.of("native adapter requires an actor plan");
+        if (definition.actorPlan().isEmpty()) return List.of("native adapter requires an actor plan");
         if (!target.security().orElse(definition.scenario().cluster().security()).isNone())
             reasons.add("[not implemented] native adapter currently supports plaintext only");
-        var plan = definition.actorWorkload().orElseThrow();
+        var plan = definition.actorPlan().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
             reasons.add("[consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do (#361)");
         // Restrictions found only by running a plan on kfake are a statement about kfake: they apply to that target and no other. On any
@@ -105,8 +105,8 @@ public final class NativeActorSupport {
             if (a.role() == Role.IDEMPOTENT_PRODUCER && a.maxInflight() > 5)
                 reasons.add("[client limit] Java idempotent producer requires at most five in-flight requests");
         }
-        for (int i = 0; i < plan.actions().size(); i++) {
-            var a = plan.actions().get(i);
+        for (int i = 0; i < plan.operations().size(); i++) {
+            var a = plan.operations().get(i);
             if (a instanceof PollRecords p && p.errorPolicy() != PollErrors.STRICT && kfake)
                 reasons.add("[kfake qualification] tolerated consumer-error poll policy " + p.errorPolicy() + " is not admitted on kfake: the plans declaring it did not pass there in observed runs (the truncation fault was not matched; cause not established), a temporary conservative admission blocker and not an established limit of kfake or of the client (#532)");
             else if (a instanceof PollNative n && n.tolerateErrors() && kfake)
@@ -123,12 +123,12 @@ public final class NativeActorSupport {
         }
         reasons.addAll(unproducibleReads(plan, PRODUCIBLE_READS));
         reasons.addAll(unproducibleResponses(plan, PRODUCIBLE_WIRE));
-        reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.actions()));
-        if (kfake) manualGroupFirstFetch(plan.actors(), plan.actions(), reasons);
-        metadataReadiness(plan.actions(), roles, reasons);
+        reasons.addAll(KafkaActorSession.deferredInitializationProblems(plan.operations()));
+        if (kfake) manualGroupFirstFetch(plan.actors(), plan.operations(), reasons);
+        metadataReadiness(plan.operations(), roles, reasons);
         if (kfake) topicIdFetchFaults(definition, reasons);
-        undeliverableDuringOutage(definition, plan.actions(), reasons);
-        nativeCreateOnKfake(plan.actions(), target, reasons);
+        undeliverableDuringOutage(definition, plan.operations(), reasons);
+        nativeCreateOnKfake(plan.operations(), target, reasons);
         groupExpiryBeforeDefaultSession(definition, plan.actors(), reasons);
         if (kfake) heartbeatRefusalWindow(definition, plan.actors(), reasons);
         if (kfake) epochFetchFaultsOnNativeConsumer(definition, roles, reasons);

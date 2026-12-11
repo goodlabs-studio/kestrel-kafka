@@ -13,11 +13,11 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.WireOu
 class TransactionalOffsetWorkloadTest {
     @Test void stageRequiresTheActualInitializedAndJoinedActors(){
         var plan=Catalogue.instantiate("consumer.transactional-offset-stability","2",Map.of()).actorWorkload().orElseThrow();
-        assertTrue(plan.actions().stream().anyMatch(StageTransactionalOffset.class::isInstance));
-        var withoutInit=plan.actions().stream().filter(a->!(a instanceof TransactionExchange t && t.operation()==INIT)).toList();
-        assertThrows(IllegalArgumentException.class,()->new ActorWorkload(plan.topic(),plan.actors(),withoutInit));
-        var withoutJoin=plan.actions().stream().filter(a->!(a instanceof GroupExchange g && g.operation()==GroupOperation.JOIN)).toList();
-        assertThrows(IllegalArgumentException.class,()->new ActorWorkload(plan.topic(),plan.actors(),withoutJoin));
+        assertTrue(plan.operations().stream().anyMatch(StageTransactionalOffset.class::isInstance));
+        var withoutInit=plan.operations().stream().filter(a->!(a instanceof TransactionExchange t && t.operation()==INIT)).toList();
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy(plan.topic(),plan.actors(),withoutInit));
+        var withoutJoin=plan.operations().stream().filter(a->!(a instanceof GroupExchange g && g.operation()==GroupOperation.JOIN)).toList();
+        assertThrows(IllegalArgumentException.class,()->PlanBuilder.legacy(plan.topic(),plan.actors(),withoutJoin));
         assertThrows(IllegalArgumentException.class,()->new StageTransactionalOffset("txn","txn",6,1000));
         assertThrows(IllegalArgumentException.class,()->new StableOffsetFetch("group",88,OptionalLong.of(6),1000,false));
         assertThrows(IllegalArgumentException.class,()->new StableOffsetFetch("group",88,OptionalLong.empty(),1000,true));

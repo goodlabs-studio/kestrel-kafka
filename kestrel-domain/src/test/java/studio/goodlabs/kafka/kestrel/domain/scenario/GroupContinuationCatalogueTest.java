@@ -15,7 +15,7 @@ class GroupContinuationCatalogueTest {
         for (String id : List.of("consumer.commit-coordinator-loading", "consumer.commit-unavailable-isolation")) {
             var entry=Catalogue.instantiate(id,"1",Map.of("topic","t","group","g"));
             var plan=entry.actorWorkload().orElseThrow();
-            var commit=plan.actions().stream().filter(ActorWorkload.CommitConsumed.class::isInstance).map(ActorWorkload.CommitConsumed.class::cast).toList();
+            var commit=plan.operations().stream().filter(ActorWorkload.CommitConsumed.class::isInstance).map(ActorWorkload.CommitConsumed.class::cast).toList();
             assertEquals(1,commit.size());
             assertEquals("member",commit.get(0).actor());
             assertEquals(id.endsWith("isolation")?30000:40000,commit.get(0).timeoutMillis());

@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
@@ -16,9 +18,7 @@ import java.util.*;
  * advances in declaration order. The scenario runner still owns faults, witnesses and verdicts.
  * No backend connection is an actor. A checkpoint stops the control lane, not background polling
  * or outstanding Produce operations. */
-public record ActorWorkload(String topic, List<Actor> actors, List<Action> actions, List<String> interventionCheckpoints, int initiallyAbsentPartitions) {
-    public ActorWorkload(String topic,List<Actor> actors,List<Action> actions,List<String> interventionCheckpoints) { this(topic,actors,actions,interventionCheckpoints,0); }
-    public ActorWorkload(String topic,List<Actor> actors,List<Action> actions) { this(topic,actors,actions,List.of()); }
+public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction> actions, List<String> interventionCheckpoints, int initiallyAbsentPartitions) {
     public enum Role { PRODUCER, CONSUMER, TRANSACTIONAL_PRODUCER, IDEMPOTENT_PRODUCER, WIRE, CLASSIC_GROUP_WIRE, CLASSIC_TRANSACTION_WIRE, GROUP_TRANSACTION, DIRECT_CONSUMER, SUBSCRIBED_CONSUMER, MANUAL_GROUP_CONSUMER, EXTERNAL_NATIVE }
     public record Actor(String id, Role role, String group, boolean cooperative, int maxInflight, String transactionalId, String inputTopic, int compression, String instanceId, int sessionTimeoutMillis, int heartbeatMillis, Optional<ProducerProfile> producerProfile, int metadataMinAgeMillis, int transactionTimeoutMillis, int idempotentDeliveryMillis, boolean retryFirstReadEof, int metadataMaxAgeMillis) {
         public Actor(String id,Role role,String group,boolean cooperative,int maxInflight,String transactionalId,String inputTopic,int compression,String instanceId,int sessionTimeoutMillis,int heartbeatMillis,Optional<ProducerProfile> producerProfile,int metadataMinAgeMillis,int transactionTimeoutMillis,int idempotentDeliveryMillis,boolean retryFirstReadEof) {this(id,role,group,cooperative,maxInflight,transactionalId,inputTopic,compression,instanceId,sessionTimeoutMillis,heartbeatMillis,producerProfile,metadataMinAgeMillis,transactionTimeoutMillis,idempotentDeliveryMillis,retryFirstReadEof,0);}
@@ -94,7 +94,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         public Record(Partition partition,String value) { this(partition,value,null); }
         public Record { Objects.requireNonNull(partition); Objects.requireNonNull(value); }
     }
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair {}
+    /** An earlier action of the same plan that an action refers to, and the kind it must be (resolved when the plan is built). */
+    public record Reference(ActionRef ref,Class<? extends Action> kind){public Reference{Objects.requireNonNull(ref);Objects.requireNonNull(kind);}}
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair { default List<Reference> references(){return List.of();} }
     /** A retained all-topics Metadata v12 probe, or a native controller-routed CreateTopics operation.
      * Create retries use distinct topic names, never replay an uncertain creation. */
     public record ControllerExchange(String actor,boolean create,int broker,String topicPrefix,int attempts,boolean refresh,int timeoutMillis) implements Action {
@@ -134,8 +136,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(batchSize<1 || records.size()>256 || records.size()%batchSize!=0 || partitionLimit<1 || partitionLimit>256 || requiredPartitions.size()!=new HashSet<>(requiredPartitions).size() || requiredPartitions.stream().anyMatch(p->p<0 || p>=partitionLimit) || records.stream().map(KeyedRecord::value).distinct().count()!=records.size() || requiredPartitions.isEmpty() && batchSize!=records.size())throw new IllegalArgumentException("invalid keyed batch");}
     }
     /** Exact partition/offset/value deliveries of a preceding keyed batch on the same live group client. */
-    public record PollProduced(String actor,String producer,int produceOrdinal,int timeoutMillis) implements Action {
-        public PollProduced {name(actor);name(producer);timeout(timeoutMillis);if(actor.equals(producer) || produceOrdinal<1 || produceOrdinal>256)throw new IllegalArgumentException("invalid produced-record reference");}
+    public record PollProduced(String actor,String producer,ActionRef produce,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(produce,ProduceKeyed.class));}
+        public PollProduced {name(actor);name(producer);timeout(timeoutMillis);Objects.requireNonNull(produce);if(actor.equals(producer))throw new IllegalArgumentException("invalid produced-record reference");}
     }
     /** Commit the actual consumed record at this offset, not the last record in a fetched batch. */
     public record NativeListOffset(String actor,int partition,long timestamp,long expectedOffset,int timeoutMillis) implements Action {
@@ -170,14 +173,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     public record BatchOffsetFetch(String actor,int partition,List<GroupOffsetResult> groups,int timeoutMillis) implements Action {
         public BatchOffsetFetch {name(actor);timeout(timeoutMillis);groups=List.copyOf(groups);if(partition<0 || groups.isEmpty() || groups.size()>64 || groups.stream().map(GroupOffsetResult::group).distinct().count()!=groups.size())throw new IllegalArgumentException("invalid batch offset fetch");}
     }
-    public record BindGroupCoordinator(String actor,String lookupActor,int lookupOrdinal,int timeoutMillis) implements Action {
-        public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);if(actor.equals(lookupActor) || lookupOrdinal<1 || lookupOrdinal>256)throw new IllegalArgumentException("invalid group coordinator binding");}
+    public record BindGroupCoordinator(String actor,String lookupActor,ActionRef lookup,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(lookup,LookupCoordinator.class));}
+        public BindGroupCoordinator {name(actor);name(lookupActor);timeout(timeoutMillis);Objects.requireNonNull(lookup);if(actor.equals(lookupActor))throw new IllegalArgumentException("invalid group coordinator binding");}
     }
     /** Exact InitProducerID v1. The other route is only unambiguous in a two-broker directory. */
-    public record InitAtCoordinator(String actor,int lookupOrdinal,String key,CoordinatorRoute route,int expectedError,int timeoutMillis) implements Action {
+    public record InitAtCoordinator(String actor,ActionRef lookup,String key,CoordinatorRoute route,int expectedError,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(lookup,LookupCoordinator.class));}
         public InitAtCoordinator {
             name(actor);Objects.requireNonNull(route);timeout(timeoutMillis);
-            if(lookupOrdinal<1 || lookupOrdinal>256 || key.isBlank() || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
+            Objects.requireNonNull(lookup);if(key.isBlank() || expectedError<0 || expectedError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid coordinator-bound InitProducerID");
         }
     }
     /** Exact ListOffsets success, with explicit earliest/latest timestamp and actual offset. */
@@ -262,22 +267,26 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public enum OffsetMode { START_COMMIT, DEPART, COMMIT, FETCH }
     /** Exact memberless v3 commit/fetch on a retained coordinator socket. DEPART closes and joins the selected outstanding commit. */
-    public record OffsetRequest(String actor,String group,OffsetMode mode,OptionalLong offset,int error,int startOrdinal,int timeoutMillis) implements Action {
-        public OffsetRequest {name(actor);if(group.isBlank())throw new IllegalArgumentException("group required");Objects.requireNonNull(mode);Objects.requireNonNull(offset);timeout(timeoutMillis);
-            if(error<0 || error>Short.MAX_VALUE || (mode==OffsetMode.DEPART)!=(startOrdinal>0) || startOrdinal>256 || startOrdinal<0 || (mode!=OffsetMode.DEPART)!=offset.isPresent() || offset.orElse(0)<(mode==OffsetMode.FETCH?-1:0) || mode!=OffsetMode.COMMIT && error!=0)throw new IllegalArgumentException("invalid offset request");}
+    public record OffsetRequest(String actor,String group,OffsetMode mode,OptionalLong offset,int error,Optional<ActionRef> start,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return start.map(r->List.of(new Reference(r,OffsetRequest.class))).orElse(List.of());}
+        public OffsetRequest {name(actor);if(group.isBlank())throw new IllegalArgumentException("group required");Objects.requireNonNull(mode);Objects.requireNonNull(offset);Objects.requireNonNull(start);timeout(timeoutMillis);
+            if(error<0 || error>Short.MAX_VALUE || (mode==OffsetMode.DEPART)!=start.isPresent() || (mode!=OffsetMode.DEPART)!=offset.isPresent() || offset.orElse(0)<(mode==OffsetMode.FETCH?-1:0) || mode!=OffsetMode.COMMIT && error!=0)throw new IllegalArgumentException("invalid offset request");}
     }
-    public record AwaitMemberRequest(String actor,int startOrdinal) implements Action {public AwaitMemberRequest {name(actor);if(startOrdinal<1 || startOrdinal>256)throw new IllegalArgumentException("invalid member request reference");}}
+    public record AwaitMemberRequest(String actor,ActionRef start) implements Action {public AwaitMemberRequest {name(actor);Objects.requireNonNull(start);}
+        @Override public List<Reference> references(){return List.of(new Reference(start,MemberRequest.class));}}
     /** Native non-idempotent producer with an explicit name-addressed protocol ceiling. */
     public record OpenRawProducer(String actor) implements Action {public OpenRawProducer {name(actor);}}
     /** Native raw request, not ProduceSync; no success is permitted after an ambiguous disconnect. */
     public record StartRawProduce(String actor,int partition,String value,int requestMillis,int timeoutMillis) implements Action {
         public StartRawProduce {name(actor);Objects.requireNonNull(value);timeout(requestMillis);timeout(timeoutMillis);if(partition<0 || value.isEmpty() || requestMillis>=timeoutMillis)throw new IllegalArgumentException("invalid raw Produce");}
     }
-    public record AwaitRawProduce(String actor,int startOrdinal,int responseError,int disconnectWitnessMillis) implements Action {
-        public AwaitRawProduce {name(actor);timeout(disconnectWitnessMillis);if(startOrdinal<1 || startOrdinal>256 || responseError<=0 || responseError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid raw outcome expectation");}
+    public record AwaitRawProduce(String actor,ActionRef start,int responseError,int disconnectWitnessMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(start,StartRawProduce.class));}
+        public AwaitRawProduce {name(actor);timeout(disconnectWitnessMillis);Objects.requireNonNull(start);if(responseError<=0 || responseError>Short.MAX_VALUE)throw new IllegalArgumentException("invalid raw outcome expectation");}
     }
     /** Verify the response branch did not also close the client connection during the recovery interval. */
-    public record CheckRawConnection(String actor,int startOrdinal) implements Action {public CheckRawConnection {name(actor);if(startOrdinal<1 || startOrdinal>256)throw new IllegalArgumentException("invalid raw connection reference");}}
+    public record CheckRawConnection(String actor,ActionRef start) implements Action {public CheckRawConnection {name(actor);Objects.requireNonNull(start);}
+        @Override public List<Reference> references(){return List.of(new Reference(start,StartRawProduce.class));}}
     public record Open(String actor) implements Action {}
     public record Close(String actor) implements Action {}
     /** Exact, non-transactional InitProducerId on the selected system's bootstrap listener. */
@@ -330,12 +339,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     private static boolean brokerIds(List<Integer> ids) { return ids.size()<=256 && ids.stream().allMatch(i->i>=0) && ids.stream().distinct().count()==ids.size(); }
     /** A fresh exact Metadata v12 read. A later capture may await a declared delta from a preceding capture. */
-    public record CaptureLeaderEpoch(String actor,int partition,int priorOrdinal,int increment,int timeoutMillis) implements Action {
-        public CaptureLeaderEpoch {name(actor);timeout(timeoutMillis);if(partition<0 || priorOrdinal<0 || priorOrdinal>256 || increment<0 || (priorOrdinal==0)!=(increment==0))throw new IllegalArgumentException("invalid epoch capture");}
+    public record CaptureLeaderEpoch(String actor,int partition,Optional<ActionRef> prior,int increment,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return prior.map(r->List.of(new Reference(r,CaptureLeaderEpoch.class))).orElse(List.of());}
+        public CaptureLeaderEpoch {name(actor);timeout(timeoutMillis);Objects.requireNonNull(prior);if(partition<0 || increment<0 || prior.isEmpty()==(increment!=0))throw new IllegalArgumentException("invalid epoch capture");}
     }
     /** Exact OffsetForLeaderEpoch v4 using actual captured epochs, on retained leader route and an independent direct route. */
-    public record EpochEndOffset(String actor,int partition,int currentOrdinal,int requestedOrdinal,long expectedEndOffset,int timeoutMillis) implements Action {
-        public EpochEndOffset {name(actor);timeout(timeoutMillis);if(partition<0 || currentOrdinal<1 || currentOrdinal>256 || requestedOrdinal<1 || requestedOrdinal>currentOrdinal || expectedEndOffset<0)throw new IllegalArgumentException("invalid epoch lookup");}
+    public record EpochEndOffset(String actor,int partition,ActionRef current,ActionRef requested,long expectedEndOffset,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(current,CaptureLeaderEpoch.class),new Reference(requested,CaptureLeaderEpoch.class));}
+        public EpochEndOffset {name(actor);timeout(timeoutMillis);Objects.requireNonNull(current);Objects.requireNonNull(requested);if(partition<0 || expectedEndOffset<0)throw new IllegalArgumentException("invalid epoch lookup");}
     }
     public record WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis,boolean allowAutoCreation,boolean retryFreshTransport) implements Action {
         public WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis,boolean allowAutoCreation){this(actor,topic,version,expectedTopicError,partitions,absentBrokers,timeoutMillis,allowAutoCreation,false);}
@@ -407,14 +418,16 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         }
     }
     /** Conditional native abort, after any declared broker restoration. A committed result is a no-op. */
-    public record SettleTransaction(String actor,int priorOrdinal) implements Action {
-        public SettleTransaction {name(actor);if(priorOrdinal<1 || priorOrdinal>256)throw new IllegalArgumentException("invalid resolution ordinal");}
+    public record SettleTransaction(String actor,ActionRef prior) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(prior,ResolveTransaction.class));}
+        public SettleTransaction {name(actor);Objects.requireNonNull(prior);}
     }
     /** A fresh, declared actor reuses the original transaction ID only on the uncommitted branch.
      * A successful original transaction is explicitly skipped, never replayed. */
-    public record RecoverTransaction(String actor,String priorActor,int priorOrdinal,Optional<Record> record,String input,String output,int timeoutMillis) implements Action {
+    public record RecoverTransaction(String actor,String priorActor,ActionRef prior,Optional<Record> record,String input,String output,int timeoutMillis) implements Action {
+        @Override public List<Reference> references(){return List.of(new Reference(prior,ResolveTransaction.class));}
         public RecoverTransaction {name(actor);name(priorActor);timeout(timeoutMillis);Objects.requireNonNull(record);Objects.requireNonNull(input);Objects.requireNonNull(output);
-            if(actor.equals(priorActor) || priorOrdinal<1 || priorOrdinal>256 || record.isPresent()==!input.isEmpty() || input.isEmpty()!=output.isEmpty() || record.isPresent() && (!(record.get().partition() instanceof Fixed) || record.get().key()!=null))throw new IllegalArgumentException("invalid conditional transaction recovery");
+            Objects.requireNonNull(prior);if(actor.equals(priorActor) || record.isPresent()==!input.isEmpty() || input.isEmpty()!=output.isEmpty() || record.isPresent() && (!(record.get().partition() instanceof Fixed) || record.get().key()!=null))throw new IllegalArgumentException("invalid conditional transaction recovery");
         }
     }
     public record BeginTransaction(String actor) implements Action {}
@@ -463,12 +476,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     }
     public enum PartitionReadOperation { FETCH, LIST_OFFSETS }
     /** Name-addressed partition request, with explicit version and epoch. */
-    public record WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis,int metadataOrdinal,long fetchOffset,OptionalLong expectedHighWatermark,boolean requireRecords,String requiredToken) implements Action {
-        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis){this(actor,partition,operation,version,currentEpoch,expectedError,timeoutMillis,0,0,OptionalLong.empty(),false,"");}
+    public record WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis,Optional<ActionRef> metadata,long fetchOffset,OptionalLong expectedHighWatermark,boolean requireRecords,String requiredToken) implements Action {
+        @Override public List<Reference> references(){return metadata.map(r->List.of(new Reference(r,WireMetadata.class))).orElse(List.of());}
+        public WirePartitionRead(String actor,int partition,PartitionReadOperation operation,int version,int currentEpoch,int expectedError,int timeoutMillis){this(actor,partition,operation,version,currentEpoch,expectedError,timeoutMillis,Optional.empty(),0,OptionalLong.empty(),false,"");}
         public WirePartitionRead {
-            Objects.requireNonNull(expectedHighWatermark);Objects.requireNonNull(requiredToken);
-            if(version==13){if(operation!=PartitionReadOperation.FETCH || metadataOrdinal<1 || metadataOrdinal>256 || fetchOffset<0 || expectedHighWatermark.orElse(0)<0 || expectedError!=0 && (expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty()) || !requiredToken.isEmpty() && !requireRecords || requiredToken.length()>128)throw new IllegalArgumentException("invalid explicit topic-ID Fetch");}
-            else if(metadataOrdinal!=0 || fetchOffset!=0 || expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty())throw new IllegalArgumentException("explicit identity and extent require Fetch v13");
+            Objects.requireNonNull(expectedHighWatermark);Objects.requireNonNull(requiredToken);Objects.requireNonNull(metadata);
+            if(version==13){if(operation!=PartitionReadOperation.FETCH || metadata.isEmpty() || fetchOffset<0 || expectedHighWatermark.orElse(0)<0 || expectedError!=0 && (expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty()) || !requiredToken.isEmpty() && !requireRecords || requiredToken.length()>128)throw new IllegalArgumentException("invalid explicit topic-ID Fetch");}
+            else if(metadata.isPresent() || fetchOffset!=0 || expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty())throw new IllegalArgumentException("explicit identity and extent require Fetch v13");
             name(actor); Objects.requireNonNull(operation); timeout(timeoutMillis);
             if(partition<0 || currentEpoch< -1 || expectedError<0 || expectedError>Short.MAX_VALUE ||
                 (operation==PartitionReadOperation.FETCH ? version<9 || version>13 && version!=16 : version<4 || version>7)) throw new IllegalArgumentException("invalid exact partition read");
@@ -541,7 +555,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
     /** Start one exact classic InitProducerID v3 with a fresh (-1/-1) identity. */
     public record StartTransactionInit(String actor,int timeoutMillis) implements Action { public StartTransactionInit{name(actor);timeout(timeoutMillis);} }
     /** Await the named outstanding operation; a rejected response adopts no identity. */
-    public record AwaitTransactionInit(String actor,int startOrdinal,boolean requireSuccess) implements Action { public AwaitTransactionInit{name(actor);if(startOrdinal<1||startOrdinal>256)throw new IllegalArgumentException("invalid init reference");} }
+    public record AwaitTransactionInit(String actor,ActionRef start,boolean requireSuccess) implements Action { public AwaitTransactionInit{name(actor);Objects.requireNonNull(start);}
+        @Override public List<Reference> references(){return List.of(new Reference(start,StartTransactionInit.class));} }
     /** If the old init succeeded, use only its actual tuple to probe enrol, Produce and commit. A rejected init must not send these operations. */
     public record ProbeSupersededTransaction(String actor,String peerActor,String value,int timeoutMillis) implements Action {public ProbeSupersededTransaction{name(actor);name(peerActor);timeout(timeoutMillis);if(actor.equals(peerActor)||value.isBlank())throw new IllegalArgumentException("invalid superseded transaction probe");}}
     public record TransactionExchange(String actor, TransactionOperation operation, WireOutcome outcome, int errorCode,
@@ -588,6 +603,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         interventionCheckpoints.forEach(ActorWorkload::name);
         if(new HashSet<>(interventionCheckpoints).size()!=interventionCheckpoints.size()) throw new IllegalArgumentException("duplicate intervention checkpoint");
         if(actors.size()>16 || actions.size()>256) throw new IllegalArgumentException("actor plan exceeds bounds");
+        if(actions.stream().map(PlannedAction::id).distinct().count()!=actions.size()) throw new IllegalArgumentException("duplicate action id in the plan");
         Map<String,Actor> declarations=new HashMap<>();
         for(var actor:actors) if(declarations.put(actor.id(),actor)!=null) throw new IllegalArgumentException("duplicate actor " + actor.id());
         Set<String> opened=new HashSet<>(), closed=new HashSet<>(), bound=new HashSet<>(), checkpoints=new HashSet<>();
@@ -603,58 +619,66 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         Set<String> polling = new HashSet<>(), fetchReady = new HashSet<>();
         Map<String,Set<OffsetValue>> polled = new HashMap<>();
         Set<String> txnConnections=new HashSet<>(), txnIdentities=new HashSet<>(), txnEnrolled=new HashSet<>();
-        var lookups=new HashMap<Integer,LookupCoordinator>();
-        Map<Integer,CaptureLeaderEpoch> epochCaptures=new HashMap<>();
+        var lookups=new HashMap<ActionId,LookupCoordinator>();
+        Map<ActionId,CaptureLeaderEpoch> epochCaptures=new HashMap<>();
         Map<String,Set<String>> subscriptions=new HashMap<>();
         Map<String,Set<Integer>> pausedFetch=new HashMap<>();
         Set<String> metadataConnections=new HashSet<>();
         Set<String> discovery=new HashSet<>(), keyedProducers=new HashSet<>();
-        Map<Integer,ProduceKeyed> keyedBatches=new HashMap<>(); Set<String> polledBatches=new HashSet<>();
-        Map<Integer,ResolveTransaction> resolutions=new HashMap<>();
-        Map<String,Integer> unsettledResolutions=new HashMap<>();
-        Set<Integer> recoveredResolutions=new HashSet<>();
+        Map<ActionId,ProduceKeyed> keyedBatches=new HashMap<>(); Set<String> polledBatches=new HashSet<>();
+        Map<ActionId,ResolveTransaction> resolutions=new HashMap<>();
+        Map<String,ActionId> unsettledResolutions=new HashMap<>();
+        Set<ActionId> recoveredResolutions=new HashSet<>();
         Map<String,List<String>> metadataPending=new HashMap<>();
         Map<String,ExternalOpen> external=new HashMap<>();Map<String,Integer> externalSent=new HashMap<>();
-        Map<String,Integer> memberPending=new HashMap<>(), rawPending=new HashMap<>(),offsetPending=new HashMap<>();
-        Map<String,Integer> initPending=new HashMap<>(); Map<String,AwaitTransactionInit> completedInits=new HashMap<>(); Set<String> probedInits=new HashSet<>();
-        Set<String> rawActors=new HashSet<>();Map<Integer,String> rawCompleted=new HashMap<>();Set<Integer> rawChecked=new HashSet<>();
+        Map<String,ActionId> memberPending=new HashMap<>(), rawPending=new HashMap<>(),offsetPending=new HashMap<>();
+        Map<String,ActionId> initPending=new HashMap<>(); Map<String,AwaitTransactionInit> completedInits=new HashMap<>(); Set<String> probedInits=new HashSet<>();
+        Set<String> rawActors=new HashSet<>();Map<ActionId,String> rawCompleted=new HashMap<>();Set<ActionId> rawChecked=new HashSet<>();
+        Map<ActionId,Action> planById=new HashMap<>();Map<ActionId,Integer> position=new HashMap<>();
         int ordinal=0;
-        for(var action:actions) {
+        for(var planned:actions) {
+            var action=planned.action();var id=planned.id();
             ordinal++;
+            for(var reference:action.references()) {
+                var target=planById.get(reference.ref().id());
+                if(target==null) throw new IllegalArgumentException("action '"+id+"' references '"+reference.ref()+"', which is not an earlier action of this plan");
+                if(!reference.kind().isInstance(target)) throw new IllegalArgumentException("action '"+id+"' references '"+reference.ref()+"', which is a "+target.getClass().getSimpleName()+", not a "+reference.kind().getSimpleName());
+            }
+            planById.put(id,action);position.put(id,ordinal);
             if(action instanceof ProtocolProbePair a){active(declarations,opened,closed,a.actor(),Role.WIRE);}
             else if(action instanceof ScopedTopicExchange a){active(declarations,opened,closed,a.actor(),Role.PRODUCER);}
             else if(action instanceof ShareCoordinatorLookup a){active(declarations,opened,closed,a.actor(),Role.WIRE);if(!a.key().topic().equals(topic))throw new IllegalArgumentException("share lookup requires primary topic");}
             else if(action instanceof StartTransactionInit a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
-                if(!txnConnections.contains(a.actor())||txnIdentities.contains(a.actor())||completedInits.containsKey(a.actor())||initPending.putIfAbsent(a.actor(),ordinal)!=null)throw new IllegalArgumentException("init requires an unused idle transaction actor");
+                if(!txnConnections.contains(a.actor())||txnIdentities.contains(a.actor())||completedInits.containsKey(a.actor())||initPending.putIfAbsent(a.actor(),id)!=null)throw new IllegalArgumentException("init requires an unused idle transaction actor");
             } else if(action instanceof AwaitTransactionInit a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);
-                if(!Objects.equals(initPending.remove(a.actor()),a.startOrdinal()))throw new IllegalArgumentException("init await requires exact pending operation");
+                if(!Objects.equals(initPending.remove(a.actor()),a.start().id()))throw new IllegalArgumentException("init await requires exact pending operation");
                 completedInits.put(a.actor(),a);if(a.requireSuccess())txnIdentities.add(a.actor());
             } else if(action instanceof ProbeSupersededTransaction a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_TRANSACTION_WIRE);active(declarations,opened,closed,a.peerActor(),Role.CLASSIC_TRANSACTION_WIRE);
                 var old=completedInits.get(a.actor());var peer=completedInits.get(a.peerActor());
-                if(old==null||old.requireSuccess()||peer==null||!peer.requireSuccess()||peer.startOrdinal()<=old.startOrdinal()||!declarations.get(a.actor()).transactionalId().equals(declarations.get(a.peerActor()).transactionalId())||!probedInits.add(a.actor()))throw new IllegalArgumentException("probe requires a completed conditional init and a later successful init of the same transaction");
+                if(old==null||old.requireSuccess()||peer==null||!peer.requireSuccess()||position.get(peer.start().id())<=position.get(old.start().id())||!declarations.get(a.actor()).transactionalId().equals(declarations.get(a.peerActor()).transactionalId())||!probedInits.add(a.actor()))throw new IllegalArgumentException("probe requires a completed conditional init and a later successful init of the same transaction");
             } else if(action instanceof OffsetRequest a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 if(!groupConnections.contains(a.actor()) || memberPending.containsKey(a.actor()))throw new IllegalArgumentException("offset request requires an idle bound coordinator connection");
-                if(a.mode()==OffsetMode.DEPART){var pendingOrdinal=offsetPending.remove(a.actor());if(!Objects.equals(pendingOrdinal,a.startOrdinal()) || !(actions.get(a.startOrdinal()-1) instanceof OffsetRequest start) || !start.group().equals(a.group()))throw new IllegalArgumentException("departure requires its outstanding commit");closed.add(a.actor());groupConnections.remove(a.actor());}
-                else {if(offsetPending.containsKey(a.actor()))throw new IllegalArgumentException("offset request already outstanding");if(a.mode()==OffsetMode.START_COMMIT)offsetPending.put(a.actor(),ordinal);}
+                if(a.mode()==OffsetMode.DEPART){var pendingOrdinal=offsetPending.remove(a.actor());if(!Objects.equals(pendingOrdinal,a.start().map(ActionRef::id).orElse(null)) || !(planById.get(a.start().orElseThrow().id()) instanceof OffsetRequest start) || !start.group().equals(a.group()))throw new IllegalArgumentException("departure requires its outstanding commit");closed.add(a.actor());groupConnections.remove(a.actor());}
+                else {if(offsetPending.containsKey(a.actor()))throw new IllegalArgumentException("offset request already outstanding");if(a.mode()==OffsetMode.START_COMMIT)offsetPending.put(a.actor(),id);}
             } else if(action instanceof MemberRequest a){
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);active(declarations,opened,closed,a.memberActor(),Role.CLASSIC_GROUP_WIRE);
                 if(!groupConnections.contains(a.actor()) || (memberPending.containsKey(a.actor()) || offsetPending.containsKey(a.actor())) || !joinedMembers.contains(a.memberActor()) || !declarations.get(a.actor()).group().equals(declarations.get(a.memberActor()).group()))throw new IllegalArgumentException("member request requires a free bound connection and established member of the same group");
                 if(a.operation()==MemberOperation.HEARTBEAT){active(declarations,opened,closed,a.generationActor(),Role.CLASSIC_GROUP_WIRE);if(!joinedMembers.contains(a.generationActor()) || !declarations.get(a.actor()).group().equals(declarations.get(a.generationActor()).group()))throw new IllegalArgumentException("generation source must belong to same group");}
-                if(a.outstanding())memberPending.put(a.actor(),ordinal);
+                if(a.outstanding())memberPending.put(a.actor(),id);
             } else if(action instanceof AwaitMemberRequest a){
-                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);if(!Objects.equals(memberPending.remove(a.actor()),a.startOrdinal()))throw new IllegalArgumentException("member await requires its exact outstanding request");
+                active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);if(!Objects.equals(memberPending.remove(a.actor()),a.start().id()))throw new IllegalArgumentException("member await requires its exact outstanding request");
             } else if(action instanceof OpenRawProducer a){
                 var declaration=declarations.get(a.actor());if(declaration==null || declaration.role()!=Role.PRODUCER || declaration.maxInflight()!=1 || declaration.producerProfile().isPresent() || declaration.metadataMinAgeMillis()!=0 || declaration.metadataMaxAgeMillis()!=0 || !opened.add(a.actor()))throw new IllegalArgumentException("invalid raw producer open");rawActors.add(a.actor());
             } else if(action instanceof StartRawProduce a){
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!rawActors.contains(a.actor()) || pending.containsKey(a.actor()) || rawPending.putIfAbsent(a.actor(),ordinal)!=null)throw new IllegalArgumentException("raw request requires an idle profiled producer");
+                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!rawActors.contains(a.actor()) || pending.containsKey(a.actor()) || rawPending.putIfAbsent(a.actor(),id)!=null)throw new IllegalArgumentException("raw request requires an idle profiled producer");
             } else if(action instanceof AwaitRawProduce a){
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!Objects.equals(rawPending.remove(a.actor()),a.startOrdinal()))throw new IllegalArgumentException("raw await requires its exact outstanding request");rawCompleted.put(a.startOrdinal(),a.actor());
+                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!Objects.equals(rawPending.remove(a.actor()),a.start().id()))throw new IllegalArgumentException("raw await requires its exact outstanding request");rawCompleted.put(a.start().id(),a.actor());
             } else if(action instanceof CheckRawConnection a){
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!a.actor().equals(rawCompleted.get(a.startOrdinal())) || !rawChecked.add(a.startOrdinal()))throw new IllegalArgumentException("raw connection check requires one completed request");
+                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!a.actor().equals(rawCompleted.get(a.start().id())) || !rawChecked.add(a.start().id()))throw new IllegalArgumentException("raw connection check requires one completed request");
             } else if(action instanceof ExternalOpen a){
                 var declaration=declarations.get(a.actor());if(declaration==null || declaration.role()!=Role.EXTERNAL_NATIVE || !opened.add(a.actor()))throw new IllegalArgumentException("invalid external native actor open");external.put(a.actor(),a);
             } else if(action instanceof ExternalSend a){
@@ -670,9 +694,9 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof OpenKeyedProducer a){
                 var d=declarations.get(a.actor());if(d==null || d.role()!=Role.PRODUCER || d.maxInflight()!=1 || d.producerProfile().isPresent() || d.metadataMinAgeMillis()!=0 || d.metadataMaxAgeMillis()!=0 || !opened.add(a.actor()))throw new IllegalArgumentException("invalid keyed producer open");keyedProducers.add(a.actor());
             } else if(action instanceof ProduceKeyed a){
-                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!keyedProducers.contains(a.actor()))throw new IllegalArgumentException("keyed batch requires native partitioner");keyedBatches.put(ordinal,a);
+                active(declarations,opened,closed,a.actor(),Role.PRODUCER);if(!keyedProducers.contains(a.actor()))throw new IllegalArgumentException("keyed batch requires native partitioner");keyedBatches.put(id,a);
             } else if(action instanceof PollProduced a){
-                active(declarations,opened,closed,a.actor(),Role.MANUAL_GROUP_CONSUMER);active(declarations,opened,closed,a.producer(),Role.PRODUCER);var prior=keyedBatches.get(a.produceOrdinal());if(prior==null || !prior.actor().equals(a.producer()) || !polledBatches.add(a.actor()+":"+a.produceOrdinal()) || polling.contains(a.actor()))throw new IllegalArgumentException("poll requires preceding distinct keyed batch");
+                active(declarations,opened,closed,a.actor(),Role.MANUAL_GROUP_CONSUMER);active(declarations,opened,closed,a.producer(),Role.PRODUCER);var prior=keyedBatches.get(a.produce().id());if(prior==null || !prior.actor().equals(a.producer()) || !polledBatches.add(a.actor()+":"+a.produce().id()) || polling.contains(a.actor()))throw new IllegalArgumentException("poll requires preceding distinct keyed batch");
             } else if(action instanceof OpenAbandonablePoll a) {
                 var actor=declarations.get(a.actor());
                 if(actor==null || actor.role()!=Role.SUBSCRIBED_CONSUMER || actor.metadataMinAgeMillis()!=0 || !opened.add(a.actor()) || !polling.add(a.actor()) || !abandonable.add(a.actor()))throw new IllegalArgumentException("invalid abandonable poll open");
@@ -761,7 +785,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 closed.add(a.actor());
             } else if(action instanceof LookupCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                lookups.put(ordinal,a);
+                lookups.put(id,a);
             } else if(action instanceof BatchOffsetFetch a) {
                 if((memberPending.containsKey(a.actor()) || offsetPending.containsKey(a.actor())))throw new IllegalArgumentException("group connection has outstanding member request");
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
@@ -769,21 +793,21 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof BindGroupCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
                 active(declarations,opened,closed,a.lookupActor(),Role.WIRE);
-                var lookup=lookups.get(a.lookupOrdinal());var group=declarations.get(a.actor()).group();
+                var lookup=lookups.get(a.lookup().id());var group=declarations.get(a.actor()).group();
                 if(lookup==null || !lookup.actor().equals(a.lookupActor()) || lookup.kind()!=CoordinatorKind.GROUP || lookup.keys().stream().noneMatch(key->key.key().equals(group) && key.expectedError()==0))throw new IllegalArgumentException("group binding requires a preceding successful lookup for the actor group");
                 if(!groupConnections.add(a.actor()))throw new IllegalArgumentException("group binding requires an unbound actor");
             } else if(action instanceof InitAtCoordinator a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                var lookup=lookups.get(a.lookupOrdinal());
+                var lookup=lookups.get(a.lookup().id());
                 if(lookup==null || !lookup.actor().equals(a.actor()) || lookup.kind()!=CoordinatorKind.TRANSACTION || lookup.keys().stream().noneMatch(key->key.key().equals(a.key()) && key.expectedError()==0))throw new IllegalArgumentException("InitProducerID requires a preceding successful transaction coordinator binding on the same actor");
             } else if(action instanceof CaptureLeaderEpoch a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                if(a.priorOrdinal()!=0){var prior=epochCaptures.get(a.priorOrdinal());if(prior==null || !prior.actor().equals(a.actor()) || prior.partition()!=a.partition())throw new IllegalArgumentException("epoch capture requires preceding same actor and partition");}
-                epochCaptures.put(ordinal,a);
+                if(a.prior().isPresent()){var prior=epochCaptures.get(a.prior().get().id());if(prior==null || !prior.actor().equals(a.actor()) || prior.partition()!=a.partition())throw new IllegalArgumentException("epoch capture requires preceding same actor and partition");}
+                epochCaptures.put(id,a);
             } else if(action instanceof EpochEndOffset a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
-                var current=epochCaptures.get(a.currentOrdinal());var requested=epochCaptures.get(a.requestedOrdinal());
-                if(alternateWireRoutes.contains(a.actor()) || !Objects.equals(wireRoutes.get(a.actor()),a.partition()) || current==null || requested==null || !current.actor().equals(a.actor()) || !requested.actor().equals(a.actor()) || current.partition()!=a.partition() || requested.partition()!=a.partition())throw new IllegalArgumentException("epoch lookup requires retained route and preceding captures");
+                var current=epochCaptures.get(a.current().id());var requested=epochCaptures.get(a.requested().id());
+                if(position.get(a.requested().id())>position.get(a.current().id()) || alternateWireRoutes.contains(a.actor()) || !Objects.equals(wireRoutes.get(a.actor()),a.partition()) || current==null || requested==null || !current.actor().equals(a.actor()) || !requested.actor().equals(a.actor()) || current.partition()!=a.partition() || requested.partition()!=a.partition())throw new IllegalArgumentException("epoch lookup requires retained route and preceding captures");
             } else if(action instanceof WireMetadata a) {
                 if(metadataPending.containsKey(a.actor()))throw new IllegalArgumentException("Metadata exchange with outstanding pipeline");
                 if(!metadataConnections.add(a.actor()) && a.retryFreshTransport())throw new IllegalArgumentException("transport retry requires a fresh Metadata actor");
@@ -838,14 +862,14 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
                 transactional(declarations,opened,closed,a.actor());
                 boolean session=declarations.get(a.actor()).role()==Role.GROUP_TRANSACTION;
                 if(pending.containsKey(a.actor()) || !transactions.remove(a.actor()) || session && (a.lastRecord().isPresent() || a.retryCommit() || a.abortMillis()!=0) || !session && a.abortMillis()==0)throw new IllegalArgumentException("invalid transaction resolution lifecycle/policy");
-                resolutions.put(ordinal,a);
-                if(!session){unsettledResolutions.put(a.actor(),ordinal);failedTransactions.add(a.actor());}
+                resolutions.put(id,a);
+                if(!session){unsettledResolutions.put(a.actor(),id);failedTransactions.add(a.actor());}
             } else if(action instanceof SettleTransaction a) {
                 transactional(declarations,opened,closed,a.actor());
-                if(!Objects.equals(unsettledResolutions.remove(a.actor()),a.priorOrdinal()) || !failedTransactions.remove(a.actor()))throw new IllegalArgumentException("settlement requires matching unsettled resolution");
+                if(!Objects.equals(unsettledResolutions.remove(a.actor()),a.prior().id()) || !failedTransactions.remove(a.actor()))throw new IllegalArgumentException("settlement requires matching unsettled resolution");
             } else if(action instanceof RecoverTransaction a) {
-                var prior=resolutions.get(a.priorOrdinal());var actor=declarations.get(a.actor());var original=declarations.get(a.priorActor());
-                if(prior==null || !prior.actor().equals(a.priorActor()) || actor==null || !closed.contains(a.priorActor()) || !opened.add(a.actor()) || !recoveredResolutions.add(a.priorOrdinal()) || actor.role()!=original.role() || !actor.transactionalId().equals(original.transactionalId()) || !actor.group().equals(original.group()) || !actor.inputTopic().equals(original.inputTopic()) || (actor.role()==Role.TRANSACTIONAL_PRODUCER)!=a.record().isPresent())throw new IllegalArgumentException("recovery needs a fresh actor and settled same-identity transaction resolution");
+                var prior=resolutions.get(a.prior().id());var actor=declarations.get(a.actor());var original=declarations.get(a.priorActor());
+                if(prior==null || !prior.actor().equals(a.priorActor()) || actor==null || !closed.contains(a.priorActor()) || !opened.add(a.actor()) || !recoveredResolutions.add(a.prior().id()) || actor.role()!=original.role() || !actor.transactionalId().equals(original.transactionalId()) || !actor.group().equals(original.group()) || !actor.inputTopic().equals(original.inputTopic()) || (actor.role()==Role.TRANSACTIONAL_PRODUCER)!=a.record().isPresent())throw new IllegalArgumentException("recovery needs a fresh actor and settled same-identity transaction resolution");
                 closed.add(a.actor());
             } else if(action instanceof EndTransaction a) {
                 transactional(declarations,opened,closed,a.actor());
@@ -896,7 +920,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             } else if(action instanceof WirePartitionRead a) {
                 active(declarations,opened,closed,a.actor(),Role.WIRE);
                 if(alternateWireRoutes.contains(a.actor()) || !Objects.equals(wireRoutes.get(a.actor()),a.partition())) throw new IllegalArgumentException("wire read requires declared route");
-                if(a.version()==13 && (a.metadataOrdinal()>=ordinal || !(actions.get(a.metadataOrdinal()-1) instanceof WireMetadata m) || !m.topic().equals(topic) || m.version()<10 || m.expectedTopicError()!=0 || m.partitions().stream().noneMatch(x->x.partition()==a.partition() && x.error()==0)))throw new IllegalArgumentException("Fetch requires preceding successful primary-topic Metadata identity");
+                if(a.version()==13 && (!(planById.get(a.metadata().orElseThrow().id()) instanceof WireMetadata m) || !m.topic().equals(topic) || m.version()<10 || m.expectedTopicError()!=0 || m.partitions().stream().noneMatch(x->x.partition()==a.partition() && x.error()==0)))throw new IllegalArgumentException("Fetch requires preceding successful primary-topic Metadata identity");
             } else if(action instanceof GroupExchange a) {
                 if((memberPending.containsKey(a.actor()) || offsetPending.containsKey(a.actor())))throw new IllegalArgumentException("group connection has outstanding member request");
                 active(declarations,opened,closed,a.actor(),Role.CLASSIC_GROUP_WIRE);
@@ -964,14 +988,28 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         if(!external.isEmpty())throw new IllegalArgumentException("external actor must finish explicitly");
         if(!closed.equals(declarations.keySet()) || !pending.isEmpty() || !polling.isEmpty() || !transactions.isEmpty() || !failedTransactions.isEmpty()) throw new IllegalArgumentException("every actor must open and close and every queued operation must complete");
     }
-    public List<String> checkpoints() { return actions.stream().filter(Checkpoint.class::isInstance).map(Checkpoint.class::cast).map(Checkpoint::name).toList(); }
+    /** The actions in execution order, without their identities. */
+    public List<Action> operations() { return actions.stream().map(PlannedAction::action).toList(); }
+    /** The action a reference names, if the plan has it. */
+    public Optional<Action> find(ActionRef ref) { return actions.stream().filter(p->p.id().equals(ref.id())).map(PlannedAction::action).findFirst(); }
+    /** The action a reference names; a reference that does not resolve is an error in the plan or the definition that holds it. */
+    public Action resolve(ActionRef ref) { return find(ref).orElseThrow(()->new IllegalArgumentException("unknown action '"+ref+"'")); }
+    /** The one-based execution position of an action: derived, used only where an executor needs an index, never an identity. */
+    public int ordinal(ActionId id) {
+        for(int i=0;i<actions.size();i++) if(actions.get(i).id().equals(id)) return i+1;
+        throw new IllegalArgumentException("unknown action '"+id+"'");
+    }
+    /** The actions by id, in execution order. */
+    public LinkedHashMap<ActionId,Action> index() { var all=new LinkedHashMap<ActionId,Action>(); for(var p:actions) all.put(p.id(),p.action()); return all; }
+    public List<ActionId> ids() { return actions.stream().map(PlannedAction::id).toList(); }
+    public List<String> checkpoints() { return operations().stream().filter(Checkpoint.class::isInstance).map(Checkpoint.class::cast).map(Checkpoint::name).toList(); }
     /** A live actor checkpoint is not proof of globally quiescent Kafka traffic. */
     public void validateAgainst(List<Step> steps, int partitionCount) {
-        if(actors.stream().anyMatch(a->a.role()==Role.EXTERNAL_NATIVE) && (partitionCount!=1 || initiallyAbsentPartitions!=0 || actions.stream().anyMatch(a->a instanceof TopicAdmin x && x.kind()==TopicAdminKind.EXPAND)))throw new IllegalArgumentException("external native text profile requires a stable, existing single-partition topic");
+        if(actors.stream().anyMatch(a->a.role()==Role.EXTERNAL_NATIVE) && (partitionCount!=1 || initiallyAbsentPartitions!=0 || operations().stream().anyMatch(a->a instanceof TopicAdmin x && x.kind()==TopicAdminKind.EXPAND)))throw new IllegalArgumentException("external native text profile requires a stable, existing single-partition topic");
         Map<String,Boolean> quiet = new HashMap<>();
         Set<String> consumers = new HashSet<>(), outstanding = new HashSet<>();
         int keyedPartitionLimit=partitionCount;
-        for (Action action:actions) {
+        for (Action action:operations()) {
             if(action instanceof StartTransactionInit a)outstanding.add(a.actor());
             else if(action instanceof AwaitTransactionInit a)outstanding.remove(a.actor());
             else if(action instanceof OffsetRequest a && a.mode()==OffsetMode.START_COMMIT)outstanding.add(a.actor());
@@ -1051,13 +1089,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
         if(initiallyAbsentPartitions!=0){if(!matches.isEmpty())throw new IllegalArgumentException("future primary topic is initially provisioned");return initiallyAbsentPartitions;}
         if(matches.size()!=1)throw new IllegalArgumentException("actor output topic missing or ambiguous");return matches.get(0).partitions();
     }
-    public boolean requiresTopicLifecycle(){return initiallyAbsentPartitions!=0 || actions.stream().anyMatch(a->a instanceof OpenDiscovery || a instanceof AwaitDiscovery || a instanceof WaitInterval || a instanceof WireMetadata m && m.allowAutoCreation() || a instanceof PollRecords p && p.unorderedValues() || a instanceof PollNative p && p.mode()==PollMode.EMPTY_CALL);}
+    public boolean requiresTopicLifecycle(){return initiallyAbsentPartitions!=0 || operations().stream().anyMatch(a->a instanceof OpenDiscovery || a instanceof AwaitDiscovery || a instanceof WaitInterval || a instanceof WireMetadata m && m.allowAutoCreation() || a instanceof PollRecords p && p.unorderedValues() || a instanceof PollNative p && p.mode()==PollMode.EMPTY_CALL);}
     public void validateTopics(List<studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec> topics) {
         var counts=new HashMap<String,Integer>(); topics.forEach(t->counts.put(t.name(),t.partitions()));
         int primary=partitionCount(topics); counts.put(topic,primary);
         for(var a:actors) if(a.role()==Role.GROUP_TRANSACTION && (a.inputTopic().equals(topic) || counts.getOrDefault(a.inputTopic(),0)!=1)) throw new IllegalArgumentException("group transaction input must be a distinct declared topic");
         Set<String> probeTopics=new HashSet<>();
-        for(var a:actions) {
+        for(var a:operations()) {
             if(a instanceof ProtocolProbePair p && (counts.getOrDefault(p.plainTopic(),0)!=1 || counts.getOrDefault(p.taggedTopic(),0)!=1 || !probeTopics.add(p.plainTopic()) || !probeTopics.add(p.taggedTopic())))throw new IllegalArgumentException("each protocol probe leg requires its own declared single-partition topic");
             if(a instanceof ScopedTopicExchange x && x.values().keySet().stream().anyMatch(t->counts.getOrDefault(t,0)!=1))throw new IllegalArgumentException("scoped topic exchange requires declared single-partition topics");
             if(a instanceof ShareCoordinatorLookup s && s.key().partition()>=counts.getOrDefault(s.key().topic(),0))throw new IllegalArgumentException("share partition outside declared topic");
@@ -1072,51 +1110,51 @@ public record ActorWorkload(String topic, List<Actor> actors, List<Action> actio
             if(a instanceof ReadTopics r) for(var t:r.topics()) if(t.records().stream().anyMatch(rec->rec.partition()>=counts.getOrDefault(t.topic(),0)))throw new IllegalArgumentException("readback partition outside declared topic");
         }
     }
-    public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || actions.stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
-    public boolean requiresTopicIdFetch() {return actions.stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}
-    public boolean requiresShareCoordinator(){return actions.stream().anyMatch(ShareCoordinatorLookup.class::isInstance);}
-    public boolean requiresOverlappingInit(){return actions.stream().anyMatch(a->a instanceof StartTransactionInit || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction);}
-    public boolean requiresOffsetDeparture(){return actions.stream().anyMatch(OffsetRequest.class::isInstance);}
-    public boolean requiresTopicIncarnation(){return actions.stream().anyMatch(a->a instanceof WirePartitionRead r && r.version()==13 || a instanceof PollRecords p && p.positionsOnly());}
+    public boolean requiresProduceRecoveryProfile() {return actors.stream().anyMatch(a->a.metadataMinAgeMillis()!=0) || operations().stream().anyMatch(a->a instanceof WireProduce w && w.version()==10);}
+    public boolean requiresTopicIdFetch() {return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.operation()==PartitionReadOperation.FETCH && (r.version()==16 || r.version()==13));}
+    public boolean requiresShareCoordinator(){return operations().stream().anyMatch(ShareCoordinatorLookup.class::isInstance);}
+    public boolean requiresOverlappingInit(){return operations().stream().anyMatch(a->a instanceof StartTransactionInit || a instanceof AwaitTransactionInit || a instanceof ProbeSupersededTransaction);}
+    public boolean requiresOffsetDeparture(){return operations().stream().anyMatch(OffsetRequest.class::isInstance);}
+    public boolean requiresTopicIncarnation(){return operations().stream().anyMatch(a->a instanceof WirePartitionRead r && r.version()==13 || a instanceof PollRecords p && p.positionsOnly());}
     public boolean requiresKeyedRecords() {
-        return actions.stream().anyMatch(a->a instanceof Produce p && p.records().stream().anyMatch(r->r.key()!=null) || a instanceof QueueProduce q && q.records().stream().anyMatch(r->r.key()!=null) || a instanceof ProduceAttempt p && p.record().key()!=null);
+        return operations().stream().anyMatch(a->a instanceof Produce p && p.records().stream().anyMatch(r->r.key()!=null) || a instanceof QueueProduce q && q.records().stream().anyMatch(r->r.key()!=null) || a instanceof ProduceAttempt p && p.record().key()!=null);
     }
     public boolean requiresConsumerOffsets() {
-        return actions.stream().anyMatch(a->a instanceof NativeListOffset n && actors.stream().anyMatch(x->x.id().equals(n.actor()) && x.role()!=Role.MANUAL_GROUP_CONSUMER));
+        return operations().stream().anyMatch(a->a instanceof NativeListOffset n && actors.stream().anyMatch(x->x.id().equals(n.actor()) && x.role()!=Role.MANUAL_GROUP_CONSUMER));
     }
     public boolean requiresManualGroup() {return actors.stream().anyMatch(a->a.role()==Role.MANUAL_GROUP_CONSUMER);}
-    public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || actions.stream().anyMatch(a->a instanceof ProduceAttempt p && (!p.topic().isEmpty() || p.outcome()==AttemptOutcome.CLIENT_FAILURE) || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
-    public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || actions.stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }
-    public boolean requiresAdminExchange() {return actions.stream().anyMatch(a->a instanceof TopicAdmin x && (x.route()!=AdminRoute.NATIVE || x.validateOnly() || x.kind()==TopicAdminKind.CREATE || x.kind()==TopicAdminKind.DESCRIBE_CONFIG));}
-    public boolean requiresNativeAdmin() { return actions.stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
-    public boolean requiresWireIdentity() { return actions.stream().anyMatch(a->a instanceof WireInitProducerId); }
-    public boolean requiresDirectConsumer() { return actors.stream().anyMatch(a->a.role()==Role.DIRECT_CONSUMER) || actions.stream().anyMatch(a->a instanceof OpenDirectConsumer || a instanceof PollRecords || a instanceof WireListOffset); }
+    public boolean requiresNativeProducer() { return actors.stream().anyMatch(a->a.producerProfile().isPresent()) || operations().stream().anyMatch(a->a instanceof ProduceAttempt p && (!p.topic().isEmpty() || p.outcome()==AttemptOutcome.CLIENT_FAILURE) || a instanceof ReadValuesWindow r && !r.topic().isEmpty()); }
+    public boolean requiresNativeConsumer() { return actors.stream().anyMatch(a->a.role()==Role.SUBSCRIBED_CONSUMER) || operations().stream().anyMatch(a->a instanceof CommitConsumed || a instanceof StartPollWindow || a instanceof JoinPollWindow || a instanceof PollNative); }
+    public boolean requiresAdminExchange() {return operations().stream().anyMatch(a->a instanceof TopicAdmin x && (x.route()!=AdminRoute.NATIVE || x.validateOnly() || x.kind()==TopicAdminKind.CREATE || x.kind()==TopicAdminKind.DESCRIBE_CONFIG));}
+    public boolean requiresNativeAdmin() { return operations().stream().anyMatch(a->a instanceof EstablishRouting || a instanceof CreateTopics || a instanceof TopicAdmin); }
+    public boolean requiresWireIdentity() { return operations().stream().anyMatch(a->a instanceof WireInitProducerId); }
+    public boolean requiresDirectConsumer() { return actors.stream().anyMatch(a->a.role()==Role.DIRECT_CONSUMER) || operations().stream().anyMatch(a->a instanceof OpenDirectConsumer || a instanceof PollRecords || a instanceof WireListOffset); }
     public boolean requiresExternalIntervention() { return !interventionCheckpoints.isEmpty() || actors.stream().anyMatch(a->!a.instanceId().isEmpty()); }
     public boolean requiresPartitionRecovery() {
-        return actors.stream().anyMatch(a->a.compression()!=0) || actions.stream().anyMatch(a->a instanceof WirePartitionRead || a instanceof QueueProduce q && actors.stream().anyMatch(x->x.id().equals(q.actor()) && x.role()==Role.IDEMPOTENT_PRODUCER));
+        return actors.stream().anyMatch(a->a.compression()!=0) || operations().stream().anyMatch(a->a instanceof WirePartitionRead || a instanceof QueueProduce q && actors.stream().anyMatch(x->x.id().equals(q.actor()) && x.role()==Role.IDEMPOTENT_PRODUCER));
     }
-    public boolean requiresTransactionProtocol() { return actors.stream().anyMatch(a->a.role()==Role.GROUP_TRANSACTION) || actions.stream().anyMatch(a->a instanceof SeedRecord || a instanceof ProcessOne || a instanceof FinalizedFeature); }
-    public boolean requiresClassicTransactionWire() { return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_TRANSACTION_WIRE) || actions.stream().anyMatch(TransactionExchange.class::isInstance); }
+    public boolean requiresTransactionProtocol() { return actors.stream().anyMatch(a->a.role()==Role.GROUP_TRANSACTION) || operations().stream().anyMatch(a->a instanceof SeedRecord || a instanceof ProcessOne || a instanceof FinalizedFeature); }
+    public boolean requiresClassicTransactionWire() { return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_TRANSACTION_WIRE) || operations().stream().anyMatch(TransactionExchange.class::isInstance); }
     public boolean requiresTransactionRecovery() {
         Set<String> failed=new HashSet<>();
-        for(var action:actions) {
+        for(var action:operations()) {
             if(action instanceof FailedCommit a) { if(a.expectedError().isPresent()) return true; failed.add(a.actor()); }
             if(action instanceof EndTransaction a && !a.commit() && failed.remove(a.actor())) return true;
             if(action instanceof ProduceAttempt a && !a.topic().isEmpty() && actors.stream().anyMatch(x->x.id().equals(a.actor()) && x.role()==Role.TRANSACTIONAL_PRODUCER)) return true;
         }
         return false;
     }
-    public boolean requiresOutcomes() { return actions.stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof FailedCommit || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
+    public boolean requiresOutcomes() { return operations().stream().anyMatch(a->a instanceof ProduceAttempt || a instanceof FailedCommit || a instanceof AbandonTransaction || a instanceof ReadValuesWindow); }
     public boolean requiresGroupWire() {
-        return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_GROUP_WIRE) || actions.stream().anyMatch(a->a instanceof GroupExchange || a instanceof AwaitValues v && v.exact());
+        return actors.stream().anyMatch(a->a.role()==Role.CLASSIC_GROUP_WIRE) || operations().stream().anyMatch(a->a instanceof GroupExchange || a instanceof AwaitValues v && v.exact());
     }
     public boolean requiresProtocolActors() {
         return actors.stream().anyMatch(a->a.role()==Role.IDEMPOTENT_PRODUCER || a.role()==Role.WIRE)
-                || actions.stream().anyMatch(a->a instanceof WireProduce || a instanceof WireConnect);
+                || operations().stream().anyMatch(a->a instanceof WireProduce || a instanceof WireConnect);
     }
     public boolean requiresTransactionActors() {
         return actors.stream().anyMatch(a->a.role()==Role.TRANSACTIONAL_PRODUCER || a.role()==Role.GROUP_TRANSACTION)
-                || actions.stream().anyMatch(a->a instanceof NoCommittedRecords || a instanceof Produce p && p.timeoutMillis()!=0 || a instanceof Readback r && r.isolation()!=studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED);
+                || operations().stream().anyMatch(a->a instanceof NoCommittedRecords || a instanceof Produce p && p.timeoutMillis()!=0 || a instanceof Readback r && r.isolation()!=studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED);
     }
     private static void producer(Map<String,Actor> declarations,Set<String> opened,Set<String> closed,String id) {
         active(declarations,opened,closed,id,null);

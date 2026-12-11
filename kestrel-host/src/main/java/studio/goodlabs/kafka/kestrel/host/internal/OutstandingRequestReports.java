@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.host.internal;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReceiptFamilies;
 import studio.goodlabs.kafka.kestrel.domain.assertion.OutstandingRequestReport;
@@ -11,8 +12,8 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class OutstandingRequestReports {
     static final String FEATURE="scenario.outstanding-request.v1";
     static boolean typedAction(RemoteProto.ActorAction a){return a.hasMemberRequest() || a.hasAwaitMemberRequest() || a.hasOpenRawProducer() || a.hasStartRawProduce() || a.hasAwaitRawProduce() || a.hasCheckRawConnection();}
-    private static OutstandingRequestReport.Member member(String actor,RemoteProto.ActorMemberReceipt r){if(!r.hasErrorCode())throw invalid("missing member response error");return new OutstandingRequestReport.Member(actor,r.getStartOrdinal(),r.getMember(),r.hasGeneration()?OptionalInt.of(r.getGeneration()):OptionalInt.empty(),r.getErrorCode(),r.getJoinedMember(),r.hasJoinedGeneration()?OptionalInt.of(r.getJoinedGeneration()):OptionalInt.empty());}
-    private static OutstandingRequestReport.Raw raw(String actor,RemoteProto.ActorRawProduceReceipt r){if(!r.hasPeerClosed() || !r.hasDisconnectsBefore() || !r.hasDisconnectsObserved() || !r.hasDisconnectsAfter() || !r.hasElapsedMillis())throw invalid("incomplete native raw outcome");return new OutstandingRequestReport.Raw(actor,r.getStartOrdinal(),r.hasResponseError()?OptionalInt.of(r.getResponseError()):OptionalInt.empty(),r.getPeerClosed(),r.getDisconnectsBefore(),r.getDisconnectsObserved(),r.getDisconnectsAfter(),r.getElapsedMillis());}
+    private static OutstandingRequestReport.Member member(String actor,RemoteProto.ActorMemberReceipt r){if(!r.hasErrorCode())throw invalid("missing member response error");return new OutstandingRequestReport.Member(actor,ActionRefs.idOf(r.getStart()),r.getMember(),r.hasGeneration()?OptionalInt.of(r.getGeneration()):OptionalInt.empty(),r.getErrorCode(),r.getJoinedMember(),r.hasJoinedGeneration()?OptionalInt.of(r.getJoinedGeneration()):OptionalInt.empty());}
+    private static OutstandingRequestReport.Raw raw(String actor,RemoteProto.ActorRawProduceReceipt r){if(!r.hasPeerClosed() || !r.hasDisconnectsBefore() || !r.hasDisconnectsObserved() || !r.hasDisconnectsAfter() || !r.hasElapsedMillis())throw invalid("incomplete native raw outcome");return new OutstandingRequestReport.Raw(actor,ActionRefs.idOf(r.getStart()),r.hasResponseError()?OptionalInt.of(r.getResponseError()):OptionalInt.empty(),r.getPeerClosed(),r.getDisconnectsBefore(),r.getDisconnectsObserved(),r.getDisconnectsAfter(),r.getElapsedMillis());}
     static void validate(RemoteProto.ActorWorkload plan,RemoteProto.ActorObservation observed){
         ReportActions.admit(()->ActorReceiptFamilies.outstanding(ReportActions.select(plan,a->a.hasMemberRequest() && a.getMemberRequest().getActor().equals(observed.getActor()) || a.hasStartRawProduce() && a.getStartRawProduce().getActor().equals(observed.getActor()) || a.hasAwaitRawProduce() && a.getAwaitRawProduce().getActor().equals(observed.getActor())),observed.getMemberReceiptsList().stream().map(r->member(observed.getActor(),r)).toList(),observed.getRawProduceReceiptsList().stream().map(r->raw(observed.getActor(),r)).toList()));
     }

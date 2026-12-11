@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -18,11 +19,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  * client did not report is never judged as read: the evidence is missing, not matching. Receipt shape, attribution and
  * window duration are checked at admission, not here.
  */
-public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion {
+public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return reads.stream().map(Expected::action).toList();}
 
-    /** One declared read, by the 1-based ordinal of its action. */
+    /** One declared read, by the 1-based action of its action. */
     public sealed interface Expected permits Prefix, Window {
-        int ordinal();
+        ActionRef action();
         ActorReadReport.Kind kind();
         ReadIsolation isolation();
     }
@@ -38,26 +40,26 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
         }
     }
 
-    public record Prefix(int ordinal, ActorReadReport.Kind kind, ReadIsolation isolation, List<TopicPrefix> topics) implements Expected {
+    public record Prefix(ActionRef action, ActorReadReport.Kind kind, ReadIsolation isolation, List<TopicPrefix> topics) implements Expected {
         public Prefix {
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(isolation, "isolation");
             topics = List.copyOf(topics);
-            if (ordinal < 1 || topics.isEmpty() || topics.stream().map(TopicPrefix::topic).distinct().count() != topics.size()
+            if (topics.isEmpty() || topics.stream().map(TopicPrefix::topic).distinct().count() != topics.size()
                     || kind != ActorReadReport.Kind.READBACK && kind != ActorReadReport.Kind.READ_TOPICS) {
                 throw new IllegalArgumentException("invalid prefix read");
             }
         }
     }
 
-    public record Window(int ordinal, ActorReadReport.Kind kind, ReadIsolation isolation, String topic, int partition, List<String> values)
+    public record Window(ActionRef action, ActorReadReport.Kind kind, ReadIsolation isolation, String topic, int partition, List<String> values)
             implements Expected {
         public Window {
             Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(isolation, "isolation");
             Objects.requireNonNull(topic, "topic");
             values = List.copyOf(values);
-            if (ordinal < 1 || topic.isEmpty() || partition < 0
+            if (topic.isEmpty() || partition < 0
                     || kind != ActorReadReport.Kind.READ_WINDOW && kind != ActorReadReport.Kind.NO_COMMITTED_RECORDS
                     || kind == ActorReadReport.Kind.NO_COMMITTED_RECORDS && !values.isEmpty()) {
                 throw new IllegalArgumentException("invalid window read");
@@ -67,7 +69,7 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
 
     public ActorReadOracle {
         reads = List.copyOf(reads);
-        if (reads.isEmpty() || reads.stream().map(Expected::ordinal).distinct().count() != reads.size()) {
+        if (reads.isEmpty() || reads.stream().map(Expected::action).distinct().count() != reads.size()) {
             throw new IllegalArgumentException("invalid read obligations");
         }
     }
@@ -91,9 +93,9 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
     public AssertionResult evaluate(Evidence evidence) {
         ActorReadReport report = evidence.workload(ActorReadReport.class);
         for (Expected expected : reads) {
-            ActorReadReport.Read seen = report.find(expected.ordinal()).filter(r -> r.kind() == expected.kind()).orElseThrow(() ->
-                    new AssertionEvidenceException("the workload did not report the " + expected.kind() + " read of action " + expected.ordinal()));
-            String label = "action " + expected.ordinal();
+            ActorReadReport.Read seen = report.find(expected.action()).filter(r -> r.kind() == expected.kind()).orElseThrow(() ->
+                    new AssertionEvidenceException("the workload did not report the " + expected.kind() + " read of action " + expected.action()));
+            String label = "action " + expected.action();
             if (seen.isolation() != expected.isolation()) {
                 return AssertionResult.fail(name(), label + " was read as " + seen.isolation() + ", not as the declared " + expected.isolation());
             }

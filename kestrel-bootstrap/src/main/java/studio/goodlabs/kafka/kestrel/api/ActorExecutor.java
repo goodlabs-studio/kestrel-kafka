@@ -10,6 +10,7 @@ import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 
@@ -28,11 +29,11 @@ public interface ActorExecutor {
     Session open(ActorWorkload plan, BootstrapEndpoints endpoints) throws Exception;
 
     interface Session extends AutoCloseable {
-        /** Execute one declared non-checkpoint action, with its original one-based ordinal.
+        /** Execute one declared non-checkpoint action, under the stable id the plan gave it; a receipt answers to that id.
          * A return means the operation has met its native execution contract, including actual
          * asynchronous submission for queue operations. Throw on unexpected failure; never
          * turn cancellation or a local wait timeout into an observed Kafka response. */
-        void execute(int ordinal, ActorWorkload.Action action) throws Exception;
+        void execute(ActionId id, ActorWorkload.Action action) throws Exception;
 
         /** Immutable actual typed client claims. Called only after all actions complete. */
         List<WorkloadObservations> reports();

@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
 import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,11 +65,11 @@ class ComposeScenarioTest {
         return RemoteProto.ScenarioExtension.newBuilder().setName("extended-lost-response")
                 .addCheckpoints(RemoteProto.CheckpointExtension.newBuilder().setCheckpoint(checkpoint)
                         .addBeforeResume(DefinitionEncoder.step(witness("consumer-check"))).setDeclareIntervention(intervention))
-                .addAssertions(DefinitionEncoder.assertion(assertion));
+                .addAssertions(DefinitionEncoder.assertion(assertion, studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.LEGACY_ORDINAL));
     }
 
     private RemoteProto.ComposeScenarioRequest.Builder request(RemoteProto.ScenarioExtension.Builder extension) {
-        return RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire()).setExtension(extension).addAllRequiredFeatures(core.features());
+        return RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire()).addRequiredFeatures("scenario.workload-contract.v1").setExtension(extension).addAllRequiredFeatures(core.features());
     }
 
     @Test void theRemoteOutputIsTheJavaCompositionEncodedWithANewIdentity() {
@@ -80,7 +81,7 @@ class ComposeScenarioTest {
         assertThat(out.getArgumentsCount()).isZero();
         var base = baseWire();
         assertThat(response.getBaseDefinitionDigest()).isEqualTo(
-                core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base).addAllRequiredFeatures(core.features()).build())
+                core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(base).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(core.features()).build())
                         .getDefinitionDigest());
         assertThat(response.getInspection().getDefinitionDigest()).as("the digest identifies the concrete output").isNotEqualTo(response.getBaseDefinitionDigest());
         assertThat(out.getStepsCount()).isEqualTo(base.getStepsCount() + 1);
@@ -89,20 +90,20 @@ class ComposeScenarioTest {
         // The Java composition of the same inputs is the same domain definition: compare through the one inspection.
         var javaBase = Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders")).definition();
         var javaComposed = ScenarioValidation.compose(javaBase, new ScenarioExtension("extended-lost-response",
-                List.of(new ScenarioExtension.Checkpoint("baseline", List.of(witness("consumer-check")), false)),
+                List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(witness("consumer-check")), false)),
                 List.of(new StateInvariantOracle("consumer expects end offset 1",
                         List.of(new StateInvariant.EndOffset("consumer-check", PARTITION, Comparison.EXACTLY, 1))))));
         assertThat(response.getInspection().getRequiredCapabilityIdsList()).isEqualTo(ScenarioValidation.inspect(javaComposed).union().stream()
                 .map(r -> r.id().value()).sorted().toList());
         // The returned concrete definition is an ordinary definition: it validates and runs through the same decoder.
-        var revalidated = core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(out).addAllRequiredFeatures(core.features()).build());
+        var revalidated = core.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(out).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(core.features()).build());
         assertThat(revalidated.getDefinitionDigest()).isEqualTo(response.getInspection().getDefinitionDigest());
     }
 
     @Test void anInterventionIsDeclaredOnTheExistingActorCheckpoint() {
         var response = core.composeScenario(request(extension("baseline", true)).build());
-        assertThat(response.getDefinition().getActorWorkload().getInterventionCheckpointsList()).containsExactly("baseline");
-        assertThat(baseWire().getActorWorkload().getInterventionCheckpointsList()).isEmpty();
+        assertThat(response.getDefinition().getWorkload().getActorPlan().getInterventionCheckpointsList()).containsExactly("baseline");
+        assertThat(baseWire().getWorkload().getActorPlan().getInterventionCheckpointsList()).isEmpty();
     }
 
     @Test void refusalsAreTypedAndAtomic() {
@@ -114,7 +115,7 @@ class ComposeScenarioTest {
         assertThatThrownBy(() -> core.composeScenario(request(bad).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT));
         // A base that needs a feature the caller did not declare is refused before anything is composed.
-        assertThatThrownBy(() -> core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire())
+        assertThatThrownBy(() -> core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(baseWire()).addRequiredFeatures("scenario.workload-contract.v1")
                 .setExtension(extension("baseline", false)).build())).isInstanceOfSatisfying(StatusRuntimeException.class,
                 e -> assertThat(kind(e)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED));
     }
@@ -135,10 +136,10 @@ class ComposeScenarioTest {
                                         studio.goodlabs.kafka.kestrel.domain.kafka.KafkaApiKey.of(0),
                                         new studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange((short) 3, (short) 9)))),
                         new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant("b", studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirements.none(), paused)));
-        var base = DefinitionEncoder.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, true, java.util.Optional.empty()));
+        var base = DefinitionEncoder.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped()));
         var ext = RemoteProto.ScenarioExtension.newBuilder().setName("extended").addCheckpoints(RemoteProto.CheckpointExtension.newBuilder()
                 .setCheckpoint("pause").addBeforeResume(DefinitionEncoder.step(witness("check")))).build();
-        var out = core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).setExtension(ext).addAllRequiredFeatures(core.features()).build());
+        var out = core.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addRequiredFeatures("scenario.workload-contract.v1").setExtension(ext).addAllRequiredFeatures(core.features()).build());
         assertThat(out.getDefinition().getVariantsCount()).isEqualTo(2);
         assertThat(out.getDefinition().getVariants(1).getStepsCount()).isEqualTo(5);
         assertThat(out.getDefinition().getClient().getLibrary()).isEqualTo("my-client");
@@ -152,7 +153,7 @@ class ComposeScenarioTest {
                 Set.of(studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("z.extra"), studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement.of("a.extra")),
                 List.of(new Step.StartWorkload(), new Step.AwaitWorkload()),
                 List.of(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(java.util.Optional.empty(), 1)), java.time.Duration.ofSeconds(30));
-        var wire = DefinitionEncoder.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, true, java.util.Optional.empty()));
+        var wire = DefinitionEncoder.authored(new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(scenario, new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped()));
         assertThat(wire.getStatedCapabilityIdsList()).containsExactly("a.extra", "z.extra");
 
         var decoded = RemoteScenarios.toPlan(wire, true);

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.*;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -31,9 +33,9 @@ public final class OverlappingInitChecks {
     static StateSnapshot frontier(long at){return new StateSnapshot(new StateQuery.PartitionOffsets(Set.of(P)),new StateAnswer.Present(new StateValue.PartitionOffsetsValue(Map.of(P,new StateValue.PartitionOffset(0,0,OptionalLong.of(0))))),OptionalLong.of(at),ConsistencyGuarantee.AT_LEAST_FRONTIER,"test");}
     static StateSnapshot state(int epoch){return new StateSnapshot(new StateQuery.TransactionState("txn"),new StateAnswer.Present(new StateValue.TransactionStateValue("txn",true,"Empty",9,epoch,60000,OptionalLong.empty(),List.of())),OptionalLong.empty(),ConsistencyGuarantee.UNORDERED,"test");}
     static Map<String,StateSnapshot> witnesses(boolean refused){return Map.of("held",frontier(3),"init",frontier(5),"commit",frontier(11),"late",frontier(13),"probe",frontier(refused?13:19),"end",frontier(refused?19:25),"old-state",state(0),"new-state",state(1));}
-    static OverlappingInitReport.Init receipt(String actor,int ordinal,int start,int code,int epoch){return new OverlappingInitReport.Init(actor,ordinal,start,code,code==0?OptionalLong.of(9):OptionalLong.empty(),code==0?OptionalInt.of(epoch):OptionalInt.empty());}
-    static OverlappingInitReport report(boolean refused){return new OverlappingInitReport(List.of(receipt("old",11,3,refused?47:0,0),receipt("new",5,4,0,1)),List.of(new OverlappingInitReport.Probe("old",12,refused?List.of():List.of(47,47,47))));}
-    static OverlappingInitOracle oracle(){return new OverlappingInitOracle(RULE,"txn",P,"old",11,"new",5,12,"held","init","commit","late","probe","end","old-state","new-state");}
+    static OverlappingInitReport.Init receipt(String actor,int ordinal,int start,int code,int epoch){return new OverlappingInitReport.Init(actor,ActionId.legacy(ordinal),ActionId.legacy(start),code,code==0?OptionalLong.of(9):OptionalLong.empty(),code==0?OptionalInt.of(epoch):OptionalInt.empty());}
+    static OverlappingInitReport report(boolean refused){return new OverlappingInitReport(List.of(receipt("old",11,3,refused?47:0,0),receipt("new",5,4,0,1)),List.of(new OverlappingInitReport.Probe("old",ActionId.legacy(12),refused?List.of():List.of(47,47,47))));}
+    static OverlappingInitOracle oracle(){return new OverlappingInitOracle(RULE,"txn",P,"old",ActionRef.legacy(11),"new",ActionRef.legacy(5),ActionRef.legacy(12),"held","init","commit","late","probe","end","old-state","new-state");}
     static boolean passed(List<ScenarioEvent> trace,Map<String,StateSnapshot> state,OverlappingInitReport r){try{return oracle().evaluate(new Evidence(trace,state,Optional.of(r))).passed();}catch(AssertionEvidenceException e){return false;}}
     static void verdict(){var t=trace(false);var w=witnesses(false);var r=report(false);check(passed(t,w,r));check(passed(trace(true),witnesses(true),report(true)));
         check(!passed(t,w,report(true)));check(!passed(trace(true),witnesses(true),r));
@@ -46,6 +48,6 @@ public final class OverlappingInitChecks {
         changed=new ArrayList<>(t);changed.set(15,request(16,"stale0",0,0,0,NEW_DATA));check(!passed(changed,w,r));
         check(!passed(t.subList(0,t.size()-1),w,r));
     }
-    static void receipts(){reject(()->new OverlappingInitReport.Init("old",3,3,0,OptionalLong.of(9),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Init("old",4,3,0,OptionalLong.empty(),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Init("old",4,3,47,OptionalLong.of(9),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Probe("old",12,List.of(0,0,47)));reject(()->new OverlappingInitReport.Probe("old",12,List.of(0,47,0)));reject(()->new OverlappingInitReport.Probe("old",12,List.of(47)));reject(()->new OverlappingInitReport(List.of(receipt("old",11,3,0,0),receipt("new",11,4,0,1)),List.of()));reject(()->new AwaitTransactionInit("old",0,false));reject(()->new ProbeSupersededTransaction("old","old","x",1000));}
+    static void receipts(){reject(()->new OverlappingInitReport.Init("old",ActionId.legacy(3),ActionId.legacy(3),0,OptionalLong.of(9),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Init("old",ActionId.legacy(4),ActionId.legacy(3),0,OptionalLong.empty(),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Init("old",ActionId.legacy(4),ActionId.legacy(3),47,OptionalLong.of(9),OptionalInt.of(0)));reject(()->new OverlappingInitReport.Probe("old",ActionId.legacy(12),List.of(0,0,47)));reject(()->new OverlappingInitReport.Probe("old",ActionId.legacy(12),List.of(0,47,0)));reject(()->new OverlappingInitReport.Probe("old",ActionId.legacy(12),List.of(47)));reject(()->new OverlappingInitReport(List.of(receipt("old",11,3,0,0),receipt("new",11,4,0,1)),List.of()));reject(()->new AwaitTransactionInit("old",ActionRef.legacy(0),false));reject(()->new ProbeSupersededTransaction("old","old","x",1000));}
     public static void main(String[] args){count=0;verdict();receipts();System.out.println(count+" overlapping initialization contract checks passed");}
 }

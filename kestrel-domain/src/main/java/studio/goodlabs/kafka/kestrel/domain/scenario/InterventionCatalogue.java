@@ -85,7 +85,7 @@ final class InterventionCatalogue {
             description="Rejected EndTxn must not commit; a fresh producer with the same transactional ID can produce and abort, with no visible committed record.";
         }
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions,slots)));
+        return new Catalogue.Entry(id,"1",description,scenario,params,args,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions,slots)));
     }
     private void write(String actor,String value) {actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(0),value))));}
     private void at(String name,Step... inside) {actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name));steps.addAll(List.of(inside));steps.add(new Step.ResumeWorkload(name));}

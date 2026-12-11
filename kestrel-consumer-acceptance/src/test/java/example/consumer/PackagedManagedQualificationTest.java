@@ -5,6 +5,7 @@
 
 package example.consumer;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
@@ -83,7 +84,7 @@ class PackagedManagedQualificationTest {
     }
 
     private static Established establish(Kestrel kestrel, Catalogue.Reference reference, ExecutionTarget target, RunPolicy policy) throws Exception {
-        var entry = kestrel.catalogue().instantiate(reference, Map.of());
+        var entry = kestrel.catalogue().instantiate(reference, Arguments.none());
         var request = ExecutionRequest.of(entry).on(target).policy(policy).managed(KafkaActorExecutorProvider.REFERENCE);
         var refusal = kestrel.scenarios().preflight(request).refusal();
         if (refusal.isPresent()) {

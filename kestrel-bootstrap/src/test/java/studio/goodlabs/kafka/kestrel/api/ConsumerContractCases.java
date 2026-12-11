@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.api;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.time.Duration;
 import java.util.List;
@@ -49,17 +50,17 @@ final class ConsumerContractCases {
             var definition = entry.definition();
             check(definition.scenario() == entry.scenario(), "duplicate scenario representation");
             check(ScenarioValidation.validate(definition).isEmpty(), "invalid catalogue entry: " + entry.id() + ": " + ScenarioValidation.validate(definition));
-            if (definition.actorWorkload().isPresent()) actors++;
+            if (definition.actorPlan().isPresent()) actors++;
         }
         check(entries.size() == 178 && actors == 162, "unexpected catalogue counts");
     }
     static void typedContractsAndTarget() {
         var scoped = Catalogue.instantiate("authorization.scoped-topic-batch", "1", Map.of());
         var d = scoped.definition();
-        rejected(() -> new PortableScenario(d.scenario(), true, Optional.empty()));
+        rejected(() -> new PortableScenario(d.scenario(), new WorkloadContract.Untyped()));
         var assertion = (ScopedTopicOracle) d.scenario().assertions().get(0);
-        var wrong = new ScopedTopicOracle(assertion.actor(), 1, assertion.expected());
-        rejected(() -> new PortableScenario(withAssertions(d.scenario(), List.of(wrong)), true, d.actorWorkload()));
+        var wrong = new ScopedTopicOracle(assertion.actor(), ActionRef.legacy(1), assertion.expected());
+        rejected(() -> new PortableScenario(withAssertions(d.scenario(), List.of(wrong)), d.workload()));
         rejected(() -> d.bindTarget(d.scenario().cluster()));
         var admin = new SaslUser(SaslMechanism.SCRAM_SHA_256, "admin", "test-secret").asSuperuser();
         var limited = new SaslUser(SaslMechanism.SCRAM_SHA_256, "limited", "test-secret")
@@ -69,14 +70,14 @@ final class ConsumerContractCases {
         var bound = d.bindTarget(target);
         check(bound.cluster().equals(target) && d.scenario().cluster().security().isNone(), "binding changed portable definition");
         rejected(() -> d.bindTarget(target.withBrokers(2)));
-        rejected(() -> new PortableScenario(bound, true, d.actorWorkload()));
+        rejected(() -> new PortableScenario(bound, d.workload()));
         var departed = Catalogue.instantiate("consumer.departed-offset-commit", "2", Map.of());
         var original = (DepartedCommitOracle) departed.scenario().assertions().get(0);
         var mismatched = new DepartedCommitOracle(original.heldRule(), original.rejectRule(), original.oldActor(),
-                original.departedOrdinal(), original.freshActor(), original.fetchAOrdinal(), original.fetchBOrdinal(),
-                original.rejectOrdinal(), original.groupA(), original.groupB(), original.partition(), original.committed()+1,
+                original.departed(), original.freshActor(), original.fetchA(), original.fetchB(),
+                original.reject(), original.groupA(), original.groupB(), original.partition(), original.committed()+1,
                 original.heldWitness(), original.finalA(), original.finalB());
-        rejected(() -> new PortableScenario(withAssertions(departed.scenario(), List.of(mismatched)), true, departed.actorWorkload()));
+        rejected(() -> new PortableScenario(withAssertions(departed.scenario(), List.of(mismatched)), departed.definition().workload()));
     }
     static void validationBeforeProvider() throws Exception {
         var calls = new AtomicInteger();
@@ -89,7 +90,7 @@ final class ConsumerContractCases {
             var valid = new ScenarioVariant("good", CompatibilityRequirements.none(), List.of(new Step.StartWorkload(), new Step.AwaitWorkload()));
             var invalid = new ScenarioVariant("bad", CompatibilityRequirements.none(), List.of());
             var scenario = ScenarioBuilder.named("all-variants").cluster(SPEC).assertions(ASSERTION).deadline(BOUND).variants(valid, invalid).build();
-            var d = new PortableScenario(scenario, true, Optional.empty());
+            var d = new PortableScenario(scenario, new WorkloadContract.Untyped());
             var target = ExecutionTarget.of(provider.name());
             var result = k.scenarios().preflight(ExecutionRequest.of(d).on(target)
                     .external(ExternalWorkloadBinding.untyped(ClientProfile.undeclared()))).refusal().orElseThrow();

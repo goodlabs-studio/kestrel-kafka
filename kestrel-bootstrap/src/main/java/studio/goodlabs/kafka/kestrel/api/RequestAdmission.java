@@ -166,7 +166,7 @@ final class RequestAdmission {
     /** The features a remote host must offer to run the request: what its definition needs and what its lane needs. Native workloads and
      * a consumer-supplied operations binding have no remote form. */
     private static Set<String> remoteFeatures(ExecutionRequest request, PortableScenario definition) {
-        var features = new TreeSet<>(ScenarioFeatureRequirements.of(definition.scenario(), definition.actorWorkload()));
+        var features = new TreeSet<>(ScenarioFeatureRequirements.of(definition.scenario(), definition.workload()));
         if (request instanceof ExecutionRequest.Hosted<?> hosted && hosted.binding() instanceof HostedBinding.Managed)
             features.add(ScenarioFeatureRequirements.MANAGED_EXECUTION);
         if (request instanceof ExecutionRequest.External external && external.binding().actors().isPresent())
@@ -226,7 +226,7 @@ final class RequestAdmission {
     private static Optional<Refusal> unbound(ExecutionRequest.Hosted<?> hosted, PortableScenario definition) {
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow(), Set.of()));
-        if (definition.externalWorkload())
+        if (definition.hasWorkload())
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.workload-required",
                     new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding or the external lane"),
                     Set.of(Preflight.Part.DEFINITION)));
@@ -277,11 +277,11 @@ final class RequestAdmission {
         var binding = request.binding();
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow(), Set.of()));
-        if (!definition.externalWorkload() || definition.actorWorkload().isPresent() != binding.actors().isPresent())
+        if (!definition.hasWorkload() || definition.actorPlan().isPresent() != binding.actors().isPresent())
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.mismatch",
                     new ScenarioOutcome.Invalid("external workload and actor binding must match the portable definition"), Set.of(Preflight.Part.DEFINITION)));
-        if (definition.actorWorkload().isPresent()) {
-            var plan = definition.actorWorkload().orElseThrow();
+        if (definition.actorPlan().isPresent()) {
+            var plan = definition.actorPlan().orElseThrow();
             try { binding.actors().orElseThrow().validate(plan.interventionCheckpoints()); }
             catch (IllegalArgumentException malformed) {
                 return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.malformed", new ScenarioOutcome.Invalid(malformed.getMessage()),

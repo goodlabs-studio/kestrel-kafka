@@ -62,7 +62,7 @@ class FingerprintTest {
                 .isNotEqualTo(Fingerprint.ofCreate(base().addDeclaredCapabilityIds("a").addDeclaredCapabilityIds("b").build()));
     }
     @Test void catalogueAssertionParametersAffectDefinitionIdentity() {
-        var base = RemoteProto.ScenarioDefinition.newBuilder().setName("digest-test");
+        var base = RemoteProto.ScenarioDefinition.newBuilder().setName("digest-test").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()));
         var traffic = RemoteProto.GroupTrafficAssertion.newBuilder().setGroup("g");
         var membership = RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setCount(1);
         var log = RemoteProto.LogValuesAssertion.newBuilder().addRequired("a");

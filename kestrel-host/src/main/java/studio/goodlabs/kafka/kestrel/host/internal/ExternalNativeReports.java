@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.host.internal;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReceiptFamilies;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ExternalNativeReport;
@@ -14,10 +15,10 @@ final class ExternalNativeReports {
     static boolean typedAction(RemoteProto.ActorAction a){return a.hasExternalOpen()||a.hasExternalSend()||a.hasExternalFinish()||a.hasProbeApiVersions();}
     private static ExternalNativeReport.Receipt receipt(String actor,RemoteProto.ActorExternalObservation r) {
         if(!r.hasCompleted())throw invalid("missing external completion");
-        return new ExternalNativeReport.Receipt(actor,r.getActionOrdinal(),r.getRuntime(),r.getCompleted(),r.getValuesList(),r.getAcknowledgedValuesList());
+        return new ExternalNativeReport.Receipt(actor,ActionRefs.idOf(r.getAction()),r.getRuntime(),r.getCompleted(),r.getValuesList(),r.getAcknowledgedValuesList());
     }
     private static ApiVersionReport.Probe probe(String actor,RemoteProto.ActorApiVersionsObservation r) {
-        return new ApiVersionReport.Probe(actor,r.getActionOrdinal(),ranges(r));
+        return new ApiVersionReport.Probe(actor,ActionRefs.idOf(r.getAction()),ranges(r));
     }
     static void validate(RemoteProto.ActorWorkload plan,RemoteProto.ActorObservation observed){
         ReportActions.admit(()->ActorReceiptFamilies.external(ReportActions.select(plan,a->a.hasExternalOpen() && a.getExternalOpen().getActor().equals(observed.getActor()) || a.hasExternalSend() && a.getExternalSend().getActor().equals(observed.getActor()) || a.hasExternalFinish() && a.getExternalFinish().getActor().equals(observed.getActor()) || a.hasProbeApiVersions() && a.getProbeApiVersions().getActor().equals(observed.getActor())),observed.getExternalActionsList().stream().map(r->receipt(observed.getActor(),r)).toList(),observed.getApiVersionsList().stream().map(r->probe(observed.getActor(),r)).toList()));

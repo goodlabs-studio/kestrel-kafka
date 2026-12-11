@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.NativeProducerIdentityReport;
@@ -17,15 +18,15 @@ public final class ProducerOutcomeAdmission {
     private static void require(boolean ok,String msg){if(!ok)throw new IllegalArgumentException(msg);}
     public static boolean typedAttempt(ProduceAttempt a){return a.record().partition() instanceof Fixed || a.record().partition() instanceof Bound;}
     public static boolean supports(Action a){return a instanceof ProduceAttempt p && typedAttempt(p) || a instanceof ActorWorkload.FailedCommit || a instanceof StageTransactionalOffset || a instanceof StableOffsetFetch || a instanceof ObserveProducerIdentity;}
-    private static <T extends Receipt> T take(Map<Integer,Receipt> receipts,int i,String actor,Class<T> type){var r=receipts.remove(i);require(type.isInstance(r) && actor.equals(r.actor()),"missing or foreign producer receipt "+i);return type.cast(r);}
-    public static void validate(String topic,Map<Integer,Action> actions,Optional<ProducerOutcomeReport> report,List<NativeProducerIdentityReport.Observation> identities){
+    private static <T extends Receipt> T take(Map<ActionId,Receipt> receipts,ActionId i,String actor,Class<T> type){var r=receipts.remove(i);require(type.isInstance(r) && actor.equals(r.actor()),"missing or foreign producer receipt "+i);return type.cast(r);}
+    public static void validate(String topic,Map<ActionId,Action> actions,Optional<ProducerOutcomeReport> report,List<NativeProducerIdentityReport.Observation> identities){
         validate(topic,actions,report,identities,Map.of());
     }
-    public static void validate(String topic,Map<Integer,Action> actions,Optional<ProducerOutcomeReport> report,List<NativeProducerIdentityReport.Observation> identities,Map<Integer,Integer> resolved){
-        var remaining=new HashMap<Integer,Receipt>();for(var r:report.map(ProducerOutcomeReport::receipts).orElse(List.of()))remaining.put(r.ordinal(),r);
-        var ids=new HashMap<Integer,NativeProducerIdentityReport.Observation>();for(var r:identities)require(ids.put(r.actionOrdinal(),r)==null,"duplicate native identity");
-        for(var e:new TreeMap<>(actions).entrySet()){
-            int i=e.getKey();var action=e.getValue();
+    public static void validate(String topic,Map<ActionId,Action> actions,Optional<ProducerOutcomeReport> report,List<NativeProducerIdentityReport.Observation> identities,Map<ActionId,Integer> resolved){
+        var remaining=new HashMap<ActionId,Receipt>();for(var r:report.map(ProducerOutcomeReport::receipts).orElse(List.of()))remaining.put(r.action(),r);
+        var ids=new HashMap<ActionId,NativeProducerIdentityReport.Observation>();for(var r:identities)require(ids.put(r.action(),r)==null,"duplicate native identity");
+        for(var e:new LinkedHashMap<>(actions).entrySet()){
+            var i=e.getKey();var action=e.getValue();
             if(action instanceof ProduceAttempt a && typedAttempt(a)){
                 var r=take(remaining,i,a.actor(),Attempt.class);require(r.topic().equals(a.topic().isEmpty()?topic:a.topic()) && Objects.equals(r.partition(),a.record().partition() instanceof Fixed f?Integer.valueOf(f.partition()):resolved.get(i)),"wrong Produce topic or partition");
                 require(switch(a.outcome()){

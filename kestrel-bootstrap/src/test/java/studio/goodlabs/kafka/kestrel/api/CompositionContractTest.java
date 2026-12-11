@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
@@ -56,7 +57,7 @@ class CompositionContractTest {
 
     private static ScenarioExtension extension(String checkpoint, boolean intervention) {
         return new ScenarioExtension("extended-lost-response",
-                List.of(new ScenarioExtension.Checkpoint(checkpoint, List.of(extraWitness("consumer-check")), intervention)),
+                List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of(checkpoint), List.of(extraWitness("consumer-check")), intervention)),
                 List.of(extraAssertion("consumer-check", 1)));
     }
 
@@ -76,7 +77,7 @@ class CompositionContractTest {
             assertEquals(baseSteps, withoutExtra, "every base step, in order");
             assertEquals(baseAssertions, composed.scenario().assertions().subList(0, baseAssertions.size()), "base obligations first, unweakened");
             assertEquals(baseAssertions.size() + 1, composed.scenario().assertions().size());
-            assertEquals(base.actorWorkload(), composed.actorWorkload(), "actor operations and ordinals are untouched");
+            assertEquals(base.actorPlan(), composed.actorPlan(), "actor operations and ordinals are untouched");
             assertEquals(baseSteps, base.scenario().steps(), "the base was never edited in place");
             assertEquals(Preflight.Status.ESTABLISHED, k.scenarios().preflight(ExecutionRequest.of(composed).on(ExecutionTarget.of("kfake"))
                     .external(ExternalWorkloadBinding.untyped(studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile.undeclared()))).definition().status());
@@ -90,15 +91,15 @@ class CompositionContractTest {
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(base, extension("no-such-checkpoint", false)));
             // The same pause twice in the extension is ambiguous about which insertion comes first.
             var twice = new ScenarioExtension("twice", List.of(
-                    new ScenarioExtension.Checkpoint("baseline", List.of(extraWitness("a")), false),
-                    new ScenarioExtension.Checkpoint("baseline", List.of(extraWitness("b")), false)), List.of());
+                    new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(extraWitness("a")), false),
+                    new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(extraWitness("b")), false)), List.of());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(base, twice));
             // A base whose pause appears twice cannot say where the steps belong.
             var steps = new ArrayList<>(base.scenario().steps());
             steps.addAll(List.of(new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline")));
             var duplicated = new PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("dup", base.scenario().cluster(),
                     base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
-                    List.of()), base.externalWorkload(), Optional.empty());
+                    List.of()), new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(duplicated, extension("baseline", false)));
             assertEquals(base().scenario().steps(), base.scenario().steps(), "nothing partial leaked into the base");
         }
@@ -109,7 +110,7 @@ class CompositionContractTest {
             var base = base();
             for (var forbidden : List.<Step>of(new Step.AwaitWorkloadCheckpoint("extra"), new Step.ResumeWorkload("baseline"),
                     new Step.StartWorkload(), new Step.AwaitWorkload(), new Step.AwaitSignal("outside"))) {
-                var bad = new ScenarioExtension("bad", List.of(new ScenarioExtension.Checkpoint("baseline", List.of(forbidden), false)), List.of());
+                var bad = new ScenarioExtension("bad", List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(forbidden), false)), List.of());
                 assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(base, bad), forbidden.getClass().getSimpleName());
             }
         }
@@ -118,7 +119,7 @@ class CompositionContractTest {
     @Test void aWitnessThatRepeatsABaseNameOrAnAssertionThatRepeatsOneIsRefusedSoNoVerdictIsAmbiguous() throws Exception {
         try (var k = kestrel()) {
             var base = base();
-            var clash = new ScenarioExtension("clash", List.of(new ScenarioExtension.Checkpoint("baseline", List.of(extraWitness("before")), false)), List.of());
+            var clash = new ScenarioExtension("clash", List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(extraWitness("before")), false)), List.of());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(base, clash));
             var repeated = new ScenarioExtension("repeat", List.of(), List.of(base.scenario().assertions().get(0)));
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(base, repeated));
@@ -130,19 +131,19 @@ class CompositionContractTest {
     @Test void declaringAnInterventionAddsAnExistingActorCheckpointAndNeedsATypedPlan() throws Exception {
         try (var k = kestrel()) {
             var base = base();
-            assertEquals(List.of(), base.actorWorkload().orElseThrow().interventionCheckpoints());
+            assertEquals(List.of(), base.actorPlan().orElseThrow().interventionCheckpoints());
             var composed = k.scenarios().compose(base, extension("baseline", true));
-            assertEquals(List.of("baseline"), composed.actorWorkload().orElseThrow().interventionCheckpoints());
-            assertEquals(base.actorWorkload().orElseThrow().actions(), composed.actorWorkload().orElseThrow().actions());
+            assertEquals(List.of("baseline"), composed.actorPlan().orElseThrow().interventionCheckpoints());
+            assertEquals(base.actorPlan().orElseThrow().actions(), composed.actorPlan().orElseThrow().actions());
             // A legacy (untyped) workload has no intervention vocabulary to extend.
             var legacy = Catalogue.instantiate(Catalogue.PRODUCE, "7", Map.of("topic", "orders")).definition();
-            var onLegacy = new ScenarioExtension("legacy", List.of(new ScenarioExtension.Checkpoint("baseline",
+            var onLegacy = new ScenarioExtension("legacy", List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"),
                     List.of(extraWitness("consumer-check")), true)), List.of());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(legacy, onLegacy));
             // Declaring it again never removes or duplicates a declaration.
-            var again = k.scenarios().compose(composed, new ScenarioExtension("again", List.of(new ScenarioExtension.Checkpoint("baseline",
+            var again = k.scenarios().compose(composed, new ScenarioExtension("again", List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"),
                     List.of(extraWitness("second-check")), true)), List.of()));
-            assertEquals(List.of("baseline"), again.actorWorkload().orElseThrow().interventionCheckpoints());
+            assertEquals(List.of("baseline"), again.actorPlan().orElseThrow().interventionCheckpoints());
         }
     }
 
@@ -156,7 +157,7 @@ class CompositionContractTest {
                     .variants(new ScenarioVariant("a", CompatibilityRequirements.none(), paused),
                             new ScenarioVariant("b", CompatibilityRequirements.none(), paused)).buildExternalPortable();
             var extended = k.scenarios().compose(both, new ScenarioExtension("both-extended",
-                    List.of(new ScenarioExtension.Checkpoint("pause", List.of(extraWitness("check")), false)), List.of()));
+                    List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("pause"), List.of(extraWitness("check")), false)), List.of()));
             for (var variant : extended.scenario().variants()) {
                 assertEquals("check", ((Step.Witness) variant.steps().get(2)).name(), variant.name());
             }
@@ -166,7 +167,7 @@ class CompositionContractTest {
                             new ScenarioVariant("b", CompatibilityRequirements.none(),
                                     List.of(new Step.StartWorkload(), new Step.AwaitWorkload()))).buildExternalPortable();
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(onlyOne, new ScenarioExtension("uneven-extended",
-                    List.of(new ScenarioExtension.Checkpoint("pause", List.of(extraWitness("check")), false)), List.of())));
+                    List.of(new ScenarioExtension.Checkpoint(CheckpointRef.of("pause"), List.of(extraWitness("check")), false)), List.of())));
         }
     }
 }

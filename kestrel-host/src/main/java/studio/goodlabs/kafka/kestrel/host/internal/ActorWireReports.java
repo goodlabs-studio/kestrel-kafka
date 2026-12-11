@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -50,7 +51,7 @@ final class ActorWireReports {
         var responses = new ArrayList<ActorWireReport.Response>();
         try {
             for (var wire : report.getWireResponsesList()) {
-                responses.add(new ActorWireReport.Response(wire.getActionOrdinal(), kind(wire.getKind()), wire.getErrorCodesList(),
+                responses.add(new ActorWireReport.Response(ActionRefs.idOf(wire.getAction()), kind(wire.getKind()), wire.getErrorCodesList(),
                         wire.hasOffset() ? OptionalLong.of(wire.getOffset()) : OptionalLong.empty()));
             }
             var actions = ReportActions.select(plan, ActorWireReports::isWire);
@@ -61,8 +62,8 @@ final class ActorWireReports {
         }
     }
 
-    static RemoteProto.ActorWireObservation.Builder encode(ActorWireReport.Response response) {
-        var wire = RemoteProto.ActorWireObservation.newBuilder().setActionOrdinal(response.ordinal()).setKind(wireKind(response.kind()))
+    static RemoteProto.ActorWireObservation.Builder encode(ActorWireReport.Response response, ActionRefs.Form form) {
+        var wire = RemoteProto.ActorWireObservation.newBuilder().setAction(ActionRefs.encode(response.action(), form)).setKind(wireKind(response.kind()))
                 .addAllErrorCodes(response.errors());
         response.offset().ifPresent(wire::setOffset);
         return wire;
@@ -73,8 +74,8 @@ final class ActorWireReports {
         return AssertionWireCodec.actorWireKind(kind);
     }
 
-    static RemoteProto.ActorWireAssertion assertion(ActorWireOracle oracle) {
-        return AssertionWireCodec.actorWireAssertion(oracle);
+    static RemoteProto.ActorWireAssertion assertion(ActorWireOracle oracle, ActionRefs.Form form) {
+        return AssertionWireCodec.actorWireAssertion(oracle, form);
     }
 
     static ActorWireOracle oracle(RemoteProto.ActorWireAssertion wire) {
@@ -87,7 +88,7 @@ final class ActorWireReports {
                 default -> throw new IllegalArgumentException("the wire response match is not stated");
             };
             List<Integer> errors = e.getErrorCodesList();
-            responses.add(new ActorWireOracle.Expected(e.getActionOrdinal(), kind(e.getKind()), match, errors,
+            responses.add(new ActorWireOracle.Expected(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind(e.getKind()), match, errors,
                     e.hasOffset() ? OptionalLong.of(e.getOffset()) : OptionalLong.empty()));
         }
         return new ActorWireOracle(responses);

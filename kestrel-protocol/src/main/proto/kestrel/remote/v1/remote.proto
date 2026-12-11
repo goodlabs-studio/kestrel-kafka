@@ -84,6 +84,7 @@ syntax = "proto3";
 
 package kestrel.remote.v1;
 
+import "google/protobuf/descriptor.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -2539,9 +2540,10 @@ message ScenarioDefinition {
   // Positive (0, not set, is INVALID_ARGUMENT); bounds the whole run (steps, workload, evaluation). A run past it ends TERMINAL
   // FAILED, never cancelled. It is the run's own bound on the host, not a gRPC deadline: a call that expires does not shorten it.
   uint32 deadline_millis = 8;
-  // True: the run publishes its bootstrap servers and waits for SignalRun (or cancel, or the deadline) before it
-  // closes the cluster and judges the assertions. False: the run has no workload (faults and protocol assertions only).
-  bool external_workload = 9;
+  // Replaced by `workload` (field 19) in the portable model revision (#525, S5). 9 was `bool external_workload` and 17 was
+  // `ActorWorkload actor_workload`.
+  reserved 9, 17;
+  reserved "external_workload", "actor_workload";
   // Composition (S9b; feature `scenario.composition.v1`). Typed parameters (D8-03) the steps and the assertions' rule
   // ids may refer to as ${name}, the arguments bound to them (a parameter with no argument takes its default and is otherwise
   // required; an argument that is not a parameter or breaks its constraint is refused), and fragments (D8-13) the steps may
@@ -2561,15 +2563,56 @@ message ScenarioDefinition {
   // Provenance (D8-19; feature `scenario.provenance.v1`): the caller's own name for this exact definition (a commit,
   // a catalogue entry). Opaque, never interpreted, part of the definition's identity for idempotency. Empty: none stated.
   string revision = 16;
-  // scenario.actor-workload.v1: a concrete finite operation plan, part of the definition identity.
-  // The external binding executes it. This is not a backend-side Kafka client or proof of client observations.
-  ActorWorkload actor_workload = 17;
+  // What the definition declares about the client workload that runs beside it (feature scenario.workload-contract.v1, which the host
+  // derives for every definition, so a host without it refuses the definition before any change). Unset is INVALID_ARGUMENT, never
+  // "no workload": a client that forgot the field must not be read as declaring none.
+  WorkloadContract workload = 19;
   // scenario.stated-requirements.v1: capabilities the author states IN ADDITION to the ones KESTREL derives from the steps,
   // assertions and cluster (never instead of them). Open capability ids, a set: order and repetition carry no meaning, and
   // validation, run admission and the backend's preflight treat the union of derived and stated ids as the requirement, so a
   // capability the target does not advertise ends the run UNSUPPORTED before anything is provisioned. A host that does not
   // negotiate the feature refuses a definition that sets this (feature-gated, so it is never silently dropped).
   repeated string stated_capability_ids = 18;
+}
+
+// The workload a definition declares (operation and evidence algebra, section 8). It replaces a flag and an optional plan whose
+// fourth combination (no workload, but a plan) was only forbidden by a check. `none`: faults, mutations and protocol assertions
+// only. `untyped`: a consumer-driven workload without a typed plan (the run publishes its bootstrap servers and waits for SignalRun,
+// cancellation or the deadline before it closes the cluster and judges the assertions). `actor_plan`: a concrete finite typed
+// operation plan (feature scenario.actor-workload.v1); the binding executes it, and it is part of the definition identity. This
+// is not a backend-side Kafka client or proof of client observations.
+message WorkloadContract {
+  oneof kind {
+    google.protobuf.Empty none = 1;
+    google.protobuf.Empty untyped = 2;
+    ActorWorkload actor_plan = 3;
+  }
+}
+
+// The stable identity of an action in a plan, or a reference to one (feature scenario.action-ids.v1; consolidation design 5.4).
+// A plan has exactly one wire form, and there is one canonical encoding per definition:
+//  * LEGACY-ORDINAL: the ids are exactly #1..#N in plan order and no id is named. No action has `id`, and every reference is
+//    `ordinal`, the one-based plan position. This is the only form the pinned catalogue revisions are published in, so their
+//    definition digests never change.
+//  * ID: every other plan. Every action has `id`, and every reference is `id`; a frozen legacy id appears as the literal string "#<n>".
+// Mixing the forms, an `ordinal` in an id-form plan, an id-form plan that is exactly #1..#N with no named id, and a legacy-ordinal
+// plan that also carries an `id` are INVALID_ARGUMENT: a second digest for one definition must be impossible.
+message ActionRef {
+  oneof ref {
+    string id = 1;
+    uint32 ordinal = 2;
+  }
+}
+
+// Records, on a field that now holds an ActionRef, the uint32 field it replaced. The legacy digest projection of a legacy-ordinal
+// plan prints the ordinal under the original name and number, so the bytes hashed for every pinned revision are the ones the encoder
+// hashed before action ids existed (consolidation design 5.4, constraint C4).
+message LegacyOrdinalField {
+  string name = 1;
+  uint32 number = 2;
+}
+extend google.protobuf.FieldOptions {
+  LegacyOrdinalField legacy_ordinal = 51001;
 }
 
 // A finite ordered control lane with concurrently active native client actors. All actors are
@@ -2664,13 +2707,13 @@ message ProduceEntityExpectation { TopicPartitionRef partition = 1; string value
 enum ThrottleApi { THROTTLE_API_UNSPECIFIED = 0; THROTTLE_API_PRODUCE = 1; THROTTLE_API_FETCH = 2; THROTTLE_API_METADATA = 3; }
 message ActorWireThrottleProbe { string actor = 1; ThrottleApi api = 2; uint32 partition = 3; uint32 version = 4; string value = 5; optional int32 expected_millis = 6; uint32 timeout_millis = 7; }
 message ActorOpenAbandonablePoll { string actor = 1; uint32 fetch_max_wait_millis = 2; }
-message ActorResetPollObservation { uint32 action_ordinal = 1; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4; }
+message ActorResetPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 sockets_reset = 2; bool poll_pending = 3; bool joined = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorNativeTimedProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 minimum_millis = 4; optional uint32 maximum_exclusive_millis = 5; optional int32 observed_throttle_millis = 6; uint32 timeout_millis = 7; }
-message ActorThrottleObservation { uint32 action_ordinal = 1; optional int32 millis = 2; }
-message ActorTimedProduceObservation { uint32 action_ordinal = 1; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4; }
+message ActorThrottleObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 millis = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorTimedProduceObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional uint64 elapsed_nanos = 2; optional int64 offset = 3; repeated int32 observed_throttles = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorWireBatchProduce { string actor = 1; uint32 version = 2; optional int32 acks = 3; repeated ProduceEntityExpectation entities = 4; uint32 timeout_millis = 5; }
 message ProduceEntityObservation { TopicPartitionRef partition = 1; optional int32 error_code = 2; }
-message ActorBatchProduceObservation { uint32 action_ordinal = 1; repeated ProduceEntityObservation entities = 2; }
+message ActorBatchProduceObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ProduceEntityObservation entities = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorWireProduce {
   string actor = 1;
   uint32 partition = 2;
@@ -2709,22 +2752,22 @@ message ProtocolProbeLeg {
   ProtocolBodyTag tag = 9; string request_digest = 10;
   repeated int32 commit_codes = 11; repeated int32 enrol_codes = 12; repeated int32 response_codes = 13;
 }
-message ActorProtocolProbeReceipt { uint32 action_ordinal = 1; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3; }
-message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; uint32 ordinal = 2; }
+message ActorProtocolProbeReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ProtocolProbeLeg plain = 2; ProtocolProbeLeg tagged = 3;  reserved 1; reserved "action_ordinal"; }
+message ProtocolProbeAssertion { ActorProtocolProbePair exchange = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}];  reserved 2; reserved "ordinal"; }
 message ActorScopedTopicExchange { string actor = 1; map<string,string> values = 2; uint32 metadata_timeout_millis = 3; uint32 timeout_millis = 4; }
 message ScopedTopicVerdict { string topic = 1; optional int32 error_code = 2; }
-message ActorScopedTopicReceipt { uint32 action_ordinal = 1; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3; }
-message ScopedTopicAssertion { string actor = 1; uint32 ordinal = 2; repeated ScopedTopicVerdict expected = 3; }
+message ActorScopedTopicReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ScopedTopicVerdict metadata = 2; repeated ScopedTopicVerdict produce = 3;  reserved 1; reserved "action_ordinal"; }
+message ScopedTopicAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ScopedTopicVerdict expected = 3;  reserved 2; reserved "ordinal"; }
 message ActorShareCoordinatorLookup { string actor = 1; ShareCoordinatorKey key = 2; uint32 timeout_millis = 3; }
-message ActorShareCoordinatorReceipt { uint32 action_ordinal = 1; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5; }
-message ShareCoordinatorAssertion { string actor = 1; uint32 ordinal = 2; ShareCoordinatorKey key = 3; string before = 4; string after = 5; }
+message ActorShareCoordinatorReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ShareCoordinatorKey key = 2; string topic_id = 3; CoordinatorKeyObservation share = 4; CoordinatorKeyObservation group = 5;  reserved 1; reserved "action_ordinal"; }
+message ShareCoordinatorAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; ShareCoordinatorKey key = 3; string before = 4; string after = 5;  reserved 2; reserved "ordinal"; }
 message ActorStartTransactionInit { string actor = 1; uint32 timeout_millis = 2; }
-message ActorAwaitTransactionInit { string actor = 1; uint32 start_ordinal = 2; bool require_success = 3; }
+message ActorAwaitTransactionInit { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; bool require_success = 3;  reserved 2; reserved "start_ordinal"; }
 message ActorProbeSupersededTransaction { string actor = 1; string peer_actor = 2; string value = 3; uint32 timeout_millis = 4; }
-message ActorTransactionInitReceipt { uint32 action_ordinal = 1; uint32 start_ordinal = 2; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5; }
+message ActorTransactionInitReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; optional int32 error_code = 3; optional int64 producer_id = 4; optional int32 epoch = 5;  reserved 1, 2; reserved "action_ordinal", "start_ordinal"; }
 // Empty codes only when the older initialization was rejected; otherwise enrol, Produce, EndTxn in order.
-message ActorSupersededTransactionReceipt { uint32 action_ordinal = 1; repeated int32 codes = 2; }
-message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; optional int32 error_code = 5; uint32 start_ordinal = 6; uint32 timeout_millis = 7; }
+message ActorSupersededTransactionReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated int32 codes = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorOffsetRequest { string actor = 1; string group = 2; OffsetMode mode = 3; optional int64 offset = 4; optional int32 error_code = 5; ActionRef start = 106 [(legacy_ordinal) = {name: "start_ordinal" number: 6}]; uint32 timeout_millis = 7;  reserved 6; reserved "start_ordinal"; }
 message ActorGroupExchange {
   string actor = 1;
   ClassicGroupOperation operation = 2;
@@ -2798,11 +2841,12 @@ message ActorWirePartitionRead {
   optional int32 current_epoch = 5;
   optional int32 expected_error = 6;
   uint32 timeout_millis = 7;
-  uint32 metadata_ordinal = 8; // explicit preceding Metadata observation, Fetch v13
+  ActionRef metadata = 108 [(legacy_ordinal) = {name: "metadata_ordinal" number: 8}]; // explicit preceding Metadata observation, Fetch v13
   int64 fetch_offset = 9;
   optional int64 expected_high_watermark = 10;
   bool require_records = 11;
   string required_token = 12;
+  reserved 8; reserved "metadata_ordinal";
 }
 enum DirectResetPolicy {
   DIRECT_RESET_POLICY_UNSPECIFIED = 0;
@@ -2824,10 +2868,10 @@ message ActorOpenGroupConsumer { string actor = 1; DirectResetPolicy reset = 2; 
 message ActorOpenKeyedProducer { string actor = 1; uint32 metadata_min_age_millis = 2; uint32 metadata_max_age_millis = 3; }
 message KeyedInputRecord { string key = 1; string value = 2; }
 message ActorProduceKeyed { string actor = 1; repeated KeyedInputRecord records = 2; uint32 batch_size = 3; uint32 partition_limit = 4; repeated uint32 required_partitions = 5; uint32 timeout_millis = 6; }
-message ActorPollProduced { string actor = 1; string producer = 2; uint32 produce_ordinal = 3; uint32 timeout_millis = 4; }
+message ActorPollProduced { string actor = 1; string producer = 2; ActionRef produce = 103 [(legacy_ordinal) = {name: "produce_ordinal" number: 3}]; uint32 timeout_millis = 4;  reserved 3; reserved "produce_ordinal"; }
 message KeyedRecordObservation { uint32 partition = 1; optional int64 offset = 2; string key = 3; string value = 4; }
-message ActorKeyedBatchObservation { uint32 action_ordinal = 1; repeated KeyedRecordObservation records = 2; }
-message KeyedLogAssertion { string actor = 1; repeated uint32 produce_ordinals = 2; string topic = 3; repeated string log_witnesses = 4; }
+message ActorKeyedBatchObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated KeyedRecordObservation records = 2;  reserved 1; reserved "action_ordinal"; }
+message KeyedLogAssertion { string actor = 1; repeated ActionRef produce = 102 [(legacy_ordinal) = {name: "produce_ordinals" number: 2}]; string topic = 3; repeated string log_witnesses = 4;  reserved 2; reserved "produce_ordinals"; }
 message ActorCommitRecord { string actor = 1; uint32 partition = 2; optional int64 offset = 3; uint32 timeout_millis = 4; }
 // Unspecified is strict; data-loss-only accepts the native client's own reset notice, never a Kafka error.
 enum PollErrorPolicy { POLL_ERROR_POLICY_UNSPECIFIED = 0; POLL_ERROR_POLICY_DATA_LOSS_ONLY = 1; POLL_ERROR_POLICY_ANY = 2; }
@@ -2880,20 +2924,20 @@ message ActorOpenDiscovery {
 }
 message ActorCheckConsumerErrors { string actor = 1; optional int32 expected_error = 2; bool non_retriable = 3; uint32 timeout_millis = 4; }
 message ActorConsumerError { optional int32 kafka_code = 1; optional bool retriable = 2; string message = 3; }
-message ActorConsumerErrorObservation { uint32 action_ordinal = 1; repeated ActorConsumerError errors = 2; }
-message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; uint32 prior_ordinal = 3; uint32 increment = 4; uint32 timeout_millis = 5; }
-message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; uint32 current_ordinal = 3; uint32 requested_ordinal = 4; int64 expected_end_offset = 5; uint32 timeout_millis = 6; }
-message ActorLeaderEpochCapture { uint32 action_ordinal = 1; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5; }
+message ActorConsumerErrorObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorConsumerError errors = 2;  reserved 1; reserved "action_ordinal"; }
+message ActorCaptureLeaderEpoch { string actor = 1; uint32 partition = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; uint32 increment = 4; uint32 timeout_millis = 5;  reserved 3; reserved "prior_ordinal"; }
+message ActorEpochEndOffset { string actor = 1; uint32 partition = 2; ActionRef current = 103 [(legacy_ordinal) = {name: "current_ordinal" number: 3}]; ActionRef requested = 104 [(legacy_ordinal) = {name: "requested_ordinal" number: 4}]; int64 expected_end_offset = 5; uint32 timeout_millis = 6;  reserved 3, 4; reserved "current_ordinal", "requested_ordinal"; }
+message ActorLeaderEpochCapture { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 partition = 2; optional int32 broker = 3; optional int32 epoch = 4; string topic_id = 5;  reserved 1; reserved "action_ordinal"; }
 message EpochEndOffsetResult { optional int32 error_code = 1; optional int32 epoch = 2; optional int64 end_offset = 3; }
-message ActorEpochEndOffsetObservation { uint32 action_ordinal = 1; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5; }
+message ActorEpochEndOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 current_epoch = 2; optional int32 requested_epoch = 3; EpochEndOffsetResult selected = 4; EpochEndOffsetResult direct = 5;  reserved 1; reserved "action_ordinal"; }
 message ActorOpenSubscription { string actor = 1; repeated string topics = 2; uint32 metadata_min_age_millis = 3; uint32 metadata_max_age_millis = 4; uint32 fetch_max_wait_millis = 5; }
 message TopicOffsetValue { string topic = 1; uint32 partition = 2; optional int64 offset = 3; string value = 4; }
 message ActorPollTopicRecords { string actor = 1; repeated TopicOffsetValue records = 2; bool tolerate_errors = 3; uint32 timeout_millis = 4; }
-message ActorTopicPollObservation { uint32 action_ordinal = 1; repeated TopicOffsetValue records = 2; repeated string errors = 3; }
+message ActorTopicPollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated TopicOffsetValue records = 2; repeated string errors = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorSetFetchPaused { string actor = 1; repeated uint32 partitions = 2; bool paused = 3; }
 message ActorWaitInterval { uint32 duration_millis = 1; }
 message ActorAwaitDiscovery { string actor = 1; bool require_pending_produce = 2; uint32 timeout_millis = 3; }
-message ActorDiscoveryObservation { uint32 action_ordinal = 1; uint64 metadata_reads = 2; optional bool pending_produce = 3; }
+message ActorDiscoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint64 metadata_reads = 2; optional bool pending_produce = 3;  reserved 1; reserved "action_ordinal"; }
 message ActorWireMetadata {
   string actor = 1;
   string topic = 2;
@@ -2927,31 +2971,32 @@ message ActorLookupCoordinator {
   bool retry_retriable = 5;
   uint32 timeout_millis = 6;
 }
-message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; uint32 timeout_millis = 4; }
+message ActorBindGroupCoordinator { string actor = 1; string lookup_actor = 2; ActionRef lookup = 103 [(legacy_ordinal) = {name: "lookup_ordinal" number: 3}]; uint32 timeout_millis = 4;  reserved 3; reserved "lookup_ordinal"; }
 message ActorInitAtCoordinator {
   string actor = 1;
-  uint32 lookup_ordinal = 2;
+  ActionRef lookup = 102 [(legacy_ordinal) = {name: "lookup_ordinal" number: 2}];
   string key = 3;
   CoordinatorRoute route = 4;
   optional int32 expected_error = 5;
   uint32 timeout_millis = 6;
+  reserved 2; reserved "lookup_ordinal";
 }
 // One exact OffsetFetch v8 on an existing group connection. Success carries one offset; group errors carry none.
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
-message ActorBatchOffsetObservation { uint32 action_ordinal = 1; repeated GroupOffsetResult groups = 2; }
+message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
 message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
-message ActorWireAcksObservation { uint32 action_ordinal = 1; optional bool sent = 2; optional int32 error_code = 3; string transport = 4; }
+message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorResolveTransaction { string actor = 1; ActorRecordInput last_record = 2; uint32 produce_millis = 3; uint32 produce_retry_millis = 4; uint32 commit_millis = 5; optional bool retry_commit = 6; uint32 abort_millis = 7; optional bool require_abort = 8; }
-message ActorSettleTransaction { string actor = 1; uint32 prior_ordinal = 2; }
-message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; uint32 prior_ordinal = 3; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7; }
-message ActorTransactionResolutionObservation { uint32 action_ordinal = 1; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; uint32 settlement_ordinal = 9; }
-message ActorTransactionRecoveryObservation { uint32 action_ordinal = 1; uint32 prior_ordinal = 2; optional bool skipped = 3; optional bool committed = 4; }
+message ActorSettleTransaction { string actor = 1; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}];  reserved 2; reserved "prior_ordinal"; }
+message ActorRecoverTransaction { string actor = 1; string prior_actor = 2; ActionRef prior = 103 [(legacy_ordinal) = {name: "prior_ordinal" number: 3}]; ActorRecordInput record = 4; string input = 5; string output = 6; uint32 timeout_millis = 7;  reserved 3; reserved "prior_ordinal"; }
+message ActorTransactionResolutionObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool produced = 2; string produce_error = 3; optional bool commit_attempted = 4; optional bool committed = 5; string commit_error = 6; optional bool abort_attempted = 7; string abort_error = 8; ActionRef settlement = 109 [(legacy_ordinal) = {name: "settlement_ordinal" number: 9}];  reserved 1, 9; reserved "action_ordinal", "settlement_ordinal"; }
+message ActorTransactionRecoveryObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; ActionRef prior = 102 [(legacy_ordinal) = {name: "prior_ordinal" number: 2}]; optional bool skipped = 3; optional bool committed = 4;  reserved 1, 2; reserved "action_ordinal", "prior_ordinal"; }
 enum MetadataPipelineMode { METADATA_PIPELINE_MODE_UNSPECIFIED = 0; METADATA_PIPELINE_MODE_SEND = 1; METADATA_PIPELINE_MODE_QUIET = 2; METADATA_PIPELINE_MODE_DRAIN = 3; }
 message ActorMetadataPipeline { string actor = 1; MetadataPipelineMode mode = 2; repeated string topics = 3; uint32 timeout_millis = 4; }
 message PipelineResponse { int32 correlation = 1; string topic = 2; }
-message ActorMetadataPipelineObservation { uint32 action_ordinal = 1; repeated int32 sent_correlations = 2; repeated PipelineResponse responses = 3; optional bool quiet = 4; }
+message ActorMetadataPipelineObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated int32 sent_correlations = 2; repeated PipelineResponse responses = 3; optional bool quiet = 4;  reserved 1; reserved "action_ordinal"; }
 enum ExternalNativeRole {
   EXTERNAL_NATIVE_ROLE_UNSPECIFIED = 0;
   EXTERNAL_NATIVE_ROLE_PRODUCER = 1;
@@ -2967,18 +3012,18 @@ enum MemberOperation {
   MEMBER_OPERATION_LEAVE = 3;
 }
 message ActorMemberRequest { string actor = 1; MemberOperation operation = 2; string member_actor = 3; string generation_actor = 4; optional int32 expected_error = 5; bool outstanding = 6; uint32 timeout_millis = 7; }
-message ActorRequestReference { string actor = 1; uint32 start_ordinal = 2; }
+message ActorRequestReference { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}];  reserved 2; reserved "start_ordinal"; }
 message ActorStartRawProduce { string actor = 1; uint32 partition = 2; string value = 3; uint32 request_millis = 4; uint32 timeout_millis = 5; }
-message ActorAwaitRawProduce { string actor = 1; uint32 start_ordinal = 2; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4; }
-message ActorMemberReceipt { uint32 start_ordinal = 1; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6; }
-message ActorRawProduceReceipt { uint32 start_ordinal = 1; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7; }
+message ActorAwaitRawProduce { string actor = 1; ActionRef start = 102 [(legacy_ordinal) = {name: "start_ordinal" number: 2}]; optional int32 response_error = 3; uint32 disconnect_witness_millis = 4;  reserved 2; reserved "start_ordinal"; }
+message ActorMemberReceipt { ActionRef start = 101 [(legacy_ordinal) = {name: "start_ordinal" number: 1}]; string member = 2; optional int32 generation = 3; optional int32 error_code = 4; string joined_member = 5; optional int32 joined_generation = 6;  reserved 1; reserved "start_ordinal"; }
+message ActorRawProduceReceipt { ActionRef start = 101 [(legacy_ordinal) = {name: "start_ordinal" number: 1}]; optional int32 response_error = 2; optional bool peer_closed = 3; optional uint32 disconnects_before = 4; optional uint32 disconnects_observed = 5; optional uint32 disconnects_after = 6; optional uint32 elapsed_millis = 7;  reserved 1; reserved "start_ordinal"; }
 message ActorControllerExchange { string actor = 1; bool create = 2; optional int32 broker = 3; string topic_prefix = 4; uint32 attempts = 5; bool refresh = 6; uint32 timeout_millis = 7; }
-message ActorControllerObservation { uint32 action_ordinal = 1; optional int32 broker = 2; string created_topic = 3; uint32 attempts = 4; }
+message ActorControllerObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional int32 broker = 2; string created_topic = 3; uint32 attempts = 4;  reserved 1; reserved "action_ordinal"; }
 message ActorProbeApiVersions { string actor = 1; repeated uint32 apis = 2; uint32 timeout_millis = 3; }
 // Send values mean submitted input (not an acknowledgment). Finish values are actual consumer output.
-message ActorExternalObservation { uint32 action_ordinal = 1; string runtime = 2; optional bool completed = 3; repeated string values = 4; repeated string acknowledged_values = 5; }
+message ActorExternalObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; string runtime = 2; optional bool completed = 3; repeated string values = 4; repeated string acknowledged_values = 5;  reserved 1; reserved "action_ordinal"; }
 message ApiVersionRangeObservation { uint32 api = 1; optional int32 minimum = 2; optional int32 maximum = 3; }
-message ActorApiVersionsObservation { uint32 action_ordinal = 1; repeated ApiVersionRangeObservation ranges = 2; }
+message ActorApiVersionsObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ApiVersionRangeObservation ranges = 2;  reserved 1; reserved "action_ordinal"; }
 message ActorAction {
   oneof kind {
     ActorOpenKeyedProducer open_keyed_producer = 81;
@@ -3074,6 +3119,10 @@ message ActorAction {
     ActorNativeListOffset native_list_offset = 42; // scenario.manual-group-consumer.v1
     ActorWireListOffset wire_list_offset = 31; // scenario.direct-consumer.v1
   }
+
+  // Id form only (scenario.action-ids.v1): the stable identity of this action. Absent in the legacy-ordinal form, where the
+  // action is identified by its one-based position and every reference is an `ordinal` (consolidation design 5.4).
+  string id = 200;
 }
 
 message VariantSpec {
@@ -3566,32 +3615,35 @@ message ReleaseHoldStep {
 
 // A closed, portable set of assertions over the complete trace of the run. An unset assertion is refused.
 message BatchOffsetFetchAssertion {
-  string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; optional int32 broker = 4;
+  string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; TopicPartitionRef partition = 3; optional int32 broker = 4;
   string before = 5; string after = 6; repeated GroupOffsetResult groups = 7;
   optional string fault_rule_id = 8; optional string previous_window = 9;
+  reserved 2; reserved "ordinal";
 }
 message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
-message GroupBindingAssertion { string actor = 1; uint32 ordinal = 2; string lookup_actor = 3; uint32 lookup_ordinal = 4; string group = 5; optional int32 broker = 6; string before = 7; string after = 8; }
+message GroupBindingAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string lookup_actor = 3; ActionRef lookup = 104 [(legacy_ordinal) = {name: "lookup_ordinal" number: 4}]; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
 message CoordinatorLookupAssertion {
   string actor = 1;
-  uint32 action_ordinal = 2;
+  ActionRef action = 102 [(legacy_ordinal) = {name: "action_ordinal" number: 2}];
   string before = 3;
   string after = 4;
   optional string fault_rule_id = 5;
   CoordinatorKind kind = 6;
   uint32 version = 7;
   repeated CoordinatorKeyExpectation keys = 8;
+  reserved 2; reserved "action_ordinal";
 }
 message CoordinatorInitAssertion {
   string actor = 1;
-  uint32 action_ordinal = 2;
+  ActionRef action = 102 [(legacy_ordinal) = {name: "action_ordinal" number: 2}];
   string before = 3;
   string after = 4;
-  uint32 lookup_ordinal = 5;
+  ActionRef lookup = 105 [(legacy_ordinal) = {name: "lookup_ordinal" number: 5}];
   string key = 6;
   CoordinatorRoute route = 7;
   optional int32 expected_error = 8;
+  reserved 2, 5; reserved "action_ordinal", "lookup_ordinal";
 }
 message CoordinatorMovedAssertion {
   string transactional_id = 1;
@@ -3601,23 +3653,23 @@ message CoordinatorMovedAssertion {
 // Counts applications to requests in (after_witness, through_witness] on the complete trace.
 message RequestApiAllowlistAssertion { string after_witness = 1; string through_witness = 2; repeated int32 allowed_api_keys = 3; }
 message AppliedResponseAssertion { string rule_id = 1; optional int32 api_key = 2; TopicPartitionRef partition = 3; string before = 4; string after = 5; optional int32 broker = 6; optional uint32 version = 7; }
-message BatchProduceAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8; }
+message BatchProduceAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string before = 3; string after = 4; optional int32 broker = 5; uint32 version = 6; optional int32 acks = 7; repeated TopicPartitionRef partitions = 8;  reserved 2; reserved "ordinal"; }
 message FaultResultAssertion { string rule_id = 1; optional int32 api_key = 2; RequestPhase phase = 3; TopicPartitionRef partition = 4; optional int32 error_code = 5; }
 message GroupResponseAssertion { string group = 1; string before = 2; string after = 3; string route = 4; repeated int32 apis = 5; optional int32 error_code = 6; repeated int32 forbidden_after = 7; }
 message GroupOutageAssertion { string group = 1; string before = 2; string expired = 3; string route = 4; }
-message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; uint32 before_ordinal = 3; uint32 after_ordinal = 4; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9; }
+message LeaderEpochHistoryAssertion { string actor = 1; TopicPartitionRef partition = 2; ActionRef before_ref = 103 [(legacy_ordinal) = {name: "before_ordinal" number: 3}]; ActionRef after_ref = 104 [(legacy_ordinal) = {name: "after_ordinal" number: 4}]; string before = 5; string after = 6; string through = 7; optional int32 broker = 8; uint32 requests = 9;  reserved 3, 4; reserved "before_ordinal", "after_ordinal"; }
 message FetchForgottenAssertion { TopicPartitionRef partition = 1; optional int32 broker = 2; string before = 3; string after = 4; uint32 minimum_forgotten = 5; }
 message FetchSessionMoveAssertion { TopicPartitionRef partition = 1; optional int32 old_broker = 2; optional int32 new_broker = 3; string before = 4; string after = 5; string rule_id = 6; string through = 7; }
-message MetadataTopologyAssertion { string actor = 1; uint32 action_ordinal = 2; string topic = 3; string witness = 4; }
+message MetadataTopologyAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "action_ordinal" number: 2}]; string topic = 3; string witness = 4;  reserved 2; reserved "action_ordinal"; }
 message FaultApplicationWindowAssertion { string rule_id = 1; optional int32 api_key = 2; optional uint32 exactly = 3; string after_witness = 4; string through_witness = 5; }
 message ConnectionRejectionAssertion { string before = 1; string after = 2; optional int32 broker = 3; uint64 minimum = 4; }
-message MemberRequestAssertion { string group = 1; string actor = 2; uint32 ordinal = 3; uint32 api = 4; optional int32 error_code = 5; string before = 6; string after = 7; string member_witness = 8; string generation_witness = 9; string joined_witness = 10; }
-message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; uint32 ordinal = 4; uint32 api = 5; string remover = 6; uint32 removal_ordinal = 7; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13; }
-message RawDisconnectAssertion { string rule_id = 1; string actor = 2; uint32 ordinal = 3; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9; }
-message WireAcksAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9; }
+message MemberRequestAssertion { string group = 1; string actor = 2; ActionRef action = 103 [(legacy_ordinal) = {name: "ordinal" number: 3}]; uint32 api = 4; optional int32 error_code = 5; string before = 6; string after = 7; string member_witness = 8; string generation_witness = 9; string joined_witness = 10;  reserved 3; reserved "ordinal"; }
+message HeldMemberResponseAssertion { string group = 1; string rule_id = 2; string actor = 3; ActionRef action = 104 [(legacy_ordinal) = {name: "ordinal" number: 4}]; uint32 api = 5; string remover = 6; ActionRef removal = 107 [(legacy_ordinal) = {name: "removal_ordinal" number: 7}]; string before = 8; string held = 9; string removed = 10; string release_after = 11; string after = 12; optional bool replacement = 13;  reserved 4, 7; reserved "ordinal", "removal_ordinal"; }
+message RawDisconnectAssertion { string rule_id = 1; string actor = 2; ActionRef action = 103 [(legacy_ordinal) = {name: "ordinal" number: 3}]; TopicPartitionRef partition = 4; string before = 5; string completed = 6; string after = 7; optional int32 response_error = 8; uint32 timeout_millis = 9;  reserved 3; reserved "ordinal"; }
+message WireAcksAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string before = 3; string after = 4; TopicPartitionRef partition = 5; optional int32 broker = 6; uint32 version = 7; optional int32 acks = 8; optional bool unavailable = 9;  reserved 2; reserved "ordinal"; }
 message ResolutionLog { string witness = 1; TopicPartitionRef partition = 2; repeated string committed = 3; repeated string uncommitted = 4; }
 message ResolutionOffset { string witness = 1; string group = 2; TopicPartitionRef partition = 3; int64 committed_offset = 4; }
-message TransactionResolutionAssertion { string actor = 1; uint32 ordinal = 2; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4; }
+message TransactionResolutionAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ResolutionLog logs = 3; ResolutionOffset offset = 4;  reserved 2; reserved "ordinal"; }
 message GroupMoveTriggerAssertion { string group = 1; uint32 api = 2; string before = 3; string after = 4; string rule_id = 5; }
 message TransactionClosedAssertion { string witness = 1; string transactional_id = 2; }
 // Broker lifecycle is observed through ordered topology and data-plane evidence.
@@ -3641,18 +3693,18 @@ message BrokerLifecycleAssertion {
   string terminal = 10;
 }
 
-message ControllerCreateAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; optional int32 receiving = 5; optional int32 native_controller = 6; }
-message NegotiatedVersionsAssertion { string actor = 1; uint32 ordinal = 2; string before = 3; string after = 4; uint32 api = 5; uint32 minimum_highest = 6; }
+message ControllerCreateAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string before = 3; string after = 4; optional int32 receiving = 5; optional int32 native_controller = 6;  reserved 2; reserved "ordinal"; }
+message NegotiatedVersionsAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string before = 3; string after = 4; uint32 api = 5; uint32 minimum_highest = 6;  reserved 2; reserved "ordinal"; }
 message MetadataPipelineAssertion { string rule_id = 1; string head = 2; optional string bystander = 3; }
 message OverlappingInitAssertion {
   string rule = 1;
   string transactional_id = 2;
   TopicPartitionRef partition = 3;
   string old_actor = 4;
-  uint32 old_ordinal = 5;
+  ActionRef old = 105 [(legacy_ordinal) = {name: "old_ordinal" number: 5}];
   string new_actor = 6;
-  uint32 new_ordinal = 7;
-  uint32 probe_ordinal = 8;
+  ActionRef new = 107 [(legacy_ordinal) = {name: "new_ordinal" number: 7}];
+  ActionRef probe = 108 [(legacy_ordinal) = {name: "probe_ordinal" number: 8}];
   string held = 9;
   string initialized = 10;
   string committed = 11;
@@ -3661,9 +3713,10 @@ message OverlappingInitAssertion {
   string end = 14;
   string old_state = 15;
   string new_state = 16;
+  reserved 5, 7, 8; reserved "old_ordinal", "new_ordinal", "probe_ordinal";
 }
-message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; uint32 departed_ordinal = 4; string fresh_actor = 5; uint32 fetch_a_ordinal = 6; uint32 fetch_b_ordinal = 7; uint32 reject_ordinal = 8; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15; }
-message TopicIdFetchAssertion { string actor = 1; uint32 ordinal = 2; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11; }
+message DepartedCommitAssertion { string held_rule = 1; string reject_rule = 2; string old_actor = 3; ActionRef departed = 104 [(legacy_ordinal) = {name: "departed_ordinal" number: 4}]; string fresh_actor = 5; ActionRef fetch_a = 106 [(legacy_ordinal) = {name: "fetch_a_ordinal" number: 6}]; ActionRef fetch_b = 107 [(legacy_ordinal) = {name: "fetch_b_ordinal" number: 7}]; ActionRef reject = 108 [(legacy_ordinal) = {name: "reject_ordinal" number: 8}]; string group_a = 9; string group_b = 10; TopicPartitionRef partition = 11; int64 committed = 12; string held_witness = 13; string final_a = 14; string final_b = 15;  reserved 4, 6, 7, 8; reserved "departed_ordinal", "fetch_a_ordinal", "fetch_b_ordinal", "reject_ordinal"; }
+message TopicIdFetchAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; TopicPartitionRef partition = 3; string source = 4; string current = 5; string before = 6; string after = 7; optional int32 error_code = 8; optional int64 high_watermark = 9; bool require_records = 10; string required_token = 11;  reserved 2; reserved "ordinal"; }
 message ScenarioAssertion {
   oneof kind {
     FaultAppliedAssertion fault_applied = 1;
@@ -3884,10 +3937,11 @@ message NativeProducerIdentityAssertion {
   TopicPartitionRef partition = 1;
   string transactional_id = 2;
   string actor = 3;
-  uint32 action_ordinal = 4;
+  ActionRef action = 104 [(legacy_ordinal) = {name: "action_ordinal" number: 4}];
   string before = 5;
   string after = 6;
   uint32 batch_count = 7;
+  reserved 4; reserved "action_ordinal";
 }
 message FetchSessionWindowsAssertion {
   TopicPartitionRef partition = 1;
@@ -4406,20 +4460,21 @@ message ActorAckObservation {
 message ActorRevocationObservation { repeated int32 partitions = 1; }
 message ActorProducerIdentity { int64 producer_id = 1; int32 producer_epoch = 2; uint32 version = 3; }
 message ActorTopicVerdict { string topic = 1; optional int32 error_code = 2; optional string config_value = 3; }
-message ActorTopicAdminObservation { uint32 action_ordinal = 1; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4; }
-message ActorNativePollObservation { uint32 action_ordinal = 1; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4; }
-message ActorWireFetchObservation { uint32 action_ordinal = 1; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; string matched_token = 7; }
-message ActorListOffsetObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
-message ActorCommittedRecordObservation { uint32 action_ordinal = 1; uint32 partition = 2; optional int64 offset = 3; }
-message ActorPollWindowObservation { uint32 start_action = 1; uint32 join_action = 2; uint64 elapsed_millis = 3; uint32 polls = 4; }
+message ActorTopicAdminObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorTopicVerdict verdicts = 2; optional uint32 wire_version = 3; AdminRoute route = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorNativePollObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorRecordObservation records = 2; repeated string errors = 3; repeated int32 kafka_error_codes = 4;  reserved 1; reserved "action_ordinal"; }
+message ActorWireFetchObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 partition = 2; bytes topic_id = 3; optional int32 error_code = 4; optional int64 high_watermark = 5; optional uint32 record_bytes = 6; string matched_token = 7;  reserved 1; reserved "action_ordinal"; }
+message ActorListOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
+message ActorCommittedRecordObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; uint32 partition = 2; optional int64 offset = 3;  reserved 1; reserved "action_ordinal"; }
+message ActorPollWindowObservation { reserved 1, 2; reserved "start_action", "join_action"; ActionRef start = 101; ActionRef join = 102; uint64 elapsed_millis = 3; uint32 polls = 4; }
 message ActorProduceAttemptObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   string topic = 2;
   uint32 partition = 3;
   optional bool succeeded = 4;
   string error = 5;
   optional int32 kafka_error_code = 6;
   bool native_callback = 7;
+  reserved 1; reserved "action_ordinal";
 }
 message MetadataPartitionObservation {
   uint32 partition = 1;
@@ -4429,38 +4484,43 @@ message MetadataPartitionObservation {
   repeated int32 offline_replicas = 5;
 }
 message ActorWireMetadataObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   string topic = 2;
   optional int32 topic_error = 3;
   repeated MetadataPartitionObservation partitions = 4;
   repeated int32 brokers = 5;
   string topic_id = 6; // canonical lower-case hex; absent if no usable v10+ ID
   optional uint32 transport_attempts = 7; // present only for explicitly retried fresh reads
+  reserved 1; reserved "action_ordinal";
 }
 message ActorFetchStartObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   optional bool written = 2;
   uint32 poll_calls = 3;
+  reserved 1; reserved "action_ordinal";
 }
 message NativeProducerIdentityObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   optional int64 producer_id = 2;
   optional int32 producer_epoch = 3;
+  reserved 1; reserved "action_ordinal";
 }
 message ActorStagedOffsetObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   string group_actor = 2;
   optional int64 producer_id = 3;
   optional int32 producer_epoch = 4;
   optional int32 add_offsets_error = 5;
   optional int32 txn_offset_commit_error = 6;
+  reserved 1; reserved "action_ordinal";
 }
 message ActorStableOffsetObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   optional int32 top_error = 2;
   optional int32 partition_error = 3;
   optional int64 offset = 4;
   uint32 attempts = 5;
+  reserved 1; reserved "action_ordinal";
 }
 // Native EndTransaction(TryCommit) returned a refusal before its deadline.
 // A native commit refusal; absent expected_error allows any actual native refusal.
@@ -4470,10 +4530,11 @@ message ActorFailedCommit {
   optional int32 expected_error = 3;
 }
 message ActorFailedCommitObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   string error = 2;
   optional int32 kafka_error_code = 3;
   optional bool returned_before_deadline = 4;
+  reserved 1; reserved "action_ordinal";
 }
 message CoordinatorKeyObservation {
   string key = 1;
@@ -4482,23 +4543,25 @@ message CoordinatorKeyObservation {
   string endpoint = 4;
 }
 message ActorCoordinatorLookupObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   CoordinatorKind kind = 2;
   uint32 version = 3;
   uint32 attempts = 4;
   repeated CoordinatorKeyObservation keys = 5;
   repeated int32 preceding_errors = 6;
+  reserved 1; reserved "action_ordinal";
 }
-message ActorGroupBindingObservation { uint32 action_ordinal = 1; string lookup_actor = 2; uint32 lookup_ordinal = 3; string group = 4; optional int32 node = 5; string endpoint = 6; }
+message ActorGroupBindingObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; string lookup_actor = 2; ActionRef lookup = 103 [(legacy_ordinal) = {name: "lookup_ordinal" number: 3}]; string group = 4; optional int32 node = 5; string endpoint = 6;  reserved 1, 3; reserved "action_ordinal", "lookup_ordinal"; }
 message ActorCoordinatorInitObservation {
-  uint32 action_ordinal = 1;
-  uint32 lookup_ordinal = 2;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
+  ActionRef lookup = 102 [(legacy_ordinal) = {name: "lookup_ordinal" number: 2}];
   string key = 3;
   optional int32 node = 4;
   optional int32 error_code = 5;
   string endpoint = 6;
+  reserved 1, 2; reserved "action_ordinal", "lookup_ordinal";
 }
-message ActorOffsetReceipt { uint32 action_ordinal = 1; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; uint32 departed_start_ordinal = 5; }
+message ActorOffsetReceipt { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; string group = 2; optional int32 error_code = 3; optional int64 offset = 4; ActionRef departed_start = 105 [(legacy_ordinal) = {name: "departed_start_ordinal" number: 5}];  reserved 1, 5; reserved "action_ordinal", "departed_start_ordinal"; }
 message ActorObservation {
   repeated ActorTransactionInitReceipt transaction_init_receipts = 97;
   repeated ActorSupersededTransactionReceipt superseded_transaction_receipts = 98;
@@ -4516,7 +4579,10 @@ message ActorObservation {
   repeated ActorProducerIdentity producer_identities = 7;
   repeated ActorTopicAdminObservation topic_admin_observations = 8;
   repeated ActorPollWindowObservation poll_windows = 9;
-  repeated uint32 completed_native_commits = 10;
+  reserved 10;
+  reserved "completed_native_commits";
+  // The native commit actions the client completed (previously by position, now by action id, in the plan's own form).
+  repeated ActionRef completed_commit = 110;
   repeated ActorNativePollObservation native_polls = 11;
   repeated ActorCommittedRecordObservation committed_records = 13;
   repeated ActorListOffsetObservation native_list_offsets = 14;
@@ -4566,7 +4632,7 @@ message ActorProcessedPosition { optional int32 partition = 1; optional int64 of
 message ActorProcessedRecord { string actor = 1; string input_topic = 2; ActorProcessedPosition input = 3; string output_topic = 4; ActorProcessedPosition output = 5; }
 // Observations at the actual action boundary, not reconstructed from final actor state.
 message ActorControlReceipt {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   oneof observation {
     ActorQueuedCallbacks acknowledged = 2;
     ActorQuietCallbacks quiet = 3;
@@ -4577,10 +4643,11 @@ message ActorControlReceipt {
     ActorFinalizedFeatureObservation feature = 8;
     ActorProcessedRecord processed = 9;
   }
+  reserved 1; reserved "action_ordinal";
 }
 message ActorCompletionReport {
-  // Actual completed action ordinals (1-based), in the current control-lane order.
-  repeated uint32 completed_actions = 1;
+  // The actions actually completed, in the current control-lane order: exactly the plan's action ids, in plan order, each in the plan's own form.
+  repeated ActionRef completed = 101 [(legacy_ordinal) = {name: "completed_actions" number: 1}];
   repeated ActorObservation actors = 2;
   repeated ActorCoordinatorObservation coordinators = 3;
   repeated ActorLogObservation logs = 4;
@@ -4592,6 +4659,7 @@ message ActorCompletionReport {
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
   // lookups). Omitting one is never a pass: the run is INVALID.
   repeated ActorWireObservation wire_responses = 7;
+  reserved 1; reserved "completed_actions";
 }
 
 enum ActorWireKind {
@@ -4604,15 +4672,16 @@ enum ActorWireKind {
   ACTOR_WIRE_KIND_ROUTING = 6;
 }
 
-// The response the client received for the action at `action_ordinal` (1-based), of the stated kind: one Kafka error code per response
+// The response the client received for the action `action`, of the stated kind: one Kafka error code per response
 // in request order (two for ROUTING, the group and then the transaction coordinator lookup; exactly one otherwise) and, only for a
 // ListOffsets or a group offset fetch, the offset the response answered (unset when it answered none). The client reports what it
 // received, never a belief that an expectation held and never the expectation itself.
 message ActorWireObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   ActorWireKind kind = 2;
   repeated int32 error_codes = 3;
   optional int64 offset = 4;
+  reserved 1; reserved "action_ordinal";
 }
 
 // Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, derived from the plan. EXACT: the received
@@ -4631,11 +4700,12 @@ enum ActorWireMatch {
 }
 
 message ActorWireExpectation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   ActorWireKind kind = 2;
   ActorWireMatch match = 3;
   repeated int32 error_codes = 4;  // EXACT only
   optional int64 offset = 5;
+  reserved 1; reserved "action_ordinal";
 }
 
 enum ActorReadKind {
@@ -4646,15 +4716,16 @@ enum ActorReadKind {
   ACTOR_READ_KIND_NO_COMMITTED_RECORDS = 4;
 }
 
-// The records the client observed for the action at `action_ordinal` (1-based), of the stated kind, under `isolation`. The client
+// The records the client observed for the action `action`, of the stated kind, under `isolation`. The client
 // reports what it read, never a belief that an expectation held. `elapsed_millis` is how long a window was read (a window read for
 // less than its declared duration is refused) and is zero for a prefix read.
 message ActorReadObservation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   ActorReadKind kind = 2;
   ReadIsolation isolation = 3;
   uint64 elapsed_millis = 4;
   repeated ActorObservedRecord records = 5;
+  reserved 1; reserved "action_ordinal";
 }
 
 // One record as the client saw it, at its actual offset. An unset key is a null key, which is distinct from an empty key.
@@ -4676,7 +4747,7 @@ message ActorReadAssertion {
 }
 
 message ActorReadExpectation {
-  uint32 action_ordinal = 1;
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
   ActorReadKind kind = 2;
   ReadIsolation isolation = 3;
   // Prefix reads.
@@ -4685,6 +4756,7 @@ message ActorReadExpectation {
   string topic = 5;
   uint32 partition = 6;
   repeated string values = 7;
+  reserved 1; reserved "action_ordinal";
 }
 
 message ActorTopicPrefix {

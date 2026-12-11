@@ -4,19 +4,21 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
 /** Establish the successful native creation at the named receiving broker, not just the client hook's route claim. */
-public record ControllerCreateOracle(String actor,int ordinal,String before,String after,int receiving,int nativeController) implements EvidenceAssertion {
-    public ControllerCreateOracle {if(actor.isBlank()||ordinal<1||ordinal>256||before.isBlank()||after.isBlank()||before.equals(after)||receiving<0||nativeController<0)throw new IllegalArgumentException("invalid controller create assertion");}
-    @Override public String name(){return "controller creation "+actor+"/"+ordinal+" via "+receiving;}
+public record ControllerCreateOracle(String actor,ActionRef action,String before,String after,int receiving,int nativeController) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
+    public ControllerCreateOracle {if(actor.isBlank()||before.isBlank()||after.isBlank()||before.equals(after)||receiving<0||nativeController<0)throw new IllegalArgumentException("invalid controller create assertion");}
+    @Override public String name(){return "controller creation "+actor+"/"+action+" via "+receiving;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(new WitnessRequirement(before,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER),new WitnessRequirement(after,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER));}
     @Override public Set<CapabilityRequirement> requires(){var s=new HashSet<>(EvidenceAssertion.super.requires());for(var id:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS,ObservationCapabilities.CONTROLLER_REQUEST_DELEGATED))s.add(new CapabilityRequirement(id));return Set.copyOf(s);}
     @Override public AssertionResult evaluate(Evidence e){
-        var claim=e.workload(ControllerExchangeReport.class).receipt(actor,ordinal);
+        var claim=e.workload(ControllerExchangeReport.class).receipt(actor,action);
         if(claim.broker()!=receiving||claim.createdTopic().isBlank()||claim.attempts()<1)return fail("wrong native receipt");
         long lo=GroupTrafficOracle.frontier(e,before),hi=GroupTrafficOracle.frontier(e,after);
         if(lo>=hi||hi>e.trace().size())throw new AssertionEvidenceException("invalid controller window");

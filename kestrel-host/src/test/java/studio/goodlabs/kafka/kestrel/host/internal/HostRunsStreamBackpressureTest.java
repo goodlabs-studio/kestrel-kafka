@@ -113,7 +113,7 @@ class HostRunsStreamBackpressureTest {
     }
 
     private static RemoteScenarios.Launch plan() {
-        RemoteProto.ScenarioDefinition definition = RemoteProto.ScenarioDefinition.newBuilder()
+        RemoteProto.ScenarioDefinition definition = RemoteProto.ScenarioDefinition.newBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()))
                 .setSchemaVersion(1).setName("backpressure")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1)
                         .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
@@ -121,7 +121,7 @@ class HostRunsStreamBackpressureTest {
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder()
                         .setRequestObserved(RemoteProto.RequestObservedAssertion.newBuilder().setApiKey(0).setAtLeast(1)))
                 .build();
-        RemoteProto.CreateRunRequest request = RemoteProto.CreateRunRequest.newBuilder().setDefinition(definition)
+        RemoteProto.CreateRunRequest request = RemoteProto.CreateRunRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                 .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("absent")).build();
         return RemoteScenarios.launch(request, RemoteScenarios.toPlan(definition, false),
                 RemoteScenarios.toTarget(request, Set.of("absent")));

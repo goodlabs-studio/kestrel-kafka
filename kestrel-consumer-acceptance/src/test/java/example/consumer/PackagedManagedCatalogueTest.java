@@ -5,6 +5,7 @@
 
 package example.consumer;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
@@ -56,7 +57,7 @@ class PackagedManagedCatalogueTest {
     void aCatalogueExperimentRunsWithTheManagedExecutorAndNoWorkloadCodeOfTheConsumer(@TempDir Path cache) throws Exception {
         try (Kestrel kestrel = kestrel(cache)) {
             // Select the scenario and bind its parameters. Nothing is provisioned.
-            Catalogue.Entry entry = kestrel.catalogue().instantiate(latest(kestrel, LOST_RESPONSE), Map.of("topic", "orders"));
+            Catalogue.Entry entry = kestrel.catalogue().instantiate(latest(kestrel, LOST_RESPONSE), Arguments.of("topic", "orders"));
 
             // Name the target and the executor, and preflight the complete plan: admitted, not yet run.
             var request = ExecutionRequest.of(entry)
@@ -87,7 +88,7 @@ class PackagedManagedCatalogueTest {
             // An unreachable address: a refused plan must not try to connect, so nothing is provisioned.
             ExecutionTarget target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
             Catalogue.Entry unsupported =
-                    kestrel.catalogue().instantiate(latest(kestrel, "consumer.concurrent-produce-poll"), Map.of());
+                    kestrel.catalogue().instantiate(latest(kestrel, "consumer.concurrent-produce-poll"), Arguments.none());
 
             ScenarioOutcome refusal = kestrel.scenarios()
                     .preflight(ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE))

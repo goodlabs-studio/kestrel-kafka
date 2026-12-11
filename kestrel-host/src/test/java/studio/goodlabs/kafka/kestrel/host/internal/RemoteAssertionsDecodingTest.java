@@ -40,7 +40,7 @@ class RemoteAssertionsDecodingTest {
         return RemoteProto.ScenarioDefinition.newBuilder()
                 .setSchemaVersion(1).setName("decoding")
                 .setCluster(RemoteProto.ClusterSpec.newBuilder().setBrokers(1).setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
-                .setDeadlineMillis(1000).setExternalWorkload(true);
+                .setDeadlineMillis(1000).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance()));
     }
 
     private static List<Assertion> assertionsOf(RemoteProto.ScenarioDefinition definition) {

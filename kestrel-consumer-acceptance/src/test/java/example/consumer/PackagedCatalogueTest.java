@@ -5,6 +5,7 @@
 
 package example.consumer;
 
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.charset.StandardCharsets;
@@ -72,7 +73,7 @@ class PackagedCatalogueTest {
 
             // Instantiation is read-only: it binds the parameters and provisions nothing.
             Catalogue.Entry entry =
-                    kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", "orders", "prefix", "example-"));
+                    kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", "orders", "prefix", "example-"));
 
             assertThat(entry.phases())
                     .extracting(Catalogue.Phase::checkpoint)
@@ -86,7 +87,7 @@ class PackagedCatalogueTest {
     void aCatalogueExperimentRunsWithAWorkloadTheTestDrives(@TempDir Path cache) throws Exception {
         try (Kestrel kestrel = kestrel(cache)) {
             Catalogue.Entry entry =
-                    kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Map.of("topic", "orders", "prefix", "example-"));
+                    kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", "orders", "prefix", "example-"));
             ExternalWorkloadBinding binding =
                     ExternalWorkloadBinding.untyped(ClientProfile.declared("apache-kafka-java:3.9.2", Set.of()));
             ExecutionTarget target = new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString()));

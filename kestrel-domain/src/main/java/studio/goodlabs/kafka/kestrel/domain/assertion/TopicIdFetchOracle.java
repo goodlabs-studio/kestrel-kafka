@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.capability.*;
 import studio.goodlabs.kafka.kestrel.domain.event.*;
@@ -12,13 +13,14 @@ import studio.goodlabs.kafka.kestrel.domain.kafka.*;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** One isolated exact Fetch v13: compare the client ID with independent topology and the correlated broker answer. */
-public record TopicIdFetchOracle(String actor,int ordinal,TopicPartition partition,String source,String current,String before,String after,int error,OptionalLong watermark,boolean requireRecords,String token) implements EvidenceAssertion {
+public record TopicIdFetchOracle(String actor,ActionRef action,TopicPartition partition,String source,String current,String before,String after,int error,OptionalLong watermark,boolean requireRecords,String token) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
     public TopicIdFetchOracle {
         Objects.requireNonNull(partition);Objects.requireNonNull(watermark);Objects.requireNonNull(token);
         if(watermark.orElse(0)<0 || token.length()>128 || !token.isEmpty() && !requireRecords || error!=0 && (watermark.isPresent() || requireRecords || !token.isEmpty()))throw new IllegalArgumentException("invalid Fetch payload expectation");
-        if(actor.isBlank() || ordinal<1 || ordinal>256 || source.isBlank() || current.isBlank() || before.isBlank() || after.isBlank() || before.equals(after) || error<0 || error>Short.MAX_VALUE)throw new IllegalArgumentException("invalid topic-ID Fetch assertion");
+        if(actor.isBlank() || source.isBlank() || current.isBlank() || before.isBlank() || after.isBlank() || before.equals(after) || error<0 || error>Short.MAX_VALUE)throw new IllegalArgumentException("invalid topic-ID Fetch assertion");
     }
-    @Override public String name(){return "topic-ID Fetch "+actor+"/"+ordinal+" "+source+" -> "+current+" error="+error;}
+    @Override public String name(){return "topic-ID Fetch "+actor+"/"+action+" "+source+" -> "+current+" error="+error;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){var w=new ArrayList<WitnessRequirement>();for(String n:new LinkedHashSet<>(List.of(source,current)))w.add(new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER));for(String n:List.of(before,after))w.add(new WitnessRequirement(n,"partition-offsets",ConsistencyGuarantee.AT_LEAST_FRONTIER));return List.copyOf(w);}
     @Override public Set<CapabilityRequirement> requires(){var c=new LinkedHashSet<>(EvidenceAssertion.super.requires());for(var x:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))c.add(new CapabilityRequirement(x));return Set.copyOf(c);}
@@ -28,7 +30,7 @@ public record TopicIdFetchOracle(String actor,int ordinal,TopicPartition partiti
     @Override public AssertionResult evaluate(Evidence e){
         var a=topology(e,source);var b=topology(e,current);long lo=offsetFrontier(e,before),hi=offsetFrontier(e,after);
         if(frontier(e,source)>frontier(e,current) || frontier(e,current)>lo || lo>=hi || hi>e.trace().size())throw new AssertionEvidenceException("invalid Fetch frontiers");
-        var receipt=e.workload(TopicIdFetchReport.class).receipt(actor,ordinal);
+        var receipt=e.workload(TopicIdFetchReport.class).receipt(actor,action);
         boolean retired=!a.topicId().equals(b.topicId());
         if(!receipt.topicId().equals(a.topicId()) || receipt.partition()!=partition.partition() || receipt.error()!=error || retired!=(error==100) || watermark.isPresent() && watermark.getAsLong()!=receipt.highWatermark() || requireRecords && receipt.recordBytes()==0 || !token.equals(receipt.matchedToken()))return fail("identity or client error differs");
         var target=new PartitionReference(retired?new TopicReference.Unresolved(a.topicId()):new TopicReference.Resolved(partition.topic()),partition.partition());

@@ -34,6 +34,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
@@ -136,10 +137,10 @@ public final class Kestrel implements AutoCloseable {
         /** Bind all arguments through the same domain factory as {@link #bind} and the remote InstantiateScenario. An unknown
          * reference is {@link java.util.NoSuchElementException}; a missing, unknown or invalid argument is
          * {@link IllegalArgumentException}. The entry retains every canonical bound argument, defaults included. */
-        public Catalogue.Entry instantiate(Catalogue.Reference reference, Map<String, String> arguments) {
+        public Catalogue.Entry instantiate(Catalogue.Reference reference, Arguments arguments) {
             Objects.requireNonNull(arguments, "arguments");
             Catalogue.describe(reference);
-            return Catalogue.instantiate(reference.id(), reference.revision(), arguments);
+            return Catalogue.instantiate(reference.id(), reference.revision(), arguments.asMap());
         }
         /** Every registered revision bound with its default arguments, as complete executable instances. */
         public List<Catalogue.Entry> list() { return Catalogue.list(); }
@@ -343,7 +344,7 @@ public final class Kestrel implements AutoCloseable {
                 var refusal = RequestAdmission.refusal(request, Optional.of(executor));
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
+                var driver = ManagedActorExecution.driver(definition.actorPlan().orElseThrow(), executor,
                         completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
                 return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
             }, report::get, request.policy()));

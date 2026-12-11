@@ -11,9 +11,9 @@ class MetadataPipelineReportsTest {
     @Test void requireExactOrderedReceipts(){
         var plan=RemoteProto.ActorWorkload.newBuilder();
         for(var mode:java.util.List.of(RemoteProto.MetadataPipelineMode.METADATA_PIPELINE_MODE_SEND,RemoteProto.MetadataPipelineMode.METADATA_PIPELINE_MODE_QUIET,RemoteProto.MetadataPipelineMode.METADATA_PIPELINE_MODE_DRAIN))plan.addActions(RemoteProto.ActorAction.newBuilder().setMetadataPipeline(RemoteProto.ActorMetadataPipeline.newBuilder().setActor("wire").setMode(mode).addTopics("a").addTopics("b").setTimeoutMillis(1000)));
-        var send=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setActionOrdinal(1).addSentCorrelations(3).addSentCorrelations(4).build();
-        var quiet=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setActionOrdinal(2).setQuiet(true).build();
-        var drain=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setActionOrdinal(3).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(3).setTopic("a")).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(4).setTopic("b")).build();
+        var send=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addSentCorrelations(3).addSentCorrelations(4).build();
+        var quiet=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setQuiet(true).build();
+        var drain=RemoteProto.ActorMetadataPipelineObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(3).setTopic("a")).addResponses(RemoteProto.PipelineResponse.newBuilder().setCorrelation(4).setTopic("b")).build();
         var obs=RemoteProto.ActorObservation.newBuilder().setActor("wire").addMetadataPipelines(send).addMetadataPipelines(quiet).addMetadataPipelines(drain).build();
         assertDoesNotThrow(()->ProtocolExchangeReports.validate(plan.build(),obs));
         assertThrows(RuntimeException.class,()->ProtocolExchangeReports.validate(plan.build(),obs.toBuilder().clearMetadataPipelines().addMetadataPipelines(send).build()));

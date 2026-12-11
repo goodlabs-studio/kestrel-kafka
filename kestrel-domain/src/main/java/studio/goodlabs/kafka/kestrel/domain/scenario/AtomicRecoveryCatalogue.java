@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -31,10 +32,10 @@ final class AtomicRecoveryCatalogue {
             at("arm",true,groupTopology("before"),new Step.Inject(new FaultRule(rule,RequestSelector.ofGroup(api,group,new Occurrence(1,OccurrenceScope.CLUSTER)),RequestPhase.BEFORE_APPLY,new RuleAction.ApplyMutation(ClusterMutation.MoveGroupCoordinator.of(group)))));
             int ordinal=resolve(Optional.empty(),0,0,60000,false,0,false);steps.add(new Step.AwaitFaultApplied(rule,Duration.ofSeconds(30)));
             at("decision",false,groupTopology("moved"),commit("first-offset"));var first=read("first-output",p0,List.of("processed-to-process"),List.of(),6000);actions.add(new Close("writer"));at("decision-log",false,log(first));
-            assertions.add(new GroupMoveTriggerOracle(group,28,"before","moved",rule));assertions.add(new TransactionResolutionOracle("writer",ordinal,List.of(first),Optional.of(new TransactionResolutionOracle.Offset("first-offset",group,new TopicPartition(input,0),1))));
-            actions.add(new RecoverTransaction("replacement","writer",ordinal,Optional.empty(),"to-process","processed-to-process",90000));
+            assertions.add(new GroupMoveTriggerOracle(group,28,"before","moved",rule));assertions.add(new TransactionResolutionOracle("writer",ActionRef.legacy(ordinal),List.of(first),Optional.of(new TransactionResolutionOracle.Offset("first-offset",group,new TopicPartition(input,0),1))));
+            actions.add(new RecoverTransaction("replacement","writer",ActionRef.legacy(ordinal),Optional.empty(),"to-process","processed-to-process",90000));
             var finalLog=read("final-output",p0,List.of("processed-to-process"),List.of("processed-to-process"),6000);at("final",false,log(finalLog),commit("final-offset"));
-            assertions.add(new TransactionResolutionOracle("writer",ordinal,List.of(finalLog),Optional.empty()));assertions.add(new StateInvariantOracle("input offset commits exactly once",List.of(new StateInvariant.CommittedOffset("final-offset",new TopicPartition(input,0),Comparison.EXACTLY,1))));
+            assertions.add(new TransactionResolutionOracle("writer",ActionRef.legacy(ordinal),List.of(finalLog),Optional.empty()));assertions.add(new StateInvariantOracle("input offset commits exactly once",List.of(new StateInvariant.CommittedOffset("final-offset",new TopicPartition(input,0),Comparison.EXACTLY,1))));
             description="TxnOffsetCommit for the native group session itself triggers coordinator movement; client commit outcome agrees with independent read_committed output and input offset. A refused original is reprocessed by a fresh same-identity session; a successful original is never replayed.";
         } else {
             actors.add(Actor.transactionalProducer("writer",txn));if(!id.equals(LEADER))actors.add(Actor.transactionalProducer("replacement",txn));
@@ -45,9 +46,9 @@ final class AtomicRecoveryCatalogue {
                 for(int p=0;p<2;p++){actions.add(new QueueProduce("writer",List.of(record(p,"p"+p+"b"))));actions.add(new AwaitAcks("writer",15000));}
                 // Keep the coordinator isolated from the crashed leader, as in the original.
                 int ordinal=resolve(Optional.empty(),0,0,60000,true,45000,true);
-                at("restore",false,availability(1,BrokerAvailability.AVAILABLE),txnTopology("restored"));actions.add(new SettleTransaction("writer",ordinal));actions.add(new Close("writer"));
+                at("restore",false,availability(1,BrokerAvailability.AVAILABLE),txnTopology("restored"));actions.add(new SettleTransaction("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));
                 var a=read("p0-final",p0,List.of("p0a","p0b"),List.of(),20000);var b=read("p1-final",p1,List.of("p1a","p1b"),List.of(),20000);
-                at("final",false,log(a),log(b),offsets("closed",Set.of(p0,p1)));assertions.add(new TransactionResolutionOracle("writer",ordinal,List.of(a,b),Optional.empty()));assertions.add(new TransactionVisibilityOracle("open","closed",p0));assertions.add(new TransactionVisibilityOracle("open","closed",p1));
+                at("final",false,log(a),log(b),offsets("closed",Set.of(p0,p1)));assertions.add(new TransactionResolutionOracle("writer",ActionRef.legacy(ordinal),List.of(a,b),Optional.empty()));assertions.add(new TransactionVisibilityOracle("open","closed",p0));assertions.add(new TransactionVisibilityOracle("open","closed",p1));
                 assertions.add(new TransactionPlacementOracle(txn,0,"before","restored"));assertions.add(new StateInvariantOracle("only data leader changes",List.of(new StateInvariant.LeaderIs("before",p0,1),new StateInvariant.LeaderIs("before",p1,0),new StateInvariant.LeaderIs("moved",p0,0),new StateInvariant.LeaderIs("moved",p1,0),new StateInvariant.TopicIdentityUnchanged("before","restored",topic))));
                 description="Crash the non-coordinator leader during a two-partition native transaction and elect its successor. Every post-move Produce callback completes within 15 seconds; one commit or abort outcome determines both independently witnessed read_committed logs and both native reads.";
             } else if(id.equals(COORD)||id.equals(ABORT)){
@@ -63,9 +64,9 @@ final class AtomicRecoveryCatalogue {
         }
         steps.add(new Step.AwaitWorkload());var topics=new ArrayList<TopicSpec>();topics.add(new TopicSpec(topic,partitions));if(id.equals(GROUP))topics.add(new TopicSpec(input,1));
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(9));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(GROUP)?group:"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,id.equals(GROUP)?group:"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
-    private void finishWithRecovery(int ordinal,List<String> committed,List<String> uncommitted,String replacement){actions.add(new SettleTransaction("writer",ordinal));actions.add(new Close("writer"));var first=read("first-log",p0,committed,uncommitted,20000);at("decision",false,log(first));assertions.add(new TransactionResolutionOracle("writer",ordinal,List.of(first),Optional.empty()));actions.add(new RecoverTransaction("replacement","writer",ordinal,Optional.of(record(0,replacement)),"","",replacement.equals("replacement")?20000:90000));var after=new ArrayList<>(uncommitted);after.add(replacement);var end=read("final-log",p0,committed,after,20000);at("final",false,log(end));assertions.add(new TransactionResolutionOracle("writer",ordinal,List.of(end),Optional.empty()));}
+    private void finishWithRecovery(int ordinal,List<String> committed,List<String> uncommitted,String replacement){actions.add(new SettleTransaction("writer",ActionRef.legacy(ordinal)));actions.add(new Close("writer"));var first=read("first-log",p0,committed,uncommitted,20000);at("decision",false,log(first));assertions.add(new TransactionResolutionOracle("writer",ActionRef.legacy(ordinal),List.of(first),Optional.empty()));actions.add(new RecoverTransaction("replacement","writer",ActionRef.legacy(ordinal),Optional.of(record(0,replacement)),"","",replacement.equals("replacement")?20000:90000));var after=new ArrayList<>(uncommitted);after.add(replacement);var end=read("final-log",p0,committed,after,20000);at("final",false,log(end));assertions.add(new TransactionResolutionOracle("writer",ActionRef.legacy(ordinal),List.of(end),Optional.empty()));}
     private int resolve(Optional<ActorWorkload.Record> record,int pm,int pr,int cm,boolean retry,int am,boolean required){actions.add(new ResolveTransaction("writer",record,pm,pr,cm,retry,am,required));return actions.size();}
     private TransactionResolutionOracle.Log read(String witness,TopicPartition p,List<String> yes,List<String> no,int millis){var required=yes.stream().filter(no::contains).toList();var optional=new HashSet<>(yes);optional.addAll(no);optional.removeAll(required);actions.add(new ReadValuesWindow(p.partition(),READ_COMMITTED,required,millis,optional,witness));return new TransactionResolutionOracle.Log(witness,p,yes,no);}
     private void begin(String actor){actions.add(new Open(actor));actions.add(new BeginTransaction(actor));}

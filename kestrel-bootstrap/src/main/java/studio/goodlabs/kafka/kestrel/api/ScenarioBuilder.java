@@ -21,6 +21,7 @@ import java.util.Map;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioVariant;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import java.util.Optional;
 
@@ -83,12 +84,12 @@ public final class ScenarioBuilder {
     }
     /** A transport-independent definition with no external workload. It carries no target, endpoints or security, and
      * a scenario with no assertions is refused with {@link IllegalArgumentException}. */
-    public PortableScenario buildPortable() { return new PortableScenario(build(), false, Optional.empty()); }
+    public PortableScenario buildPortable() { return new PortableScenario(build(), new WorkloadContract.None()); }
     /** Author an external workload without the typed actor vocabulary. Uses the existing explicit control lane. */
-    public PortableScenario buildExternalPortable() { return new PortableScenario(build(), true, Optional.empty()); }
+    public PortableScenario buildExternalPortable() { return new PortableScenario(build(), new WorkloadContract.Untyped()); }
     /** A portable definition that declares a typed actor plan, executed by a managed {@link ActorExecutor} or driven by an
      * {@link ExternalRun}. The plan must be concrete: no variants. */
     public PortableScenario buildPortable(ActorWorkload actors) {
-        return new PortableScenario(build(), true, Optional.of(actors));
+        return new PortableScenario(build(), new WorkloadContract.ActorPlan(actors));
     }
 }

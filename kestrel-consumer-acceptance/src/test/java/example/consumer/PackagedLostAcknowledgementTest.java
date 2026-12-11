@@ -5,6 +5,7 @@
 
 package example.consumer;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.WitnessRef;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -113,7 +114,7 @@ class PackagedLostAcknowledgementTest {
                         new StateInvariantOracle(
                                 "the partition holds one record",
                                 List.of(new StateInvariant.EndOffset("end-offset", PARTITION, Comparison.EXACTLY, 1))),
-                        new ExactLogOracle("log", PARTITION, 0, 1, List.of(new StateValue.LogRecord(0, null, stored))),
+                        new ExactLogOracle(WitnessRef.log("log"), PARTITION, 0, 1, List.of(new StateValue.LogRecord(0, null, stored))),
                         theApplicationReportedSuccess(),
                         theApplicationAcknowledgedTheStoredOffset())
                 .deadline(Duration.ofSeconds(90))

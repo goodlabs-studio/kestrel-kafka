@@ -110,7 +110,7 @@ class RealKafkaRemoteScenarioTest {
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
 
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
-                        .setIdempotencyKey("real-kafka-1").setDefinition(definition)
+                        .setIdempotencyKey("real-kafka-1").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
@@ -163,7 +163,7 @@ class RealKafkaRemoteScenarioTest {
                 ScenariosGrpc.ScenariosBlockingStub scenarios =
                         ScenariosGrpc.newBlockingStub(channel).withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
                 RemoteProto.Operation created = scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder()
-                        .setIdempotencyKey(idempotencyKey).setDefinition(builder.build())
+                        .setIdempotencyKey(idempotencyKey).setDefinition(builder.build()).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(RemoteProto.ExecutionTarget.newBuilder().setBackend("kafka").putBackendOptions("provisioner", "managed"))
                         .build());
                 assertThat(created.getState()).as(created.toString()).isEqualTo(RemoteProto.OperationState.SUCCEEDED);

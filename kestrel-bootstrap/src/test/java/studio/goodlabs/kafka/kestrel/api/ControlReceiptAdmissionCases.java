@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.api;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import java.util.*;
 import java.nio.charset.StandardCharsets;
@@ -17,45 +19,45 @@ final class ControlReceiptAdmissionCases {
     private static int checks;
     private static void pass(Runnable r){r.run();checks++;}
     private static void reject(Runnable r){try{r.run();}catch(IllegalArgumentException|AssertionEvidenceException e){checks++;return;}throw new AssertionError("invalid evidence admitted");}
-    private static Map<Integer,Action> actions(Action... a){return ActorReceiptFamilies.index(List.of(a));}
-    private static void control(Map<Integer,Action> a,ControlLaneReport.Receipt... r){ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,List.of(r));}
+    private static Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> actions(Action... a){var all=new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action>();for(int i=0;i<a.length;i++)all.put(studio.goodlabs.kafka.kestrel.domain.identity.ActionId.legacy(i+1),a[i]);return all;}
+    private static void control(Map<studio.goodlabs.kafka.kestrel.domain.identity.ActionId,Action> a,ControlLaneReport.Receipt... r){ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,List.of(r));}
     static void controlLane(){
         var a=actions(new AwaitAssignment(List.of(new Assignment("c",1),new Assignment("d",1)),List.of(0,1),1000),new BindPartition("c","p"),new QueueProduce("w",List.of(new ActorWorkload.Record(new Bound("p"),"v"))),new NoAcks("w",100),new AwaitAcks("w",1000),new AwaitValues("c",List.of("v"),1000,true),new CheckRevocations("c",List.of(List.of(new Bound("p")))),new FinalizedFeature("f",1,1000),new ProcessOne("tx","in","out",1000),new ProduceAttempt("w",new ActorWorkload.Record(new Bound("p"),"x"),AttemptOutcome.SUCCESS,Set.of(),1000,0));
-        var assignment=new ControlLaneReport.Assignment(1,List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(0))));
-        var binding=new ControlLaneReport.PartitionBinding(2,"c","p",List.of(1));
-        var quiet=new ControlLaneReport.Quiet(4,"w",100_000_000,0);
-        var ack=new ControlLaneReport.Acknowledged(5,"w",List.of(new ControlLaneReport.Ack(1,0,"v","")));
-        var values=new ControlLaneReport.Values(6,"c",List.of("v"),List.of());
-        var revokes=new ControlLaneReport.Revocations(7,"c",List.of(List.of(1)));
-        var feature=new ControlLaneReport.Feature(8,"f",1);
-        var processed=new ControlLaneReport.Processed(9,"tx","input",0,0,"in","topic",0,1,"out");
+        var assignment=new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(0))));
+        var binding=new ControlLaneReport.PartitionBinding(ActionId.legacy(2),"c","p",List.of(1));
+        var quiet=new ControlLaneReport.Quiet(ActionId.legacy(4),"w",100_000_000,0);
+        var ack=new ControlLaneReport.Acknowledged(ActionId.legacy(5),"w",List.of(new ControlLaneReport.Ack(1,0,"v","")));
+        var values=new ControlLaneReport.Values(ActionId.legacy(6),"c",List.of("v"),List.of());
+        var revokes=new ControlLaneReport.Revocations(ActionId.legacy(7),"c",List.of(List.of(1)));
+        var feature=new ControlLaneReport.Feature(ActionId.legacy(8),"f",1);
+        var processed=new ControlLaneReport.Processed(ActionId.legacy(9),"tx","input",0,0,"in","topic",0,1,"out");
         var good=List.<ControlLaneReport.Receipt>of(assignment,binding,quiet,ack,values,revokes,feature,processed);
-        pass(()->{if(!ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,good).equals(Map.of(10,1)))throw new AssertionError("wrong bound partition");new ControlLaneReport(good);});
+        pass(()->{if(!ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,good).equals(Map.of(ActionId.legacy(10),1)))throw new AssertionError("wrong bound partition");new ControlLaneReport(good);});
         for(int i=0;i<good.size();i++){var missing=new ArrayList<>(good);missing.remove(i);reject(()->ControlLaneAdmission.validate("topic",Map.of("tx","input"),a,missing));}
-        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(4,"w",99_999_999,0),ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(4,"w",100_000_000,1),ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,new ControlLaneReport.Acknowledged(5,"w",List.of(new ControlLaneReport.Ack(0,0,"v",""))),values,revokes,feature,processed));
-        reject(()->control(a,new ControlLaneReport.Assignment(1,List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,new ControlLaneReport.Values(6,"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(7,"c",List.of(List.of(0))),feature,processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,new ControlLaneReport.Feature(8,"f",0),processed));
-        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,feature,new ControlLaneReport.Processed(9,"tx","other",0,0,"in","topic",0,1,"out")));
-        reject(()->new ControlLaneReport(List.of(ack,quiet)));
+        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.legacy(4),"w",99_999_999,0),ack,values,revokes,feature,processed));
+        reject(()->control(a,assignment,binding,new ControlLaneReport.Quiet(ActionId.legacy(4),"w",100_000_000,1),ack,values,revokes,feature,processed));
+        reject(()->control(a,assignment,binding,quiet,new ControlLaneReport.Acknowledged(ActionId.legacy(5),"w",List.of(new ControlLaneReport.Ack(0,0,"v",""))),values,revokes,feature,processed));
+        reject(()->control(a,new ControlLaneReport.Assignment(ActionId.legacy(1),List.of(new ControlLaneReport.Member("c",List.of(1)),new ControlLaneReport.Member("d",List.of(1)))),binding,quiet,ack,values,revokes,feature,processed));
+        reject(()->control(a,assignment,binding,quiet,ack,new ControlLaneReport.Values(ActionId.legacy(6),"c",List.of("v"),List.of("unexpected")),revokes,feature,processed));
+        reject(()->control(a,assignment,binding,quiet,ack,values,new ControlLaneReport.Revocations(ActionId.legacy(7),"c",List.of(List.of(0))),feature,processed));
+        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,new ControlLaneReport.Feature(ActionId.legacy(8),"f",0),processed));
+        reject(()->control(a,assignment,binding,quiet,ack,values,revokes,feature,new ControlLaneReport.Processed(ActionId.legacy(9),"tx","other",0,0,"in","topic",0,1,"out")));
+        reject(()->control(a,assignment,binding,ack,quiet,values,revokes,feature,processed));
         reject(()->new ControlLaneReport(List.of(ack,ack)));
     }
     static void fetch(){
-        var a=actions(new WireMetadata("r","topic",12,0,List.of(),List.of(),1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,100,1000,1,0,OptionalLong.empty(),false,""),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000));
+        var a=actions(new WireMetadata("r","topic",12,0,List.of(),List.of(),1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,13,-1,100,1000,Optional.of(ActionRef.legacy(1)),0,OptionalLong.empty(),false,""),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000),new WirePartitionRead("r",0,PartitionReadOperation.FETCH,16,-1,0,1000));
         String id="1".repeat(32),other="2".repeat(32);
-        var meta=new ProtocolExchangeReport.Metadata("r",1,"topic",0,List.of(),List.of(),id,OptionalInt.empty());
-        var retired=new TopicIdFetchReport.Receipt("r",2,0,id,100,-1,0,"");
-        var fresh=new TopicIdFetchReport.Receipt("r",3,0,other,0,Optional.empty());
-        var next=new TopicIdFetchReport.Receipt("r",4,0,other,0,Optional.empty());
+        var meta=new ProtocolExchangeReport.Metadata("r",ActionId.legacy(1),"topic",0,List.of(),List.of(),id,OptionalInt.empty());
+        var retired=new TopicIdFetchReport.Receipt("r",ActionId.legacy(2),0,id,100,-1,0,"");
+        var fresh=new TopicIdFetchReport.Receipt("r",ActionId.legacy(3),0,other,0,Optional.empty());
+        var next=new TopicIdFetchReport.Receipt("r",ActionId.legacy(4),0,other,0,Optional.empty());
         pass(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,next),List.of(meta)));
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh),List.of(meta)));
         reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,next),List.of()));
-        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(new TopicIdFetchReport.Receipt("r",2,0,other,100,-1,0,""),fresh,next),List.of(meta)));
-        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,new TopicIdFetchReport.Receipt("r",4,0,id,0,Optional.empty())),List.of(meta)));
-        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,new TopicIdFetchReport.Receipt("r",3,0,other,0,0,0,""),next),List.of(meta)));
+        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(new TopicIdFetchReport.Receipt("r",ActionId.legacy(2),0,other,100,-1,0,""),fresh,next),List.of(meta)));
+        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,fresh,new TopicIdFetchReport.Receipt("r",ActionId.legacy(4),0,id,0,Optional.empty())),List.of(meta)));
+        reject(()->TopicIdFetchAdmission.validate("topic",a,List.of(retired,new TopicIdFetchReport.Receipt("r",ActionId.legacy(3),0,other,0,0,0,""),next),List.of(meta)));
     }
     static void namedReads(){
         var p=new TopicPartition("topic",0);var iso=ReadIsolation.READ_COMMITTED;

@@ -3996,7 +3996,7 @@ class HostContractTest {
                         .addTopics(RemoteProto.TopicSpec.newBuilder().setName("t").setPartitions(1))
                         .setKafkaRelease(RemoteProto.KafkaRelease.newBuilder().setMajor(3).setMinor(7)))
                 .setDeadlineMillis(120_000)
-                .setExternalWorkload(true)
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setUntyped(com.google.protobuf.Empty.getDefaultInstance()))
                 .addAssertions(produceAtLeast(1));
     }
 
@@ -4019,7 +4019,7 @@ class HostContractTest {
 
     private RemoteProto.Operation createRun(String key, RemoteProto.ScenarioDefinition definition, RemoteProto.ExecutionTarget target) {
         return principal.scenarios.createRun(
-                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target)
+                RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target)
                         .addRequiredFeatures("scenario.assert.group-recovery.v1").build());
     }
 
@@ -4088,7 +4088,7 @@ class HostContractTest {
     }
 
     private RemoteProto.ValidateScenarioRequest validating(RemoteProto.ScenarioDefinition definition) {
-        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition)
+        return RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures("scenario.assert.group-recovery.v1").build();
     }
 
@@ -4119,7 +4119,7 @@ class HostContractTest {
         invalid.put("completion before start", definition("n").addSteps(awaitWorkloadStep()).addSteps(startWorkloadStep()).build());
         invalid.put("duplicate named witness", definition("n").addSteps(witnessStep("duplicate", "t", 0))
                 .addSteps(witnessStep("duplicate", "t", 0)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
-        invalid.put("a wait with no workload", definition("n").setExternalWorkload(false).addSteps(prepare).addSteps(await).build());
+        invalid.put("a wait with no workload", definition("n").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance())).addSteps(prepare).addSteps(await).build());
         invalid.put("await without preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(awaitWorkloadStep()).build());
         invalid.put("await before preparation", definition("n").addSteps(startWorkloadStep()).addSteps(await).addSteps(prepare).addSteps(awaitWorkloadStep()).build());
         invalid.put("duplicate preparation", definition("n").addSteps(prepare).addSteps(prepare).addSteps(startWorkloadStep()).addSteps(await).addSteps(awaitWorkloadStep()).build());
@@ -4358,14 +4358,14 @@ class HostContractTest {
         assertThat(features).contains("scenario.stated-requirements.v1");
 
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(stated).addAllRequiredFeatures(features).build());
+                .setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         assertThat(validated.getRequiredCapabilityIdsList()).contains("a.capability", "no.such.capability").doesNotHaveDuplicates();
 
         // A caller that does not negotiate the feature is refused: the field is never silently dropped.
         assertThatThrownBy(() -> createRun("k0", stated)).isInstanceOf(io.grpc.StatusRuntimeException.class)
                 .hasMessageContaining("scenario.stated-requirements.v1");
         String runId = runIdOf(principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k1")
-                .setDefinition(stated).setTarget(target("scripted").build()).addRequiredFeatures("scenario.stated-requirements.v1").build()));
+                .setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted").build()).addRequiredFeatures("scenario.stated-requirements.v1").build()));
         RemoteProto.Run done = awaitTerminal(runId);
         assertThat(done.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(done.getOutcome().getMissingCapabilityIdsList()).contains("no.such.capability", "a.capability");
@@ -4529,9 +4529,9 @@ class HostContractTest {
 
         RemoteProto.ScenarioDefinition d = definition("c83").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         List<java.util.function.Function<RemoteClient, Runnable>> calls = List.of(
-                c -> () -> c.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d)
+                c -> () -> c.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1")
                         .addRequiredFeatures("scenario.v9").setHostInstanceId("").build()),
-                c -> () -> c.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d)
+                c -> () -> c.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1")
                         .setTarget(target("scripted")).addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
                 c -> () -> c.scenarios.signalRun(RemoteProto.SignalRunRequest.newBuilder().setRunId("run-x").addRequiredFeatures("scenario.v9").build()),
@@ -4545,11 +4545,11 @@ class HostContractTest {
         assertThat(refusedWith(() -> principal.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x")
                 .setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
         assertThat(refusedWith(() -> principal.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k")
-                .setDefinition(d).setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+                .setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").setHostInstanceId("another-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
         RemoteClient stranger = new RemoteClient(channel, OTHER);
         RemoteClient anonymous = new RemoteClient(channel, null);
         for (RemoteClient other : List.of(session, stranger, anonymous)) {
-            assertThat(refusedWith(() -> other.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d).build())))
+            assertThat(refusedWith(() -> other.scenarios.createRun(RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("k").setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").build())))
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
             assertThat(refusedWith(() -> other.scenarios.getRun(RemoteProto.GetRunRequest.newBuilder().setRunId("run-x").build())))
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
@@ -4589,26 +4589,26 @@ class HostContractTest {
 
     @Test
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures("scenario.catalogue.v1").build());
         assertThat(list.getScenariosList()).hasSize(16);
         // Revisions whose Passed did not establish a declared client readback are retired (#455): not listed, and refused by exact request.
         for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
                 Map.entry("transaction.commit-abort-record-visibility", "1"))) {
             assertThat(list.getScenariosList()).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
-            assertThat(refusedWith(() -> principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+            assertThat(refusedWith(() -> principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(retired.getKey()).setRevision(retired.getValue()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         }
         for (var recipe : list.getScenariosList()) {
-            var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).build());
+            var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
             assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
             assertThat(validatedRecipe.getRequiredCapabilityIdsList()).containsExactlyElementsOf(recipe.getRequiredCapabilityIdsList());
         }
         var entry = list.getScenarios(0);
-        var request = RemoteProto.DescribeScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(entry.getId()).setRevision(entry.getRevision());
         assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(entry.getDefinition()).build());
+                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
         assertThat(entry.getDefinitionDigest()).isEqualTo(validated.getDefinitionDigest());
         assertThat(entry.getRequiredCapabilityIdsList()).containsExactlyElementsOf(validated.getRequiredCapabilityIdsList());
         assertThat(entry.getDefinition().getRevision()).isEqualTo(entry.getRevision());
@@ -4627,7 +4627,7 @@ class HostContractTest {
     void catalogueDescriptorsAreCompleteUnboundMetadataThatAgreeWithTheJavaCatalogue() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         assertThat(features).contains("scenario.catalogue.descriptors.v1");
-        var listed = principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+        var listed = principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures("scenario.catalogue.descriptors.v1").build());
         var java = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors();
         assertThat(listed.getDescriptorsList()).as("every registered revision, none filtered or truncated").hasSize(java.size());
@@ -4641,20 +4641,20 @@ class HostContractTest {
             assertThat(wire.getParametersList().stream().map(RemoteProto.ParameterDecl::getName).toList())
                     .isEqualTo(expected.parameters().stream().map(p -> p.name()).toList());
             // The same metadata as the instantiated definition declares, from the single registration.
-            var instance = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+            var instance = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(wire.getId()).setRevision(wire.getRevision()).addAllRequiredFeatures(features).build());
             assertThat(instance.getDefinition().getParametersList()).isEqualTo(wire.getParametersList());
-            assertThat(principal.catalogue.describeScenarioDescriptor(RemoteProto.DescribeScenarioRequest.newBuilder()
+            assertThat(principal.catalogue.describeScenarioDescriptor(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(wire.getId()).setRevision(wire.getRevision()).build())).isEqualTo(wire);
         }
-        var request = RemoteProto.DescribeScenarioRequest.newBuilder().setId(java.get(0).reference().id()).setRevision("latest");
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(java.get(0).reference().id()).setRevision("latest");
         assertThat(refusedWith(() -> principal.catalogue.describeScenarioDescriptor(request.build())))
                 .as("an unknown exact revision is not found, never a latest").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         assertThat(refusedWith(() -> principal.catalogue.describeScenarioDescriptor(request.clone().setRevision("").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
-        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .setHostInstanceId("old-instance").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
-        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+        assertThat(refusedWith(() -> principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures("scenario.catalogue.descriptors.v99").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(() -> session.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.getDefaultInstance())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
@@ -4666,10 +4666,10 @@ class HostContractTest {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         for (var entry : studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list()) {
             var inspected = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.inspect(entry.definition());
-            var wire = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder()
+            var wire = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(entry.id()).setRevision(entry.revision()).addAllRequiredFeatures(features).build());
             var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(wire.getDefinition()).addAllRequiredFeatures(features).build());
+                    .setDefinition(wire.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
             // Author-stated requirements travel as stated_capability_ids and join the derived ones, so the two agree exactly.
             assertThat(validated.getRequiredCapabilityIdsList()).as(entry.id()).isEqualTo(inspected.union().stream()
                     .map(r -> r.id().value()).sorted().toList());
@@ -4705,18 +4705,18 @@ class HostContractTest {
         }
         var reduced = features.stream().filter(f -> !f.equals("scenario.actor-workload.v1")).toList();
         assertThat(principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(reduced).build()).getScenariosList())
-                .allMatch(e -> !e.getDefinition().hasActorWorkload());
+                .allMatch(e -> !e.getDefinition().getWorkload().hasActorPlan());
         assertThat(backend.sessions).isEmpty();
     }
 
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("transaction.end-abort-response-loss").setRevision("2")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("2")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.transaction-actors.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.transaction-actors.v1").build());
@@ -4726,13 +4726,13 @@ class HostContractTest {
 
     @Test
     void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("consumer.subscription-all-partitions").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                 .addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE)
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE)
                 .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4743,12 +4743,12 @@ class HostContractTest {
 
     @Test
     void nativeProducerDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().setId("produce.delivery-timeout-outage").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("produce.delivery-timeout-outage").setRevision("1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-producer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition())
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.producer-outcomes.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.native-producer.v1").build()).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(backend.sessions).isEmpty();
@@ -4772,17 +4772,17 @@ class HostContractTest {
                     .setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_EXTERNAL).setActionId("restart-proxy"));
         }
         workload.addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
-        d.addSteps(awaitWorkloadStep()).setActorWorkload(workload);
-        var request=RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(d).setTarget(target("scripted"))
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorBinding(binding);
+        d.addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(workload));
+        var request=RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).setActorBinding(binding);
         if(intervene) request.addRequiredFeatures("scenario.external-intervention.v1");
         return request;
     }
 
     private static RemoteProto.ActorCompletionReport clientReport(boolean intervene) {
-        var report=RemoteProto.ActorCompletionReport.newBuilder().addCompletedActions(1).addCompletedActions(2)
+        var report=RemoteProto.ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2))
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
-        if(intervene) report.addCompletedActions(3);
+        if(intervene) report.addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3));
         return report.build();
     }
 
@@ -4795,7 +4795,7 @@ class HostContractTest {
         var request=actorRun("bound",false);
         assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().clearActorBinding().build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().clearRequiredFeatures().addRequiredFeatures("scenario.actor-workload.v1").build())))
+        assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().clearRequiredFeatures().addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(()->principal.scenarios.createRun(request.clone().setActorBinding(request.getActorBinding().toBuilder().setClientProfile("invalid profile")).build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -4807,7 +4807,7 @@ class HostContractTest {
         awaitPublished(id); backend.last().request();
         var report=clientReport(false);
         assertThat(refusedWith(()->signal(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(()->reportActorCompletion(id,report.toBuilder().clearCompletedActions().build())))
+        assertThat(refusedWith(()->reportActorCompletion(id,report.toBuilder().clearCompleted().build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         var unknown=UnknownFieldSet.newBuilder().addField(999,UnknownFieldSet.Field.newBuilder().addVarint(1).build()).build();
         assertThat(refusedWith(()->reportActorCompletion(id,report.toBuilder().setActors(0,report.getActors(0).toBuilder().setUnknownFields(unknown)).build())))
@@ -4826,7 +4826,7 @@ class HostContractTest {
         assertThat(export(id).getActorBinding()).isEqualTo(done.getActorBinding());
         assertThat(export(id).getBindingDigest()).isEqualTo(done.getBindingDigest());
         assertThat(export(id)).isEqualTo(export(id));
-        String old=runIdOf(principal.scenarios.createRun(actorRun("old-client",false).clearActorBinding().clearRequiredFeatures().addRequiredFeatures("scenario.actor-workload.v1").build()));
+        String old=runIdOf(principal.scenarios.createRun(actorRun("old-client",false).clearActorBinding().clearRequiredFeatures().addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").build()));
         awaitPublished(old); backend.last().request();
         assertThat(refusedWith(()->reportActorCompletion(old,report))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         signal(old);
@@ -4868,14 +4868,14 @@ class HostContractTest {
 
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
-        var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
+        var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .setId("produce.after-apply-response-loss-retry").setRevision("7")
                 .addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getWorkload().getTopic()).isEqualTo("orders");
         assertThat(entry.getWorkload().getPhases(2).getRecords(0).getValue()).isEqualTo("x-ambiguous");
         assertThat(entry.getDefinition().getCluster().getTopics(0).getName()).isEqualTo("orders");
-        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).build());
+        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
         assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().putArguments("topic", "bad topic").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -4890,7 +4890,7 @@ class HostContractTest {
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
         for (var spec : List.of(Map.entry("produce.leader-move-retry", "2"),
                 Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
-            var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(spec.getKey()).setRevision(spec.getValue())
+            var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
                     .addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
             var definition = entry.getDefinition();
@@ -4901,20 +4901,20 @@ class HostContractTest {
             assertThat(recovery.getPartition().getTopic()).isEqualTo("moving-topic");
             assertThat(recovery.hasGroup()).isEqualTo(spec.getKey().startsWith("consumer."));
             var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(definition).build());
+                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").build());
             assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
             assertThat(validation.getRequiredCapabilityIdsList()).contains("state.read.topology", "state.guarantee.at-least-frontier");
             var broken = assertion.toBuilder().setTopologyRecovery(recovery.toBuilder().setAfterWitness(recovery.getBeforeWitness()));
             var invalid = definition.toBuilder().setAssertions(definition.getAssertionsList().indexOf(assertion), broken);
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(invalid).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+                    .setDefinition(invalid).addRequiredFeatures("scenario.workload-contract.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
         assertThat(backend.sessions).isEmpty();
     }
 
     @Test
     void catalogueWorkloadV2DeclaresPhysicalReadbackAndNullKeyPresence() {
-        var request = RemoteProto.InstantiateScenarioRequest.newBuilder()
+        var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .setId("produce.after-apply-response-loss-retry").setRevision("8")
                 .addRequiredFeatures("scenario.catalogue.workload.v2").putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
@@ -4929,7 +4929,7 @@ class HostContractTest {
         assertThat(phase.getReadback().getRecords(1).hasKey()).isFalse();
         assertThat(phase.getReadback().getRecords(1).getValue()).isEqualTo("ambiguous");
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(entry.getDefinition()).build());
+                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
         assertThat(validated.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().clearRequiredFeatures()
                 .addRequiredFeatures("scenario.catalogue.workload.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -4939,7 +4939,7 @@ class HostContractTest {
     @Test
     void optedInRunEvidenceIsTerminalReadOnlyAndReplaysTheJudgedTrace() {
         var definition = definition("retained-evidence").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
-        var creation = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("retain").setDefinition(definition)
+        var creation = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("retain").setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1")
                 .setTarget(target("scripted")).setEvidencePolicy(RemoteProto.RunEvidencePolicy.RUN_EVIDENCE_POLICY_RETAIN_TERMINAL);
         String id = runIdOf(principal.scenarios.createRun(creation.build()));
         var request = RemoteProto.ReadRunEvidenceRequest.newBuilder().setRunId(id).addRequiredFeatures("scenario.evidence.v1");
@@ -5037,7 +5037,7 @@ class HostContractTest {
 
     @Test
     void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputesAndTheOneARunOfItReports() {
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures("scenario.catalogue.v1").build());
         assertThat(list.getScenariosList()).isNotEmpty();
         for (var recipe : list.getScenariosList()) {
@@ -5138,7 +5138,7 @@ class HostContractTest {
         startWithRunLimits(RunLimits.defaults().withMaxRunsPerPrincipal(1));
         RemoteProto.ScenarioDefinition d = definition("c127").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         Map<String, RemoteProto.CreateRunRequest> invalid = new java.util.LinkedHashMap<>();
-        RemoteProto.CreateRunRequest.Builder base = RemoteProto.CreateRunRequest.newBuilder().setDefinition(d);
+        RemoteProto.CreateRunRequest.Builder base = RemoteProto.CreateRunRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1");
         invalid.put("no target", base.clone().setIdempotencyKey("a").build());
         invalid.put("no backend", base.clone().setIdempotencyKey("b").setTarget(RemoteProto.ExecutionTarget.getDefaultInstance()).build());
         invalid.put("an unknown backend", base.clone().setIdempotencyKey("c").setTarget(target("nope")).build());
@@ -5597,7 +5597,7 @@ class HostContractTest {
         invalid.put("a repetition of more than the bound", definition("n").addSteps(repeatStep("r", 101, w)).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a repetition that arms a rule", definition("n").addSteps(repeatStep("r", 2,
                 RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r1"))).build())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
-        invalid.put("an external signal with no external workload", definition("n").setExternalWorkload(false).addSteps(awaitSignalStep("go")).build());
+        invalid.put("an external signal with no external workload", definition("n").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance())).addSteps(awaitSignalStep("go")).build());
         invalid.put("an invocation of a fragment nobody declared", definition("n").addSteps(invoke("ghost", Map.of())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("a witness naming no partition", definition("n").addSteps(RemoteProto.ScenarioStep.newBuilder().setWitness(
                 RemoteProto.WitnessStep.newBuilder().setName("w").setTiming(RemoteProto.WitnessTiming.WITNESS_TIMING_WHEN_REACHED)).build()).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
@@ -6070,7 +6070,7 @@ class HostContractTest {
         invalid.put("a premise with an inverted range", definition("n").addVariants(classic.toBuilder().addPremises(observedVersion(0, 9, 3))).build());
         invalid.put("a variant step the engine refuses", definition("n").addVariants(workloadVariant("v", List.of(clientMode("classic")), barrierStep("go"))).build());
         invalid.put("a client profile with a blank mode", definition("n").setClient(clientProfile("")).addVariants(classic).build());
-        RemoteProto.ScenarioDefinition noWorkloadClient = definition("n").setExternalWorkload(false)
+        RemoteProto.ScenarioDefinition noWorkloadClient = definition("n").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance()))
                 .setClient(clientProfile("classic")).addVariants(variant("classic", List.of(clientMode("classic")), w)).build();
         invalid.put("a client profile with no external workload to be the client of", noWorkloadClient);
         RemoteProto.ScenarioDefinition missingLifecycle = definition("n").setClient(clientProfile("classic"))
@@ -6337,7 +6337,7 @@ class HostContractTest {
         invalid.put("an end offset with no value (0 is a claim)", definition("n").addSteps(w).addAssertions(stateInvariant("no value", endOffset("w", "t", 0, STATE_EXACTLY, null))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
         invalid.put("an end offset with no comparison", definition("n").addSteps(w).addAssertions(stateInvariant("no comparison",
                 endOffset("w", "t", 0, RemoteProto.StateComparison.STATE_COMPARISON_UNSPECIFIED, 1L))).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
-        invalid.put("an assertion reading the workload report with no external workload", definition("n").setExternalWorkload(false).clearAssertions()
+        invalid.put("an assertion reading the workload report with no external workload", definition("n").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance())).clearAssertions()
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setFaultEffectiveness(RemoteProto.FaultEffectivenessAssertion.newBuilder().addRules("r1"))).build());
         invalid.put("a no-loss assertion naming no log witness", definition("n").addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setNoLoss(
                 RemoteProto.NoLossAssertion.getDefaultInstance())).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build());
@@ -6486,13 +6486,13 @@ class HostContractTest {
     }
 
     private static RemoteProto.ActorReadObservation.Builder readbackOf(int ordinal, RemoteProto.ReadIsolation isolation, RemoteProto.ActorObservedRecord.Builder... records) {
-        var read = RemoteProto.ActorReadObservation.newBuilder().setActionOrdinal(ordinal).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(isolation);
+        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(isolation);
         for (var r : records) read.addRecords(r);
         return read;
     }
 
     private static RemoteProto.ActorReadObservation.Builder windowOf(long elapsed, RemoteProto.ActorObservedRecord.Builder... records) {
-        var read = RemoteProto.ActorReadObservation.newBuilder().setActionOrdinal(3).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
+        var read = RemoteProto.ActorReadObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
                 .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED).setElapsedMillis(elapsed);
         for (var r : records) read.addRecords(r);
         return read;
@@ -6501,7 +6501,7 @@ class HostContractTest {
     private static RemoteProto.ActorReadObservation.Builder[] reads(RemoteProto.ActorReadObservation.Builder... reads) { return reads; }
 
     private RemoteProto.ActorCompletionReport typedReads(RemoteProto.ActorReadObservation.Builder... reads) {
-        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompletedActions(java.util.List.of(1, 2, 3, 4))
+        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
         for (var read : reads) r.addReads(read.build());
         return r.build();
@@ -6535,30 +6535,30 @@ class HostContractTest {
                         .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire"))).build();
         var readAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorRead(RemoteProto.ActorReadAssertion.newBuilder()
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(2).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
                         .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))).build();
         var wireAssertion = RemoteProto.ScenarioAssertion.newBuilder().setActorWire(RemoteProto.ActorWireAssertion.newBuilder()
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(3).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
                         .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4))).build();
-        var features = java.util.List.of("scenario.actor-workload.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.actor-wire-response.v1",
+        var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.actor-wire-response.v1",
                 "scenario.direct-consumer.v1", "scenario.protocol-actors.v1", "scenario.transaction-actors.v1");
         // Each definition keeps a different, ordinary assertion, so only the omitted judgment distinguishes it from the accepted one.
-        var omittingReads = definition("c222-reads").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(reads).build();
-        var omittingWire = definition("c222-wire").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(wire).build();
+        var omittingReads = definition("c222-reads").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(reads)).build();
+        var omittingWire = definition("c222-wire").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(wire)).build();
         var statingReads = omittingReads.toBuilder().addAssertions(readAssertion).build();
         var statingWire = omittingWire.toBuilder().addAssertions(wireAssertion).build();
         for (var omitted : java.util.List.of(omittingReads, omittingWire)) {
-            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(omitted).addAllRequiredFeatures(features).build();
+            var validate = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(omitted).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build();
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(validate))).as("validating " + omitted.getName())
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-            var create = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(omitted.getName()).setDefinition(omitted).setTarget(target("scripted"))
+            var create = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(omitted.getName()).setDefinition(omitted).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
                     .addAllRequiredFeatures(features).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
             assertThat(refusedWith(() -> principal.scenarios.createRun(create))).as("creating " + omitted.getName())
                     .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
         for (var stated : java.util.List.of(statingReads, statingWire)) {
-            principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addAllRequiredFeatures(features).build());
+            principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
         }
     }
 
@@ -6729,17 +6729,17 @@ class HostContractTest {
                 .addActions(RemoteProto.ActorAction.newBuilder().setNoCommittedRecords(RemoteProto.ActorNoCommittedRecords.newBuilder().setPartition(0).setDurationMillis(50)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
         var declared = RemoteProto.ActorReadAssertion.newBuilder()
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(2).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(2)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(uncommitted)
                         .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
                                 .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(2).setKey("").setValue("b"))))
-                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(3).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
+                .addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS)
                         .setIsolation(committed).setTopic("t").setPartition(0));
-        var definition = definition("c220").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(plan)
+        var definition = definition("c220").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(declared));
         java.util.function.Function<String, String> start = key -> {
-            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target("scripted"))
-                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.transaction-actors.v1")
+            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
+                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1").addRequiredFeatures("scenario.transaction-actors.v1")
                     .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native"));
             String id = runIdOf(principal.scenarios.createRun(request.build()));
             awaitPublished(id);
@@ -6795,7 +6795,7 @@ class HostContractTest {
     }
 
     private static RemoteProto.ActorWireObservation.Builder responseOf(int ordinal, RemoteProto.ActorWireKind kind, long offset, int... errors) {
-        var response = RemoteProto.ActorWireObservation.newBuilder().setActionOrdinal(ordinal).setKind(kind);
+        var response = RemoteProto.ActorWireObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal)).setKind(kind);
         for (int e : errors) response.addErrorCodes(e);
         if (offset >= 0) response.setOffset(offset);
         return response;
@@ -6804,7 +6804,7 @@ class HostContractTest {
     private static RemoteProto.ActorWireObservation.Builder[] responses(RemoteProto.ActorWireObservation.Builder... responses) { return responses; }
 
     private RemoteProto.ActorCompletionReport typedResponses(RemoteProto.ActorWireObservation.Builder... responses) {
-        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompletedActions(java.util.List.of(1, 2, 3, 4, 5))
+        var r = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
                 .addActors(RemoteProto.ActorObservation.newBuilder().setActor("wire"));
         for (var response : responses) r.addWireResponses(response.build());
         return r.build();
@@ -6829,13 +6829,13 @@ class HostContractTest {
                         .setTimestamp(-1).setExpectedOffset(4).setTimeoutMillis(1000)))
                 .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
         var declared = RemoteProto.ActorWireAssertion.newBuilder()
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(3).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
-                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(4).setKind(list).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4));
-        var definition = definition("c221").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setActorWorkload(plan)
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(produce).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(10))
+                .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(4)).setKind(list).setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4));
+        var definition = definition("c221").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(declared));
         java.util.function.Function<String, String> start = key -> {
-            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target("scripted"))
-                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-wire-response.v1")
+            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
+                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-wire-response.v1")
                     .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                     .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native"));
             String id = runIdOf(principal.scenarios.createRun(request.build()));
@@ -8923,7 +8923,7 @@ class HostContractTest {
 
     /** A preflight request that lists everything the host offers, so only what the test varies decides the answer. */
     private RemoteProto.PreflightRunRequest.Builder preflightOf(RemoteProto.ScenarioDefinition d) {
-        return RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d).addAllRequiredFeatures(hostFeatures());
+        return RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(hostFeatures());
     }
 
     private static RemoteProto.PreflightRunRequest.Builder external(RemoteProto.PreflightRunRequest.Builder request) {
@@ -8982,7 +8982,7 @@ class HostContractTest {
             assertThat(c.getDiagnosticsList()).isEmpty();
         });
         assertThat(established.hasRefusal()).isFalse();
-        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addAllRequiredFeatures(hostFeatures()).build());
+        var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(hostFeatures()).build());
         assertThat(established.getInspection().getDefinitionDigest()).as("the digest a run of it would report").isNotBlank().isEqualTo(validated.getDefinitionDigest());
         assertThat(established.getRequiredFeatureIdsList()).isEqualTo(validated.getRequiredFeatureIdsList());
         assertThat(backend.sessions).as("nothing was provisioned").isEmpty();
@@ -9049,11 +9049,11 @@ class HostContractTest {
                 .as("there is no default lane").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(refusedWith(() -> principal.scenarios.preflightRun(external(preflightOf(RemoteProto.ScenarioDefinition.getDefaultInstance())).build())))
                 .as("a definition that cannot be decoded is refused as ValidateScenario refuses it").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d)
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(d).addRequiredFeatures("scenario.workload-contract.v1")
                 .setExternal(RemoteProto.ActorBinding.getDefaultInstance()).build())))
                 .as("the preflight is asked for by name").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var stated = definition("c229b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).addStatedCapabilityIds("a.capability").build();
-        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(stated)
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(RemoteProto.PreflightRunRequest.newBuilder().setDefinition(stated).addRequiredFeatures("scenario.workload-contract.v1")
                 .addRequiredFeatures(PREFLIGHT_FEATURE).setExternal(RemoteProto.ActorBinding.getDefaultInstance()).build())))
                 .as("an extension the definition needs and the request does not list").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).setManagedExecutor(refusingReference()).build())))
@@ -9106,7 +9106,7 @@ class HostContractTest {
         cancel(bound);
 
         // A run with no external workload and a run executed by a provider accept no signal at all.
-        var noWorkload = definition("c230c").setExternalWorkload(false).build();
+        var noWorkload = definition("c230c").setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance())).build();
         String idle = runIdOf(createRun("k3", noWorkload));
         assertThat(refusedWith(() -> signal(idle))).as("nothing to signal").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         cancel(idle);
@@ -9204,7 +9204,7 @@ class HostContractTest {
     @Test
     void c233_theLanesAreSeparateRpcsSoAHostWithoutTheManagedLaneRefusesItBeforeAnyRecordAndOneKeyIsNeverTwoRunsAcrossLanesAndAManagedRunTakesNoSignal() throws Exception {
         var typed = actorRun("c233", false).getDefinition();
-        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).setTarget(target("scripted"))
+        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
                 .setExecutor(refusingReference()).addAllRequiredFeatures(hostFeatures()).build();
         // No installed provider: refused UNSUPPORTED before any record exists, naming the lane's feature.
         StatusRuntimeException noLane = refusal(() -> principal.scenarios.createManagedRun(managed));
@@ -9214,7 +9214,7 @@ class HostContractTest {
         var created = principal.scenarios.createManagedRun(managed.toBuilder().addAllRequiredFeatures(List.of()).build());
         String runId = runIdOf(created);
         // The same key on the other lane is a conflict, never a second run; a replay on the same lane is the same operation.
-        var external = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).setTarget(target("scripted"))
+        var external = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(typed).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
                 .addAllRequiredFeatures(hostFeatures()).setActorBinding(actorRun("c233", false).getActorBinding()).build();
         assertThat(refusedWith(() -> principal.scenarios.createRun(external))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
         assertThat(principal.scenarios.createManagedRun(managed)).isEqualTo(created);
@@ -9233,7 +9233,7 @@ class HostContractTest {
     void c234_everyMutationAfterALostResponseIsReconciledWithoutADuplicateEffectCreationsByTheirKeysAndSignalsByTheirDisposition() throws Exception {
         startManaged();
         var typed = actorRun("c234", false);
-        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("m-1").setDefinition(typed.getDefinition()).setTarget(target("scripted"))
+        var managed = RemoteProto.CreateManagedRunRequest.newBuilder().setIdempotencyKey("m-1").setDefinition(typed.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
                 .setExecutor(refusingReference()).addAllRequiredFeatures(hostFeatures()).build();
         var external = typed.addAllRequiredFeatures(hostFeatures()).build();
         // The first response of each creation is lost: the caller replays the same key and gets the recorded operation, one run.
@@ -9303,5 +9303,136 @@ class HostContractTest {
         assertThat(events.stream().filter(RemoteProto.RunEvent::hasBarrierSignalled)).as("one barrier event: no duplicated effect").hasSize(1);
         assertThat(events.stream().filter(RemoteProto.RunEvent::hasCompletionAccepted)).hasSize(1);
         assertThat(events.stream().filter(e -> e.hasWorkloadCheckpointChanged() && !e.getWorkloadCheckpointChanged().getResumed())).hasSize(1);
+    }
+
+    // ---- C236 .. C239: the portable model revision (#525, S5; features scenario.workload-contract.v1 and scenario.action-ids.v1) ----
+
+    private static RemoteProto.ActionRef idRef(String id) { return RemoteProto.ActionRef.newBuilder().setId(id).build(); }
+
+    /** The two-action plan of {@code actorRun} (open, close) with its actions given ids: the id form. */
+    private static RemoteProto.ScenarioDefinition namedPlan(RemoteProto.ScenarioDefinition legacy, String open, String close) {
+        var d = legacy.toBuilder();
+        var plan = d.getWorkloadBuilder().getActorPlanBuilder();
+        plan.getActionsBuilder(0).setId(open);
+        plan.getActionsBuilder(1).setId(close);
+        return d.build();
+    }
+
+    private RemoteProto.ValidateScenarioResponse validate(RemoteProto.ScenarioDefinition d, java.util.Collection<String> features) {
+        return principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(d).addAllRequiredFeatures(features).build());
+    }
+
+    @Test
+    void c236_aPlanHasExactlyOneWireFormAndEveryOtherEncodingIsRefusedAndTheLegacyFormKeepsItsDigest() {
+        var request = actorRun("c236", false);
+        var features = request.getRequiredFeaturesList();
+        var legacy = request.getDefinition();
+        var named = namedPlan(legacy, "open-writer", "close-writer");
+
+        // the legacy-ordinal form (no action has an id) and the id form are each valid, and are two definitions with two digests
+        var legacyDigest = validate(legacy, features).getDefinitionDigest();
+        var namedDigest = validate(named, features).getDefinitionDigest();
+        assertThat(legacyDigest).isNotEqualTo(namedDigest);
+        assertThat(validate(named, features).getDefinitionDigest()).as("the digest of one encoding is stable").isEqualTo(namedDigest);
+
+        // every other encoding is refused as invalid, so one definition can never have a second digest
+        var mixedAway = namedPlan(legacy, "open-writer", "close-writer").toBuilder();
+        mixedAway.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(1).clearId();
+        var legacyWithAnId = legacy.toBuilder();
+        legacyWithAnId.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(0).setId("open-writer");
+        var onlyLegacyIds = namedPlan(legacy, "#1", "#2");
+        var notAName = namedPlan(legacy, "Open Writer", "close-writer");
+        var duplicate = namedPlan(legacy, "same", "same");
+        int n = 0;
+        for (var refused : List.of(mixedAway.build(), legacyWithAnId.build(), onlyLegacyIds, notAName, duplicate)) {
+            var definition = refused;
+            assertThat(refusedWith(() -> validate(definition, features))).as("validating " + definition.getWorkload().getActorPlan())
+                    .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            var key = "c236-" + n++;
+            assertThat(refusedWith(() -> principal.scenarios.createRun(request.clone().setDefinition(definition).setIdempotencyKey(key).build())))
+                    .as("creating " + key).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(backend.sessions).as("a refused definition provisions nothing").isEmpty();
+    }
+
+    @Test
+    void c237_aDefinitionStatesItsWorkloadAsOneUnionAnAbsentOneIsNeverNoWorkloadAndAClientThatDoesNotListTheFeaturesIsRefused() {
+        var typed = actorRun("c237", false);
+        var features = typed.getRequiredFeaturesList();
+        var untyped = definition("c237-untyped").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        var none = definition("c237-none").clearSteps().setWorkload(RemoteProto.WorkloadContract.newBuilder().setNone(com.google.protobuf.Empty.getDefaultInstance())).build();
+
+        for (var accepted : List.of(typed.getDefinition(), untyped, none)) validate(accepted, features);
+        assertThat(validate(none, features).getRequiredFeatureIdsList()).contains("scenario.workload-contract.v1").doesNotContain("scenario.action-ids.v1");
+        assertThat(validate(typed.getDefinition(), features).getRequiredFeatureIdsList()).contains("scenario.workload-contract.v1", "scenario.action-ids.v1");
+        // unset is invalid, never "no workload": a client that forgot the field is not read as declaring none
+        assertThat(refusedWith(() -> validate(untyped.toBuilder().clearWorkload().build(), features))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> validate(typed.getDefinition().toBuilder().setWorkload(RemoteProto.WorkloadContract.getDefaultInstance()).build(), features)))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // the host derives both features from the definition, so a request that does not list them is refused before any change
+        var withoutContract = features.stream().filter(x -> !x.equals("scenario.workload-contract.v1")).toList();
+        var refused = refusal(() -> validate(untyped, withoutContract));
+        assertThat(RemoteClient.detailOf(refused).getMissingCapabilityIdsList()).containsExactly("scenario.workload-contract.v1");
+        var withoutIds = features.stream().filter(x -> !x.equals("scenario.action-ids.v1")).toList();
+        assertThat(RemoteClient.detailOf(refusal(() -> validate(typed.getDefinition(), withoutIds))).getMissingCapabilityIdsList()).containsExactly("scenario.action-ids.v1");
+        assertThat(refusedWith(() -> principal.scenarios.createRun(typed.clone().clearRequiredFeatures().addAllRequiredFeatures(withoutIds).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c238_receiptsAndCompletionAreKeyedByTheActionIdsOfThePlanInItsOwnFormAndAnyOtherFormOrIdIsRefused() {
+        // an id-form plan: its completion lists its ids, in plan order; ordinals, other ids, a wrong order or a short list are invalid
+        var request = actorRun("c238", false);
+        var named = request.setDefinition(namedPlan(request.getDefinition(), "open-writer", "close-writer"));
+        String id = runIdOf(principal.scenarios.createRun(named.build()));
+        awaitPublished(id);
+        backend.last().request();
+        var writer = RemoteProto.ActorObservation.newBuilder().setActor("writer");
+        java.util.function.Function<List<RemoteProto.ActionRef>, RemoteProto.ActorCompletionReport> report = refs ->
+                RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(refs).addActors(writer).build();
+        var ordinals = List.of(RemoteProto.ActionRef.newBuilder().setOrdinal(1).build(), RemoteProto.ActionRef.newBuilder().setOrdinal(2).build());
+        var refusedReports = List.of(report.apply(ordinals), report.apply(List.of(idRef("open-writer"), idRef("flush"))),
+                report.apply(List.of(idRef("close-writer"), idRef("open-writer"))), report.apply(List.of(idRef("open-writer"))),
+                report.apply(List.of(idRef("open-writer"), RemoteProto.ActionRef.getDefaultInstance())));
+        for (var refused : refusedReports)
+            assertThat(refusedWith(() -> reportActorCompletion(id, refused))).as(refused.toString()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var accepted = report.apply(List.of(idRef("open-writer"), idRef("close-writer")));
+        reportActorCompletion(id, accepted);
+        var done = awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(done.getActorReport()).as("the completion is retained in the plan's own form").isEqualTo(accepted);
+
+        // a legacy-ordinal plan takes ordinals, and refuses ids
+        String old = runIdOf(principal.scenarios.createRun(actorRun("c238-legacy", false).build()));
+        awaitPublished(old);
+        backend.last().request();
+        assertThat(refusedWith(() -> reportActorCompletion(old, accepted))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        reportActorCompletion(old, report.apply(ordinals));
+        assertThat(RUNS.isRunPass(awaitTerminal(old))).isTrue();
+    }
+
+    @Test
+    void c239_aCatalogueRevisionKeepsTheDigestItsBaselineRecordsThroughTheModelRevisionAndIsPublishedInTheLegacyForm() throws Exception {
+        var baseline = new java.util.HashMap<String, String>();
+        try (var in = HostContractTest.class.getResourceAsStream("/golden/definition-digests.golden")) {
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                int cut = line.lastIndexOf(' ');
+                baseline.put(line.substring(0, cut), line.substring(cut + 1).trim());
+            }
+        }
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        for (var recipe : List.of(java.util.Map.entry("produce.after-apply-response-loss-retry", "7"), java.util.Map.entry("transaction.commit-abort-record-visibility", "4"),
+                java.util.Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
+            var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+                    .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
+            var golden = baseline.get("catalogue " + recipe.getKey() + " " + recipe.getValue());
+            assertThat(golden).as("the baseline records " + recipe).isNotNull();
+            assertThat(entry.getDefinitionDigest()).as(recipe + " digest").endsWith(golden);
+            assertThat(validate(entry.getDefinition(), features).getDefinitionDigest()).as(recipe + " validated digest").endsWith(golden);
+            var plan = entry.getDefinition().getWorkload().getActorPlan();
+            assertThat(plan.getActionsList()).as(recipe + " is published in the legacy-ordinal form").allSatisfy(a -> assertThat(a.getId()).isEmpty());
+        }
     }
 }

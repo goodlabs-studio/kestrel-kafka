@@ -4,6 +4,8 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import java.time.*;
@@ -61,14 +63,14 @@ class ContinuityEvidenceTest {
   check(!o.evaluate(new Evidence(unbound,witnesses,Optional.empty())).passed());
  }
 @Test void epoch(){
-  var o=new LeaderEpochHistoryOracle("wire",P,2,3,"before","after","through",0,2);
+  var o=new LeaderEpochHistoryOracle("wire",P,ActionRef.legacy(2),ActionRef.legacy(3),"before","after","through",0,2);
   List<ScenarioEvent> events=List.of(req(1,23,0,0,0,0,"c",List.of(REF)),response(2,1,0),req(3,23,0,0,0,0,"direct",List.of(REF)),response(4,3,0));
   var witnesses=Map.of("before",state(0,0,8),"after",state(0,0,9),"through",state(4,0,9));
-  var report=new LeaderEpochReport(List.of(new LeaderEpochReport.Capture("wire",2,0,0,8,ID),new LeaderEpochReport.Capture("wire",3,0,0,9,ID)),List.of());check(o.evaluate(new Evidence(events,witnesses,Optional.of(report))).passed());
-  var wrong=new LeaderEpochReport(List.of(new LeaderEpochReport.Capture("wire",2,0,0,7,ID),new LeaderEpochReport.Capture("wire",3,0,0,8,ID)),List.of());check(!o.evaluate(new Evidence(events,witnesses,Optional.of(wrong))).passed());check(!o.evaluate(new Evidence(events.subList(0,2),Map.of("before",state(0,0,8),"after",state(0,0,9),"through",state(2,0,9)),Optional.of(report))).passed());reject(()->o.evaluate(new Evidence(events,witnesses,Optional.empty())));
+  var report=new LeaderEpochReport(List.of(new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,0,8,ID),new LeaderEpochReport.Capture("wire",ActionId.legacy(3),0,0,9,ID)),List.of());check(o.evaluate(new Evidence(events,witnesses,Optional.of(report))).passed());
+  var wrong=new LeaderEpochReport(List.of(new LeaderEpochReport.Capture("wire",ActionId.legacy(2),0,0,7,ID),new LeaderEpochReport.Capture("wire",ActionId.legacy(3),0,0,8,ID)),List.of());check(!o.evaluate(new Evidence(events,witnesses,Optional.of(wrong))).passed());check(!o.evaluate(new Evidence(events.subList(0,2),Map.of("before",state(0,0,8),"after",state(0,0,9),"through",state(2,0,9)),Optional.of(report))).passed());reject(()->o.evaluate(new Evidence(events,witnesses,Optional.empty())));
  }
  @Test void lifecycle(){
-  var r=Actor.subscribedConsumer("reader");var open=new OpenSubscription("reader",List.of("a","b"),200,2000,500);var poll=new PollTopicRecords("reader",List.of(new TopicOffsetValue("a",0,0,"a0"),new TopicOffsetValue("b",0,0,"b0")),true,1000);var close=new Close("reader");var plan=new ActorWorkload("a",List.of(r),List.of(open,poll,close));plan.validateTopics(List.of(new TopicSpec("a",1),new TopicSpec("b",1)));reject(()->plan.validateTopics(List.of(new TopicSpec("a",1))));reject(()->new ActorWorkload("a",List.of(r),List.of(new Open("reader"),poll,close)));reject(()->new ActorWorkload("a",List.of(r),List.of(new Open("reader"),new SetFetchPaused("reader",List.of(0),false),close)));
-  var wire=Actor.wire("wire");reject(()->new ActorWorkload("a",List.of(wire),List.of(new Open("wire"),new CaptureLeaderEpoch("wire",0,1,1,1000),new Close("wire"))));reject(()->new ActorWorkload("a",List.of(wire),List.of(new Open("wire"),new CaptureLeaderEpoch("wire",0,0,0,1000),new EpochEndOffset("wire",0,2,2,1,1000),new Close("wire"))));
+  var r=Actor.subscribedConsumer("reader");var open=new OpenSubscription("reader",List.of("a","b"),200,2000,500);var poll=new PollTopicRecords("reader",List.of(new TopicOffsetValue("a",0,0,"a0"),new TopicOffsetValue("b",0,0,"b0")),true,1000);var close=new Close("reader");var plan=PlanBuilder.legacy("a",List.of(r),List.of(open,poll,close));plan.validateTopics(List.of(new TopicSpec("a",1),new TopicSpec("b",1)));reject(()->plan.validateTopics(List.of(new TopicSpec("a",1))));reject(()->PlanBuilder.legacy("a",List.of(r),List.of(new Open("reader"),poll,close)));reject(()->PlanBuilder.legacy("a",List.of(r),List.of(new Open("reader"),new SetFetchPaused("reader",List.of(0),false),close)));
+  var wire=Actor.wire("wire");reject(()->PlanBuilder.legacy("a",List.of(wire),List.of(new Open("wire"),new CaptureLeaderEpoch("wire",0,Optional.of(ActionRef.legacy(1)),1,1000),new Close("wire"))));reject(()->PlanBuilder.legacy("a",List.of(wire),List.of(new Open("wire"),new CaptureLeaderEpoch("wire",0,Optional.empty(),0,1000),new EpochEndOffset("wire",0,ActionRef.legacy(2),ActionRef.legacy(2),1,1000),new Close("wire"))));
  }
 }

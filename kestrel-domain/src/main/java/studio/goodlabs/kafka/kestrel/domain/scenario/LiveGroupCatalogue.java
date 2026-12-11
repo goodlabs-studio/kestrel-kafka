@@ -42,7 +42,7 @@ final class LiveGroupCatalogue {
         String description="An established native consumer receives one scoped Heartbeat membership error "+error+", then consumes the next record within 60 seconds without group coordinator rediscovery or rerouting; replays are permitted."
                 +(timed?" Revision 2 states the member's session timeout (10 s) and heartbeat interval (3 s) so that the rejoin after the error does not wait for the client's 45 s default session timeout; the injected error, the recovery and every traffic bound of revision 1 are unchanged.":"");
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(4));
-        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)),actions)));
+        return new Catalogue.Entry(id,revision,description,scenario,params,bound,topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),timed?Actor.timedConsumer("member",group,MEMBER_SESSION_MILLIS,MEMBER_HEARTBEAT_MILLIS):Actor.consumer("member",group,false)),actions)));
     }
     private static Step.Witness topology(String topic,String group,String name) {return new Step.Witness(name,new StateRequest(new StateQuery.Topology(Set.of(topic),Set.of(group)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}
 }

@@ -26,7 +26,7 @@ class MetadataContinuationTest {
     }
     @Test void givenNewDefinitions_whenInstantiated_thenTypedMetadataAndDisarmAreDeclared() {
         var election=Catalogue.instantiate("metadata.election-window","1",Map.of());
-        assertTrue(election.actorWorkload().orElseThrow().actions().stream().anyMatch(WireMetadata.class::isInstance));
+        assertTrue(election.actorWorkload().orElseThrow().operations().stream().anyMatch(WireMetadata.class::isInstance));
         assertTrue(election.scenario().steps().stream().anyMatch(Step.DisarmFault.class::isInstance));
     }
 }

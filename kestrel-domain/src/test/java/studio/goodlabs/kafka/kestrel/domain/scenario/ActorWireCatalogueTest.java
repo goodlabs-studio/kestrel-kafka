@@ -75,7 +75,7 @@ class ActorWireCatalogueTest {
         for (var entry : Catalogue.list()) {
             var plan = entry.actorWorkload();
             if (plan.isEmpty()) continue;
-            boolean effect = plan.get().actions().stream().anyMatch(a -> a instanceof ActorWorkload.Produce || a instanceof ActorWorkload.SeedRecord
+            boolean effect = plan.get().operations().stream().anyMatch(a -> a instanceof ActorWorkload.Produce || a instanceof ActorWorkload.SeedRecord
                     || a instanceof ActorWorkload.BeginTransaction || a instanceof ActorWorkload.EndTransaction || a instanceof ActorWorkload.AbandonTransaction);
             if (!effect) continue;
             boolean independent = entry.scenario().assertions().stream().anyMatch(a -> a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolAssertion

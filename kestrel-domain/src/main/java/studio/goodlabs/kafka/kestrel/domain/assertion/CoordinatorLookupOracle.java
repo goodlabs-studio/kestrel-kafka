@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.assertion;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
 
@@ -15,13 +16,14 @@ import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.state.*;
 
 /** Compare a client lookup with independently witnessed placement and its actual backend responses. */
-public record CoordinatorLookupOracle(String actor,int actionOrdinal,String before,String after,CoordinatorKind kind,int version,List<CoordinatorKey> expected,Optional<RuleId> fault) implements EvidenceAssertion {
+public record CoordinatorLookupOracle(String actor,ActionRef action,String before,String after,CoordinatorKind kind,int version,List<CoordinatorKey> expected,Optional<RuleId> fault) implements EvidenceAssertion, ActionReferences {
+    @Override public List<ActionRef> references(){return List.of(action);}
     public CoordinatorLookupOracle {
         Objects.requireNonNull(fault);Objects.requireNonNull(kind);expected=List.copyOf(expected);
         if(expected.isEmpty() || version!=3 && version!=4 || version==3 && expected.size()!=1 || expected.size()>64 || expected.stream().map(CoordinatorKey::key).distinct().count()!=expected.size())throw new IllegalArgumentException("invalid coordinator lookup");
-        if(actor.isBlank() || actionOrdinal<1 || actionOrdinal>256 || before.isBlank() || after.isBlank() || before.equals(after))throw new IllegalArgumentException("invalid lookup evidence window");
+        if(actor.isBlank() || before.isBlank() || after.isBlank() || before.equals(after))throw new IllegalArgumentException("invalid lookup evidence window");
     }
-    @Override public String name(){return "coordinator lookup "+actor+"/"+actionOrdinal;}
+    @Override public String name(){return "coordinator lookup "+actor+"/"+action;}
     @Override public boolean requiresWorkload(){return true;}
     @Override public List<WitnessRequirement> witnesses(){return List.of(before,after).stream().map(n->new WitnessRequirement(n,"topology",ConsistencyGuarantee.AT_LEAST_FRONTIER)).toList();}
     @Override public Set<CapabilityRequirement> requires(){var r=new LinkedHashSet<>(EvidenceAssertion.super.requires());for(var c:List.of(ObservationCapabilities.REQUEST_OBSERVED,ObservationCapabilities.COORDINATOR_KEYS,ObservationCapabilities.RESPONSE_WRITTEN,ObservationCapabilities.RESPONSE_ERRORS))r.add(new CapabilityRequirement(c));if(fault.isPresent())r.add(new CapabilityRequirement(ObservationCapabilities.FAULT_APPLIED));if(kind==CoordinatorKind.TRANSACTION)r.add(new CapabilityRequirement(new CapabilityId("state.field.topology.transaction-coordinator")));return Set.copyOf(r);}
@@ -52,7 +54,7 @@ public record CoordinatorLookupOracle(String actor,int actionOrdinal,String befo
         return node;
     }
     @Override public AssertionResult evaluate(Evidence e){
-        var claim=e.workload(CoordinatorDiscoveryReport.class).lookup(actor,actionOrdinal);
+        var claim=e.workload(CoordinatorDiscoveryReport.class).lookup(actor,action);
         if(claim.kind()!=kind || claim.version()!=version || !claim.keys().stream().map(k->new CoordinatorKey(k.key(),k.error())).toList().equals(expected))return fail("client lookup differs from declared expectation");
         var keys=claim.keys().stream().map(CoordinatorDiscoveryReport.Key::key).toList();
         for(var key:claim.keys()){

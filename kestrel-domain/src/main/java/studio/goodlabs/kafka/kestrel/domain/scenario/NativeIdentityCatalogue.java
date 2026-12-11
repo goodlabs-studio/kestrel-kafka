@@ -4,6 +4,7 @@
 // -- END LICENSE HEADER --------------------------------------
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.time.Duration;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
@@ -27,10 +28,10 @@ final class NativeIdentityCatalogue {
         actions.add(new EndTransaction("writer",true,60000,0));actions.add(new ObserveProducerIdentity("writer",20000));int ordinal=actions.size();
         at(actions,steps,"after",offset("after",p),new Step.Witness("committed-log",new StateRequest(new StateQuery.LogRead(p,32,READ_COMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.WHEN_REACHED));
         actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of("a","b","c"),4000));steps.add(new Step.AwaitWorkload());
-        List<Assertion> assertions=List.of(new NativeProducerIdentityOracle(p,txn,"writer",ordinal,"before","after",3),new LogValuesOracle("committed-log",p,List.of("a","b","c"),Set.of()));
+        List<Assertion> assertions=List.of(new NativeProducerIdentityOracle(p,txn,"writer",ActionRef.legacy(ordinal),"before","after",3),new LogValuesOracle("committed-log",p,List.of("a","b","c"),Set.of()));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="Three synchronous transactional batches carry the native client's exact producer ID, epoch and sequences zero through two, with independently witnessed committed data.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(new ActorWorkload(topic,List.of(writer),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(writer),actions)));
     }
     private static void at(List<Action> a,List<Step> s,String name,Step... w){a.add(new Checkpoint(name));s.add(new Step.AwaitWorkloadCheckpoint(name));s.addAll(List.of(w));s.add(new Step.ResumeWorkload(name));}
     private static Step.Witness offset(String name,TopicPartition p){return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED);}

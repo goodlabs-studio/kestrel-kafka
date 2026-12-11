@@ -108,7 +108,7 @@ final class NativeActorSupportCases {
         var matching = new java.util.TreeSet<String>();
         for (var entry : Catalogue.list()) {
             if (entry.actorWorkload().isEmpty()) continue;
-            if (!KafkaActorSession.identityBesideQueuedWork(entry.actorWorkload().get().actions()).isEmpty()) matching.add(entry.id());
+            if (!KafkaActorSession.identityBesideQueuedWork(entry.actorWorkload().get().operations()).isEmpty()) matching.add(entry.id());
         }
         if (!matching.equals(java.util.Set.of("transaction.init-response-loss"))) throw new AssertionError("plans that establish the identity beside queued work: " + matching);
     }

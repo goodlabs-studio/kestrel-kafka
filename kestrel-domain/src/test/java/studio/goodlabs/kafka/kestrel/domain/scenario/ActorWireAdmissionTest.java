@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,13 +33,13 @@ class ActorWireAdmissionTest {
             new GroupExchange("w", GroupOperation.COMMIT, 0, OptionalLong.of(5), false, 5000, ""),                  // 10
             new Close("w"));
 
-    private static Map<Integer, Action> indexed() {
-        var all = new java.util.TreeMap<Integer, Action>();
-        for (int i = 0; i < ACTIONS.size(); i++) all.put(i + 1, ACTIONS.get(i));
+    private static Map<ActionId, Action> indexed() {
+        var all = new java.util.LinkedHashMap<ActionId, Action>();
+        for (int i = 0; i < ACTIONS.size(); i++) all.put(ActionId.legacy(i + 1), ACTIONS.get(i));
         return all;
     }
     private static ActorWireReport.Response got(int ordinal, Kind kind, long offset, Integer... errors) {
-        return new ActorWireReport.Response(ordinal, kind, List.of(errors), offset < 0 ? OptionalLong.empty() : OptionalLong.of(offset));
+        return new ActorWireReport.Response(ActionId.legacy(ordinal), kind, List.of(errors), offset < 0 ? OptionalLong.empty() : OptionalLong.of(offset));
     }
     private static List<ActorWireReport.Response> valid() {
         return List.of(got(2, Kind.PRODUCE, -1, 10), got(3, Kind.LIST_OFFSET, 4, 0), got(4, Kind.ROUTING, -1, 0, 0), got(5, Kind.TRANSACTION, -1, 48),
@@ -46,8 +47,8 @@ class ActorWireAdmissionTest {
     }
     private static List<ActorWireReport.Response> replacing(ActorWireReport.Response read) {
         var all = new ArrayList<ActorWireReport.Response>();
-        for (var r : valid()) all.add(r.ordinal() == read.ordinal() ? read : r);
-        if (valid().stream().noneMatch(r -> r.ordinal() == read.ordinal())) all.add(read);
+        for (var r : valid()) all.add(r.action().equals(read.action()) ? read : r);
+        if (valid().stream().noneMatch(r -> r.action().equals(read.action()))) all.add(read);
         return all;
     }
     private static void rejected(List<ActorWireReport.Response> responses) {
@@ -57,10 +58,10 @@ class ActorWireAdmissionTest {
 
     @Test void theDeclaredResponsesAreDerivedFromThePlanItself() {
         var expected = ActorWireAdmission.oracle(indexed()).orElseThrow().responses();
-        var ordinals = expected.stream().map(ActorWireOracle.Expected::ordinal).toList();
+        var ordinals = expected.stream().map(e -> e.action().id().legacyOrdinal()).toList();
         if (!ordinals.equals(List.of(2, 3, 4, 5, 6, 7, 9, 10))) throw new AssertionError(ordinals.toString());
         var byOrdinal = new java.util.HashMap<Integer, ActorWireOracle.Expected>();
-        expected.forEach(e -> byOrdinal.put(e.ordinal(), e));
+        expected.forEach(e -> byOrdinal.put(e.action().id().legacyOrdinal(), e));
         if (!byOrdinal.get(2).errors().equals(List.of(10)) || byOrdinal.get(2).kind() != Kind.PRODUCE) throw new AssertionError();
         if (!byOrdinal.get(3).errors().equals(List.of(0)) || !byOrdinal.get(3).offset().equals(OptionalLong.of(4))) throw new AssertionError();
         if (!byOrdinal.get(4).errors().equals(List.of(0, 0))) throw new AssertionError();
@@ -72,7 +73,7 @@ class ActorWireAdmissionTest {
     }
 
     @Test void aPlanWithoutExactWireResponsesDeclaresNoObligation() {
-        if (ActorWireAdmission.oracle(Map.of(1, new Open("w"), 2, new Close("w"))).isPresent()) throw new AssertionError();
+        if (ActorWireAdmission.oracle(Map.of(ActionId.legacy(1), new Open("w"), ActionId.legacy(2), new Close("w"))).isPresent()) throw new AssertionError();
     }
 
     @Test void exactlyTheDeclaredReceiptsAreAdmitted() {

@@ -37,8 +37,33 @@ public final class ScenarioValidation {
 
     /** Validate the declared portable contract, not a consumer's actual implementation or backend support. */
     public static Optional<ScenarioOutcome> validate(PortableScenario definition) {
-        return whole(definition.scenario(), scenario -> resolved(scenario, definition.externalWorkload(),
-                definition.externalWorkload(), definition.externalWorkload(), scenario.compatibility().client()));
+        var wrongKind = witnessOfAnotherKind(definition.scenario());
+        if (wrongKind.isPresent()) return invalid(wrongKind.get());
+        return whole(definition.scenario(), scenario -> resolved(scenario, definition.hasWorkload(),
+                definition.hasWorkload(), definition.hasWorkload(), scenario.compatibility().client()));
+    }
+
+    /**
+     * A reference to a witness has a kind: an assertion that reads a witness as a log is not satisfied by a step that takes it as
+     * partition offsets. The check is by name and kind, in every branch, and is the validator's answer to a wrong-kind reference that
+     * the typed {@code WitnessRef} makes a compile error in Java. A witness taken by another kind of step is not judged here.
+     */
+    private static Optional<String> witnessOfAnotherKind(Scenario scenario) {
+        var taken = new ArrayList<Step.Witness>();
+        var steps = new ArrayList<>(scenario.steps());
+        scenario.variants().forEach(variant -> steps.addAll(variant.steps()));
+        for (var step : Steps.flatten(steps)) if (step instanceof Step.Witness witness) taken.add(witness);
+        for (var assertion : scenario.assertions()) {
+            if (!(assertion instanceof studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion evidence)) continue;
+            for (var need : evidence.witnesses()) {
+                for (var witness : taken) {
+                    if (witness.name().equals(need.name()) && !witness.request().query().kind().equals(need.kind()))
+                        return Optional.of("assertion '" + assertion.name() + "' reads witness '" + need.name() + "' as " + need.kind()
+                                + ", but the step that takes it asks for " + witness.request().query().kind());
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     /** Check prerequisites that depend on the actual execution target, not the portable definition. */
@@ -118,7 +143,7 @@ public final class ScenarioValidation {
                     insert(scenario.steps(), extension, "the definition"), appended(scenario, extension), scenario.deadline(),
                     scenario.compatibility(), List.of());
         }
-        var actors = base.actorWorkload();
+        var actors = base.actorPlan();
         for (var checkpoint : extension.checkpoints()) {
             if (!checkpoint.declareIntervention()) continue;
             var plan = actors.orElseThrow(() -> new IllegalArgumentException("declaring an intervention at " + checkpoint.name()
@@ -132,7 +157,8 @@ public final class ScenarioValidation {
         }
         final PortableScenario output;
         try {
-            output = new PortableScenario(composed, base.externalWorkload(), actors);
+            var contract = actors.<studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract>map(studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan::new).orElse(base.workload());
+            output = new PortableScenario(composed, contract);
         } catch (IllegalArgumentException | NullPointerException malformed) {
             throw new IllegalArgumentException("the composed definition is not valid: " + malformed.getMessage());
         }
