@@ -230,9 +230,9 @@ public final class DefinitionEncoder {
         } else if(step instanceof Step.Witness w) {
             var q=StateQuery.newBuilder(); var query=w.request().query();
             if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets offsets) {
-                var x=PartitionOffsetsQuery.newBuilder(); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setPartitionOffsets(x);
+                var x=PartitionOffsetsQuery.newBuilder(); StateQueryCodec.refs(offsets.partitions()).forEach(x::addPartitions); q.setPartitionOffsets(x);
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.CommittedOffsets offsets) {
-                var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); offsets.partitions().forEach(p->x.addPartitions(partition(p))); q.setCommittedOffsets(x);
+                var x=CommittedOffsetsQuery.newBuilder().setGroup(offsets.group()); StateQueryCodec.refs(offsets.partitions()).forEach(x::addPartitions); q.setCommittedOffsets(x);
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.ConnectionStats stats) {
                 q.setConnectionStats(ConnectionStatsQuery.newBuilder().addAllBrokers(stats.brokers().stream().sorted().toList()));
             } else if(query instanceof studio.goodlabs.kafka.kestrel.domain.state.StateQuery.TransactionState txn) {
