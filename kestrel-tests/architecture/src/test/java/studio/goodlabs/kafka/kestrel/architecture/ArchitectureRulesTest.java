@@ -238,10 +238,13 @@ class ArchitectureRulesTest {
                     "javax.crypto..",
                     "java..")
             .or(JavaClass.Predicates.belongToAnyOf(
-                    // The two backend-free application classes the host shares with the Java API instead of re-implementing:
-                    // the external-run lifecycle and the definition validation. Nothing else of application.service is open.
+                    // The three backend-free application classes the host shares with the Java API instead of re-implementing:
+                    // the external-run lifecycle, the definition validation and the composition (an extension under a declared slot,
+                    // and a derivation; #525, S6, so Java and the host produce one definition and one digest). Nothing else of
+                    // application.service is open.
                     studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl.class,
                     studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.class,
+                    studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.class,
                     // The managed-execution contract the host shares with the Java API (consumer-SDK proposal, ADR-0022):
                     // one provider boundary, one registry and one driver, so the host never re-implements the runner.
                     studio.goodlabs.kafka.kestrel.api.ActorExecutor.class,
