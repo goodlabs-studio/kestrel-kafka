@@ -27,6 +27,7 @@ import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -249,8 +250,7 @@ public final class Kestrel implements AutoCloseable {
         public RunHandle<WorkloadObservations> startManaged(Catalogue.Entry entry, RunOptions options,
                 ActorExecutorProvider.Reference executor) {
             Catalogue.verify(entry);
-            return startManaged(entry.definition(), options, executor, provenanceOf(entry.definition(), options,
-                    Optional.of(entry.revision()), entry.arguments(), Optional.of(managed.descriptor(executor))));
+            return startManaged(entry.definition(), options, executor, provenanceOf(entry, options, Optional.of(managed.descriptor(executor))));
         }
         private RunHandle<WorkloadObservations> startManaged(PortableScenario definition, RunOptions options,
                 ActorExecutorProvider.Reference reference, RunProvenance provenance) {
@@ -261,8 +261,7 @@ public final class Kestrel implements AutoCloseable {
         /** Preserve exact catalogue identity and bound parameters for the consumer-owned lane. */
         public ExternalRun startExternal(Catalogue.Entry entry, RunOptions options, ExternalWorkloadBinding binding) {
             Catalogue.verify(entry);
-            return startExternal(entry.definition(), options, binding, provenanceOf(entry.definition(), options,
-                    Optional.of(entry.revision()), entry.arguments(), Optional.empty()));
+            return startExternal(entry.definition(), options, binding, provenanceOf(entry, options, Optional.empty()));
         }
         /** Pure validation of every variant of a scenario against the runner's definition rules, with no workload.
          * An empty result means no refusal was found; a present outcome is the terminal outcome the run would have. */
@@ -314,13 +313,14 @@ public final class Kestrel implements AutoCloseable {
             var target = options.target();
             var monitor = new Object();
             var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), change -> {});
-            var run = new RunHandle<WorkloadObservations>(provenance, progress -> {
+            var version = new BackendVersionObserver();
+            var run = new RunHandle<WorkloadObservations>(provenance, version, progress -> {
                 var invalid = validateBinding(definition, binding);
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 final Scenario bound;
                 try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
                 catch (IllegalArgumentException malformed) { return new ScenarioResult(new ScenarioOutcome.Invalid(malformed.getMessage()), Optional.empty()); }
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control).run(bound, progress);
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, version).run(bound, progress);
             }, () -> control.observations().orElse(null), options.evidenceRetention(), control::cancel, control::terminate);
             submit(run);
             return new ExternalRun(monitor, control, run, definition, binding);
@@ -341,14 +341,15 @@ public final class Kestrel implements AutoCloseable {
         private RunHandle<WorkloadObservations> startActors(PortableScenario definition, RunOptions options, ActorExecutor executor,
                 RunProvenance provenance) {
             var report = new AtomicReference<WorkloadObservations>();
-            return submit(new RunHandle<>(provenance, progress -> {
+            var version = new BackendVersionObserver();
+            return submit(new RunHandle<>(provenance, version, progress -> {
                 var invalid = validateActors(definition, options, executor);
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var target = options.target();
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
                 var driver = ManagedActorExecution.driver(definition.actorWorkload().orElseThrow(), executor,
                         completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, progress);
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, progress);
             }, report::get, options.evidenceRetention()));
         }
         /** Starts the plan, awaits it for at most {@code awaitBound} and closes the run. If the await times out, the run is
@@ -372,12 +373,13 @@ public final class Kestrel implements AutoCloseable {
         public RunHandle<WorkloadObservations> start(Scenario scenario, RunOptions options) {
             var target = options.target();
             var bound = bind(scenario, target);
-            return submit(new RunHandle<>(provenanceOf(scenario, target), p -> {
+            var version = new BackendVersionObserver();
+            return submit(new RunHandle<>(provenanceOf(scenario, target), version, p -> {
                 var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withoutWorkload());
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var targetInvalid = ScenarioValidation.validateTarget(bound);
                 if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options()).run(bound, p);
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), version).run(bound, p);
             }, () -> null, options.evidenceRetention()));
         }
         /** {@link #start(NativeDefinition, RunOptions, Workload)} on the default target. */
@@ -396,12 +398,13 @@ public final class Kestrel implements AutoCloseable {
             var report = new AtomicReference<R>();
             var bound = bind(definition.scenario(), target);
             var driver = driver(definition, workload, report);
-            return submit(new RunHandle<>(provenanceOf(definition.scenario(), target), p -> {
+            var version = new BackendVersionObserver();
+            return submit(new RunHandle<>(provenanceOf(definition.scenario(), target, false), version, p -> {
                 var invalid = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver));
                 if (invalid.isPresent()) return new ScenarioResult(invalid.orElseThrow(), Optional.empty());
                 var targetInvalid = ScenarioValidation.validateTarget(bound);
                 if (targetInvalid.isPresent()) return new ScenarioResult(targetInvalid.orElseThrow(), Optional.empty());
-                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(bound, p);
+                return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version).run(bound, p);
             }, report::get, options.evidenceRetention()));
         }
         /** Starts, awaits for at most {@code awaitBound}, and closes the run. A timeout cancels and closes the run before the
@@ -422,11 +425,27 @@ public final class Kestrel implements AutoCloseable {
     /** Non-secret identity of what was admitted and where it runs; target options and credentials never appear. */
     private static RunProvenance provenanceOf(PortableScenario definition, RunOptions options, Optional<String> revision,
             Map<String, String> parameters, Optional<ActorExecutorProvider.Descriptor> executor) {
-        return new RunProvenance(definition.scenario().name(), revision, parameters, Optional.empty(),
+        return new RunProvenance(definition.scenario().name(), revision, parameters, DefinitionDigest.of(definition),
                 options.target().backend(), Optional.empty(), executor);
     }
+    /** A catalogue entry's identity: the digest is of the entry's own definition (its revision and bound arguments included), the one
+     * the remote host reports for a run created from it. */
+    private static RunProvenance provenanceOf(Catalogue.Entry entry, RunOptions options, Optional<ActorExecutorProvider.Descriptor> executor) {
+        return new RunProvenance(entry.definition().scenario().name(), Optional.of(entry.revision()), entry.arguments(), DefinitionDigest.of(entry),
+                options.target().backend(), Optional.empty(), executor);
+    }
+    /** A scenario with no workload is a portable definition without one and has a digest; a native definition's workload is a callback,
+     * which has none, so it says so. */
     private static RunProvenance provenanceOf(Scenario scenario, ExecutionTarget target) {
-        return new RunProvenance(scenario.name(), Optional.empty(), Map.of(), Optional.empty(), target.backend(), Optional.empty(), Optional.empty());
+        return provenanceOf(scenario, target, true);
+    }
+    private static RunProvenance provenanceOf(Scenario scenario, ExecutionTarget target, boolean portable) {
+        Optional<String> digest = Optional.empty();
+        if (portable) {
+            try { digest = DefinitionDigest.of(new PortableScenario(scenario, false, Optional.empty())); }
+            catch (IllegalArgumentException notPortable) { /* not a portable definition (the run is refused as Invalid): it has no digest */ }
+        }
+        return new RunProvenance(scenario.name(), Optional.empty(), Map.of(), digest, target.backend(), Optional.empty(), Optional.empty());
     }
     private static Scenario bind(Scenario scenario, ExecutionTarget target) {
         return scenario.withCluster(target.bind(scenario.cluster()));

@@ -4,6 +4,9 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -39,8 +42,8 @@ class OutstandingRequestReportsTest {
     }
     @Test void everyNewDefinitionRoundTripsAndBindsNewFields(){
         for(var id:java.util.List.of("consumer.late-join-after-removal","consumer.retired-generation-late-heartbeat","produce.inflight-backend-disconnect")){
-            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=RemoteCatalogue.definition(entry);
-            assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+            var entry=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of());var d=DefinitionEncoder.definition(entry);
+            assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getActorWorkload()));
             assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
             var changed=d.toBuilder();boolean found=false;
             for(var a:changed.getActorWorkloadBuilder().getActionsBuilderList()){

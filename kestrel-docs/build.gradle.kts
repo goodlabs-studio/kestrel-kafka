@@ -109,6 +109,8 @@ val surfaces = listOf(
         listOf(
             "$rootPackage.domain..", "$rootPackage.application.port.in", "$rootPackage.bootstrap",
             "$rootPackage.adapters.junit5", "$rootPackage.api",
+            // the canonical definition digest of a run's provenance (#525)
+            "$rootPackage.definition",
             // the optional native Kafka client executor of the managed Java actor API (ActorExecutor)
             "$rootPackage.adapters.kafkaactors",
         ),

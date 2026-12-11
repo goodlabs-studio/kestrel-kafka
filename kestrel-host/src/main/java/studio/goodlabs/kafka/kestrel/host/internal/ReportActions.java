@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import java.util.*;
 import java.util.function.Predicate;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action;
@@ -15,7 +17,7 @@ final class ReportActions {
     private ReportActions() {}
     static Map<Integer,Action> select(RemoteProto.ActorWorkload plan, Predicate<RemoteProto.ActorAction> selected) {
         var result=new TreeMap<Integer,Action>();
-        for(int i=0;i<plan.getActionsCount();i++)if(selected.test(plan.getActions(i)))result.put(i+1,RemoteActorWorkloads.action(plan.getActions(i)));
+        for(int i=0;i<plan.getActionsCount();i++)if(selected.test(plan.getActions(i)))result.put(i+1,ActorWorkloadCodec.action(plan.getActions(i)));
         return result;
     }
     static void admit(Runnable validation) {

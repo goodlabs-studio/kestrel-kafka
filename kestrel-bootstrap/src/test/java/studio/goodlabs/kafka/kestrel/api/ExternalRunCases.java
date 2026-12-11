@@ -55,9 +55,13 @@ final class ExternalRunCases {
     private static ExternalRun.Actors complete(boolean equivalent){return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(equivalent))))));}
     static final class Provider implements BackendProvider {
         final AtomicInteger created=new AtomicInteger(),started=new AtomicInteger(),closed=new AtomicInteger();
+        /** The implementation version the backends of this provider report: unknown unless a test states one. */
+        volatile Optional<String> version=Optional.empty();
         @Override public String name(){return "external-control-double";}
         @Override public ClusterBackend create(Map<String,String> options){
             created.incrementAndGet(); return new ClusterBackend(){
+        @Override public java.util.Optional<String> implementationVersion() { return version; }
+
                 final BackendCapabilities caps=BackendCapabilities.of(CoreCapabilities.OBSERVATION);
                 public BackendCapabilities capabilities(){return caps;}
                 public PreflightResult preflight(ClusterSpecification spec,Set<CapabilityRequirement> required){var missing=caps.missing(required);return missing.isEmpty()?new PreflightResult.Supported():new PreflightResult.Unsupported(missing,"test double lacks capability");}

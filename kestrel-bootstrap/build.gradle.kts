@@ -6,6 +6,8 @@
 // Composition root: the only module that discovers and wires implementations.
 dependencies {
     api(project(":kestrel-application"))
+    // The canonical definition digest of a run's provenance (#525). Only its protobuf-free facade is used here.
+    implementation(project(":kestrel-definition"))
     implementation(project(":kestrel-adapters:compatibility-registry"))
 
     // Deterministic time for the tests of the shutdown bound (docs/development/test-determinism.md).

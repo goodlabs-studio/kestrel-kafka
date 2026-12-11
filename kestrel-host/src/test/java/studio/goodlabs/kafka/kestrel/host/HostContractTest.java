@@ -5022,6 +5022,37 @@ class HostContractTest {
     }
 
     @Test
+    void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputesAndTheOneARunOfItReports() {
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder()
+                .addRequiredFeatures("scenario.catalogue.v1").build());
+        assertThat(list.getScenariosList()).isNotEmpty();
+        for (var recipe : list.getScenariosList()) {
+            var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(recipe.getId(), recipe.getRevision(), Map.of());
+            assertThat(studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry))
+                    .as(recipe.getId() + "@" + recipe.getRevision()).hasValue(recipe.getDefinitionDigest());
+        }
+        var recipe = list.getScenarios(0);
+        String runId = runIdOf(createRun("parity", recipe.getDefinition(), target("scripted").build()));
+        assertThat(getRun(runId).getProvenance().getDigest()).isEqualTo(recipe.getDefinitionDigest());
+        cancel(runId);
+    }
+
+    @Test
+    void provenanceNamesTheImplementationVersionTheBackendReportsOnceTheRunHasCreatedItAndNeverInventsOne() {
+        RemoteProto.ScenarioDefinition d = definition("provenance-version").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        capable.implementationVersion = java.util.Optional.of("scripted-9.9");
+
+        String reported = runIdOf(createRun("v1", d, target("scripted-capable").build()));
+        assertThat(awaitPublished(reported).getExecution().getImplementationVersion()).isEqualTo("scripted-9.9");
+        assertThat(getRun(reported).getExecution().hasImplementationVersion()).isTrue();
+        cancel(reported);
+
+        String unknown = runIdOf(createRun("v2", d, target("scripted").build()));
+        assertThat(awaitPublished(unknown).getExecution().hasImplementationVersion()).as("a backend that does not know its version").isFalse();
+        cancel(unknown);
+    }
+
+    @Test
     void c125_theSameDefinitionRunsOnABackendThatCanAndIsUnsupportedOnOneThatCannotAndRunsUnmodifiedOnceTheBackendAdvertisesAndImplementsIt() {
         RemoteProto.ScenarioDefinition d = armingDefinition("c125");
         capable.faultsAdvertised = true;

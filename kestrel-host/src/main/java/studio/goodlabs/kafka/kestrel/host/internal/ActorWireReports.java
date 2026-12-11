@@ -12,6 +12,7 @@ import java.util.OptionalLong;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission;
+import studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -43,16 +44,6 @@ final class ActorWireReports {
         };
     }
 
-    private static RemoteProto.ActorWireKind wireKind(ActorWireReport.Kind kind) {
-        return switch (kind) {
-            case PRODUCE -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE;
-            case LIST_OFFSET -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET;
-            case PARTITION_READ -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PARTITION_READ;
-            case GROUP -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP;
-            case TRANSACTION -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_TRANSACTION;
-            case ROUTING -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_ROUTING;
-        };
-    }
 
     /** The domain report and its admission against the plan, or empty when the client reported no response. Malformed is an invalid argument. */
     static Optional<ActorWireReport> domain(RemoteProto.ActorWorkload plan, RemoteProto.ActorCompletionReport report) {
@@ -77,19 +68,13 @@ final class ActorWireReports {
         return wire;
     }
 
+
+    private static RemoteProto.ActorWireKind wireKind(ActorWireReport.Kind kind) {
+        return AssertionWireCodec.actorWireKind(kind);
+    }
+
     static RemoteProto.ActorWireAssertion assertion(ActorWireOracle oracle) {
-        var wire = RemoteProto.ActorWireAssertion.newBuilder();
-        for (var expected : oracle.responses()) {
-            var e = RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(expected.ordinal()).setKind(wireKind(expected.kind()))
-                    .setMatch(switch (expected.match()) {
-                        case EXACT -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT;
-                        case NONZERO -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_NONZERO;
-                        case ANY -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_ANY;
-                    }).addAllErrorCodes(expected.errors());
-            expected.offset().ifPresent(e::setOffset);
-            wire.addResponses(e);
-        }
-        return wire.build();
+        return AssertionWireCodec.actorWireAssertion(oracle);
     }
 
     static ActorWireOracle oracle(RemoteProto.ActorWireAssertion wire) {

@@ -161,8 +161,10 @@ func TestC137_aReportStatesTheDefinitionAndExecutionProvenanceKeepsVerdictAndDia
 	if definition["digest"] != done.GetProvenance().GetDigest() || definition["name"] != "c137" || definition["requiredCapabilities"] == nil {
 		t.Fatalf("the report states the definition provenance of the run: %v vs %v", definition, done.GetProvenance())
 	}
-	if execution["backend"] != "kfake" || execution["implementationVersion"] != nil {
-		t.Fatalf("and the execution provenance, with no version nobody reported: %v", execution)
+	// The version is the one the sidecar reported when the run created its backend (#525): it is not a value this test knows, but it is
+	// there once the run is terminal, and never blank.
+	if version, ok := execution["implementationVersion"].(string); execution["backend"] != "kfake" || !ok || version == "" {
+		t.Fatalf("and the execution provenance, with the version the backend reported: %v", execution)
 	}
 	outcome := doc["outcome"].(map[string]any)
 	if _, ok := outcome["verdictAssertions"]; !ok {

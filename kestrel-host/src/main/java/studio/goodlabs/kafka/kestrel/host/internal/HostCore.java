@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+
 import com.google.protobuf.ByteString;
 import io.grpc.StatusRuntimeException;
 import java.time.Duration;
@@ -1682,10 +1684,10 @@ public final class HostCore {
         }
         final RemoteProto.ScenarioDefinition encoded;
         try {
-            encoded = RemoteCatalogue.authored(composed);
+            encoded = DefinitionEncoder.authored(composed);
             // Lossless by construction and by check: the encoding decodes, and encodes again to exactly itself.
             var decoded = RemoteScenarios.toPlan(encoded, holds);
-            if (!RemoteCatalogue.authored(decoded.definition()).equals(encoded))
+            if (!DefinitionEncoder.authored(decoded.definition()).equals(encoded))
                 throw new IllegalArgumentException("the composed definition does not survive its own encoding");
         } catch (IllegalArgumentException cannot) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED, "the composed definition cannot be encoded losslessly: " + cannot.getMessage());

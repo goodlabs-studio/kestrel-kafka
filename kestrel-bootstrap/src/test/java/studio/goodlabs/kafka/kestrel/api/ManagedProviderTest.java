@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
@@ -112,12 +113,46 @@ class ManagedProviderTest {
             }
             assertEquals("managed-control", recorded.definitionName());
             assertEquals(Optional.empty(), recorded.revision(), "an authored definition has no catalogue revision");
-            assertEquals(Optional.empty(), recorded.definitionDigest(), "no digest is invented before the canonical one is satisfiable");
+            assertEquals(DefinitionDigest.of(ExternalRunCases.managedDefinition()), recorded.definitionDigest(), "the canonical definition digest");
             assertEquals(provider.name(), recorded.backend());
             assertEquals(Optional.empty(), recorded.implementationVersion(), "an unknown backend version is absent");
             assertEquals(Optional.of(good().descriptor()), recorded.managedExecutor());
             assertFalse(recorded.toString().contains("s3cret-value"), "target options never appear in provenance");
             assertEquals(1, provider.created.get());
+        }
+    }
+
+    @Test void aRunRecordsTheCanonicalDigestOfItsDefinitionAndTheVersionItsBackendReports() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        provider.version = Optional.of("7.1.0");
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
+            var options = new RunOptions(ExecutionTarget.of(provider.name()));
+            var definition = ExternalRunCases.managedDefinition();
+            try (var run = kestrel.scenarios().startManaged(definition, options, REF)) {
+                run.await(ExternalRunCases.BOUND);
+                var provenance = run.provenance();
+                assertTrue(provenance.definitionDigest().orElseThrow().matches("sha-256:[0-9a-f]{64}"));
+                assertEquals(DefinitionDigest.of(definition), provenance.definitionDigest());
+                assertEquals(Optional.of("7.1.0"), provenance.implementationVersion(), "the version the backend reports");
+            }
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), Map.of("topic", "orders"));
+            try (var run = kestrel.scenarios().startExternal(entry, options, ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT))) {
+                assertEquals(DefinitionDigest.of(entry), run.provenance().definitionDigest(), "a catalogue entry's digest is of the entry's own definition");
+                assertNotEquals(DefinitionDigest.of(entry.definition()), run.provenance().definitionDigest(), "not of its anonymous definition");
+            }
+        }
+    }
+
+    @Test void aBackendThatDoesNotKnowItsVersionLeavesItAbsentNotBlank() throws Exception {
+        var provider = new ExternalRunCases.Provider();
+        try (var backends = BackendRegistry.of(List.of(provider));
+                var kestrel = Kestrel.builder().sharedRegistry(backends).actorExecutor(good()).build()) {
+            try (var run = kestrel.scenarios().startManaged(ExternalRunCases.managedDefinition(), new RunOptions(ExecutionTarget.of(provider.name())), REF)) {
+                run.await(ExternalRunCases.BOUND);
+                assertEquals(Optional.empty(), run.provenance().implementationVersion());
+            }
+            assertEquals(1, provider.created.get(), "the backend was created, and is the one that does not know");
         }
     }
 

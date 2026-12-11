@@ -82,6 +82,15 @@ final class RealKafkaBackend implements ClusterBackend {
         return RealKafkaCapabilities.ADVERTISED;
     }
 
+    /**
+     * The Kafka release the provisioner states for the cluster it starts (a managed image's release tag, or the release an external
+     * cluster was declared to be), and unknown (empty) when it states none: the broker's version is never guessed.
+     */
+    @Override
+    public java.util.Optional<String> implementationVersion() {
+        return provisioner.presentation(options).map(presentation -> presentation.kafkaRelease());
+    }
+
     @Override
     public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) {
         Set<CapabilityRequirement> all = new LinkedHashSet<>(required);

@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReceiptFamilies;
 import studio.goodlabs.kafka.kestrel.domain.assertion.BatchOffsetFetchReport;
@@ -13,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class BatchOffsetReports {
     private BatchOffsetReports(){}
     private static BatchOffsetFetchReport.Receipt receipt(String actor,RemoteProto.ActorBatchOffsetObservation r) {
-        return new BatchOffsetFetchReport.Receipt(actor,r.getActionOrdinal(),r.getGroupsList().stream().map(RemoteActorWorkloads::groupOffset).toList());
+        return new BatchOffsetFetchReport.Receipt(actor,r.getActionOrdinal(),r.getGroupsList().stream().map(ActorWorkloadCodec::groupOffset).toList());
     }
     static void validate(RemoteProto.ActorWorkload workload,RemoteProto.ActorObservation actor){
         ReportActions.admit(()->ActorReceiptFamilies.batchOffsets(ReportActions.select(workload,a->a.hasBatchOffsetFetch() && a.getBatchOffsetFetch().getActor().equals(actor.getActor())),actor.getBatchOffsetsList().stream().map(r->receipt(actor.getActor(),r)).toList()));

@@ -8,6 +8,7 @@ rootProject.name = "kestrel-kafka"
 include(
     ":kestrel-domain",
     ":kestrel-application",
+    ":kestrel-definition",
     ":kestrel-bootstrap",
     ":kestrel-host",
     ":kestrel-adapters:compatibility-registry",

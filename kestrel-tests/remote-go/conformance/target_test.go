@@ -71,8 +71,10 @@ func TestC124_aDefinitionIsValidatedWithNoBackendAndItsDigestIsTheSameOnEveryBac
 		if run.GetProvenance().GetDigest() != digest {
 			t.Fatalf("the digest of target %s is the definition's alone: %q vs %q", key, run.GetProvenance().GetDigest(), digest)
 		}
-		if run.GetExecution().GetBackend() != "kfake" || run.GetExecution().ImplementationVersion != nil {
-			t.Fatalf("the run records where it executed and invents no version: %v", run.GetExecution())
+		// The version is the sidecar's own, told once the run has created its backend: it may not be known yet when the run is read, and
+		// when it is known it is never blank (the host states an unknown version by leaving it out).
+		if run.GetExecution().GetBackend() != "kfake" || (run.GetExecution().ImplementationVersion != nil && run.GetExecution().GetImplementationVersion() == "") {
+			t.Fatalf("the run records where it executed and never a blank version: %v", run.GetExecution())
 		}
 		f.cancelRun(t, id)
 	}

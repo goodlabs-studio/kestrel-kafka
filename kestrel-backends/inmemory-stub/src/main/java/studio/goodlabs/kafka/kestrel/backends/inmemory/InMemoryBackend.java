@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * needs a backend that actually processes requests.
  */
 public final class InMemoryBackend implements ClusterBackend {
+        /** A stub that implements nothing: it has no implementation version, which is stated, not left out. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
     private final AtomicLong sessionCounter = new AtomicLong();
 

@@ -50,6 +50,9 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
  * flawless double really ran the contract test (a skipped test is not a pass).
  */
 final class RequestScopeDouble implements ClusterBackend {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
     enum BrokerFlaw {
         NONE,

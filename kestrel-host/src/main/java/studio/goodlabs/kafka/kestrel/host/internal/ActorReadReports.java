@@ -12,6 +12,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -83,40 +84,11 @@ final class ActorReadReports {
         return wire;
     }
 
-    private static RemoteProto.ActorReadKind wireKind(ActorReadReport.Kind kind) {
-        return switch (kind) {
-            case READBACK -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK;
-            case READ_TOPICS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_TOPICS;
-            case READ_WINDOW -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW;
-            case NO_COMMITTED_RECORDS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS;
-        };
-    }
 
-    private static RemoteProto.ReadIsolation wireIsolation(ReadIsolation isolation) {
-        return isolation == ReadIsolation.READ_COMMITTED ? RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED
-                : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
-    }
+
 
     static RemoteProto.ActorReadAssertion assertion(ActorReadOracle oracle) {
-        var wire = RemoteProto.ActorReadAssertion.newBuilder();
-        for (var read : oracle.reads()) {
-            var e = RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(read.ordinal()).setKind(wireKind(read.kind())).setIsolation(wireIsolation(read.isolation()));
-            if (read instanceof ActorReadOracle.Prefix prefix) {
-                for (var topic : prefix.topics()) {
-                    var t = RemoteProto.ActorTopicPrefix.newBuilder().setTopic(topic.topic());
-                    for (var r : topic.records()) {
-                        var record = RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value());
-                        if (r.key() != null) record.setKey(r.key());
-                        t.addRecords(record);
-                    }
-                    e.addTopics(t);
-                }
-            } else if (read instanceof ActorReadOracle.Window window) {
-                e.setTopic(window.topic()).setPartition(window.partition()).addAllValues(window.values());
-            }
-            wire.addReads(e);
-        }
-        return wire.build();
+        return AssertionWireCodec.actorReadAssertion(oracle);
     }
 
     static ActorReadOracle oracle(RemoteProto.ActorReadAssertion wire) {

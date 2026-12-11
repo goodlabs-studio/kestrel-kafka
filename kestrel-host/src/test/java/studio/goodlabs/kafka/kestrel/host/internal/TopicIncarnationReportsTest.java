@@ -4,6 +4,9 @@
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import java.util.*;
 import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
@@ -30,8 +33,8 @@ class TopicIncarnationReportsTest {
         assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().removeActors(0).build()));
     }
     @Test void definitionRoundTripsAndFingerprintBindsExtentAndIdentity(){
-        var entry=Catalogue.instantiate("metadata.topic-incarnation","1",Map.of());var d=RemoteCatalogue.definition(entry);
-        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        var entry=Catalogue.instantiate("metadata.topic-incarnation","1",Map.of());var d=DefinitionEncoder.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getActorWorkload()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var changed=d.toBuilder();boolean found=false;
         for(var a:changed.getActorWorkloadBuilder().getActionsBuilderList())if(a.hasWirePartitionRead() && a.getWirePartitionRead().getVersion()==13){a.getWirePartitionReadBuilder().setFetchOffset(7);found=true;break;}

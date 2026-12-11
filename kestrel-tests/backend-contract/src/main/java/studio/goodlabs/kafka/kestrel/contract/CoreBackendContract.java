@@ -31,6 +31,15 @@ public interface CoreBackendContract extends BackendContractFixture {
     /** A capability id no backend advertises. */
     CapabilityId UNADVERTISED = new CapabilityId("kestrel.contract.never-advertised");
 
+    /** A backend states its implementation version or states that it is unknown; it never reports a blank one or answers null. */
+    @Test
+    default void implementationVersionIsKnownOrExplicitlyUnknown() {
+        var version = createBackend().implementationVersion();
+
+        assertThat(version).isNotNull();
+        version.ifPresent(text -> assertThat(text).isNotBlank());
+    }
+
     @Test
     default void sessionHasIdentityAndBootstrapEndpoints() {
         try (ClusterSession session = createBackend().start(sampleSpec())) {

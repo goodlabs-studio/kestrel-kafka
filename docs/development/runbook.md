@@ -115,3 +115,11 @@ Agents may amend a Dependabot PR directly to resolve a licensing-gate failure, w
 - leave every licensing gate unchanged, bring the PR up to date with `main` so CI exercises the gate on the integration candidate, and pass the applicable distribution verification (`hostAllJar`, `:kestrel-dist:verifyDistribution`).
 
 Escalate incompatible, ambiguous or unverifiable licence terms for human review. Never bypass a licensing gate to admit a dependency update.
+
+## Definition digest baseline
+
+`kestrel-host/src/test/resources/golden/definition-digests.golden` is the fixed baseline of the definition digest (`definition/v1`) of every registered catalogue revision and of a few fixed hand-built definitions, as the encoder of the base commit named in its header serialised and hashed the entire definition. A digest is a published identity (a run's provenance names it), so `DefinitionDigestGoldenTest` fails on any change to any digest, on a registered revision with no line and on a line with no registration; its negative controls show that a changed digest, a changed definition, a missing line and an extra line are each detected. Nothing in the build writes the file. Existing lines never change without the owner's approval. Two lines (`consumer.subscription-all-partitions` 1 and `produce.mixed-topic-outcomes` 1) were amended once, with that approval, because the base encoder wrote a witness query's partition set in a per-JVM iteration order, so their captured values were arbitrary permutations that no JVM reliably reproduced; the encoder now writes them in topic-then-partition order.
+
+- A new catalogue revision or fixture **appends** the line the test prints. Nothing else extends it.
+- An existing line never changes, and is never deleted, without an owner-approved justification written in the commit message. A different experiment is a new revision with its own digest, not an edit.
+- A change that moves, reshapes or re-encodes the codec (the shared definition codec, the `ActionRef` wire forms) is proved against this file, never against a second changed encoder.

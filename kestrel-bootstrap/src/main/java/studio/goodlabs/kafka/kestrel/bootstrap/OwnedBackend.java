@@ -35,6 +35,11 @@ final class OwnedBackend implements ClusterBackend {
     }
 
     @Override
+    public java.util.Optional<String> implementationVersion() {
+        return backend.implementationVersion();
+    }
+
+    @Override
     public CompatibilityResolution resolveCompatibility(
             ClusterSpecification spec, Set<CompatibilityRequirement> brokerRequirements) {
         return backend.resolveCompatibility(spec, brokerRequirements);
