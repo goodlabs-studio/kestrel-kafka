@@ -519,6 +519,8 @@ val acceptConsumer by tasks.registering(GradleBuild::class) {
     startParameter.projectProperties = mapOf(
         "kestrel.version" to releaseVersion,
         "kestrel.staging" to stagingRepo.get().asFile.absolutePath,
+        // The consumer's own Kafka client follows the line this build runs against (-Pkestrel.kafkaClients, root build).
+        "kestrel.kafkaClients" to rootProject.extra["kafkaClientsVersion"] as String,
     )
 }
 

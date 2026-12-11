@@ -22,6 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * What can be said of the real Kafka backend without a Docker daemon (RK-02): the honesty of its capability set against the
@@ -46,7 +47,7 @@ class RealKafkaBackendHonestyTest {
     void whatIsNotAdvertisedIsRefusedByPreflightNamingTheMissingCapabilities() {
         CapabilityId afterApply = new CapabilityId("fault.after-apply-before-response.disconnect.api-0");
         CapabilityId synthetic = new CapabilityId("fault.before-apply.error.api-0.code-6");
-        ClusterSpecification spec = new ClusterSpecification(1, java.util.List.of(new TopicSpec("t", 1)), KafkaTarget.of(3, 9));
+        ClusterSpecification spec = new ClusterSpecification(1, java.util.List.of(new TopicSpec("t", 1)), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR));
 
         PreflightResult result = backend().preflight(
                 spec, Set.of(new CapabilityRequirement(afterApply), new CapabilityRequirement(synthetic),
@@ -58,7 +59,7 @@ class RealKafkaBackendHonestyTest {
 
     @Test
     void aMultiBrokerClusterIsRefusedNotApproximated() {
-        ClusterSpecification three = new ClusterSpecification(3, java.util.List.of(), KafkaTarget.of(3, 9));
+        ClusterSpecification three = new ClusterSpecification(3, java.util.List.of(), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR));
 
         assertThat(backend().preflight(three, Set.of())).isInstanceOf(PreflightResult.Unsupported.class);
         assertThatThrownBy(() -> backend().start(three)).isInstanceOf(BackendError.CapabilityMissing.class);
@@ -86,7 +87,7 @@ class RealKafkaBackendHonestyTest {
         ClusterBackend backend = new RealKafkaBackendProvider().create(Map.of(
                 "bootstrap", "127.0.0.1:1", "witness-bootstrap", "127.0.0.1:" + port, "interposer-port", String.valueOf(port)));
 
-        assertThatThrownBy(() -> backend.start(new ClusterSpecification(1, java.util.List.of(), KafkaTarget.of(3, 9))))
+        assertThatThrownBy(() -> backend.start(new ClusterSpecification(1, java.util.List.of(), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR))))
                 .isInstanceOf(RuntimeException.class).hasMessageContaining("witness must never pass through the fault interposer");
     }
 }

@@ -18,8 +18,6 @@ import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartiti
 import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsTopic;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.FetchRequest;
 import org.apache.kafka.common.requests.FetchResponse;
 import org.apache.kafka.common.requests.ListOffsetsRequest;
@@ -172,13 +170,11 @@ final class WireOperations {
      */
     static int rawProduce(WireConnection wire, String topic, int partition, String value, int requestMillis, int socketMillis) throws IOException {
         final int version = 7;
-        var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE,
-                org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(value.getBytes(StandardCharsets.UTF_8)));
+        var records = KafkaClientsCompat.records(value);
         var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(requestMillis);
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
-                List.of(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records))));
-        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) version, ProduceRequest.forMagic(
-                ProduceRequest.requiredMagicForVersion((short) version), data), CLIENT, socketMillis);
+                List.of(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition), records))));
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) version, KafkaClientsCompat.produceForVersion((short) version, data), CLIENT, socketMillis);
         return response.data().responses().stream().filter(t -> topic.equals(t.name())).flatMap(t -> t.partitionResponses().stream())
                 .filter(p -> p.index() == partition).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Produce response names no partition " + partition)).errorCode();
@@ -186,12 +182,11 @@ final class WireOperations {
 
     /** One non-idempotent, acks=all Produce of a single record at the stated version; returns the partition error. */
     static int produce(WireConnection wire, String topic, WireProduce a) throws IOException {
-        var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE, new SimpleRecord(a.value().getBytes(StandardCharsets.UTF_8)));
+        var records = KafkaClientsCompat.records(a.value());
         var data = new ProduceRequestData().setAcks((short) -1).setTimeoutMs(a.timeoutMillis());
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
-                List.of(new ProduceRequestData.PartitionProduceData().setIndex(a.partition()).setRecords(records))));
-        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) a.version(), ProduceRequest.forMagic(
-                ProduceRequest.requiredMagicForVersion((short) a.version()), data), CLIENT, a.timeoutMillis());
+                List.of(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(a.partition()), records))));
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) a.version(), KafkaClientsCompat.produceForVersion((short) a.version(), data), CLIENT, a.timeoutMillis());
         var topicResponse = response.data().responses().stream().filter(t -> topic.equals(t.name())).findFirst()
                 .orElseThrow(() -> new IllegalStateException("Produce response does not name " + topic));
         return topicResponse.partitionResponses().stream().filter(p -> p.index() == a.partition()).findFirst()
@@ -200,12 +195,11 @@ final class WireOperations {
 
     /** One single-record Produce at the stated version and acks; empty when acks is zero, which has no response to read. */
     static java.util.OptionalInt produceWithAcks(WireConnection wire, String topic, int partition, int version, int acks, String value, int timeoutMillis) throws IOException {
-        var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE,
-                new SimpleRecord(value.getBytes(StandardCharsets.UTF_8)));
+        var records = KafkaClientsCompat.records(value);
         var data = new ProduceRequestData().setAcks((short) acks).setTimeoutMs(timeoutMillis);
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
-                List.of(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records))));
-        var builder = ProduceRequest.forMagic(ProduceRequest.requiredMagicForVersion((short) version), data);
+                List.of(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition), records))));
+        var builder = KafkaClientsCompat.produceForVersion((short) version, data);
         if (acks == 0) {
             wire.send(ApiKeys.PRODUCE, (short) version, builder, CLIENT, timeoutMillis);
             return java.util.OptionalInt.empty();
@@ -220,14 +214,12 @@ final class WireOperations {
         var data = new ProduceRequestData().setAcks((short) a.acks()).setTimeoutMs(a.timeoutMillis());
         var byTopic = new java.util.LinkedHashMap<String, java.util.List<ProduceRequestData.PartitionProduceData>>();
         for (var e : a.entities()) {
-            var records = MemoryRecords.withRecords(org.apache.kafka.common.record.RecordBatch.CURRENT_MAGIC_VALUE, org.apache.kafka.common.compress.Compression.NONE,
-                    new SimpleRecord(e.value().getBytes(StandardCharsets.UTF_8)));
+            var records = KafkaClientsCompat.records(e.value());
             byTopic.computeIfAbsent(e.partition().topic(), t -> new ArrayList<>())
-                    .add(new ProduceRequestData.PartitionProduceData().setIndex(e.partition().partition()).setRecords(records));
+                    .add(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(e.partition().partition()), records));
         }
         byTopic.forEach((topic, partitions) -> data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(partitions)));
-        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) a.version(), ProduceRequest.forMagic(
-                ProduceRequest.requiredMagicForVersion((short) a.version()), data), CLIENT, a.timeoutMillis());
+        var response = wire.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) a.version(), KafkaClientsCompat.produceForVersion((short) a.version(), data), CLIENT, a.timeoutMillis());
         var errors = new java.util.LinkedHashMap<studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition, Integer>();
         for (var topic : response.data().responses())
             for (var p : topic.partitionResponses())

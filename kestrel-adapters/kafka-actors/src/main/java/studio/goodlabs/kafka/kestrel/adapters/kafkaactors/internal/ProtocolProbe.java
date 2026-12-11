@@ -14,15 +14,11 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
 import org.apache.kafka.common.protocol.types.RawTaggedField;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.ApiVersionsRequest;
 import org.apache.kafka.common.requests.ApiVersionsResponse;
@@ -159,12 +155,11 @@ final class ProtocolProbe {
 
     /** One transactional single-record Produce at the stated version with this leg's identity at sequence zero, optionally carrying the tag. */
     static AbstractRequest produce(ProtocolProbePair a, String topic, long producerId, short epoch, UnknownBodyTag tag) {
-        var records = MemoryRecords.withTransactionalRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L, Compression.NONE, producerId, epoch, 0,
-                RecordBatch.NO_PARTITION_LEADER_EPOCH, new SimpleRecord(("probe-" + topic).getBytes(StandardCharsets.UTF_8)));
+        var records = KafkaClientsCompat.transactionalRecords(producerId, epoch, 0, "probe-" + topic);
         var data = new ProduceRequestData().setTransactionalId(topic + "-transaction").setAcks((short) -1).setTimeoutMs(a.timeoutMillis());
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
-                List.of(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records))));
-        var request = ProduceRequest.forMagic(RecordBatch.CURRENT_MAGIC_VALUE, data).build((short) a.version());
+                List.of(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(0), records))));
+        var request = (ProduceRequest) KafkaClientsCompat.produceForMagic(KafkaClientsCompat.CURRENT_MAGIC_VALUE, data).build((short) a.version());
         if (tag != null) addTag(request.data().unknownTaggedFields(), tag);
         return request;
     }
@@ -176,7 +171,7 @@ final class ProtocolProbe {
     /** SHA-256 of the serialized request body: it attests to what the client serialized, not to what the broker received. */
     static String digest(AbstractRequest request) {
         try {
-            var body = request.serialize();
+            var body = KafkaClientsCompat.serializedBody(request);
             var bytes = new byte[body.remaining()];
             body.duplicate().get(bytes);
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));

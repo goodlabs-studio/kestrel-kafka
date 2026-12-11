@@ -88,7 +88,7 @@ final class WireConnection implements AutoCloseable {
         in.readFully(body);
         var buffer = ByteBuffer.wrap(body);
         var responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
-        var response = AbstractResponse.parseResponse(api, buffer, version);
+        var response = KafkaClientsCompat.parseResponse(api, buffer, version);
         if (!type.isInstance(response)) throw new IOException("unexpected response type " + response.getClass().getSimpleName());
         return new Object[] {responseHeader.correlationId(), response};
     }
@@ -118,7 +118,9 @@ final class WireConnection implements AutoCloseable {
         var buffer = ByteBuffer.wrap(body);
         var responseHeader = ResponseHeader.parse(buffer, api.responseHeaderVersion(version));
         if (responseHeader.correlationId() != header.correlationId()) throw new IOException("response correlation differs from the request");
-        var response = AbstractResponse.parseResponse(api, buffer, version);
+        // parseResponse(ByteBuffer, RequestHeader) has the same signature on the 3.x and 4.x client lines (the (ApiKeys, buffer,
+        // version) overload takes a Readable from 4.x); it reads the response header again, which was checked above.
+        var response = AbstractResponse.parseResponse(ByteBuffer.wrap(body), header);
         if (!type.isInstance(response)) throw new IOException("unexpected response type " + response.getClass().getSimpleName());
         return type.cast(response);
     }

@@ -20,6 +20,9 @@ val kestrelVersion = providers.gradleProperty("kestrel.version").orNull
     ?: throw GradleException("kestrel.version is not set: give the version that was staged")
 val staging = providers.gradleProperty("kestrel.staging").orNull
     ?: throw GradleException("kestrel.staging is not set: give the staging repository that verifyDistribution fills")
+// The Kafka client the consumer tests with. 3.9.2 unless acceptConsumer passes the line the main build runs against
+// (-Pkestrel.kafkaClients there), so the packaged artifacts are accepted with a 4.x client as well as a 3.x one.
+val kafkaClients = providers.gradleProperty("kestrel.kafkaClients").getOrElse("3.9.2")
 
 repositories {
     // KESTREL comes from the staging repository and from nowhere else; everything else from Central.
@@ -60,7 +63,7 @@ dependencies {
     runtimeOnly("studio.goodlabs.kafka.kestrel:kestrel-backend-kfake-sidecar:$kestrelVersion:$platform")
 
     // The example application uses an ordinary Kafka client, unmodified.
-    implementation("org.apache.kafka:kafka-clients:3.9.2")
+    implementation("org.apache.kafka:kafka-clients:$kafkaClients")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.20")
 
     testImplementation(platform("org.junit:junit-bom:5.11.3"))

@@ -67,7 +67,7 @@ final class NativeAnswerProbe {
                 key = ApiKeys.PUSH_TELEMETRY;
                 version = 0;
                 data = new PushTelemetryRequestData().setClientInstanceId(Uuid.randomUuid()).setSubscriptionId(987_654)
-                        .setTerminating(false).setCompressionType((byte) 0).setMetrics(new byte[0]);
+                        .setTerminating(false).setCompressionType((byte) 0); // metrics: empty by default (byte[] up to 3.x, ByteBuffer from 4.0)
                 break;
             case DESCRIBE_CONFIGS_PRESENT_AND_MISSING_TOPIC:
                 key = ApiKeys.DESCRIBE_CONFIGS;

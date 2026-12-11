@@ -133,6 +133,8 @@ class PackagedLostAcknowledgementTest {
     private static WorkloadDriver applicationThatResendsFromANewProducer() {
         return (BootstrapEndpoints endpoints) -> {
             Properties config = OrderPublisher.idempotentProducerConfig(endpoints.asBootstrapServers());
+            // linger.ms 0 (the 3.x default; 4.x defaults to 5) keeps delivery.timeout.ms >= linger.ms + request.timeout.ms.
+            config.put(ProducerConfig.LINGER_MS_CONFIG, 0);
             config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 1_000);
             config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 1_000);
             config.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, 10_000);

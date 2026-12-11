@@ -47,6 +47,7 @@ import studio.goodlabs.kafka.kestrel.conformance.SideRunner;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaClientsFixture;
 
 /**
  * Differential comparisons of ADR-0009 (#26): one workload per scenario, written once, run against the real Apache
@@ -68,7 +69,7 @@ import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 @Tag("real-kafka")
 class RealKafkaDifferentialTest {
 
-    private static final String RELEASE = "3.9.2";
+    private static final String RELEASE = RealKafkaFixture.RELEASE;
 
     /** A scenario: its identity, the topic it needs, what its workload reports, and which of that must agree. */
     private record Scenario(String id, String topic, Map<String, String> clientConfig, Comparison.Contract contract,
@@ -170,7 +171,7 @@ class RealKafkaDifferentialTest {
 
     private static Provenance provenance(Scenario scenario, String backend, String backendVersion, String effectiveProfile) {
         return new Provenance(System.getProperty("kestrel.version", "unknown"), backend, backendVersion, RELEASE,
-                effectiveProfile, "kafka-clients", org.apache.kafka.common.utils.AppInfoParser.getVersion(), scenario.clientConfig());
+                effectiveProfile, "kafka-clients", KafkaClientsFixture.version(), scenario.clientConfig());
     }
 
     private static SideRunner.Identity identity(Role role, Scenario scenario) {
@@ -187,7 +188,7 @@ class RealKafkaDifferentialTest {
     }
 
     private static RunRecord runSubject(Scenario scenario) {
-        ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(3, 9));
+        ClusterSpecification spec = new ClusterSpecification(1, List.of(new TopicSpec(scenario.topic(), 1)), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR));
         ClusterSession[] opened = new ClusterSession[1];
         return SideRunner.run(identity(Role.SUBJECT, scenario),
                 () -> {

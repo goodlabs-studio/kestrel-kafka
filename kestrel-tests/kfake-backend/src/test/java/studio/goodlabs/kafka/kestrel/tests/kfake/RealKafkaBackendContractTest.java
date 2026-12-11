@@ -38,6 +38,7 @@ import studio.goodlabs.kafka.kestrel.contract.RuleMatchedEventContract;
 import studio.goodlabs.kafka.kestrel.contract.StateWitnessContract;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * The real Kafka backend (#299, ADR-0021) against the contracts of what it advertises, on a real Apache Kafka broker in a
@@ -82,7 +83,7 @@ class RealKafkaBackendContractTest
 
     @Override
     public ClusterBackend createBackend() {
-        ClusterBackend backend = new RealKafkaBackendProvider().create(Map.of("provisioner", "managed", "event-retention", String.valueOf(RETENTION)));
+        ClusterBackend backend = new RealKafkaBackendProvider().create(RealKafkaFixture.managedOptions(Map.of("event-retention", String.valueOf(RETENTION))));
         // Every session the contracts start is remembered, so the traffic can ask it for the last event it recorded.
         return new ClusterBackend() {
             @Override

@@ -71,7 +71,8 @@ final class GroupInput implements AutoCloseable {
         staged = false;
     }
 
-    @Override public void close() {
+    @Override @SuppressWarnings("deprecation") // close(Duration) is deprecated in 4.x; close(CloseOptions) does not exist in 3.x
+    public void close() {
         boolean interrupted = Thread.interrupted();
         try { consumer.close(Duration.ofSeconds(2)); } finally { if (interrupted) Thread.currentThread().interrupt(); }
     }

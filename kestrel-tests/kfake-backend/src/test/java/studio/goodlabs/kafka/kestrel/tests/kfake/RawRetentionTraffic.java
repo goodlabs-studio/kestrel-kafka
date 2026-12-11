@@ -15,7 +15,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
 import org.apache.kafka.common.message.MetadataRequestData;
 import org.apache.kafka.common.message.OffsetCommitRequestData;
@@ -24,15 +23,13 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.RequestHeader;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.contract.OffsetCommitFaultContract;
 import studio.goodlabs.kafka.kestrel.contract.RetentionTraffic;
 import studio.goodlabs.kafka.kestrel.domain.kafka.BrokerId;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaRecordsFixture;
 
 /**
  * The peer of {@link studio.goodlabs.kafka.kestrel.contract.RetainedResponseContract} against the real sidecar: a plain TCP socket
@@ -57,8 +54,8 @@ final class RawRetentionTraffic implements RetentionTraffic {
                 version = 7;
                 ProduceRequestData produce = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(60_000).setTransactionalId(null);
                 produce.topicData().add(new ProduceRequestData.TopicProduceData().setName(TOPIC).setPartitionData(List.of(
-                        new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(MemoryRecords.withRecords(
-                                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("retained".getBytes()))))));
+                        KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(0),
+                                KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "retained".getBytes())))));
                 data = produce;
                 break;
             case 3:

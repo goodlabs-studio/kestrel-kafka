@@ -144,7 +144,8 @@ final class RealKafkaBackend implements ClusterBackend {
             });
             log = new EventLog(Clock.systemUTC(), delivery, eventRetention);
             RuleEngine rules = new RuleEngine();
-            interposer = new KafkaInterposer(reserved, cluster.clientListener(), cluster.brokerId(), log, rules);
+            interposer = new KafkaInterposer(reserved, cluster.clientListener(), cluster.brokerId(), log, rules,
+                    TopicNames.throughWitness(cluster.witnessBootstrap()));
             state = new WitnessState(cluster.witnessBootstrap(), RealKafkaCapabilities.ADVERTISED.supported());
             // What the cluster really supports, asked of the broker itself on the witness listener, never of the interposer.
             var effective = cluster.kafkaRelease().matches("\\d+\\.\\d+(\\.\\d+)?")

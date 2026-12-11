@@ -14,7 +14,6 @@ import java.nio.ByteBuffer;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.OptionalInt;
-import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.MetadataResponseData;
 import org.apache.kafka.common.message.OffsetCommitRequestData;
 import org.apache.kafka.common.message.OffsetCommitResponseData;
@@ -22,15 +21,13 @@ import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.message.ProduceResponseData;
 import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.MetadataRequest;
-import org.apache.kafka.common.requests.OffsetCommitRequest;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaClientsFixture;
 import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.RequestHeader;
 import org.apache.kafka.common.requests.ResponseHeader;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaRecordsFixture;
 
 /**
  * Requests written by hand on a raw connection, and their responses read exactly as encoded. Nothing here is a Kafka client: no
@@ -56,9 +53,8 @@ final class NativeProduceProbe {
         ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
         ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
         for (int partition : partitions) {
-            MemoryRecords records = MemoryRecords.withRecords(
-                    RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
-            topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+            ByteBuffer records = KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "native".getBytes());
+            topicData.partitionData().add(KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition), records));
         }
         data.topicData().add(topicData);
         ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
@@ -78,9 +74,8 @@ final class NativeProduceProbe {
     static Map<String, String> produceReported(String address, String topic, int partition) {
         ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
         ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
-        MemoryRecords records = MemoryRecords.withRecords(
-                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
-        topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        ByteBuffer records = KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "native".getBytes());
+        topicData.partitionData().add(KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition), records));
         data.topicData().add(topicData);
         ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
         ProduceResponseData response = new ProduceResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.PRODUCE, request)), VERSION);
@@ -102,9 +97,8 @@ final class NativeProduceProbe {
     static int produceThrottle(String address, String topic, int partition) {
         ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
         ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
-        MemoryRecords records = MemoryRecords.withRecords(
-                RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
-        topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(partition).setRecords(records));
+        ByteBuffer records = KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "native".getBytes());
+        topicData.partitionData().add(KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(partition), records));
         data.topicData().add(topicData);
         ProduceRequest request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
         return new ProduceResponseData(new ByteBufferAccessor(exchange(address, ApiKeys.PRODUCE, request)), VERSION).throttleTimeMs();
@@ -151,8 +145,7 @@ final class NativeProduceProbe {
                     .setCommittedMetadata(null));
         }
         data.topics().add(topicData);
-        OffsetCommitRequest request = new OffsetCommitRequest.Builder(data).build(VERSION);
-        ByteBuffer answer = exchange(address, ApiKeys.OFFSET_COMMIT, request);
+        ByteBuffer answer = exchange(address, ApiKeys.OFFSET_COMMIT, data, VERSION);
         Map<Integer, Integer> codes = new LinkedHashMap<>();
         for (var topicResponse : new OffsetCommitResponseData(new ByteBufferAccessor(answer), VERSION).topics()) {
             if (topicResponse.name().equals(topic)) {
@@ -171,11 +164,16 @@ final class NativeProduceProbe {
     static Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> offsetFetchGroups(
             String address, String topic, java.util.List<String> groups) {
         short version = 8;
-        Map<String, java.util.List<org.apache.kafka.common.TopicPartition>> asked = new LinkedHashMap<>();
+        // What OffsetFetchRequest.Builder(groups, requireStable=false, ...) builds at version 8: one entry per group, each
+        // asking for partition 0 of the topic. Built directly, because that builder differs between client lines.
+        var request = new org.apache.kafka.common.message.OffsetFetchRequestData().setRequireStable(false);
         for (String group : groups) {
-            asked.put(group, java.util.List.of(new org.apache.kafka.common.TopicPartition(topic, 0)));
+            request.groups().add(new org.apache.kafka.common.message.OffsetFetchRequestData.OffsetFetchRequestGroup()
+                    .setGroupId(group)
+                    .setTopics(java.util.List.of(new org.apache.kafka.common.message.OffsetFetchRequestData.OffsetFetchRequestTopics()
+                            .setName(topic)
+                            .setPartitionIndexes(java.util.List.of(0)))));
         }
-        var request = new org.apache.kafka.common.requests.OffsetFetchRequest.Builder(asked, false, false).build(version);
         ByteBuffer answer = exchange(address, ApiKeys.OFFSET_FETCH, request, version);
         Map<String, studio.goodlabs.kafka.kestrel.contract.PartialErrorContract.PartialErrorTraffic.GroupEntry> entries = new LinkedHashMap<>();
         for (var group : new org.apache.kafka.common.message.OffsetFetchResponseData(new ByteBufferAccessor(answer), version).groups()) {
@@ -204,9 +202,8 @@ final class NativeProduceProbe {
         if (api == 0) {
             ProduceRequestData data = new ProduceRequestData().setAcks((short) 1).setTimeoutMs(10_000).setTransactionalId(null);
             ProduceRequestData.TopicProduceData topicData = new ProduceRequestData.TopicProduceData().setName(topic);
-            MemoryRecords records = MemoryRecords.withRecords(
-                    RecordBatch.CURRENT_MAGIC_VALUE, Compression.NONE, new SimpleRecord("native".getBytes()));
-            topicData.partitionData().add(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records));
+            ByteBuffer records = KafkaRecordsFixture.batch(KafkaRecordsFixture.Codec.NONE, "native".getBytes());
+            topicData.partitionData().add(KafkaRecordsFixture.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(0), records));
             data.topicData().add(topicData);
             request = new ProduceRequest.Builder(VERSION, VERSION, data).build(VERSION);
         } else {
@@ -391,9 +388,18 @@ final class NativeProduceProbe {
     }
 
     private static ByteBuffer exchange(String address, ApiKeys api, AbstractRequest request, short version) {
-        int colon = address.lastIndexOf(':');
         RequestHeader header = new RequestHeader(api, version, "kestrel-native-probe", 1);
-        ByteBuffer frame = request.serializeWithHeader(header);
+        return send(address, api, version, request.serializeWithHeader(header));
+    }
+
+    /** Sends a generated message as it is, without a request builder, whose shape differs between client lines. */
+    private static ByteBuffer exchange(String address, ApiKeys api, org.apache.kafka.common.protocol.ApiMessage data, short version) {
+        RequestHeader header = new RequestHeader(api, version, "kestrel-native-probe", 1);
+        return send(address, api, version, KafkaClientsFixture.serializeWithHeader(header, data));
+    }
+
+    private static ByteBuffer send(String address, ApiKeys api, short version, ByteBuffer frame) {
+        int colon = address.lastIndexOf(':');
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(address.substring(0, colon), Integer.parseInt(address.substring(colon + 1))), 10_000);
             socket.setSoTimeout(10_000);

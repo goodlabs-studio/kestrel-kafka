@@ -172,7 +172,7 @@ final class NativeReadProbe implements ReadHoldContract.PendingRead {
                         .setGroupId("signal-hold-group")
                         .setProducerId(1)
                         .setProducerEpoch((short) 0)
-                        .setGenerationId(-1)
+                        // generation id: -1 by default (generationIdOrMemberEpoch from kafka-clients 4.4)
                         .setMemberId("")
                         .setTopics(List.of(new TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic()
                                 .setName("contract-topic")

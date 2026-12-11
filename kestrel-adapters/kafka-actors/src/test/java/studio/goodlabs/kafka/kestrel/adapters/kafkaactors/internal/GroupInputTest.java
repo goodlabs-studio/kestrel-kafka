@@ -32,8 +32,27 @@ class GroupInputTest {
         for (var value : values) consumer.addRecord(new ConsumerRecord<>("in", 0, offset++, null, value.getBytes(StandardCharsets.UTF_8)));
         return consumer;
     }
+    /**
+     * {@code new MockProducer<>(true, serializer, serializer)}; that constructor is gone in 4.x, where the one with a partitioner
+     * (none: the producer's own) takes its place.
+     */
+    @SuppressWarnings("unchecked")
     private static MockProducer<byte[], byte[]> producer() {
-        return new MockProducer<>(true, new ByteArraySerializer(), new ByteArraySerializer());
+        var serializer = new ByteArraySerializer();
+        try {
+            return MockProducer.class.getConstructor(boolean.class, org.apache.kafka.common.serialization.Serializer.class,
+                    org.apache.kafka.common.serialization.Serializer.class).newInstance(true, serializer, serializer);
+        } catch (NoSuchMethodException fourX) {
+            try {
+                return MockProducer.class.getConstructor(boolean.class, org.apache.kafka.clients.producer.Partitioner.class,
+                        org.apache.kafka.common.serialization.Serializer.class, org.apache.kafka.common.serialization.Serializer.class)
+                        .newInstance(true, null, serializer, serializer);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test void theConsumedPositionIsStagedAsTheNextOffsetOnce() throws Exception {

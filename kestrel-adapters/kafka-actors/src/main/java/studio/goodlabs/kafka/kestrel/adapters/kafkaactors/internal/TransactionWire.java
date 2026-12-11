@@ -9,15 +9,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.apache.kafka.common.TopicPartition;
-import org.apache.kafka.common.compress.Compression;
 import org.apache.kafka.common.message.EndTxnRequestData;
 import org.apache.kafka.common.message.FindCoordinatorRequestData;
 import org.apache.kafka.common.message.InitProducerIdRequestData;
 import org.apache.kafka.common.message.ProduceRequestData;
 import org.apache.kafka.common.protocol.ApiKeys;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
-import org.apache.kafka.common.record.SimpleRecord;
 import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
 import org.apache.kafka.common.requests.AddPartitionsToTxnResponse;
 import org.apache.kafka.common.requests.EndTxnRequest;
@@ -65,11 +61,11 @@ final class TransactionWire {
         var partition = new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestPartition()
                 .setPartitionIndex(0).setCommittedOffset(offset).setCommittedLeaderEpoch(-1).setCommittedMetadata("");
         var data = new org.apache.kafka.common.message.TxnOffsetCommitRequestData().setTransactionalId(transactionalId).setGroupId(group)
-                .setProducerId(producerId).setProducerEpoch(epoch).setGenerationId(-1).setMemberId("")
+                .setProducerId(producerId).setProducerEpoch(epoch).setMemberId("") // generation id: the default, -1 (setGenerationId in 3.x, setGenerationIdOrMemberEpoch in 4.4)
                 .setTopics(List.of(new org.apache.kafka.common.message.TxnOffsetCommitRequestData.TxnOffsetCommitRequestTopic().setName(topic)
                         .setPartitions(List.of(partition))));
         var response = groupCoordinator.call(org.apache.kafka.common.requests.TxnOffsetCommitResponse.class, ApiKeys.TXN_OFFSET_COMMIT, (short) 3,
-                new org.apache.kafka.common.requests.TxnOffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
+                KafkaClientsCompat.txnOffsetCommit(data), CLIENT, timeoutMillis);
         return WireResponses.txnOffsetCommit(response.data(), topic, 0);
     }
     short epoch() { return epoch; }
@@ -117,12 +113,11 @@ final class TransactionWire {
     /** A transactional Produce (v7) of one record at the next sequence, sent to the partition leader. */
     int produce(String value, int timeoutMillis) throws IOException {
         if (leader == null) leader = WireConnection.open(WireOperations.leaderAddress(coordinator, topic, 0, timeoutMillis), timeoutMillis);
-        var records = MemoryRecords.withTransactionalRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L, Compression.NONE, producerId, epoch, sequence,
-                RecordBatch.NO_PARTITION_LEADER_EPOCH, new SimpleRecord(value.getBytes(StandardCharsets.UTF_8)));
+        var records = KafkaClientsCompat.transactionalRecords(producerId, epoch, sequence, value);
         var data = new ProduceRequestData().setTransactionalId(transactionalId).setAcks((short) -1).setTimeoutMs(timeoutMillis);
         data.topicData().add(new ProduceRequestData.TopicProduceData().setName(topic).setPartitionData(
-                List.of(new ProduceRequestData.PartitionProduceData().setIndex(0).setRecords(records))));
-        var response = leader.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) 7, ProduceRequest.forMagic(RecordBatch.CURRENT_MAGIC_VALUE, data), CLIENT, timeoutMillis);
+                List.of(KafkaClientsCompat.withRecords(new ProduceRequestData.PartitionProduceData().setIndex(0), records))));
+        var response = leader.call(ProduceResponse.class, ApiKeys.PRODUCE, (short) 7, KafkaClientsCompat.produceForMagic(KafkaClientsCompat.CURRENT_MAGIC_VALUE, data), CLIENT, timeoutMillis);
         int error = WireResponses.produce(response.data(), topic, 0);
         if (error == 0) sequence++;
         return error;
@@ -132,7 +127,7 @@ final class TransactionWire {
     int end(boolean commit, int epochDelta, int version, int timeoutMillis) throws IOException {
         var data = new EndTxnRequestData().setTransactionalId(transactionalId).setProducerId(producerId)
                 .setProducerEpoch((short) (epoch + epochDelta)).setCommitted(commit);
-        return coordinator.call(EndTxnResponse.class, ApiKeys.END_TXN, (short) version, new EndTxnRequest.Builder(data), CLIENT, timeoutMillis)
+        return coordinator.call(EndTxnResponse.class, ApiKeys.END_TXN, (short) version, KafkaClientsCompat.endTxn(data), CLIENT, timeoutMillis)
                 .data().errorCode();
     }
 }

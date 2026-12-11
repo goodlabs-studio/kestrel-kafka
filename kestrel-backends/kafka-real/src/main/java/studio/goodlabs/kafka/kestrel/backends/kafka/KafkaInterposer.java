@@ -84,6 +84,7 @@ final class KafkaInterposer implements AutoCloseable {
     private final int brokerId;
     private final EventLog log;
     private final RuleEngine rules;
+    private final TopicNames topicNames;
     private final ServerSocket server;
     private final Map<ConnectionId, Connection> connections = new ConcurrentHashMap<>();
     private final List<ConnectionId> accepted = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -139,10 +140,19 @@ final class KafkaInterposer implements AutoCloseable {
 
     /** Starts relaying on a port reserved with {@link #reserve}, to the broker at {@code upstream}. */
     KafkaInterposer(ServerSocket reserved, InetSocketAddress upstream, int brokerId, EventLog log, RuleEngine rules) {
+        this(reserved, upstream, brokerId, log, rules, TopicNames.NONE);
+    }
+
+    /**
+     * As above, naming the topics a Produce addresses only by id (version 13 and later) through {@code topicNames}, which this
+     * interposer closes when it is closed.
+     */
+    KafkaInterposer(ServerSocket reserved, InetSocketAddress upstream, int brokerId, EventLog log, RuleEngine rules, TopicNames topicNames) {
         this.upstream = upstream;
         this.brokerId = brokerId;
         this.log = log;
         this.rules = rules;
+        this.topicNames = topicNames;
         this.server = reserved;
         this.acceptor = new Thread(this::acceptLoop, "kestrel-interposer-accept-" + server.getLocalPort());
         acceptor.setDaemon(true);
@@ -260,11 +270,12 @@ final class KafkaInterposer implements AutoCloseable {
         // Draining is repeated by every call, so a close that found something still running and reported it is not turned into a
         // success by being asked again (Cleanup retries a failed step); one that completed is not repeated.
         synchronized (drain) {
-            if (isDrained()) {
-                return;
+            if (!isDrained()) {
+                drainOnce();
             }
-            drainOnce();
         }
+        // Once no connection can ask any more: closing it again is harmless.
+        topicNames.close();
     }
 
     /** One bounded attempt at the teardown: every step is attempted, the first failure is thrown and the others are attached to it. */
@@ -495,6 +506,9 @@ final class KafkaInterposer implements AutoCloseable {
                 forward(frame);
                 return true;
             }
+            // A Produce that names a topic only by id (version 13 and later) is named as the broker answers for the id, before any
+            // rule is matched, so a rule that selects the topic by name applies however the client addressed it.
+            decoded = RequestDecoder.resolve(decoded, topicNames);
             RequestId requestId = new RequestId("req-" + requestSequence.incrementAndGet());
             final RequestDecoder.Decoded request = decoded;
             List<RuleEngine.Match> matches;

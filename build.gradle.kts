@@ -25,6 +25,14 @@ val kestrelVersion = providers.gradleProperty("kestrel.version").orNull
 // (Java tests, Go vet and race tests, the remote suite). Release and CI verification ask for it.
 val verifyFresh = providers.gradleProperty("kestrel.verify.fresh").map { it != "false" }.getOrElse(false)
 
+// The Kafka client line the build compiles and tests against. The catalog's kafka-clients (3.9.x) is the baseline and stays the
+// default, so a 3.x build is unchanged; -Pkestrel.kafkaClients=<version> (for example 4.4.0) moves every module, and the consumer
+// acceptance build acceptConsumer starts, to that release instead. Both lines are supported: the code that touches kafka-clients
+// internals compiles against either, and a 4.x run is a second build, never a substitute for the 3.x one.
+val kafkaClientsOverride = providers.gradleProperty("kestrel.kafkaClients").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val kafkaClientsVersion = kafkaClientsOverride ?: catalog.findVersion("kafka-clients").get().requiredVersion
+val kafkaClientsMajor = kafkaClientsVersion.substringBefore('.').toInt()
+
 allprojects {
     group = "studio.goodlabs.kafka.kestrel"
     version = kestrelVersion
@@ -32,7 +40,34 @@ allprojects {
     repositories {
         mavenCentral()
     }
+
+    if (kafkaClientsOverride != null) {
+        configurations.configureEach {
+            resolutionStrategy.eachDependency {
+                if (requested.group == "org.apache.kafka" && requested.name == "kafka-clients") {
+                    useVersion(kafkaClientsOverride)
+                    because("-Pkestrel.kafkaClients selects the Kafka client line under test")
+                }
+            }
+        }
+    }
 }
+
+extra["kafkaClientsVersion"] = kafkaClientsVersion
+
+// Where kafka-clients keeps its record classes (MemoryRecords, RecordBatch, SimpleRecord): org.apache.kafka.common.record before
+// 4.3, org.apache.kafka.common.record.internal from 4.3. Production code reads records without naming them (the kafka backend's
+// KafkaClientsCompat); test fixtures that build records do name them, so a module that needs one adds the variant of
+// kestrel-tests/kafka-records-fixture for the line under test to its test sources (kafkaRecordsFixture below).
+val kafkaRecordsLayout = run {
+    val (major, minor) = kafkaClientsVersion.split('.').let { it[0].toInt() to it[1].takeWhile(Char::isDigit).toInt() }
+    if (major > 4 || major == 4 && minor >= 3) "internal" else "public"
+}
+// The fixture's sources: what is the same on every line (common) and the record-class variant of the line under test.
+extra["kafkaRecordsFixture"] = listOf(
+    file("kestrel-tests/kafka-records-fixture/common/java"),
+    file("kestrel-tests/kafka-records-fixture/$kafkaRecordsLayout/java"),
+)
 
 subprojects {
     if (childProjects.isNotEmpty()) return@subprojects
@@ -63,6 +98,26 @@ subprojects {
                 "-Werror",
             ),
         )
+    }
+
+    // From the 4.x client line kafka-clients deprecates calls whose replacements 3.x does not have (KafkaConsumer.close(Duration)
+    // for close(CloseOptions), ConsumerGroupMetadata(String)). Tests make those calls so that one source runs on both lines; on a
+    // 4.x line their deprecation and removal warnings are not errors for test sources. Production code stays strict on every line
+    // and keeps each such call behind a narrow @SuppressWarnings.
+    // A test that holds the client line to the one the build selected reads it here; without the property nothing is set.
+    if (kafkaClientsOverride != null) {
+        tasks.withType<Test>().configureEach { systemProperty("kestrel.kafkaClients", kafkaClientsOverride) }
+    }
+
+    if (kafkaClientsMajor >= 4) {
+        tasks.named<JavaCompile>("compileTestJava") {
+            // Removed from the list, not only disabled after it: javac lets an explicit -Xlint:deprecation win over
+            // -Xlint:-deprecation. Removal is on by default even when not listed, so it is also disabled explicitly.
+            options.compilerArgs = (options.compilerArgs.map { arg ->
+                if (!arg.startsWith("-Xlint:")) arg
+                else "-Xlint:" + arg.removePrefix("-Xlint:").split(',').filter { it != "deprecation" && it != "removal" }.joinToString(",")
+            } + "-Xlint:-removal").toMutableList()
+        }
     }
 
     tasks.withType<Test>().configureEach {

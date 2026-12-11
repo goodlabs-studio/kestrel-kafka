@@ -8,3 +8,7 @@ dependencies {
     api(project(":kestrel-bootstrap"))
     implementation(libs.kafka.clients)
 }
+
+// Test fixtures that reach kafka-clients the same way on every line under test (the root build's kafkaRecordsFixture).
+@Suppress("UNCHECKED_CAST")
+sourceSets.named("test") { java.srcDirs(rootProject.extra["kafkaRecordsFixture"] as List<File>) }

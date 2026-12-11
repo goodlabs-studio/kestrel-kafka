@@ -29,6 +29,10 @@ dependencies {
     testRuntimeOnly(libs.slf4j.simple)
 }
 
+// Test fixtures that build Kafka record batches for the kafka-clients line under test (the root build's kafkaRecordsFixture).
+@Suppress("UNCHECKED_CAST")
+sourceSets.named("test") { java.srcDirs(rootProject.extra["kafkaRecordsFixture"] as List<File>) }
+
 val buildSidecar = project(":kestrel-backends:kfake").tasks.named("buildSidecar")
 
 // Chosen from measurement, not from the core count (i9-14900HX, 32 threads; test task wall time with 1/2/4/8 forks:
@@ -123,6 +127,10 @@ val dockerWitness by tasks.registering(Test::class) {
 // The differential comparison against real Apache Kafka (#26, ADR-0009) needs a Docker daemon, so it is not part of
 // `test` or `build`: `./gradlew :kestrel-tests:kfake-backend:realKafkaConformance` runs it, it fails, never skips,
 // without Docker, and it writes its structured result to build/conformance whether it passes or not.
+// The broker image of every real-Kafka test: apache/kafka:3.9.2 (RealKafkaFixture), or -Pkestrel.realKafka.image=apache/kafka:<tag>.
+// Another release runs the same tests against that broker; their release-specific expectations come from RealKafkaFixture.
+val realKafkaImage = providers.gradleProperty("kestrel.realKafka.image")
+
 val realKafkaConformance by tasks.registering(Test::class) {
     description = "Runs the kfake-versus-real-Kafka differential comparison (needs a Docker daemon; fails without one)."
     group = "verification"
@@ -136,7 +144,7 @@ val realKafkaConformance by tasks.registering(Test::class) {
             listOf(
                 "-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath,
                 "-Dkestrel.version=" + project.version,
-            )
+            ) + realKafkaImage.map { listOf("-Dkestrel.realKafka.image=$it") }.getOrElse(listOf())
         },
     )
     // never up to date: whether Docker answers, and what real Kafka does, are not inputs Gradle can see

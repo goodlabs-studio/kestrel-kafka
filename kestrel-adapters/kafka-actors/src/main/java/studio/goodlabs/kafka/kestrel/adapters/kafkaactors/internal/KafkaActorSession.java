@@ -1613,6 +1613,9 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         boolean interrupted = Thread.interrupted();
         try { producer.close(bound); } finally { if (interrupted) Thread.currentThread().interrupt(); }
     }
+    // close(Duration) is deprecated on the 4.x client line in favour of close(CloseOptions), which 3.x does not have; this
+    // executor runs on both lines, so it keeps the call both share.
+    @SuppressWarnings("deprecation")
     private static void closeConsumer(KafkaConsumer<byte[],byte[]> consumer, Duration bound) {
         boolean interrupted = Thread.interrupted();
         try { consumer.close(bound); } finally { if (interrupted) Thread.currentThread().interrupt(); }

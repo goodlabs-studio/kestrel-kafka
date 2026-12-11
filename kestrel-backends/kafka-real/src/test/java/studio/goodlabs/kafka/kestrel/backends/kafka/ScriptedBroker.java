@@ -29,12 +29,12 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.ByteBufferAccessor;
 import org.apache.kafka.common.protocol.ObjectSerializationCache;
-import org.apache.kafka.common.record.MemoryRecords;
-import org.apache.kafka.common.record.RecordBatch;
 import org.apache.kafka.common.requests.AbstractRequest;
 import org.apache.kafka.common.requests.MetadataResponse;
 import org.apache.kafka.common.requests.ProduceRequest;
 import org.apache.kafka.common.requests.RequestHeader;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaClientsFixture;
+import studio.goodlabs.kafka.kestrel.fixture.kafka.KafkaRecordsFixture;
 
 /**
  * A scripted stand-in for a broker, speaking just enough of the Kafka protocol for an idempotent producer: ApiVersions,
@@ -114,7 +114,7 @@ final class ScriptedBroker implements AutoCloseable {
                 RequestHeader header = RequestHeader.parse(buffer);
                 ApiKeys api = header.apiKey();
                 short version = header.apiVersion();
-                AbstractRequest request = AbstractRequest.parseRequest(api, version, buffer).request;
+                AbstractRequest request = KafkaClientsFixture.parseRequest(api, version, buffer);
                 byte[] response = respond(api, version, header.correlationId(), request);
                 if (response != null) {
                     KafkaInterposer.writeFrame(socket.getOutputStream(), response);
@@ -176,7 +176,7 @@ final class ScriptedBroker implements AutoCloseable {
             ProduceResponseData.TopicProduceResponse topicResponse = new ProduceResponseData.TopicProduceResponse().setName(topic.name());
             for (ProduceRequestData.PartitionProduceData partition : topic.partitionData()) {
                 long baseOffset = -1;
-                for (RecordBatch batch : ((MemoryRecords) partition.records()).batches()) {
+                for (KafkaRecordsFixture.Batch batch : KafkaRecordsFixture.batches(partition)) {
                     baseOffset = append(batch);
                 }
                 topicResponse.partitionResponses().add(new ProduceResponseData.PartitionProduceResponse()
@@ -188,14 +188,14 @@ final class ScriptedBroker implements AutoCloseable {
     }
 
     /** Appends a batch, or recognises it as a duplicate of one already appended, as a broker does for an idempotent producer. */
-    private long append(RecordBatch batch) {
+    private long append(KafkaRecordsFixture.Batch batch) {
         synchronized (log) {
             String key = batch.producerId() + ":" + batch.producerEpoch() + ":" + batch.baseSequence();
             if (batch.producerId() >= 0 && seen.containsKey(key)) {
                 return seen.get(key);
             }
             long first = log.size();
-            int count = batch.countOrNull() == null ? 1 : batch.countOrNull();
+            int count = batch.count();
             for (int i = 0; i < count; i++) {
                 log.add(new Appended(first + i, batch.producerId(), batch.producerEpoch(), batch.baseSequence()));
             }

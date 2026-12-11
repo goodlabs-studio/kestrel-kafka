@@ -159,6 +159,13 @@ public final class ClientApp {
         consuming.set(false);
         consumingThread.join(10_000);
         producer.close(Duration.ofSeconds(5));
+        closeConsumer(consumer);
+    }
+
+    // close(Duration) is deprecated on the 4.x client line in favour of close(CloseOptions), which 3.x does not have; this
+    // application runs on both lines (-Pkestrel.kafkaClients), so it keeps the call both share.
+    @SuppressWarnings("deprecation")
+    private static void closeConsumer(KafkaConsumer<?, ?> consumer) {
         consumer.close(Duration.ofSeconds(5));
     }
 }

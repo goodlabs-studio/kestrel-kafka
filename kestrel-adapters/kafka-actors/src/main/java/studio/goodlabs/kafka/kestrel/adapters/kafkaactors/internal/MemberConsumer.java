@@ -33,7 +33,8 @@ interface MemberConsumer {
             @Override public Set<TopicPartition> assignment() { return consumer.assignment(); }
             @Override public void commitSync(Duration timeout) { consumer.commitSync(timeout); }
             @Override public void wakeup() { consumer.wakeup(); }
-            @Override public void close(Duration timeout) { consumer.close(timeout); }
+            @Override @SuppressWarnings("deprecation") // close(Duration) is deprecated in 4.x; close(CloseOptions) does not exist in 3.x
+            public void close(Duration timeout) { consumer.close(timeout); }
         };
     }
 }

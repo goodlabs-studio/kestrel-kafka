@@ -32,6 +32,7 @@ import studio.goodlabs.kafka.kestrel.backends.kafka.RealKafkaSessions;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.conformance.RealKafkaFixture;
 
 /**
  * RK-L1: an independent witness never passes through the fault interposer (ADR-0021). The evidence of a conformance run is
@@ -48,8 +49,8 @@ class RealKafkaWitnessIsolationTest {
     private static final String TOPIC = "isolation-topic";
 
     private static ClusterSession start() {
-        return new RealKafkaBackendProvider().create(Map.of("provisioner", "managed"))
-                .start(new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(3, 9)));
+        return new RealKafkaBackendProvider().create(RealKafkaFixture.managedOptions(Map.of()))
+                .start(new ClusterSpecification(1, List.of(new TopicSpec(TOPIC, 1)), KafkaTarget.of(RealKafkaFixture.MAJOR, RealKafkaFixture.MINOR)));
     }
 
     private static int port(String hostPort) {
