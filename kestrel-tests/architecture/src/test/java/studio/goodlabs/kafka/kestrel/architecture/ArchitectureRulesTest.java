@@ -248,7 +248,17 @@ class ArchitectureRulesTest {
                     studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.class,
-                    studio.goodlabs.kafka.kestrel.api.ExecutionTarget.class)))
+                    studio.goodlabs.kafka.kestrel.api.ExecutionTarget.class,
+                    // The one structured preflight (#525, S4). docs/policy/ARCHITECTURE.md defines the remote API as access to "the same Java
+                    // engine", and docs/ARCHITECTURE.md has the host map each command onto what the Java API uses, so the host answers
+                    // PreflightRun by putting the decoded request to the very admission Kestrel.ScenarioAccess#preflight answers with, and a
+                    // Java and a remote caller cannot judge a definition differently. It builds the request value and reads the answer; it
+                    // holds no admission of its own. Exactly these five classes, as the managed contract above is shared, and nothing else of api.
+                    studio.goodlabs.kafka.kestrel.api.Kestrel.class,
+                    studio.goodlabs.kafka.kestrel.api.ExecutionRequest.class,
+                    studio.goodlabs.kafka.kestrel.api.Draft.class,
+                    studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding.class,
+                    studio.goodlabs.kafka.kestrel.api.Preflight.class)))
             .allowEmptyShould(true);
 
     /** A driving adapter drives the application through its ports; it holds no backend, transport or engine. */
