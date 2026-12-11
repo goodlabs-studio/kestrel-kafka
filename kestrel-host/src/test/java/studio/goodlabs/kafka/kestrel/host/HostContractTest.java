@@ -9435,4 +9435,166 @@ class HostContractTest {
             assertThat(plan.getActionsList()).as(recipe + " is published in the legacy-ordinal form").allSatisfy(a -> assertThat(a.getId()).isEmpty());
         }
     }
+
+    // ---- C240 .. C243: composition (#525, S6; features scenario.insertion-slots.v1 and scenario.derivation.v1) ----------------------
+
+    private static final String NOT_NEUTRAL = "cannot be established as experiment-neutral for this definition; use a derived definition";
+
+    private static RemoteProto.InterferenceFootprint footprint(boolean time, boolean connection, int... apiKeys) {
+        var f = RemoteProto.InterferenceFootprint.newBuilder().setConsumesTime(time).setOpensConnection(connection);
+        for (int key : apiKeys) f.addApiKeys(key);
+        return f.addTopics("t").build();
+    }
+
+    private static RemoteProto.InsertionSlot slotBefore(int ordinal, RemoteProto.InterferenceFootprint covers) {
+        return RemoteProto.InsertionSlot.newBuilder().setFixture("neutrality/contract-row").setCovers(covers)
+                .setAction(RemoteProto.ActionSlotAnchor.newBuilder().setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_BEFORE)
+                        .setAction(RemoteProto.ActionRef.newBuilder().setOrdinal(ordinal))).build();
+    }
+
+    /** The two-action plan of {@code actorRun} (open, close) as its author may revise it: a slot before the close. */
+    private static RemoteProto.ScenarioDefinition slotted(RemoteProto.InterferenceFootprint covers) {
+        return actorRun("slotted", false).getDefinition().toBuilder().addInsertionSlots(slotBefore(2, covers)).build();
+    }
+
+    private static RemoteProto.ActionInsertion insertBeforeClose(String id, RemoteProto.ActorAction.Builder action) {
+        return RemoteProto.ActionInsertion.newBuilder().setAnchor(idRef("#2")).setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_BEFORE)
+                .addActions(action.setId(id)).build();
+    }
+
+    private static RemoteProto.ActorAction.Builder waitFor(int millis) {
+        return RemoteProto.ActorAction.newBuilder().setWaitInterval(RemoteProto.ActorWaitInterval.newBuilder().setDurationMillis(millis));
+    }
+
+    private static RemoteProto.ActorAction.Builder readback() {
+        return RemoteProto.ActorAction.newBuilder().setReadback(RemoteProto.CatalogueReadback.newBuilder()
+                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
+                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a")));
+    }
+
+    /** Every feature the host supports: a composition lists what its base needs, and these tests are not about that. */
+    private List<String> composeFeatures() {
+        return principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+    }
+
+    private RemoteProto.ComposeScenarioResponse extend(RemoteProto.ScenarioDefinition base, RemoteProto.ActionInsertion... insertions) {
+        return principal.scenarios.composeScenario(RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addAllActions(List.of(insertions))).build());
+    }
+
+    @Test
+    void c240_anInsertionIsAcceptedOnlyWhereTheBaseDeclaresASlotThatCoversItsFootprintAndAReadOnlyReadWithoutOneIsRefused() {
+        var covering = slotted(footprint(true, false));
+        var composed = extend(covering, insertBeforeClose("settle", waitFor(50)));
+        assertThat(composed.getDefinition().getWorkload().getActorPlan().getActionsList().stream().map(RemoteProto.ActorAction::getId).toList())
+                .as("the inserted action is named and the base's keep their frozen ids: the id form").containsExactly("#1", "settle", "#2");
+        assertThat(composed.getDefinition().getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_EXTENSION);
+
+        // READ_ONLY is not enough: a read is refused without a slot, whatever it reads, and says to derive
+        var noSlot = actorRun("c240", false).getDefinition();
+        var refused = refusal(() -> extend(noSlot, insertBeforeClose("visible", readback())));
+        assertThat(RemoteClient.detailOf(refused).getKind()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refused.getStatus().getDescription() + " " + io.grpc.protobuf.StatusProto.fromThrowable(refused).getDetailsList()).contains("action 'visible' " + NOT_NEUTRAL);
+        // each kind of interference is a dimension the slot must state
+        for (var narrow : List.of(footprint(false, false), footprint(true, true, 3))) {
+            assertThat(refusedWith(() -> extend(slotted(footprint(false, false)), insertBeforeClose("settle", waitFor(50))))).as("time").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+            var read = slotted(narrow);
+            assertThat(refusedWith(() -> extend(read, insertBeforeClose("visible", readback())))).as("a read under " + narrow).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        // an effectful action is never inserted by an extension, whatever slot is declared
+        var produce = RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTimeoutMillis(1000)
+                .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("x").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0))));
+        assertThat(refusedWith(() -> extend(covering, insertBeforeClose("extra-write", produce)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // a step is held to the same rule: a witness needs a slot at its pause, and a product intervention is never neutral
+        var paused = actorRun("c240-steps", true).getDefinition();
+        var witness = studio.goodlabs.kafka.kestrel.domain.scenario.Step.Witness.of("w", new studio.goodlabs.kafka.kestrel.domain.state.StateQuery.PartitionOffsets(
+                java.util.Set.of(new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition("t", 0))), studio.goodlabs.kafka.kestrel.domain.scenario.Step.WitnessTiming.WHEN_REACHED).step();
+        java.util.function.Function<RemoteProto.CheckpointExtension.Builder, RemoteProto.ComposeScenarioRequest> at = checkpoint ->
+                RemoteProto.ComposeScenarioRequest.newBuilder().setBase(paused).addAllRequiredFeatures(composeFeatures())
+                        .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addCheckpoints(checkpoint)).build();
+        var stepRefusal = refusal(() -> principal.scenarios.composeScenario(at.apply(RemoteProto.CheckpointExtension.newBuilder().setCheckpoint("cut")
+                .addBeforeResume(studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder.step((studio.goodlabs.kafka.kestrel.domain.scenario.Step) witness)))));
+        assertThat(RemoteClient.detailOf(stepRefusal).getKind()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(at.apply(RemoteProto.CheckpointExtension.newBuilder().setCheckpoint("cut").setDeclareIntervention(true)))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).as("composition provisions nothing").isEmpty();
+    }
+
+    @Test
+    void c241_aCompositionStatesExactlyOneKindListsTheFeaturesItNeedsAndADerivedDefinitionRecordsItsLineageAndInheritsNothing() {
+        var base = slotted(footprint(true, false));
+        var derive = RemoteProto.DeriveScenario.newBuilder().setName("derived").setRestateAllAssertions(true)
+                .addActions(insertBeforeClose("extra-write", RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .setTimeoutMillis(1000).addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("x").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))).build();
+        var request = RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures()).setDerive(derive).build();
+        var derived = principal.scenarios.composeScenario(request);
+        assertThat(derived.getDefinition().getLineage().getKind()).isEqualTo(RemoteProto.LineageKind.LINEAGE_KIND_DERIVATION);
+        assertThat(derived.getDefinition().getLineage().getBaseDigest()).isEqualTo(derived.getBaseDefinitionDigest());
+        assertThat(derived.getInspection().getDefinitionDigest()).isNotEqualTo(derived.getBaseDefinitionDigest());
+        assertThat(derived.getDefinition().getInsertionSlotsCount()).as("a slot is not inherited").isZero();
+        assertThat(derived.getDefinition().getRevision()).isEmpty();
+        assertThat(derived.getInspection().getRequiredFeatureIdsList()).contains("scenario.derivation.v1", "scenario.action-ids.v1");
+
+        // exactly one kind, and a host never reads a request for less than it states
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(request.toBuilder().clearDerive().build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(request.toBuilder().setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("x")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        var withoutDerivation = request.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.derivation.v1")).toList()).build();
+        assertThat(RemoteClient.detailOf(refusal(() -> principal.scenarios.composeScenario(withoutDerivation))).getMissingCapabilityIdsList()).containsExactly("scenario.derivation.v1");
+        var withoutSlots = request.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(withoutSlots))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        var extension = RemoteProto.ComposeScenarioRequest.newBuilder().setBase(base).addAllRequiredFeatures(composeFeatures())
+                .setExtension(RemoteProto.ScenarioExtension.newBuilder().setName("extended").addActions(insertBeforeClose("settle", waitFor(50)))).build();
+        var withoutSlotsForActions = extension.toBuilder().clearRequiredFeatures().addAllRequiredFeatures(composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList()).build();
+        assertThat(refusedWith(() -> principal.scenarios.composeScenario(withoutSlotsForActions))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // the definition itself needs the features: slots and a lineage change its digest and cannot be submitted to a host without them
+        var without = composeFeatures().stream().filter(f -> !f.equals("scenario.insertion-slots.v1")).toList();
+        assertThat(RemoteClient.detailOf(refusal(() -> validate(base, without))).getMissingCapabilityIds(0)).isEqualTo("scenario.insertion-slots.v1");
+        assertThat(validate(base, composeFeatures()).getDefinitionDigest()).isNotEqualTo(validate(actorRun("slotted", false).getDefinition(), composeFeatures()).getDefinitionDigest());
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c242_aLegacyPlanWithAnInsertedNamedActionIsOneCanonicalIdFormDefinitionWithAStableDigestAndASlotInTheOtherFormIsRefused() {
+        var base = slotted(footprint(true, false));
+        var first = extend(base, insertBeforeClose("settle", waitFor(50)));
+        var again = extend(base, insertBeforeClose("settle", waitFor(50)));
+        assertThat(first.getDefinition()).isEqualTo(again.getDefinition());
+        assertThat(first.getInspection().getDefinitionDigest()).isEqualTo(again.getInspection().getDefinitionDigest());
+        // the composite validates to the digest the composition reported, and its slot follows the plan into the id form
+        assertThat(validate(first.getDefinition(), composeFeatures()).getDefinitionDigest()).isEqualTo(first.getInspection().getDefinitionDigest());
+        assertThat(first.getDefinition().getInsertionSlots(0).getAction().getAction().getRefCase()).isEqualTo(RemoteProto.ActionRef.RefCase.ID);
+        assertThat(first.getDefinition().getInsertionSlots(0).getAction().getAction().getId()).isEqualTo("#2");
+        // the same definition in the other form of slot anchor is a second encoding of one definition, refused
+        var other = first.getDefinition().toBuilder().setInsertionSlots(0, first.getDefinition().getInsertionSlots(0).toBuilder()
+                .setAction(first.getDefinition().getInsertionSlots(0).getAction().toBuilder().setAction(RemoteProto.ActionRef.newBuilder().setOrdinal(2)))).build();
+        assertThat(refusedWith(() -> validate(other, composeFeatures()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // a composite can be extended again where its slot still allows, and each lineage names the definition before it
+        var second = extend(first.getDefinition(), insertBeforeClose("settle-more", waitFor(20)));
+        assertThat(second.getDefinition().getLineage().getBaseDigest()).isEqualTo(first.getInspection().getDefinitionDigest());
+        assertThat(second.getDefinition().getWorkload().getActorPlan().getActionsList().stream().map(RemoteProto.ActorAction::getId).toList())
+                .containsExactly("#1", "settle", "settle-more", "#2");
+    }
+
+    @Test
+    void c243_aSlotIsADeclarationThatMustNotContradictTheDefinitionItIsPartOf() {
+        var plain = actorRun("c243", false).getDefinition();
+        var good = slotBefore(2, footprint(true, false));
+        validate(plain.toBuilder().addInsertionSlots(good).build(), composeFeatures());
+        // an anchor that is no action, a slot declared twice, a fixture that names nothing, and a lineage that states no kind
+        var missing = slotBefore(9, footprint(true, false));
+        var unnamed = good.toBuilder().setFixture("").build();
+        var noAnchor = RemoteProto.InsertionSlot.newBuilder().setFixture("neutrality/x").setCovers(footprint(true, false)).build();
+        var noPosition = good.toBuilder().setAction(good.getAction().toBuilder().setPosition(RemoteProto.InsertionPosition.INSERTION_POSITION_UNSPECIFIED)).build();
+        for (var bad : List.of(plain.toBuilder().addInsertionSlots(missing).build(), plain.toBuilder().addInsertionSlots(good).addInsertionSlots(good).build(),
+                plain.toBuilder().addInsertionSlots(unnamed).build(), plain.toBuilder().addInsertionSlots(noAnchor).build(), plain.toBuilder().addInsertionSlots(noPosition).build(),
+                plain.toBuilder().setLineage(RemoteProto.DefinitionLineage.newBuilder().setBaseDigest("sha-256:" + "a".repeat(64))).build(),
+                plain.toBuilder().setLineage(RemoteProto.DefinitionLineage.newBuilder().setKind(RemoteProto.LineageKind.LINEAGE_KIND_EXTENSION).setBaseDigest("not a digest")).build()))
+            assertThat(refusedWith(() -> validate(bad, composeFeatures()))).as(bad.getInsertionSlotsList() + " " + bad.getLineage()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // a slot over what a fault selector of the definition matches could never keep the execution contract
+        var faulted = plain.toBuilder().addInsertionSlots(slotBefore(2, footprint(false, false, 0)))
+                .addSteps(0, RemoteProto.ScenarioStep.newBuilder().setArm(RemoteProto.ArmStep.newBuilder().setRule(returnsError("r")))).build();
+        assertThat(refusedWith(() -> validate(faulted, composeFeatures()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+    }
 }

@@ -285,7 +285,39 @@ public final class DefinitionDigests {
         } else {
             field(canonical, "client", "undeclared");
         }
+        // Composition data (#525 S6), absent when there is none so every definition that has none keeps its digest. Slots are a set;
+        // an action anchor is read as the id it names, whichever wire form carried it.
+        if (definition.getInsertionSlotsCount() > 0) {
+            java.util.TreeSet<String> slots = new java.util.TreeSet<>();
+            definition.getInsertionSlotsList().forEach(slot -> slots.add(canonicalSlot(slot)));
+            field(canonical, "insertion-slots/v1", framedAll(slots));
+        }
+        if (definition.hasLineage()) {
+            field(canonical, "lineage/v1", definition.getLineage().getKind().name() + ":" + framed(definition.getLineage().getBaseDigest()));
+        }
         return canonical.toString();
+    }
+
+    static String canonicalSlot(RemoteProto.InsertionSlot slot) {
+        StringBuilder one = new StringBuilder();
+        switch (slot.getAnchorCase()) {
+            case ACTION:
+                field(one, "action", framed(ActionRefs.idOf(slot.getAction().getAction()).value()) + ":" + slot.getAction().getPosition().name());
+                break;
+            case CHECKPOINT:
+                field(one, "checkpoint", framed(slot.getCheckpoint()));
+                break;
+            default:
+                throw new IllegalArgumentException("an insertion slot states no anchor");
+        }
+        var covers = slot.getCovers();
+        field(one, "api-keys", framedAll(new java.util.TreeSet<>(covers.getApiKeysList()).stream().map(Integer::toUnsignedString).toList()));
+        field(one, "topics", framedAll(new java.util.TreeSet<>(covers.getTopicsList())));
+        field(one, "partitions", framedAll(new java.util.TreeSet<>(covers.getPartitionsList()).stream().map(Integer::toUnsignedString).toList()));
+        field(one, "behaviour", (covers.getUsesExistingClient() ? "client," : "") + (covers.getOpensConnection() ? "connection," : "")
+                + (covers.getConsumesTime() ? "time" : ""));
+        field(one, "fixture", framed(slot.getFixture()));
+        return one.toString();
     }
 
     private static java.util.TreeSet<String> sortedRequirements(List<RemoteProto.CompatibilityRequirementSpec> requirements) {

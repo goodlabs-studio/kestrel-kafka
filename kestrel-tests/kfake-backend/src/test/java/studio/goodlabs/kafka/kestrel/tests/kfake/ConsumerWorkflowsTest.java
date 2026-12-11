@@ -60,6 +60,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.state.ConsistencyGuarantee;
@@ -192,15 +193,30 @@ class ConsumerWorkflowsTest {
     }
 
     // --8<-- [start:consumer-extension]
+    /**
+     * The consumer's obligation about evidence the experiment already collects: it adds no step and no action, so it changes nothing
+     * the experiment does and needs no slot. The base's own witness "before" is taken at the pause named "baseline".
+     */
     private static ScenarioExtension consumerObligation(long expectedEndOffset) {
+        var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0);
+        var obligation = new StateInvariantOracle("the application has sent exactly the record before the pause", List.of(
+                new StateInvariant.EndOffset("before", partition, Comparison.EXACTLY, expectedEndOffset)));
+        return new ScenarioExtension("order-publisher-recovery", List.of(), List.of(), List.of(obligation));
+    }
+
+    /**
+     * A change to what the experiment does: the consumer's own witness at the pause and its own intervention there. Neither is something
+     * KESTREL can show leaves the experiment unchanged, so it is a derived definition: renamed, it states which base assertions it
+     * keeps, and its lineage names the entry it came from.
+     */
+    private static Derivation consumerDerivation(Catalogue.Entry entry, long expectedEndOffset) {
         var partition = new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(TOPIC, 0);
         var witness = new Step.Witness("application-check", new StateRequest(
                 new StateQuery.PartitionOffsets(Set.of(partition)), ConsistencyGuarantee.AT_LEAST_FRONTIER), Step.WitnessTiming.WHEN_REACHED);
-        var obligation = new StateInvariantOracle("the application has sent exactly the record before the pause", List.of(
+        var obligation = new StateInvariantOracle("the application has flushed before the pause", List.of(
                 new StateInvariant.EndOffset("application-check", partition, Comparison.EXACTLY, expectedEndOffset)));
-        // Add the consumer's step and assertion at the existing pause, declaring that the application intervenes there.
-        return new ScenarioExtension("order-publisher-recovery", List.of(
-                new ScenarioExtension.Checkpoint(CheckpointRef.of("baseline"), List.of(witness), true)), List.of(obligation));
+        return Derivation.from(entry).renamed("order-publisher-flush-recovery").restateAll()
+                .atCheckpoint("baseline", true, witness).assertThat(obligation).build();
     }
     // --8<-- [end:consumer-extension]
 
@@ -208,33 +224,48 @@ class ConsumerWorkflowsTest {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
-            var base = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC)).definition();
+            var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
             // --8<-- [start:compose]
-            var composed = kestrel.scenarios().compose(base, consumerObligation(1));
+            var composed = kestrel.scenarios().compose(entry, consumerObligation(1));
             var requirements = kestrel.scenarios().inspect(composed);
             assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(composed).on(target(sidecar)).policy(JUDGED)
                     .external(ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
-                            new ActorBinding("order-harness", List.of(FLUSH))))).refusal()).isEmpty();
-            var result = driveLostResponse(kestrel, sidecar, composed, true, true);
+                            new ActorBinding("order-harness", List.of())))).refusal()).isEmpty();
+            var result = driveLostResponse(kestrel, sidecar, composed, true, false);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:compose]
             assertThat(requirements.union()).isNotEmpty();
+            assertThat(composed.lineage().orElseThrow().baseDigest()).as("the lineage names the entry it extends")
+                    .isEqualTo(studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry).orElseThrow());
             assertThat(((ScenarioOutcome.Passed) result.scenario().outcome()).assertions()).extracting(AssertionResult::assertion)
                     .as("the generic and the consumer obligations are both judged")
                     .contains("the application has sent exactly the record before the pause")
                     .hasSizeGreaterThan(1);
 
             // The consumer's own obligation can fail on its own: the base still passes, and the composition does not.
-            var wrongExpectation = kestrel.scenarios().compose(base, consumerObligation(5));
-            var outcome = driveLostResponse(kestrel, sidecar, wrongExpectation, true, true).scenario().outcome();
+            var wrongExpectation = kestrel.scenarios().compose(entry, consumerObligation(5));
+            var outcome = driveLostResponse(kestrel, sidecar, wrongExpectation, true, false).scenario().outcome();
             assertThat(outcome).isInstanceOf(ScenarioOutcome.Failed.class);
             var judged = ((ScenarioOutcome.Failed) outcome).assertions();
             assertThat(judged).filteredOn(a -> !a.passed()).extracting(AssertionResult::assertion)
                     .containsExactly("the application has sent exactly the record before the pause");
 
             // A defective application still fails the base obligations inside the composition.
-            var defective = driveLostResponse(kestrel, sidecar, composed, false, true).scenario().outcome();
+            var defective = driveLostResponse(kestrel, sidecar, composed, false, false).scenario().outcome();
             assertThat(defective).isInstanceOf(ScenarioOutcome.Failed.class);
+            assertThat(((ScenarioOutcome.Failed) defective).assertions()).filteredOn(a -> !a.passed()).extracting(AssertionResult::assertion)
+                    .as("the preserved base obligation is what failed").anyMatch(name -> name.contains("retry"));
+
+            // A product intervention and an extra witness change what the experiment does: a derived definition, never the original.
+            // --8<-- [start:derive]
+            var derived = kestrel.scenarios().derive(consumerDerivation(entry, 1));
+            var flushed = driveLostResponse(kestrel, sidecar, derived, true, true);
+            Kestrel.assertPassed(flushed.scenario());
+            // --8<-- [end:derive]
+            assertThat(derived.lineage().orElseThrow().kind()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.Kind.DERIVATION);
+            assertThat(derived.actorPlan().orElseThrow().interventionCheckpoints()).containsExactly("baseline");
+            assertThat(((ScenarioOutcome.Passed) flushed.scenario().outcome()).assertions()).extracting(AssertionResult::assertion)
+                    .contains("the application has flushed before the pause");
         }
     }
 

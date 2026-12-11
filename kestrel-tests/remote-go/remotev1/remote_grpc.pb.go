@@ -1884,7 +1884,8 @@ type ScenariosClient interface {
 	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
 	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(ctx context.Context, in *ValidateScenarioRequest, opts ...grpc.CallOption) (*ValidateScenarioResponse, error)
-	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	// Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+	// (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
 	ComposeScenario(ctx context.Context, in *ComposeScenarioRequest, opts ...grpc.CallOption) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(ctx context.Context, in *ListManagedExecutorsRequest, opts ...grpc.CallOption) (*ListManagedExecutorsResponse, error)
@@ -2141,7 +2142,8 @@ type ScenariosServer interface {
 	// extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
 	// UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
 	ValidateScenario(context.Context, *ValidateScenarioRequest) (*ValidateScenarioResponse, error)
-	// PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+	// Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+	// (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
 	ComposeScenario(context.Context, *ComposeScenarioRequest) (*ComposeScenarioResponse, error)
 	// PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
 	ListManagedExecutors(context.Context, *ListManagedExecutorsRequest) (*ListManagedExecutorsResponse, error)

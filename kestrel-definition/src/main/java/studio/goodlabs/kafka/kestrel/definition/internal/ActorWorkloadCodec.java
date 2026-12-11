@@ -32,7 +32,12 @@ public final class ActorWorkloadCodec {
             b.addActors(actorBuilder);
         }
         var form=ActionRefs.formOf(plan.actions());
-        for(var planned:plan.actions()) {
+        for(var planned:plan.actions()) b.addActions(action(planned,form));
+        return b.build();
+    }
+    /** One planned action in the given wire form: an id-form action carries its id, a legacy-ordinal one none. */
+    public static RemoteProto.ActorAction action(studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction planned,ActionRefs.Form form) {
+        {
             var action=planned.action();
             var w=RemoteProto.ActorAction.newBuilder();
             if(form==ActionRefs.Form.ID) w.setId(planned.id().value());
@@ -180,9 +185,8 @@ public final class ActorWorkloadCodec {
                 }
                 w.setReadback(read);
             } else throw new IllegalArgumentException("unknown actor action");
-            b.addActions(w);
+            return w.build();
         }
-        return b.build();
     }
     public static ActorWorkload decode(RemoteProto.ActorWorkload wire) {
         rejectUnknown(wire);

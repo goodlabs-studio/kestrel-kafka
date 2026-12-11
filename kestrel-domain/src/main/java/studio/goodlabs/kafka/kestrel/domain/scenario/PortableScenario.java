@@ -6,6 +6,7 @@
 package studio.goodlabs.kafka.kestrel.domain.scenario;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionReferences;
@@ -35,10 +36,15 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * Catalogue construction states the assertions explicitly. Actions that remain completion ordinals (a native Produce, SeedRecord,
  * Begin/End/AbandonTransaction, Metadata, WaitInterval) claim no response and are scheduled to #526.
  */
-public record PortableScenario(Scenario scenario, WorkloadContract workload) {
+public record PortableScenario(Scenario scenario, WorkloadContract workload, List<InsertionSlot> slots, Optional<Lineage> lineage) {
+    /** A definition that declares no insertion slot and was not composed from another. */
+    public PortableScenario(Scenario scenario, WorkloadContract workload) { this(scenario, workload, List.of(), Optional.empty()); }
+
     public PortableScenario {
         Objects.requireNonNull(scenario, "scenario");
         Objects.requireNonNull(workload, "workload");
+        slots = List.copyOf(slots);
+        Objects.requireNonNull(lineage, "lineage");
         var actorWorkload = workload.actorPlan();
         boolean externalWorkload = workload.declared();
         if (scenario.isResolved()) throw new IllegalArgumentException("submit all variants, not a resolved scenario");
@@ -56,6 +62,48 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload) {
                 throw new IllegalArgumentException("'" + assertion.name() + "' requires a typed actor workload");
             if (assertion instanceof EvidenceAssertion evidence && evidence.requiresWorkload() && !externalWorkload)
                 throw new IllegalArgumentException("'" + assertion.name() + "' reads a workload report but no workload is declared");
+        }
+        validateSlots(scenario, actorWorkload, slots);
+    }
+
+    /**
+     * The insertion slots of a definition are a contract its author declares (consolidation design 5.5, algebra R10), and a contract that
+     * contradicts the definition is refused: a slot is declared once per anchor, at an anchor that exists, and never covers a request
+     * a fault selector of the definition matches (an API key, and the topic when the selector names one) nor time inside a plan that
+     * measures a bounded window. This compares declared data; it is not an interference analyser, and a slot that passes is still only a
+     * contract supported by fixtures, never a proof.
+     */
+    private static void validateSlots(Scenario scenario, Optional<ActorWorkload> plan, List<InsertionSlot> slots) {
+        if (slots.isEmpty()) return;
+        var anchors = new java.util.HashSet<InsertionSlot.Anchor>();
+        var selectors = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector>();
+        var all = new java.util.ArrayList<>(scenario.steps());
+        scenario.variants().forEach(v -> all.addAll(v.steps()));
+        for (var step : Steps.flatten(all)) {
+            if (step instanceof Step.Inject inject) selectors.add(inject.rule().selector());
+            if (step instanceof Step.PrepareObservation observation) selectors.add(observation.selector());
+        }
+        boolean window = plan.isPresent() && plan.get().operations().stream().anyMatch(a -> a instanceof ActorWorkload.NoAcks
+                || a instanceof ActorWorkload.NoCommittedRecords || a instanceof ActorWorkload.ReadValuesWindow
+                || a instanceof ActorWorkload.StartPollWindow || a instanceof ActorWorkload.JoinPollWindow);
+        for (var slot : slots) {
+            if (!anchors.add(slot.anchor())) throw new IllegalArgumentException("insertion slot " + slot.anchor() + " is declared twice");
+            if (slot.anchor() instanceof InsertionSlot.ActionAnchor at) {
+                if (plan.isEmpty() || plan.get().find(at.action()).isEmpty())
+                    throw new IllegalArgumentException("insertion slot anchor '" + at.action() + "' is not an action of the plan");
+            } else if (slot.anchor() instanceof InsertionSlot.CheckpointAnchor at) {
+                var name = at.checkpoint().name();
+                var lists = scenario.hasVariants() ? scenario.variants().stream().map(ScenarioVariant::steps).toList() : List.of(scenario.steps());
+                for (var steps : lists) if (!Steps.workloadCheckpoints(steps).contains(name))
+                    throw new IllegalArgumentException("insertion slot anchor checkpoint '" + name + "' is not a pause of the definition");
+            }
+            for (var selector : selectors) {
+                if (slot.covers().intersects(selector.api().value(), selector.topic()))
+                    throw new IllegalArgumentException("insertion slot " + slot.anchor() + " covers requests of API " + selector.api().value()
+                            + " that a fault selector of this definition matches, so it cannot keep the experiment's execution contract");
+            }
+            if (slot.covers().time() && window)
+                throw new IllegalArgumentException("insertion slot " + slot.anchor() + " covers time, and the plan measures a bounded window that time inside it would change");
         }
     }
 

@@ -27,7 +27,7 @@ final class RemoteCatalogue {
     static List<CatalogueScenario> list(HostCore core, List<String> features) {
         return Catalogue.list().stream()
                 .filter(entry -> core.holds() || (entry.actorWorkload().isEmpty() && !ScenarioFeatureRequirements.needsHolds(entry.scenario())))
-                .filter(entry -> features.containsAll(ScenarioFeatureRequirements.of(entry.scenario(), entry.definition().workload())))
+                .filter(entry -> features.containsAll(ScenarioFeatureRequirements.of(entry.definition())))
                 .map(entry -> encode(core, entry, features)).toList();
     }
 
@@ -46,7 +46,7 @@ final class RemoteCatalogue {
 
     private static CatalogueScenario encode(HostCore core, Catalogue.Entry entry, List<String> features) {
         var definition = DefinitionEncoder.definition(entry);
-        var required = ScenarioFeatureRequirements.of(entry.scenario(), entry.definition().workload());
+        var required = ScenarioFeatureRequirements.of(entry.definition());
         var validation = core.validateScenario(ValidateScenarioRequest.newBuilder().setDefinition(definition)
                 .addAllRequiredFeatures(features).build());
         if (!required.equals(validation.getRequiredFeatureIdsList()))

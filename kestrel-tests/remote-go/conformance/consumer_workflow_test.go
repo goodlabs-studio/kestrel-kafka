@@ -28,18 +28,11 @@ const (
 
 var flushIntervention = &remotev1.InterventionBinding{Checkpoint: "baseline", Mode: remotev1.InterventionMode_INTERVENTION_MODE_EXTERNAL, ActionId: "flush-application-cache"}
 
-// consumerExtension adds the consumer's own step and assertion at the existing pause named "baseline".
-func consumerExtension(expectedEndOffset uint64) *remotev1.ScenarioExtension {
-	return &remotev1.ScenarioExtension{
-		Name: "go-order-publisher-recovery",
-		Checkpoints: []*remotev1.CheckpointExtension{{
-			Checkpoint:          "baseline",
-			BeforeResume:        []*remotev1.ScenarioStep{witnessStep("application-check", "orders", 0)},
-			DeclareIntervention: true,
-		}},
-		Assertions: []*remotev1.ScenarioAssertion{stateInvariantAssertion("the application has sent exactly the record before the pause",
-			endOffsetInvariant("application-check", "orders", 0, stateEq, u64(expectedEndOffset)))},
+func interventions(enabled bool) []*remotev1.InterventionBinding {
+	if !enabled {
+		return nil
 	}
+	return []*remotev1.InterventionBinding{flushIntervention}
 }
 
 func (f *fixture) hostFeatures(t *testing.T) []string {
@@ -67,13 +60,14 @@ func (f *fixture) arriveAt(t *testing.T, id, checkpoint string, receipt *remotev
 	}
 }
 
-// runAgainstOwnClient drives the declared operations of the lost-response plan with the Go caller's own producer. Ordinals:
-// 1 open, 2 send before, 3 pause baseline, 4 send retried, 5 pause retried, 6 read back, 7 close.
-func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remotev1.ScenarioDefinition, features []string, resilient bool) *remotev1.Run {
+// runAgainstOwnClient drives the declared operations of the lost-response plan with the Go caller's own producer: send "before", pause at
+// "baseline", send "retried", pause at "retried", then read back every record the plan declares a read of (the plan's own, and any a
+// composition inserted) and report each by the reference the plan gives it (an ordinal in the legacy form, an id in the id form).
+func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remotev1.ScenarioDefinition, features []string, resilient, intervene bool) *remotev1.Run {
 	t.Helper()
 	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: definition, Target: kfakeTarget(),
 		RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: goClientProfile,
-			Interventions: []*remotev1.InterventionBinding{flushIntervention}}})
+			Interventions: interventions(intervene)}})
 	if err != nil {
 		t.Fatalf("creating the run: %v", err)
 	}
@@ -103,17 +97,31 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 		}
 	}
 	send("before")
-	f.arriveAt(t, id, "baseline", flushIntervention, features)
+	var receipt *remotev1.InterventionBinding
+	if intervene {
+		receipt = flushIntervention
+	}
+	f.arriveAt(t, id, "baseline", receipt, features)
 	send("retried")
 	f.arriveAt(t, id, "retried", nil, features)
 
-	completed := ords(1, 2, 3, 4, 5, 6, 7)
-	// Action 6 declares a read back of both records: report what this application's own consumer actually read (#455), never the
-	// expectation. The defective application read back one record, and says so.
-	read := &remotev1.ActorReadObservation{Action: ord(6), Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK,
-		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, 2)}
+	// The completion lists every action in plan order, in the plan's own form; each declared read is answered with what this
+	// application's own consumer actually read (#455), never the expectation. The defective application read back one record.
+	var completed []*remotev1.ActionRef
+	var reads []*remotev1.ActorReadObservation
+	for i, action := range definition.GetWorkload().GetActorPlan().GetActions() {
+		ref := ord(uint32(i + 1))
+		if action.GetId() != "" {
+			ref = named(action.GetId())
+		}
+		completed = append(completed, ref)
+		if readback := action.GetReadback(); readback != nil {
+			reads = append(reads, &remotev1.ActorReadObservation{Action: ref, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: readback.GetIsolation(),
+				Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, len(readback.GetRecords()))})
+		}
+	}
 	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
-		Reads: []*remotev1.ActorReadObservation{read}}, features...)); err != nil {
+		Reads: reads}, features...)); err != nil {
 		t.Fatalf("reporting completion: %v", err)
 	}
 	return f.awaitTerminal(t, id)
@@ -147,50 +155,4 @@ func readPartition(t *testing.T, bootstrap, topic string, partition int32, want 
 		})
 	}
 	return seen
-}
-
-func TestWorkflow_aGoConsumerComposesACatalogueScenarioWithItsOwnObligationAndTestsItsOwnClient(t *testing.T) {
-	f := newFixture(t)
-	features := f.hostFeatures(t)
-	base, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(), &remotev1.InstantiateScenarioRequest{
-		Id: lostResponseDefinition, Revision: "2", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
-	if err != nil {
-		t.Fatalf("instantiating the base: %v", err)
-	}
-	composed, err := f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{
-		Base: base.GetDefinition(), Extension: consumerExtension(1), RequiredFeatures: withContract(features)})
-	if err != nil {
-		t.Fatalf("composing: %v", err)
-	}
-	if composed.GetDefinition().GetRevision() != "" || composed.GetBaseDefinitionDigest() != base.GetDefinitionDigest() ||
-		composed.GetInspection().GetDefinitionDigest() == base.GetDefinitionDigest() {
-		t.Fatalf("the output is a new concrete definition made from the base: %v", composed)
-	}
-	if got, want := len(composed.GetDefinition().GetAssertions()), len(base.GetDefinition().GetAssertions())+1; got != want {
-		t.Fatalf("the consumer's obligation is added to, never replaces, the base's: %d assertions, wanted %d", got, want)
-	}
-	if !slices.Equal(composed.GetDefinition().GetWorkload().GetActorPlan().GetInterventionCheckpoints(), []string{"baseline"}) {
-		t.Fatalf("the intervention is declared on the existing checkpoint: %v", composed.GetDefinition().GetWorkload().GetActorPlan().GetInterventionCheckpoints())
-	}
-
-	// The correct application satisfies the generic and the consumer's obligations, each judged by the host.
-	run := f.runAgainstOwnClient(t, "compose-pass", composed.GetDefinition(), features, true)
-	if !isRunPass(run) {
-		t.Fatalf("the generic and the consumer-specific obligations both pass: %v", run.GetOutcome())
-	}
-	if got, want := len(run.GetOutcome().GetAssertions()), len(composed.GetDefinition().GetAssertions()); got != want {
-		t.Fatalf("every obligation was judged: %d of %d", got, want)
-	}
-
-	// A defective application fails the base's own obligations inside the composition, whatever the caller reports.
-	failed := f.runAgainstOwnClient(t, "compose-defective", composed.GetDefinition(), features, false)
-	if isRunPass(failed) || failed.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED {
-		t.Fatalf("a client that does not retry is detected by the host's independent evidence: %v", failed.GetOutcome())
-	}
-
-	// An absent anchor is refused atomically.
-	bad := consumerExtension(1)
-	bad.Checkpoints[0].Checkpoint = "no-such-checkpoint"
-	_, err = f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: base.GetDefinition(), Extension: bad, RequiredFeatures: withContract(features)})
-	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
 }

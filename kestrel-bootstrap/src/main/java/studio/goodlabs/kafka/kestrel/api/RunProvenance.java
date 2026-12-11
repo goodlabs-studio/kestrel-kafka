@@ -17,13 +17,19 @@ import java.util.Optional;
  * the canonical vocabulary does not carry. {@code implementationVersion} is the version the backend that runs it reports. It is empty
  * when the backend states it does not know it, and while the run has not yet created its backend (a run refused before provisioning
  * never does); it is never invented.
+ *
+ * <p>{@code lineage} is present for a definition that was composed or derived from another (#525 S6): the digest of the base and whether
+ * the composition preserved the base's obligations and execution contract (an extension under a declared slot) or promised nothing
+ * inherited (a derivation). It is a claim about where the definition came from, never that it inherits the base's guarantees, and
+ * the definition's own digest is never the base's.
  */
 public record RunProvenance(String definitionName, Optional<String> revision, Map<String, String> parameters,
         Optional<String> definitionDigest, String backend, Optional<String> implementationVersion,
-        Optional<ActorExecutorProvider.Descriptor> managedExecutor) {
+        Optional<ActorExecutorProvider.Descriptor> managedExecutor,
+        Optional<studio.goodlabs.kafka.kestrel.domain.scenario.Lineage> lineage) {
     /** The same identity with the backend's implementation version, once the run has learned it. */
     RunProvenance withImplementationVersion(Optional<String> version) {
-        return new RunProvenance(definitionName, revision, parameters, definitionDigest, backend, version, managedExecutor);
+        return new RunProvenance(definitionName, revision, parameters, definitionDigest, backend, version, managedExecutor, lineage);
     }
 
     public RunProvenance {
@@ -34,5 +40,6 @@ public record RunProvenance(String definitionName, Optional<String> revision, Ma
         Objects.requireNonNull(backend);
         Objects.requireNonNull(implementationVersion);
         Objects.requireNonNull(managedExecutor);
+        Objects.requireNonNull(lineage);
     }
 }

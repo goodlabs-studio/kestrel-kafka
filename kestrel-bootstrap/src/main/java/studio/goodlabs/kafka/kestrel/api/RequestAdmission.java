@@ -166,7 +166,7 @@ final class RequestAdmission {
     /** The features a remote host must offer to run the request: what its definition needs and what its lane needs. Native workloads and
      * a consumer-supplied operations binding have no remote form. */
     private static Set<String> remoteFeatures(ExecutionRequest request, PortableScenario definition) {
-        var features = new TreeSet<>(ScenarioFeatureRequirements.of(definition.scenario(), definition.workload()));
+        var features = new TreeSet<>(ScenarioFeatureRequirements.of(definition));
         if (request instanceof ExecutionRequest.Hosted<?> hosted && hosted.binding() instanceof HostedBinding.Managed)
             features.add(ScenarioFeatureRequirements.MANAGED_EXECUTION);
         if (request instanceof ExecutionRequest.External external && external.binding().actors().isPresent())

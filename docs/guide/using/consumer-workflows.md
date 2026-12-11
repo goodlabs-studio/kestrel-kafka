@@ -47,9 +47,14 @@ Before this, the same plan identified an action by its position, an assertion he
 the assertion at another. The catalogue revisions that were authored that way keep their positions as frozen `#<n>` ids, so their digests do
 not change.
 
-## Compose with your own interventions and assertions
+## Compose with your own checks, and change an experiment deliberately
 
-Extend an existing generic experiment at a named pause. The extension only adds: base steps, assertions and actor action ids are preserved, the extension's assertions are conjunctive with the base's, and an extension step may not create or consume workload checkpoints or signals. A missing, ambiguous or nested anchor is refused atomically. `declareIntervention` adds an existing actor checkpoint to the plan's interventions; the binding's receipt is a claim, not proof that the intended effect occurred.
+An experiment has obligations (what it asserts) and an execution contract (what it does to the cluster and to its clients, and when). Composition keeps them apart, and
+says which promise it makes.
+
+**An additive extension** keeps both. It adds assertions about evidence the experiment already collects, and, only where the experiment's author has declared an
+insertion slot, steps at a named pause or actions at a named anchor. Base steps, assertions and actor action ids are preserved, the extension's assertions are conjunctive with
+the base's, and the output records the digest of the base it was made from. A missing, ambiguous or nested anchor is refused atomically.
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:consumer-extension"
@@ -59,7 +64,42 @@ Extend an existing generic experiment at a named pause. The extension only adds:
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:compose"
 ```
 
-Remotely, `ComposeScenario` returns a new concrete definition (new name, no catalogue revision, no recipe identity) with the digest of the base it was made from. Stated capability requirements, variants, premises, compatibility requirements and a declared client are all carried (`stated_capability_ids` needs the `scenario.stated-requirements.v1` feature); a definition the encoding cannot carry losslessly is refused, never approximated.
+**Why an insertion needs a slot.** A read does not change the log, offsets, membership or topology, and it can still change the experiment: it can consume a fault that
+fires on the second matching request, change the request counts and order that the assertions measure, advance a client's state, sit inside a recovery or absence window,
+or add a connection to attribute. A wait changes timing, which is what absence evidence measures. So the effect of an action is only a first filter, and an insertion is
+accepted only when its interference footprint (the API keys it may send, the topics and partitions it touches, whether it uses an existing client, opens a connection or
+consumes time) is empty or covered by a slot that the experiment's author declared at that anchor. A slot is a contract its author states and an executable fixture
+exercises. It is not a proof that an arbitrary implementation, product code or timing cannot interfere, and KESTREL builds no interference analyser. No catalogue revision
+declares a slot today; the author of a revision does, in a new revision of their own:
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java:compose-slot"
+```
+
+The reusable fragment is the ordinary Java function that builds an insertion, used here twice with different parameters (each use has its own identity and its own evidence reference):
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java:compose-fragment"
+```
+
+A read inserted where no slot covers it is refused even though it is read-only, with "cannot be established as experiment-neutral for this definition; use a derived definition".
+
+**A derived definition** is the way to change what the experiment does: an effectful action, a fault, a product intervention, an extra witness or wait. It is a new experiment with
+recorded lineage and no inherited promise: it must be renamed, it judges only the base assertions you restate, it inherits no slot, and it is never presented as the original exact
+definition or catalogue revision.
+
+```java
+--8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:derive"
+```
+
+`declareIntervention` (a product intervention at an existing actor checkpoint) is only available to a derivation: the binding's receipt is a claim, not proof that the intended effect
+occurred, and KESTREL cannot show that what the product does there leaves the experiment unchanged.
+
+Remotely, `ComposeScenario` takes either an `extension` or a `derive` and returns a new concrete definition (new name, no catalogue revision, no recipe identity) whose `lineage`
+holds the digest of the base it was made from, so the Java and the remote composition of the same inputs have the same definition and the same digest. Stated capability
+requirements, variants, premises, compatibility requirements and a declared client are all carried (`stated_capability_ids` needs the `scenario.stated-requirements.v1` feature);
+a definition the encoding cannot carry losslessly is refused, never approximated. Inserted actions need `scenario.insertion-slots.v1` and a derivation `scenario.derivation.v1`,
+which the request lists.
 
 ## Author a new experiment
 

@@ -360,8 +360,12 @@ final class RemoteScenarios {
         }
         PortableScenario portable;
         try {
+            var planForm = definition.getWorkload().hasActorPlan()
+                    ? studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.formOf(definition.getWorkload().getActorPlan())
+                    : studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.LEGACY_ORDINAL;
             portable = new PortableScenario(scenario, declaredActorWorkload.<studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract>map(studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.ActorPlan::new)
-                    .orElseGet(() -> declaresWorkload(definition) ? new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped() : new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.None()));
+                    .orElseGet(() -> declaresWorkload(definition) ? new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped() : new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.None()),
+                    slots(definition.getInsertionSlotsList(), planForm), lineage(definition));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the definition is not valid: " + bad.getMessage());
         }
@@ -377,12 +381,61 @@ final class RemoteScenarios {
         }
         Set<String> union = new java.util.TreeSet<>(ids(inspection.union()));
         String digest = Fingerprint.ofDefinition(definition);
-        RemoteProto.DefinitionProvenance provenance = RemoteProto.DefinitionProvenance.newBuilder()
+        var provenance = RemoteProto.DefinitionProvenance.newBuilder()
                 .setDigest("sha-256:" + digest).setSchemaVersion(definition.getSchemaVersion()).setName(definition.getName())
-                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union).build();
+                .setRevision(definition.getRevision()).putAllParameters(bound).addAllRequiredCapabilityIds(union);
+        if (definition.hasLineage()) provenance.setDerivedFromDigest(definition.getLineage().getBaseDigest()).setLineageKind(definition.getLineage().getKind());
+        var provenanceMessage = provenance.build();
         return new Plan(
-                portable, digest, portable.externalBarriers(), provenance, variantCapabilities,
+                portable, digest, portable.externalBarriers(), provenanceMessage, variantCapabilities,
                 assertions.stream().anyMatch(a -> a instanceof EvidenceAssertion evidence && evidence.requiresWorkload()));
+    }
+
+    /** The insertion slots a definition declares, each anchored in the plan's own wire form (a slot in the other form is refused). */
+    static List<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot> slots(List<RemoteProto.InsertionSlot> wire,
+            studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form form) {
+        var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
+        for (var slot : wire) slots.add(slot(slot, form));
+        return slots;
+    }
+
+    static studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot(RemoteProto.InsertionSlot slot,
+            studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form form) {
+        var covers = new studio.goodlabs.kafka.kestrel.domain.scenario.Footprint(
+                new java.util.TreeSet<>(slot.getCovers().getApiKeysList()), new java.util.TreeSet<>(slot.getCovers().getTopicsList()),
+                new java.util.TreeSet<>(slot.getCovers().getPartitionsList()), slot.getCovers().getUsesExistingClient(),
+                slot.getCovers().getOpensConnection(), slot.getCovers().getConsumesTime());
+        switch (slot.getAnchorCase()) {
+            case ACTION:
+                var anchor = slot.getAction();
+                return new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot(
+                        new studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.ActionAnchor(
+                                studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.decode(anchor.getAction(), form), position(anchor.getPosition())),
+                        covers, slot.getFixture());
+            case CHECKPOINT:
+                return studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.atCheckpoint(
+                        studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef.of(slot.getCheckpoint()), covers, slot.getFixture());
+            default:
+                throw new IllegalArgumentException("an insertion slot states no anchor");
+        }
+    }
+
+    static studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position position(RemoteProto.InsertionPosition wire) {
+        switch (wire) {
+            case INSERTION_POSITION_BEFORE: return studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position.BEFORE;
+            case INSERTION_POSITION_AFTER: return studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position.AFTER;
+            default: throw new IllegalArgumentException("an insertion states no position");
+        }
+    }
+
+    static Optional<studio.goodlabs.kafka.kestrel.domain.scenario.Lineage> lineage(RemoteProto.ScenarioDefinition definition) {
+        if (!definition.hasLineage()) return Optional.empty();
+        var wire = definition.getLineage();
+        switch (wire.getKind()) {
+            case LINEAGE_KIND_EXTENSION: return Optional.of(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.extending(wire.getBaseDigest()));
+            case LINEAGE_KIND_DERIVATION: return Optional.of(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.derivedFrom(wire.getBaseDigest()));
+            default: throw new IllegalArgumentException("a lineage states neither an extension nor a derivation");
+        }
     }
 
     /**
@@ -400,9 +453,53 @@ final class RemoteScenarios {
             }
             var assertions = new ArrayList<Assertion>();
             for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
-            return new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension(wire.getName(), checkpoints, assertions);
+            return new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension(wire.getName(), checkpoints, insertions(wire.getActionsList()), assertions);
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw invalid("the extension is not valid: " + bad.getMessage());
+        }
+    }
+
+    /**
+     * Inserted actions are always in the id form (each has a name), whatever form the base plan is in, so the plan an insertion
+     * builds can be encoded canonically. The anchor is a reference in either form: it names an id of the base plan.
+     */
+    static List<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion> insertions(List<RemoteProto.ActionInsertion> wire) {
+        var all = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion>();
+        for (var insertion : wire) {
+            var planned = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction>();
+            for (var action : insertion.getActionsList()) {
+                if (action.getId().isEmpty()) throw new IllegalArgumentException("an inserted action has an id: it is named, never positional");
+                planned.add(new studio.goodlabs.kafka.kestrel.domain.scenario.PlannedAction(
+                        studio.goodlabs.kafka.kestrel.domain.identity.ActionId.parse(action.getId()),
+                        ActorWorkloadCodec.action(action, studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID)));
+            }
+            all.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.ActionInsertion(
+                    new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.idOf(insertion.getAnchor())),
+                    position(insertion.getPosition()), planned));
+        }
+        return all;
+    }
+
+    /** Decodes a wire derivation of {@code base}: the same step, action and assertion decoders as a definition. */
+    static studio.goodlabs.kafka.kestrel.domain.scenario.Derivation toDerivation(PortableScenario base,
+            Optional<studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.Entry> origin, RemoteProto.DeriveScenario wire, boolean holds) {
+        try {
+            UnaryOperator<String> asWritten = text -> text;
+            Decoder decoder = new Decoder(true, holds, Map.of(), asWritten);
+            var checkpoints = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint>();
+            for (var checkpoint : wire.getCheckpointsList()) {
+                checkpoints.add(new studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Checkpoint(
+                        studio.goodlabs.kafka.kestrel.domain.identity.CheckpointRef.of(checkpoint.getCheckpoint()),
+                        decoder.steps(checkpoint.getBeforeResumeList(), "derivation step", 0, false), checkpoint.getDeclareIntervention()));
+            }
+            var assertions = new ArrayList<Assertion>();
+            for (int i = 0; i < wire.getAssertionsCount(); i++) assertions.add(assertion(i + 1, wire.getAssertions(i), asWritten));
+            var slots = new ArrayList<studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot>();
+            for (var slot : wire.getInsertionSlotsList()) slots.add(slot(slot, studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs.Form.ID));
+            return new studio.goodlabs.kafka.kestrel.domain.scenario.Derivation(base, origin, wire.getName(), checkpoints, insertions(wire.getActionsList()),
+                    assertions, new java.util.TreeSet<>(wire.getRestatedAssertionsList()), wire.getRestateAllAssertions(), slots);
+        } catch (IllegalArgumentException | NullPointerException bad) {
+            throw invalid("the derivation is not valid: " + bad.getMessage());
         }
     }
 

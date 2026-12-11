@@ -377,3 +377,24 @@ the remote surface in both suites.
 that submits a definition lists them in `required_features`, so a host without them refuses it before any change, and a client that forgets
 is refused too.
 
+## Composition: slots, insertions, derivation and lineage (issue #525, S6)
+
+An additive extension keeps the base's obligations **and** its execution contract; a deliberate change is a derived definition. Java and the host share one transformation
+(`ScenarioComposition` in the application layer), so a composition has the same canonical definition and the same `definition/v1` digest whichever surface made it
+(`ComposeScenarioTest` and `ComposeWorkflowTest` require it).
+
+| Java | Remote | Semantics |
+|---|---|---|
+| `Effect`, `Footprint`, `ActionEffects.classify(action, topic)`, `StepEffects.classify(step)` | none (the classification is the host's, applied to the request) | Every action and step has an effect and an interference footprint (API keys, topics and partitions, an existing client, a connection, time). `ActionEffectsTest` fails for an action with no classification. Only `NONE` and `READ_ONLY` are considered for insertion, and being in that set is never sufficient. |
+| `InsertionSlot` (anchor: an action and a position, or a checkpoint; `covers`; `fixture`), `PortableScenario.slots()` | `ScenarioDefinition.insertion_slots` (20), `InsertionSlot`, `ActionSlotAnchor`, `InterferenceFootprint`; feature `scenario.insertion-slots.v1` | A slot is data in the definition and part of its digest. It is a contract its author declares and the named fixture exercises, never a proof of noninterference. A slot that contradicts the definition (no such anchor, declared twice, covering what a fault selector matches, or time in a plan that measures a bounded window) is refused when the definition is built. |
+| `ScenarioExtension(name, checkpoints, actions, assertions)`, `ScenarioExtension.ActionInsertion(anchor, position, actions)`, `ScenarioAccess.compose(base, extension)` and `compose(Catalogue.Entry, extension)` | `ComposeScenarioRequest.extension` with `ScenarioExtension.actions` (4), `ActionInsertion`; features `scenario.additive-composition.v1` and, for inserted actions, `scenario.insertion-slots.v1` | An inserted action or step is accepted only with an empty footprint or one covered by a slot of the base at that anchor; otherwise `IllegalArgumentException` / `INVALID_ARGUMENT` "... cannot be established as experiment-neutral for this definition; use a derived definition". A declared product intervention is never neutral. Inserted actions are named (the legacy `#<n>` form is reserved) and may refer to base actions by id. A plan-derived read or wire obligation is re-derived, so the base's expectations stay and the new ones are added. |
+| `Derivation.from(base \| entry).renamed(n).restate(..).restateAll().atCheckpoint(..).insertActions(..).assertThat(..).declareSlot(..).build()`, `ScenarioAccess.derive(derivation)` | `ComposeScenarioRequest.derive` (5), `DeriveScenario`; feature `scenario.derivation.v1` | Anything may change; nothing is inherited: it must be renamed, base assertions are judged only if restated, base slots are not inherited. |
+| `Lineage(kind, baseDigest)`, `PortableScenario.lineage()`, `RunProvenance.lineage()` | `ScenarioDefinition.lineage` (21), `DefinitionLineage`; `DefinitionProvenance.derived_from_digest` (7) and `lineage_kind` (8); feature `scenario.derivation.v1` | Part of the definition and of its digest: a composed definition never has its base's identity, and a derived one is never presented as the original. The base digest is the entry's own for a catalogue entry (`compose(Catalogue.Entry, ..)`), and the digest of the submitted definition remotely. |
+
+**A frozen composite.** A legacy-shaped base (every action `#<n>`) that gains a named action is published in the id form: every action has an `id`, the base's keep their
+literal `#<n>`, every reference and every slot anchor is an `id`, and the composite round-trips with a stable digest. A slot anchored in the other form is refused, so a
+definition still has exactly one encoding.
+
+**Features.** `scenario.insertion-slots.v1` is derived from every definition that declares a slot and required by a request that inserts actions; `scenario.derivation.v1` from every
+definition that carries a lineage and by a `derive` request. A request lists them, so a host without them refuses it `UNSUPPORTED` before composing and never ignores an insertion or a
+derivation. A composition's output carries a lineage, so submitting it also needs `scenario.derivation.v1`. Rows C240 to C243 are implemented by both suites.

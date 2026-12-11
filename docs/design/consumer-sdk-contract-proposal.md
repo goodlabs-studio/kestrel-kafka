@@ -36,7 +36,7 @@
 
 ### Additive composition
 
-`ScenarioExtension.name` is the new nonblank experiment name. Each named checkpoint occurs once in the extension and identifies exactly one top-level `AwaitWorkloadCheckpoint`/`ResumeWorkload` pair in the concrete base, or exactly one in each declared variant. Refuse ambiguous, absent, nested/looped or unmatched anchors in this initial additive contract. Insert steps immediately before the existing resume, preserving all base order and actor ordinals. Extension steps must not themselves create/consume workload checkpoints or change actor operations; other steps use the normal validation rules. No new external barrier or signal obligations in this transform. `declareIntervention` adds that existing actor checkpoint to the plan's intervention set, never removes a declaration, and requires a typed plan. The external binding supplies the explicit intervention choice and receipt under `ActorBinding`; that receipt is a claim, not proof that the intended effect occurred. Appended assertions are conjunctive with the base obligations under the existing verdict semantics. Validate all variants and the full output, including conflicts, names, witnesses, checkpoint modes and derived requirements; refuse an extension that would not satisfy these rules. Never edit the original definition in place. No silent rewrites of existing assertions or workload actions. A new extension may intentionally change the outcome: it cannot waive the base expectations.
+`ScenarioExtension.name` is the new nonblank experiment name. Each named checkpoint occurs once in the extension and identifies exactly one top-level `AwaitWorkloadCheckpoint`/`ResumeWorkload` pair in the concrete base, or exactly one in each declared variant. Refuse ambiguous, absent, nested/looped or unmatched anchors in this initial additive contract. Insert steps immediately before the existing resume, preserving all base order and action identities (since #525 S6 an inserted step or action must also be neutral under a slot the base declares). Extension steps must not themselves create/consume workload checkpoints or change actor operations; other steps use the normal validation rules. No new external barrier or signal obligations in this transform. `declareIntervention` adds that existing actor checkpoint to the plan's intervention set, never removes a declaration, and requires a typed plan. The external binding supplies the explicit intervention choice and receipt under `ActorBinding`; that receipt is a claim, not proof that the intended effect occurred. Appended assertions are conjunctive with the base obligations under the existing verdict semantics. Validate all variants and the full output, including conflicts, names, witnesses, checkpoint modes and derived requirements; refuse an extension that would not satisfy these rules. Never edit the original definition in place. No silent rewrites of existing assertions or workload actions. A new extension may intentionally change the outcome: it cannot waive the base expectations.
 
 Remote Compose decodes/binds the base through the existing decoder, accepts concrete extension steps/assertions (no independent variable scope), calls the shared transformation, and encodes the full concrete authored output. The output has a new name, no inherited catalogue revision, and no inherited recipe identity. `base_definition_digest` identifies the admitted input; the returned inspection identifies the concrete output. Keep `definition/v1` digest semantics and existing hashes. A lossless encoder is required for the actual supported vocabulary; refuse a definition whose semantics cannot be encoded, never approximate it or claim an arbitrary hash is the accepted digest. Java composition produces the same domain definition, not a transport-dependent AST.
 
@@ -96,15 +96,15 @@ Bind the desired exact lost-response recipe and use the actual SUT with `startEx
 
 ```java
 // base, existingCheckpoint, extraStep and extraAssertion come from the experiment under test.
-var extension = new ScenarioExtension("extended-experiment",
-    List.of(new ScenarioExtension.Checkpoint(existingCheckpoint, List.of(extraStep), false)),
-    List.of(extraAssertion));
+// Only an assertion about evidence the experiment already collects needs no slot; a step or action needs a slot the base
+// declares (consolidation design 5.5, #525 S6), and a change that cannot be shown neutral is a Derivation.
+var extension = new ScenarioExtension("extended-experiment", List.of(), List.of(), List.of(extraAssertion));
 var composed = kestrel.scenarios().compose(base, extension);
 var requirements = kestrel.scenarios().inspect(composed);
 // Execute with a supported binding; both base and appended obligations must hold.
 ```
 
-For consumer interventions, use `declareIntervention = true`, an explicit external actor binding, and the existing arrival receipt; assert the effect independently. Test a failed added assertion, preserved failing base assertion and invalid anchor.
+For consumer interventions, derive a definition (`Kestrel.scenarios().derive(Derivation.from(base)...atCheckpoint(checkpoint, true, ...))`: a declared intervention is a product action KESTREL cannot show leaves the experiment unchanged, so it is never an additive extension), use an explicit external actor binding and the existing arrival receipt; assert the effect independently. Test a failed added assertion, preserved failing base assertion and invalid anchor.
 
 ### Author — #347
 

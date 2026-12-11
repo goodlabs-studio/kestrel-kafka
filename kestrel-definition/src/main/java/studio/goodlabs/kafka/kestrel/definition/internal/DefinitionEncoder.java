@@ -57,7 +57,37 @@ public final class DefinitionEncoder {
         for(var step:s.steps()) d.addSteps(step(step));
         for(var assertion:s.assertions()) d.addAssertions(assertion(assertion,form));
         s.requirements().stream().map(r->r.id().value()).sorted().forEach(d::addStatedCapabilityIds);
+        composition(d, portable, form);
         return d.build();
+    }
+
+    /** The composition data of a definition: its insertion slots and its lineage, both absent for an authored or catalogue definition. */
+    private static void composition(ScenarioDefinition.Builder d, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario portable, ActionRefs.Form form) {
+        for (var slot : portable.slots()) d.addInsertionSlots(slot(slot, form));
+        portable.lineage().ifPresent(lineage -> d.setLineage(DefinitionLineage.newBuilder()
+                .setKind(lineage.kind() == studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.Kind.EXTENSION ? LineageKind.LINEAGE_KIND_EXTENSION : LineageKind.LINEAGE_KIND_DERIVATION)
+                .setBaseDigest(lineage.baseDigest())));
+    }
+
+    public static InsertionSlot slot(studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot slot, ActionRefs.Form form) {
+        var b = InsertionSlot.newBuilder().setCovers(footprint(slot.covers())).setFixture(slot.fixture());
+        if (slot.anchor() instanceof studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.ActionAnchor at) {
+            b.setAction(ActionSlotAnchor.newBuilder().setAction(ActionRefs.encode(at.action(), form)).setPosition(position(at.position())));
+        } else {
+            b.setCheckpoint(((studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot.CheckpointAnchor) slot.anchor()).checkpoint().name());
+        }
+        return b.build();
+    }
+
+    public static InsertionPosition position(studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position position) {
+        return position == studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension.Position.BEFORE
+                ? InsertionPosition.INSERTION_POSITION_BEFORE : InsertionPosition.INSERTION_POSITION_AFTER;
+    }
+
+    public static InterferenceFootprint footprint(studio.goodlabs.kafka.kestrel.domain.scenario.Footprint footprint) {
+        var b = InterferenceFootprint.newBuilder().addAllApiKeys(footprint.apiKeys()).addAllTopics(footprint.topics()).addAllPartitions(footprint.partitions())
+                .setUsesExistingClient(footprint.existingClient()).setOpensConnection(footprint.newConnection()).setConsumesTime(footprint.time());
+        return b.build();
     }
     private static CompatibilityRequirementSpec requirement(studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement requirement) {
         var b = CompatibilityRequirementSpec.newBuilder();
@@ -125,6 +155,7 @@ public final class DefinitionEncoder {
         } catch (IllegalStateException outside) {
             throw new IllegalArgumentException(outside.getMessage());
         }
+        composition(d, portable, form);
         return d.build();
     }
 
