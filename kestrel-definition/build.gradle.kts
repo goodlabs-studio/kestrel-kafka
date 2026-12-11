@@ -19,8 +19,8 @@ sourceSets {
     main {
         proto {
             srcDir("../kestrel-protocol/src/main/proto")
-            // Only the consumer API: the backend wire is compiled by the gRPC adapter.
-            include("kestrel/remote/**")
+            // Only the consumer API: the backend wire (kestrel/control) is compiled by the gRPC adapter and stays out of kestrel-core's jar.
+            exclude("kestrel/control/**")
         }
     }
 }
