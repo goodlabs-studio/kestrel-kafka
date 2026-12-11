@@ -14,4 +14,5 @@ class NativeActorSupportTest {
     @Test void aRequiredReadReceiptTheExecutorCannotProduceIsRefused() { NativeActorSupportCases.readReceiptsTheExecutorCannotProduceAreRefused(); }
     @Test void aRequiredWireResponseReceiptTheExecutorCannotProduceIsRefused() { NativeActorSupportCases.wireResponsesTheExecutorCannotProduceAreRefused(); }
     @Test void kfakeRestrictionsApplyOnlyToKfake() { NativeActorSupportCases.kfakeRestrictionsAreScopedToKfake(); }
+    @Test void everyKfakeQualificationBlockerNamesItsTrackingIssue() { NativeActorSupportCases.kfakeQualificationBlockersNameTheirIssue(); }
 }

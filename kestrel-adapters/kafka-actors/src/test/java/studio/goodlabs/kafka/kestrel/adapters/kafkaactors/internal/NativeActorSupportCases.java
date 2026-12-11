@@ -126,6 +126,26 @@ final class NativeActorSupportCases {
                 throw new AssertionError(id + " carries a kfake restriction on another target: " + elsewhere);
         }
     }
+    /**
+     * A restriction found by running a plan on kfake is a temporary conservative admission blocker unless its text states an established
+     * cause, so each names the issue that tracks it, and none claims a proven permanent limit.
+     */
+    static void kfakeQualificationBlockersNameTheirIssue() {
+        var kfake = ExecutionTarget.of("kfake");
+        int seen = 0;
+        for (var entry : Catalogue.list()) {
+            if (entry.actorWorkload().isEmpty()) continue;
+            for (var reason : NativeActorSupport.blockers(entry.definition(), kfake)) {
+                if (!reason.startsWith("[kfake qualification]")) continue;
+                seen++;
+                if (!java.util.regex.Pattern.compile("#\\d+").matcher(reason).find())
+                    throw new AssertionError(entry.id() + ": a kfake qualification blocker names no tracking issue: " + reason);
+                if (reason.contains("permanent") || reason.contains("cannot be expressed"))
+                    throw new AssertionError(entry.id() + ": a kfake qualification blocker overclaims: " + reason);
+            }
+        }
+        if (seen == 0) throw new AssertionError("no kfake qualification blocker was examined");
+    }
     private static void expectRefusal(String id, String fragment, ExecutionTarget target) {
         var entry = Catalogue.list().stream().filter(e -> e.id().equals(id)).findFirst().orElseThrow();
         var reasons = NativeActorSupport.blockers(entry.definition(), target);
