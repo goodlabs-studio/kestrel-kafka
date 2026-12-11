@@ -2,6 +2,8 @@
 
 **Status:** Normative design policy; **not** an approved specification of the eventual API surface.
 
+**Destination:** [`API_VISION.md`](API_VISION.md) states the durable consumer experience and end-state acceptance criteria that API changes are evaluated against. It defines the destination, not implementation status, and does not override accepted ADRs.
+
 ## Governing rule
 
 **Design the whole API surface before implementing it in slices.** Do not accumulate public methods, message types, or RPC endpoints around the immediate issue until they happen to resemble an API. Conversely, do not implement speculative features simply because the design considers their evolution.
