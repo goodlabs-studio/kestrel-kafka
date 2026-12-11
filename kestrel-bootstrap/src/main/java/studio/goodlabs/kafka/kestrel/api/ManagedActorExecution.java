@@ -55,7 +55,7 @@ public final class ManagedActorExecution {
     }
 
     /** What the run records about its own lane: a checkpoint reached, a checkpoint resumed and an intervention receipt recorded. */
-    interface Lane {
+    public interface Lane {
         Lane SILENT = new Lane() {};
         default void arrived(String checkpoint) {}
         default void resumed(String checkpoint) {}
@@ -77,6 +77,26 @@ public final class ManagedActorExecution {
      */
     public static Optional<ScenarioOutcome> validate(PortableScenario definition, ExecutionTarget target, OperationBinding binding) {
         return refusal(definition, target, binding, Hosting.MANAGED).map(Finding::outcome);
+    }
+
+    /**
+     * The admission of a request whose binding is a consumer's own, for a host that runs it on behalf of a remote consumer (the same
+     * admission {@code Kestrel.ScenarioAccess#preflight} applies to {@code operations(binding, interventions)}): a consumer's binding is handed
+     * inputs only and has the consumer's explicit choice for every intervention checkpoint, so the host and the Java API judge alike.
+     */
+    public static Optional<ScenarioOutcome> validateConsumer(PortableScenario definition, ExecutionTarget target, OperationBinding binding,
+            List<ActorBinding.Intervention> interventions) {
+        return refusal(definition, target, binding, new Hosting(true, interventions)).map(Finding::outcome);
+    }
+
+    /**
+     * The driver of a consumer's binding on behalf of a remote consumer: {@link #driver(ActorWorkload, OperationBinding, Consumer)} with the
+     * consumer's inputs-only hosting, its explicit intervention choices, the run's identity and the {@code lane} that is told of each checkpoint
+     * and intervention. The same engine, admission, cleanup order and judging as an in-process binding; there is no remote-specific runner.
+     */
+    public static WorkloadDriver.Cooperative consumerDriver(ActorWorkload plan, OperationBinding binding, List<ActorBinding.Intervention> interventions,
+            String runId, Duration bound, Lane lane, Consumer<ActorReportContract.Completion> completed) {
+        return driver(plan, binding, new Hosting(true, interventions), new RunContext(runId, bound, lane), completed);
     }
 
     /** The first refusal of the plan, with the part of the request it belongs to; {@code passed} are the parts already established. */

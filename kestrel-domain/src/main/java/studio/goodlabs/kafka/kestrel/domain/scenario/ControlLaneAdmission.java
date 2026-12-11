@@ -21,6 +21,13 @@ public final class ControlLaneAdmission {
     private record Queued(int partition,String value){}
     /** Return resolved partitions at each bound ProduceAttempt; callers must not resolve an earlier attempt using a later binding. */
     public static Map<ActionId,Integer> validate(String topic,Map<String,String> inputs,Map<ActionId,Action> actions,List<Receipt> receipts){
+        return validate(topic,inputs,actions,receipts,true);
+    }
+    /**
+     * As {@link #validate(String,Map,Map,List)}; with {@code complete} false the actions are only a prefix of a plan being reported one action at a
+     * time, so sends still queued at its end are not yet an undrained scope (the whole plan is validated again, complete, when it ends).
+     */
+    public static Map<ActionId,Integer> validate(String topic,Map<String,String> inputs,Map<ActionId,Action> actions,List<Receipt> receipts,boolean complete){
         var remaining=new HashMap<ActionId,Receipt>();for(var r:receipts)require(remaining.put(r.action(),r)==null,"duplicate control receipt");
         // The control lane completes actions in plan order, so its receipts are reported in plan order.
         var position=new HashMap<ActionId,Integer>();for(var id:actions.keySet())position.put(id,position.size());
@@ -39,6 +46,6 @@ public final class ControlLaneAdmission {
             else if(action instanceof ProcessOne a){var r=take(remaining,i,Processed.class);require(a.actor().equals(r.actor()) && r.inputTopic().equals(inputs.get(a.actor())) && r.inputPartition()==0 && r.inputOffset()>=0 && a.input().equals(r.input()) && topic.equals(r.outputTopic()) && r.outputPartition()==0 && r.outputOffset()>=0 && a.output().equals(r.output()),"group transaction record differs");}
             else if(action instanceof ProduceAttempt a && a.record().partition() instanceof Bound)resolved.put(i,resolve(a.record().partition(),bound));
         }
-        require(remaining.isEmpty() && queued.isEmpty(),"foreign control receipt or undrained callbacks");return Map.copyOf(resolved);
+        require(remaining.isEmpty() && (!complete || queued.isEmpty()),"foreign control receipt or undrained callbacks");return Map.copyOf(resolved);
     }
 }

@@ -371,6 +371,7 @@ public final class RemoteServices {
             unary(out, () -> {
                 // The managed lane is its own feature, added for the caller; the preflight itself must be asked for by name.
                 var features = request.hasManagedExecutor() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED)
+                        : request.hasRemoteBinding() ? withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_BINDING_SESSION)
                         : request.getRequiredFeaturesList();
                 admit(request.getHostInstanceId(), features);
                 return core.preflightRun(request);
@@ -383,6 +384,36 @@ public final class RemoteServices {
                 admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_MANAGED));
                 return core.createManagedRun(request);
             });
+        }
+
+        @Override
+        public void createBoundRun(RemoteProto.CreateBoundRunRequest request, StreamObserver<RemoteProto.Operation> out) {
+            unary(out, () -> {
+                admit(request.getHostInstanceId(), withFeature(request.getRequiredFeaturesList(), HostCore.FEATURE_BINDING_SESSION));
+                return core.createBoundRun(request);
+            });
+        }
+
+        /**
+         * The consumer's stream of a bound run. The credential is read here, on the call, and the first message (Attach) is checked by the host before
+         * the run's session sees anything; a call refused before then ends with its typed status and no session exists.
+         */
+        @Override
+        public StreamObserver<RemoteProto.BindingClientMessage> openBindingSession(StreamObserver<RemoteProto.BindingHostMessage> out) {
+            try {
+                requireCredential();
+                return core.openBindingSession(secret(), out);
+            } catch (StatusRuntimeException refused) {
+                out.onError(refused);
+            } catch (RuntimeException e) {
+                out.onError(RemoteErrors.refusal(
+                        RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, "the host failed unexpectedly: " + e.getClass().getSimpleName()));
+            }
+            return new StreamObserver<>() {
+                @Override public void onNext(RemoteProto.BindingClientMessage ignored) { /* the call was refused */ }
+                @Override public void onError(Throwable ignored) { /* the call was refused */ }
+                @Override public void onCompleted() { /* the call was refused */ }
+            };
         }
 
         /** A new operation is its own feature: an old or unconfigured host refuses it explicitly, never falls back. */

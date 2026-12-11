@@ -9598,4 +9598,478 @@ class HostContractTest {
         assertThat(refusedWith(() -> validate(faulted, composeFeatures()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(backend.sessions).isEmpty();
     }
+
+    // ---- C244 .. C250: the remote operation binding (#525, S7b; feature scenario.binding-session.v1) --------------------------------
+
+    private static final String BINDING_FEATURE = "scenario.binding-session.v1";
+
+    private static RemoteProto.ActorAction.Builder boundAction(String id) { return RemoteProto.ActorAction.newBuilder().setId(id); }
+
+    private static RemoteProto.ActorRef writer() { return RemoteProto.ActorRef.newBuilder().setActor("writer").build(); }
+
+    /** The plan a consumer's registered operations perform: open, a produce, [the pause the product acts at,] a readback and close, every action named. */
+    private static RemoteProto.ScenarioDefinition boundDefinition(String name, boolean intervene) {
+        var actor = RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1);
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t").addActors(actor)
+                .addActions(boundAction("open-writer").setOpen(writer()))
+                .addActions(boundAction("produce-a").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTimeoutMillis(5000)
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))));
+        var d = definition(name).addSteps(startWorkloadStep());
+        if (intervene) {
+            plan.addActions(boundAction("pause").setCheckpoint(RemoteProto.AwaitWorkloadCheckpointStep.newBuilder().setName("cut"))).addInterventionCheckpoints("cut");
+            d.addSteps(checkpointStep("cut")).addSteps(resumeStep("cut"));
+        }
+        plan.addActions(boundAction("readback").setReadback(RemoteProto.CatalogueReadback.newBuilder().setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
+                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))))
+                .addActions(boundAction("close-writer").setClose(writer()));
+        var judged = RemoteProto.ActorReadAssertion.newBuilder().addReads(RemoteProto.ActorReadExpectation.newBuilder().setAction(idRef("readback"))
+                .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
+                .addTopics(RemoteProto.ActorTopicPrefix.newBuilder().setTopic("t")
+                        .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))));
+        return d.addSteps(awaitWorkloadStep()).setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorRead(judged)).build();
+    }
+
+    private static RemoteProto.InterventionBinding flushChoice() {
+        return RemoteProto.InterventionBinding.newBuilder().setCheckpoint("cut").setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_EXTERNAL).setActionId("flush-cache").build();
+    }
+
+    /** What the consumer says it can perform: the operations of the plan above and, when asked, the one product intervention. */
+    private static RemoteProto.BindingDeclaration.Builder boundDeclaration(boolean intervene) {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("readback").addOperations("close")
+                .setImplementationName("order-publisher").setImplementationVersion("1.2.3");
+        if (intervene) declaration.addInterventions(flushChoice());
+        return declaration;
+    }
+
+    private RemoteProto.CreateBoundRunRequest.Builder boundRequest(String key, RemoteProto.ScenarioDefinition d, RemoteProto.BindingDeclaration.Builder declaration) {
+        return RemoteProto.CreateBoundRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(d).setTarget(target("scripted")).setBinding(declaration)
+                .addAllRequiredFeatures(hostFeatures());
+    }
+
+    /** What the product observed when it read back: the record the plan wrote, at the offset it landed on. */
+    private static RemoteProto.ActorCompletionReport readReceipt(String action, String value) {
+        return RemoteProto.ActorCompletionReport.newBuilder().addReads(RemoteProto.ActorReadObservation.newBuilder().setAction(idRef(action))
+                .setKind(RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK).setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
+                .addRecords(RemoteProto.ActorObservedRecord.newBuilder().setTopic("t").setPartition(0).setOffset(0).setValue(value))).build();
+    }
+
+    /** The host again, with a binding session whose timers only the test moves. */
+    private ManualBindingTimers startBound(java.util.function.UnaryOperator<BindingLimits> limits) throws IOException {
+        var timers = new ManualBindingTimers();
+        runLimits = runLimits.withBinding(limits.apply(BindingLimits.defaults().withTimers(timers)));
+        startWith(HostLimits.defaults());
+        return timers;
+    }
+
+    /** The run armed a timer: the session is waiting on its own bound, which is the state a test that moves the clock must wait for. */
+    private void awaitArmed(ManualBindingTimers timers) {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (timers.pending() == 0) {
+            if (System.nanoTime() > limit) throw new AssertionError("the session armed no timer within 60s");
+            java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(2));
+        }
+    }
+
+    /** Reads the run's events, live, until one satisfies {@code wanted}: the explicit state transition a test waits for instead of a pause. */
+    private void awaitRunEvent(String runId, java.util.function.Predicate<RemoteProto.RunEvent> wanted) {
+        var events = principal.scenarios.streamRunEvents(RemoteProto.StreamRunEventsRequest.newBuilder().setRunId(runId).build());
+        while (events.hasNext()) if (wanted.test(events.next())) return;
+        throw new AssertionError("the run ended before the awaited event");
+    }
+
+    private String createBound(String key, RemoteProto.ScenarioDefinition d, RemoteProto.BindingDeclaration.Builder declaration) {
+        return runIdOf(principal.scenarios.createBoundRun(boundRequest(key, d, declaration).build()));
+    }
+
+    private BoundConsumer attach(String run, long epoch, String instance) {
+        return BoundConsumer.attach(principal, host.hostInstanceId(), run, getRun(run).getExecution().getBinding().getDigest(), epoch, instance);
+    }
+
+    /**
+     * Serves a whole session as a product would: acknowledges every delivery, performs it, reports what it observed, and releases on Finish or Cancel.
+     * Returns the invocations it was handed, in order. {@code product} counts what the product actually performed, by invocation.
+     */
+    private List<RemoteProto.BindingInvoke> serve(BoundConsumer consumer, java.util.Map<String, Integer> product,
+            java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport> observe) {
+        var handed = new ArrayList<RemoteProto.BindingInvoke>();
+        while (true) {
+            var message = consumer.nextExceptPing();
+            switch (message.getBodyCase()) {
+                case ATTACHED -> { }
+                case OPEN -> {
+                    consumer.ack(message.getOpen().getOpenId(), message.getOpen().getDelivery());
+                    // the product opens its clients against the cluster the host provisioned and sends traffic to it
+                    backend.last().request();
+                    consumer.opened(message.getOpen().getOpenId());
+                }
+                case INVOKE -> {
+                    var invoke = message.getInvoke();
+                    handed.add(invoke);
+                    consumer.ack(invoke.getInvocationId(), invoke.getDelivery());
+                    product.merge(invoke.getInvocationId(), 1, Integer::sum);
+                    var report = observe.apply(invoke);
+                    if (report == null) consumer.done(invoke.getInvocationId()); else consumer.receipt(invoke.getInvocationId(), report);
+                }
+                case INTERVENE -> {
+                    consumer.ack(message.getIntervene().getInterventionId(), message.getIntervene().getDelivery());
+                    product.merge(message.getIntervene().getInterventionId(), 1, Integer::sum);
+                    consumer.intervened(message.getIntervene().getChoice());
+                }
+                case FINISH, CANCEL -> { consumer.closed(); return handed; }
+                default -> throw new AssertionError("the host sent " + message);
+            }
+        }
+    }
+
+    private java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport> honestly() {
+        return invoke -> invoke.getRequest().hasReadback() ? readReceipt(invoke.getAction().getId(), "a") : null;
+    }
+
+    private static List<String> bindingStory(List<RemoteProto.RunEvent> events) {
+        var story = new ArrayList<String>();
+        for (var event : events) {
+            switch (event.getBodyCase()) {
+                case BINDING_ATTACHED -> story.add("attached@" + event.getBindingAttached().getEpoch());
+                case BINDING_LOST -> story.add("lost@" + event.getBindingLost().getEpoch() + ":" + event.getBindingLost().getState());
+                case BINDING_REATTACHED -> story.add("reattached@" + event.getBindingReattached().getEpoch());
+                case INVOCATION_SENT -> story.add("sent:" + event.getInvocationSent().getSubjectId().replaceAll("^[^/]*/", "") + "#" + event.getInvocationSent().getDelivery());
+                case DELIVERY_ACKED -> story.add("acked:" + event.getDeliveryAcked().getSubjectId().replaceAll("^[^/]*/", "") + "#" + event.getDeliveryAcked().getDelivery());
+                case RECEIPT_ADMITTED -> story.add("admitted:" + event.getReceiptAdmitted().getSubjectId().replaceAll("^[^/]*/", ""));
+                case RECEIPT_LATE -> story.add("late:" + event.getReceiptLate().getSubjectId().replaceAll("^[^/]*/", ""));
+                case INVOCATION_UNKNOWN -> story.add("unknown:" + event.getInvocationUnknown().getSubjectId().replaceAll("^[^/]*/", ""));
+                case INTERVENTION_RECORDED -> story.add("intervention:" + event.getInterventionRecorded().getCheckpoint());
+                case WORKLOAD_CHECKPOINT_CHANGED -> story.add((event.getWorkloadCheckpointChanged().getResumed() ? "resumed:" : "arrived:") + event.getWorkloadCheckpointChanged().getName());
+                default -> { }
+            }
+        }
+        return story;
+    }
+
+    @Test
+    void c244_theRemoteBindingIsItsOwnCreationRpcInTheSharedKeySpaceAContradictoryDeclarationIsRefusedBeforeAnyRecordAndAnUnperformablePlanIsAnUnsupportedRunWithNothingProvisioned() {
+        var d = boundDefinition("c244", false);
+        var request = boundRequest("lane-1", d, boundDeclaration(false)).build();
+        // refused before any record exists: no declaration, an operation that is no kind of action, an extension the definition needs and the request does not list,
+        // and intervention choices that are not the definition's checkpoints
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(request.toBuilder().clearBinding().build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(request.toBuilder().setBinding(boundDeclaration(false).addOperations("teleport")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(request.toBuilder().clearRequiredFeatures().build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(request.toBuilder().setBinding(boundDeclaration(true)).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(backend.sessions).isEmpty();
+
+        // admitted and waiting for its consumer: nothing is provisioned until it attaches, and a replay is the same operation and the one run
+        var created = principal.scenarios.createBoundRun(request);
+        String id = runIdOf(created);
+        assertThat(principal.scenarios.createBoundRun(request)).isEqualTo(created);
+        assertThat(getRunCreation("lane-1")).isEqualTo(created);
+        awaitRun(id, r -> RUNS.run(r) == RemoteReader.RunReading.RUNNING);
+        assertThat(backend.sessions).as("a run waits for its consumer before it provisions anything").isEmpty();
+        // the key space is the one every lane shares: another declaration, or another lane, under the key is a conflict and never a second run
+        assertThat(refusedWith(() -> principal.scenarios.createBoundRun(request.toBuilder().setBinding(boundDeclaration(false).setImplementationVersion("9.9.9")).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        var external = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("lane-1").setDefinition(actorRun("c244", false).getDefinition()).setTarget(target("scripted"))
+                .addAllRequiredFeatures(hostFeatures()).setActorBinding(actorRun("c244", false).getActorBinding()).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(external))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_KEY_REUSED_WITH_DIFFERENT_REQUEST);
+        // a bound run is executed by its consumer's operations: it takes no external signal
+        assertThat(refusedWith(() -> signal(id))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        // a plan the declaration cannot perform is a terminal UNSUPPORTED run, named by the actions it lacks, and nothing was provisioned for it
+        var lacking = boundDeclaration(false).clearOperations().addOperations("open").addOperations("close");
+        var refused = awaitTerminal(createBound("lane-2", d, lacking));
+        assertThat(refused.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(refused.getOutcome().getDetail()).contains("produce-a", "readback");
+        assertThat(backend.sessions).isEmpty();
+
+        // the run still waiting for its consumer is cancelled: nothing was ever provisioned
+        assertThat(cancel(id).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    @Test
+    void c245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnInProcessBindingAndARecipeWithNoTypedPlanIsUnsupportedAtPreflightWhateverIsDeclared() {
+        var d = boundDefinition("c245", false);
+        var established = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false)).build());
+        assertThat(established.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        assertThat(established.getRequiredFeatureIdsList()).as("the features a host needs to run it, the lane's among them").contains(BINDING_FEATURE, "scenario.action-ids.v1");
+        // an operation the plan needs and the declaration does not name: Unsupported at PREFLIGHT, naming the actions
+        var lacking = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false).clearOperations().addOperations("open").addOperations("close")).build());
+        assertThat(lacking.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(lacking.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(lacking.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+        assertThat(check(lacking, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.unsupported");
+        assertThat(check(lacking, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnostics(0).getMessage()).contains("produce-a", "readback");
+        // choices that are not the definition's checkpoints are a contradiction (Invalid), and an action the host cannot offer a hosted run is Unsupported
+        var contradiction = principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(true)).build());
+        assertThat(contradiction.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(check(contradiction, RemoteProto.PreflightPart.PREFLIGHT_PART_BINDING).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("binding.interventions-mismatch");
+        var paused = boundDefinition("c245-paused", true);
+        var direct = boundDeclaration(false).addInterventions(flushChoice().toBuilder().setMode(RemoteProto.InterventionMode.INTERVENTION_MODE_DIRECT_CONTROL).clearActionId());
+        var directControl = principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(direct).build());
+        assertThat(check(directControl, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.interventions-unsupported");
+        assertThat(principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(boundDeclaration(true)).build()).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
+        // a recipe with no typed actor plan (a legacy phase recipe, an untyped external workload) has no remote binding: the executor part is refused whatever is declared
+        var untyped = definition("c245-untyped").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
+        var legacy = principal.scenarios.preflightRun(preflightOf(untyped).setRemoteBinding(boundDeclaration(false)).build());
+        assertThat(legacy.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
+        assertThat(legacy.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(legacy.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
+        assertThat(check(legacy, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.legacy-phase-recipe");
+        assertThat(check(legacy, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getStatus()).as("not asked after a refusal").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
+        // and creating one ends it the same way, with nothing provisioned
+        var created = awaitTerminal(createBound("legacy-1", untyped, boundDeclaration(false)));
+        assertThat(created.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(created.getOutcome().getDetail()).contains("legacy phase recipe");
+        assertThat(backend.sessions).as("a preflight and a refused run provision nothing").isEmpty();
+        // the lane is asked for by name: a preflight that does not list the feature of a remote binding is still judged, which lists it for the caller, and a host that lacks the feature refuses before any answer
+        assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false).addOperations("teleport")).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+    }
+
+    @Test
+    void c246_theHostDrivesTheConsumersOperationsOneAtATimeInThePlansOrderWithTheirInputsOnlyAndJudgesWhatItReportsOnTheBackendsEvidence() {
+        var d = boundDefinition("c246", true);
+        String id = createBound("drive-1", d, boundDeclaration(true));
+        var admitted = getRun(id);
+        assertThat(admitted.getExecution().getBinding().getKind()).isEqualTo(RemoteProto.BindingKind.BINDING_KIND_REMOTE_SESSION);
+        assertThat(admitted.getExecution().getBinding().getImplementationName()).as("self-reported, recorded as such").isEqualTo("order-publisher");
+        assertThat(admitted.getExecution().getBinding().getDigest()).isNotBlank();
+        assertThat(backend.sessions).isEmpty();
+
+        var consumer = attach(id, 1, "process-1");
+        var attached = consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        assertThat(attached.getEpoch()).isEqualTo(1);
+        assertThat(attached.getAttached().getHeartbeatIntervalMillis()).isPositive();
+        assertThat(attached.getAttached().getReattachBoundMillis()).isPositive();
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        assertThat(open.getBootstrapServersList()).isNotEmpty();
+        assertThat(open.getClientIdPrefix()).as("the host issues the prefix the consumer's clients are attributed by").isNotBlank();
+        assertThat(open.getDelivery()).isEqualTo(1);
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+
+        var product = new java.util.LinkedHashMap<String, Integer>();
+        var handed = serve(consumer, product, honestly());
+        var done = awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+
+        // the plan's order, one invocation at a time, and only the operations (the pause is the engine's)
+        assertThat(handed).extracting(RemoteProto.BindingInvoke::getInvocationId).containsExactly(id + "/open-writer", id + "/produce-a", id + "/readback", id + "/close-writer");
+        assertThat(handed).extracting(RemoteProto.BindingInvoke::getDelivery).containsOnly(1);
+        // inputs only: the readback was asked for with its isolation and never told what is expected to be found
+        assertThat(handed.get(2).getRequest().getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
+        assertThat(handed.get(2).getRequest().getReadback().getRecordsList()).isEmpty();
+        assertThat(handed.get(1).getRequest().getProduce().getRecords(0).getValue()).isEqualTo("a");
+        assertThat(product.values()).as("every operation performed once").containsOnly(1);
+        // the product action was invoked once, at the pause, and the pause was the engine's: the consumer never saw it as an action
+        assertThat(product).containsKey(id + "/intervention/cut");
+        assertThat(handed).extracting(i -> i.getRequest().getKindCase()).doesNotContain(RemoteProto.ActorAction.KindCase.CHECKPOINT);
+
+        var events = streamAll(id, null);
+        assertThat(bindingStory(events)).startsWith("attached@1", "sent:open#1", "acked:open#1")
+                .containsSubsequence("sent:open-writer#1", "acked:open-writer#1", "admitted:open-writer", "sent:produce-a#1", "admitted:produce-a",
+                        "intervention:cut", "arrived:cut", "resumed:cut", "sent:readback#1", "admitted:readback", "sent:close-writer#1", "admitted:close-writer");
+        assertThat(bindingStory(events)).filteredOn(s -> s.startsWith("sent:intervention")).hasSize(1);
+        assertThat(events.get(events.size() - 1).hasTerminal()).isTrue();
+        // provenance names what performed the operations, and that the name is the consumer's own
+        assertThat(done.getExecution().getBinding()).isEqualTo(admitted.getExecution().getBinding());
+        assertThat(export(id).getDocument().toStringUtf8()).doesNotContain("expected");
+    }
+
+    @Test
+    void c247_aReceiptIsAClaimTheEngineAdmitsByTheOneReceiptContractAMissingOrMisattributedOneIsInvalidAContradictedOneFailsOnTheBackendsEvidenceAndABindingFailureIsAnInfrastructureError() {
+        // a receipt is required of a readback: saying only that it was performed is an omitted observation, which is Invalid and never a pass
+        var missing = createBound("rcpt-1", boundDefinition("c247-missing", false), boundDeclaration(false));
+        var c1 = attach(missing, 1, "process-1");
+        serve(c1, new java.util.HashMap<>(), invoke -> null);
+        assertThat(awaitTerminal(missing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        // a receipt for another action's read is misattributed: refused by admission, Invalid
+        var foreign = createBound("rcpt-2", boundDefinition("c247-foreign", false), boundDeclaration(false));
+        serve(attach(foreign, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasReadback() ? readReceipt("close-writer", "a") : null);
+        assertThat(awaitTerminal(foreign).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        // what the product reports it read contradicts what the experiment wrote: the engine's own obligation fails, and it is never a pass
+        var contradicted = createBound("rcpt-3", boundDefinition("c247-contradicted", false), boundDeclaration(false));
+        serve(attach(contradicted, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasReadback() ? readReceipt("readback", "something-else") : null);
+        var failed = awaitTerminal(contradicted);
+        assertThat(failed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(failed.getOutcome().getAssertionsList()).anyMatch(a -> !a.getPassed());
+
+        // the binding itself failing is never an observed Kafka error: it ends the run INFRASTRUCTURE_ERROR, and the action is not repeated
+        var failing = createBound("rcpt-4", boundDefinition("c247-failing", false), boundDeclaration(false));
+        var c4 = attach(failing, 1, "process-1");
+        c4.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = c4.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        c4.ack(open.getOpenId(), 1);
+        backend.last().request();
+        c4.opened(open.getOpenId());
+        var invoke = c4.nextExceptPing().getInvoke();
+        c4.ack(invoke.getInvocationId(), 1);
+        c4.failure(invoke.getInvocationId(), RemoteProto.BindingFailureKind.BINDING_FAILURE_KIND_INTERNAL, "my client library crashed");
+        assertThat(c4.nextExceptPing().getBodyCase()).as("told to stop and release").isEqualTo(RemoteProto.BindingHostMessage.BodyCase.CANCEL);
+        c4.closed();
+        var infrastructure = awaitTerminal(failing);
+        assertThat(infrastructure.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
+        assertThat(infrastructure.getOutcome().getDetail()).contains("my client library crashed");
+    }
+
+    @Test
+    void c248_aLostSessionResumesWithoutASecondEffectOrEndsAsAnUnknownOutcomeAndAHigherEpochFencesTheSessionBeforeIt() {
+        var d = boundDefinition("c248", false);
+        // the consumer acknowledged the produce and the stream dropped while it was running: it reattaches at a higher epoch, says it started, and its receipt is admitted
+        String id = createBound("loss-1", d, boundDeclaration(false));
+        var first = attach(id, 1, "process-1");
+        first.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = first.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        first.ack(open.getOpenId(), 1);
+        backend.last().request();
+        first.opened(open.getOpenId());
+        var product = new java.util.LinkedHashMap<String, Integer>();
+        for (var action : List.of("open-writer", "produce-a")) {
+            var invoke = first.nextExceptPing().getInvoke();
+            assertThat(invoke.getInvocationId()).isEqualTo(id + "/" + action);
+            first.ack(invoke.getInvocationId(), 1);
+            product.merge(invoke.getInvocationId(), 1, Integer::sum);
+            if (action.equals("open-writer")) first.done(invoke.getInvocationId());
+        }
+        // the drop is made after the host has recorded the acknowledgement: two things sent on two channels are not ordered, and the test fixes the order
+        awaitRunEvent(id, event -> event.hasDeliveryAcked() && event.getDeliveryAcked().getSubjectId().equals(id + "/produce-a"));
+        first.drop();
+        var second = attach(id, 2, "process-1");
+        second.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        second.resume(id + "/produce-a", RemoteProto.BindingResumeState.BINDING_RESUME_STATE_STARTED);
+        second.done(id + "/produce-a");
+        // the session before it is fenced: it is told, and what it says is refused and never admitted
+        var stale = attach(id, 1, "process-1");
+        assertThat(stale.next(RemoteProto.BindingHostMessage.BodyCase.FENCE).getFence().getCurrentEpoch()).isEqualTo(2);
+        var rest = serve(second, product, honestly());
+        var done = awaitTerminal(id);
+        assertThat(RUNS.isRunPass(done)).as(done.toString()).isTrue();
+        assertThat(product).as("no operation was performed twice").allSatisfy((invocation, count) -> assertThat(count).as(invocation).isEqualTo(1));
+        assertThat(rest).extracting(RemoteProto.BindingInvoke::getInvocationId).containsExactly(id + "/readback", id + "/close-writer");
+        assertThat(bindingStory(streamAll(id, null))).containsSubsequence("attached@1", "lost@1:ACKED", "reattached@2", "admitted:produce-a", "sent:readback#1");
+
+        // a different process cannot continue a session whose clients another opened: it is refused, the effect is unknown, never repeated, and the run is an infrastructure error
+        String unknown = createBound("loss-2", d, boundDeclaration(false));
+        var a = attach(unknown, 1, "process-A");
+        a.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open2 = a.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        a.ack(open2.getOpenId(), 1);
+        a.opened(open2.getOpenId());
+        var invoke = a.nextExceptPing().getInvoke();
+        a.drop();
+        var b = attach(unknown, 2, "process-B");
+        // the clients and the producer identity were opened by process A: a different process is refused, and nothing is performed again
+        assertThat(RemoteClient.kindOf((StatusRuntimeException) ((BoundConsumer.Ended) b.nextOrEnd()).failure())).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNRESOLVED_CONFLICT);
+        var ended = awaitTerminal(unknown);
+        assertThat(ended.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
+        assertThat(ended.getOutcome().getDetail()).contains("unknown outcome: " + invoke.getInvocationId());
+        assertThat(bindingStory(streamAll(unknown, null))).contains("unknown:open-writer").doesNotContain("sent:open-writer#2");
+    }
+
+    @Test
+    void c249_cancellingAndAnInvocationThatOverrunsItsBoundAndAConsumerThatNeverAttachesEndTheRunAsSpecifiedWithTheConsumerToldToReleaseAndNeverAdvanceTheLane() throws Exception {
+        var timers = startBound(limits -> limits.withAttachMillis(10_000).withActionMillis(5_000).withHeartbeat(1_000_000, 3));
+        var d = boundDefinition("c249", false);
+        // a consumer that never attaches: the run ends INFRASTRUCTURE_ERROR when the attach bound lapses, and nothing was provisioned
+        String never = createBound("end-1", d, boundDeclaration(false));
+        awaitRun(never, r -> RUNS.run(r) == RemoteReader.RunReading.RUNNING);
+        awaitArmed(timers);
+        timers.advance(10_000);
+        var lost = awaitTerminal(never);
+        assertThat(lost.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
+        assertThat(lost.getOutcome().getDetail()).contains("binding never attached");
+        assertThat(backend.sessions).isEmpty();
+
+        // an invocation that overruns its bound: the run ends, the consumer is told to stop, and a receipt that arrives afterwards is recorded as late and never admitted
+        String slow = createBound("end-2", d, boundDeclaration(false));
+        var consumer = attach(slow, 1, "process-1");
+        consumer.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open = consumer.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        consumer.ack(open.getOpenId(), 1);
+        backend.last().request();
+        consumer.opened(open.getOpenId());
+        var invoke = consumer.nextExceptPing().getInvoke();
+        assertThat(invoke.getDeadlineMillis()).as("the bound the host will hold the consumer to").isEqualTo(5_000);
+        consumer.ack(invoke.getInvocationId(), 1);
+        timers.advance(5_000);
+        assertThat(consumer.nextExceptPing().getBodyCase()).isEqualTo(RemoteProto.BindingHostMessage.BodyCase.CANCEL);
+        consumer.done(invoke.getInvocationId());
+        consumer.closed();
+        var overrun = awaitTerminal(slow);
+        assertThat(overrun.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INFRASTRUCTURE_ERROR);
+        assertThat(overrun.getOutcome().getDetail()).contains("binding exceeded bound");
+        assertThat(bindingStory(streamAll(slow, null))).contains("late:open-writer").doesNotContain("admitted:open-writer");
+
+        // CancelRun while an invocation is outstanding: Cancelled, the consumer told to stop and release, no later action invoked
+        String cancelled = createBound("end-3", d, boundDeclaration(false));
+        var c3 = attach(cancelled, 1, "process-1");
+        c3.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var open3 = c3.next(RemoteProto.BindingHostMessage.BodyCase.OPEN).getOpen();
+        c3.ack(open3.getOpenId(), 1);
+        backend.last().request();
+        c3.opened(open3.getOpenId());
+        var running = c3.nextExceptPing().getInvoke();
+        c3.ack(running.getInvocationId(), 1);
+        // CancelRun waits for the run to end, and the run ends when the consumer has released: the cancel is made on another thread
+        var cancelling = threads.submit(() -> cancel(cancelled));
+        var stop = c3.nextExceptPing();
+        assertThat(stop.getBodyCase()).isEqualTo(RemoteProto.BindingHostMessage.BodyCase.CANCEL);
+        c3.closed();
+        c3.done(running.getInvocationId());
+        RemoteProto.Run end = cancelling.get(60, TimeUnit.SECONDS);
+        if (end.getState() != RemoteProto.RunState.RUN_STATE_TERMINAL) end = awaitTerminal(cancelled);
+        assertThat(end.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(bindingStory(streamAll(cancelled, null))).doesNotContain("sent:produce-a#1");
+    }
+
+    @Test
+    void c250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCallerAndItsDeclarationAndAnAttachToAnEndedRunIsTold() throws Exception {
+        var d = boundDefinition("c250", false);
+        String id = createBound("attach-1", d, boundDeclaration(false));
+        String digest = getRun(id).getExecution().getBinding().getDigest();
+        var features = List.of(BINDING_FEATURE);
+        java.util.function.Function<RemoteProto.BindingAttach.Builder, BoundConsumer> attachWith = attach -> BoundConsumer.raw(principal, RemoteProto.BindingClientMessage.newBuilder().setEpoch(1)
+                .setAttach(attach.addAllRequiredFeatures(features)).build());
+        java.util.function.Function<BoundConsumer, RemoteProto.ErrorKind> refusedAs = c -> {
+            var ended = c.nextOrEnd();
+            return RemoteClient.kindOf((StatusRuntimeException) ((BoundConsumer.Ended) ended).failure());
+        };
+        // the first message must be an Attach
+        var notAttach = BoundConsumer.raw(principal, RemoteProto.BindingClientMessage.newBuilder().setEpoch(1).setPong(RemoteProto.BindingPong.getDefaultInstance()).build());
+        assertThat(refusedAs.apply(notAttach)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // a run that is not known, another host instance, another declaration and a feature the host lacks
+        assertThat(refusedAs.apply(attachWith.apply(RemoteProto.BindingAttach.newBuilder().setRunId("run-nope").setDeclarationDigest(digest)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        assertThat(refusedAs.apply(attachWith.apply(RemoteProto.BindingAttach.newBuilder().setRunId(id).setDeclarationDigest(digest).setHostInstanceId("another-host"))))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
+        assertThat(refusedAs.apply(attachWith.apply(RemoteProto.BindingAttach.newBuilder().setRunId(id).setDeclarationDigest("not-the-digest")))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedAs.apply(BoundConsumer.raw(principal, RemoteProto.BindingClientMessage.newBuilder().setEpoch(1).setAttach(RemoteProto.BindingAttach.newBuilder().setRunId(id)
+                .setDeclarationDigest(digest).addRequiredFeatures("scenario.binding-session.v9")).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // a run that is not a bound run is not found (the lanes are separate), and a caller that is not the principal is not authenticated
+        String external = runIdOf(principal.scenarios.createRun(actorRun("c250-external", false).addAllRequiredFeatures(hostFeatures()).build()));
+        assertThat(refusedAs.apply(attachWith.apply(RemoteProto.BindingAttach.newBuilder().setRunId(external).setDeclarationDigest(digest)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
+        var stranger = BoundConsumer.raw(new RemoteClient(channel, OTHER), RemoteProto.BindingClientMessage.newBuilder().setEpoch(1).setAttach(RemoteProto.BindingAttach.newBuilder()
+                .setRunId(id).setDeclarationDigest(digest)).build());
+        assertThat(refusedAs.apply(stranger)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
+        cancel(external);
+
+        // the same epoch of a live session is refused ALREADY_EXISTS, and a session that attached is the only one served
+        var live = attach(id, 1, "process-1");
+        live.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
+        var twin = attach(id, 1, "process-1");
+        assertThat(refusedAs.apply(twin)).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_ALREADY_EXISTS);
+        // after the run ended an attach is answered with the run itself, nothing is redelivered and the stream ends
+        var cancelling = threads.submit(() -> cancel(id));
+        RemoteProto.BindingHostMessage stop;
+        do { stop = live.nextExceptPing(); } while (stop.getBodyCase() != RemoteProto.BindingHostMessage.BodyCase.CANCEL);
+        live.closed();
+        cancelling.get(60, TimeUnit.SECONDS);
+        var late = attach(id, 2, "process-1");
+        var told = late.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED).getAttached();
+        assertThat(told.getRun().getState()).isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        assertThat(told.getRun().getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+        assertThat(late.nextOrEnd()).isInstanceOf(BoundConsumer.Ended.class);
+    }
 }

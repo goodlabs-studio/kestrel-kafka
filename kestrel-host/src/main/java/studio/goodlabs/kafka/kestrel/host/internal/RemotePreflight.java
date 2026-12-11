@@ -18,12 +18,18 @@ final class RemotePreflight {
     private RemotePreflight() {}
 
     static RemoteProto.PreflightRunResponse toWire(Preflight preflight, RemoteProto.ValidateScenarioResponse inspection) {
+        return toWire(preflight, inspection, null);
+    }
+
+    /** As {@link #toWire(Preflight, RemoteProto.ValidateScenarioResponse)}, naming one more feature the request's lane needs (null: none). */
+    static RemoteProto.PreflightRunResponse toWire(Preflight preflight, RemoteProto.ValidateScenarioResponse inspection, String laneFeature) {
         var response = RemoteProto.PreflightRunResponse.newBuilder()
                 .setStatus(status(preflight.status()))
                 .setDepth(preflight.depth() == Preflight.Depth.TARGET ? RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_TARGET
                         : RemoteProto.PreflightDepth.PREFLIGHT_DEPTH_STRUCTURAL)
                 .setInspection(inspection)
                 .addAllRequiredFeatureIds(preflight.requiredRemoteFeatures());
+        if (laneFeature != null && !preflight.requiredRemoteFeatures().contains(laneFeature)) response.addRequiredFeatureIds(laneFeature);
         for (var check : preflight.checks()) {
             var wire = RemoteProto.PreflightCheck.newBuilder().setPart(part(check.part())).setStatus(status(check.status()));
             for (var diagnostic : check.diagnostics()) {
@@ -64,6 +70,21 @@ final class RemotePreflight {
                         new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.host-export", refusal.detail(), refusal.missing()))),
                 new Preflight.Check(Preflight.Part.TARGET, Preflight.Status.UNDETERMINABLE, java.util.List.of(notEvaluated)),
                 admitted.requirements(), admitted.requiredRemoteFeatures(), admitted.definitionDigest(), java.util.Optional.of(refusal));
+    }
+
+    /**
+     * A recipe with no typed actor plan (a legacy phase recipe or an untyped external workload) judged for a remote binding: its definition and the
+     * declaration are well formed, and there is no remote binding for it, so the executor part is refused Unsupported at PREFLIGHT and the target is not asked.
+     */
+    static Preflight legacyBinding(Preflight.Depth depth, String digest, ScenarioOutcome.Unsupported refusal) {
+        var notEvaluated = new Preflight.Diagnostic(Preflight.Severity.NOTICE, "not-evaluated", "an earlier part of the request is refused", java.util.Set.of());
+        return new Preflight(depth, Preflight.Status.REFUSED,
+                new Preflight.Check(Preflight.Part.DEFINITION, Preflight.Status.ESTABLISHED, java.util.List.of()),
+                new Preflight.Check(Preflight.Part.BINDING, Preflight.Status.ESTABLISHED, java.util.List.of()),
+                new Preflight.Check(Preflight.Part.EXECUTOR, Preflight.Status.REFUSED, java.util.List.of(
+                        new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.legacy-phase-recipe", refusal.detail(), refusal.missing()))),
+                new Preflight.Check(Preflight.Part.TARGET, Preflight.Status.UNDETERMINABLE, java.util.List.of(notEvaluated)),
+                java.util.Optional.empty(), java.util.Set.of(), java.util.Optional.of(digest), java.util.Optional.of(refusal));
     }
 
     private static RemoteProto.PreflightStatus status(Preflight.Status status) {

@@ -117,6 +117,58 @@ public final class ActorReportContract {
                 throw new IllegalArgumentException("empty typed report");
         }
     }
+    /**
+     * Whether the receipt of this action can be admitted the moment it is reported ({@link #admit}), which is what a host-driven binding needs: it
+     * is told one action at a time. A kind of action is named here only when every rule that governs its receipt can be enforced on a prefix of the
+     * plan; the others have receipt families that are admitted only with the whole completion, and a binding is not handed them. Open, Close,
+     * Metadata and Produce have no receipt family (they are performed; completion by order is all that is required of them), the acknowledgments
+     * of queued sends and the quiet interval are control-lane receipts and a readback is a data-read receipt.
+     */
+    public static boolean admitsIncrementally(Action a) {
+        return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof QueueProduce
+                || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback;
+    }
+
+    private static boolean receiptRequired(Action a) {
+        return a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback;
+    }
+
+    /**
+     * Admits the receipt of ONE action as it is reported (consolidation design 8.8, the incremental entry point of a remote binding): {@code reports}
+     * are every typed claim reported so far, the claims of {@code action} among them, and the prefix of the plan up to and including {@code action}
+     * is validated exactly as the whole plan is at its end (shape, identity, order, the receipt family the action requires, and no receipt for an
+     * action that has none). A rejection is an {@link IllegalArgumentException}: the run is {@code Invalid}, never a pass. This is an admission of
+     * shape and identity, not the verdict on what was observed: that is judged on independent evidence.
+     */
+    public static void admit(ActorWorkload plan, ActionId action, List<WorkloadObservations> reports) {
+        var prefix = new ArrayList<PlannedAction>();
+        PlannedAction current = null;
+        for (var planned : plan.actions()) {
+            prefix.add(planned);
+            if (planned.id().equals(action)) { current = planned; break; }
+        }
+        if (current == null) throw new IllegalArgumentException("a receipt for '" + action + "', which is no action of the plan");
+        if (!admitsIncrementally(current.action()))
+            throw new IllegalArgumentException("the receipt of action '" + action + "' (" + current.action().getClass().getSimpleName() + ") cannot be admitted one action at a time");
+        var actions = ActorReceiptFamilies.index(prefix);
+        var inputs = new HashMap<String, String>();
+        for (var actor : plan.actors()) inputs.put(actor.id(), actor.inputTopic());
+        var control = new ArrayList<ControlLaneReport.Receipt>();
+        var reads = new ArrayList<ActorReadReport.Read>();
+        for (var report : reports) {
+            if (report instanceof ControlLaneReport c) control.addAll(c.receipts());
+            else if (report instanceof ActorReadReport r) reads.addAll(r.reads());
+            else throw new IllegalArgumentException("a report of a family that cannot be admitted one action at a time: " + report.getClass().getSimpleName());
+        }
+        for (var receipt : control) if (!actions.containsKey(receipt.action())) throw new IllegalArgumentException("a control receipt for '" + receipt.action() + "', which is not yet reached");
+        for (var read : reads) if (!actions.containsKey(read.action())) throw new IllegalArgumentException("a read receipt for '" + read.action() + "', which is not yet reached");
+        ControlLaneAdmission.validate(plan.topic(), inputs, actions, control, false);
+        ActorReadAdmission.validate(plan.topic(), actions, reads);
+        boolean has = control.stream().anyMatch(r -> r.action().equals(action)) || reads.stream().anyMatch(r -> r.action().equals(action));
+        if (receiptRequired(current.action()) && !has) throw new IllegalArgumentException("missing receipt for action '" + action + "'");
+        if (!receiptRequired(current.action()) && has) throw new IllegalArgumentException("action '" + action + "' has no receipt family, yet a receipt was reported for it");
+    }
+
     public static boolean supportsJava(ActorWorkload plan) {
         return plan.operations().stream().allMatch(a -> a instanceof Open || a instanceof Close || a instanceof Checkpoint || a instanceof WireConnect
                 || a instanceof ScopedTopicExchange || a instanceof ProtocolProbePair || a instanceof ShareCoordinatorLookup

@@ -2295,6 +2295,18 @@ service Scenarios {
   rpc PreflightRun(PreflightRunRequest) returns (PreflightRunResponse);
   // Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
   rpc CreateManagedRun(CreateManagedRunRequest) returns (Operation);
+  // The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+  // which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+  // verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+  // never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+  // on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+  // that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+  // external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+  // the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+  rpc CreateBoundRun(CreateBoundRunRequest) returns (Operation);
+  // The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+  // Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+  rpc OpenBindingSession(stream BindingClientMessage) returns (stream BindingHostMessage);
   // A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
   //
   // The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -2420,8 +2432,35 @@ message RunEvent {
     EndpointsPublished endpoints_published = 7;
     CompletionAccepted completion_accepted = 8;
     InterventionRecorded intervention_recorded = 9;
+    // The binding session of a bound run (feature scenario.binding-session.v1; tier 1 for a reader that does not know them): what the session did, so a
+    // result shows which session performed which operation. Transport facts: never a verdict and never evidence of the product's effect.
+    SessionAttached binding_attached = 10;
+    SessionLost binding_lost = 11;
+    SessionReattached binding_reattached = 12;
+    InvocationSent invocation_sent = 13;
+    ReceiptAdmitted receipt_admitted = 14;
+    DeliveryAcked delivery_acked = 15;
+    ReceiptLate receipt_late = 16;
+    InvocationUnknown invocation_unknown = 17;
   }
 }
+
+// A consumer session attached to the run at `epoch` (the first attach, or a take-over of an earlier session).
+message SessionAttached { uint64 epoch = 1; string consumer_instance_id = 2; }
+// The session was lost (the stream dropped, a heartbeat budget was exhausted or it was fenced) while the run was in `state`.
+message SessionLost { uint64 epoch = 1; string state = 2; string cause = 3; }
+// A consumer session re-attached at a higher epoch, fencing the one before.
+message SessionReattached { uint64 epoch = 1; string consumer_instance_id = 2; }
+// The host delivered an Open, Invoke or Intervene: `subject_id` is the invocation id (`<run id>/<action id>`), the intervention id or the open id.
+message InvocationSent { string subject_id = 1; uint32 delivery = 2; uint64 epoch = 3; }
+// The receipt for `subject_id` was admitted by the same contract as every receipt (a claim, never evidence).
+message ReceiptAdmitted { string subject_id = 1; uint64 epoch = 2; }
+// The consumer acknowledged a delivery: it recorded it in its journal and is about to act. Not a receipt and never evidence.
+message DeliveryAcked { string subject_id = 1; uint32 delivery = 2; uint64 epoch = 3; }
+// A receipt arrived after the host had decided otherwise (a cancel, a deadline or the end of the run): recorded, never admitted.
+message ReceiptLate { string subject_id = 1; uint64 epoch = 2; string reason = 3; }
+// The effect of `subject_id` cannot be known (the consumer cannot say whether it acted): the run ends INFRASTRUCTURE_ERROR and the action is never repeated.
+message InvocationUnknown { string subject_id = 1; string reason = 2; }
 
 // The run published the bootstrap servers its external workload connects to (feature `scenario.run-sync.v1`). Recorded in the
 // same critical section that publishes them, so a GetRun made after the event has been read already carries them in
@@ -4389,7 +4428,7 @@ message ListManagedExecutorsRequest {
 }
 message ListManagedExecutorsResponse { repeated ManagedExecutorDescriptor executors = 1; }
 // A request to judge a run before it exists (rpc PreflightRun). Exactly one lane is named in `binding`; none set is INVALID_ARGUMENT
-// (there is no default lane to fall back to). Tag 8 is held for the host-driven remote binding (#525, S7b).
+// (there is no default lane to fall back to). `remote_binding` is the host-driven remote binding (#525, S7b).
 message PreflightRunRequest {
   ScenarioDefinition definition = 1;
   // Optional: present asks the target depth (the backend registry and the backend's static answer), absent asks the structural depth.
@@ -4398,6 +4437,7 @@ message PreflightRunRequest {
     google.protobuf.Empty none = 3;                     // the definition declares no workload
     ManagedExecutorReference managed_executor = 4;      // an installed provider executes the plan (CreateManagedRun)
     ActorBinding external = 5;                          // the consumer drives the control lane (CreateRun with an actor binding)
+    BindingDeclaration remote_binding = 8;              // the consumer's registered operations, invoked by the host (CreateBoundRun; feature scenario.binding-session.v1)
   }
   repeated string required_features = 6;                // must include scenario.preflight.v1, and scenario.managed-execution.v1 for a managed binding
   string host_instance_id = 7;
@@ -4463,6 +4503,212 @@ message PreflightDiagnostic {
   repeated string missing_capability_ids = 4;
 }
 
+// ---- Host-driven remote binding (#525, S7b; feature scenario.binding-session.v1) ------------------------------------------------
+//
+// KESTREL owns the sequence, the synchronization, the faults, the witnesses and the verdict. The consumer registers the operations (and the
+// interventions) it supports, receives ONE typed invocation at a time carrying the INPUTS of the operation (never what the experiment expects
+// to observe, never a recipe, a checkpoint list or a next action) and returns what it ACTUALLY observed as a typed receipt. No code is
+// transferred. The session is explicit: attach, open, invoke / intervene, finish, with a delivery acknowledgement distinct from a receipt,
+// a heartbeat, reattach under a higher epoch that fences the session before it, and a redelivery rule that never repeats an effect that
+// may have happened.
+
+// The operations a consumer registers (a declaration of what it can perform, not a promise that a run will pass) and the actual choice it
+// makes for every intervention checkpoint the definition declares.
+message BindingDeclaration {
+  // The kinds of ActorAction the consumer can perform, by the name of the ActorAction.kind field (`open`, `close`, `produce`, ...): a
+  // closed vocabulary, an unknown name is INVALID_ARGUMENT. A plan that needs an operation not named here is UNSUPPORTED at PREFLIGHT.
+  repeated string operations = 1;
+  // One explicit choice per checkpoint the definition declares as an intervention (not a flag): a mismatch with the definition is INVALID.
+  // DIRECT_CONTROL is UNSUPPORTED for a hosted run (there is no control lane for the consumer to act on).
+  repeated InterventionBinding interventions = 2;
+  // Barriers and external runtime profiles the consumer says it supports. No action of a plan signals a barrier and none of a plan is bound to
+  // a runtime profile the host can verify, so a plan that needs one is UNSUPPORTED at PREFLIGHT whatever is declared here.
+  repeated string barriers = 3;
+  repeated string external_runtime_profiles = 4;
+  ClientProfileSpec client_profile = 5;
+  // Self-reported, recorded as such in the run's provenance.
+  string implementation_name = 6;
+  string implementation_version = 7;
+}
+
+message CreateBoundRunRequest {
+  string idempotency_key = 1;
+  ScenarioDefinition definition = 2;
+  repeated string required_features = 3;
+  string host_instance_id = 4;
+  ExecutionTarget target = 5;
+  RunEvidencePolicy evidence_policy = 6;
+  BindingDeclaration binding = 7;
+}
+
+// The whole session protocol. Every message after Attach carries the session `epoch`; the first message must be Attach (anything else is
+// INVALID_ARGUMENT, the stream is ended); exactly one body is set; an unknown body or enum value is never success.
+//
+// A consumer serves a session like this: Attach; answer Open with DeliveryAck then Opened; answer each Invoke with DeliveryAck, then
+// perform the operation, then Receipt (an error response the action describes, such as a Produce answered NOT_ENOUGH_REPLICAS, is an
+// ordinary receipt: an actual); answer Intervene the same way with an InterventionReceipt; answer Finish with Closed; answer Ping with
+// Pong; stop whatever it is doing on Cancel and answer Closed. It MUST write each delivery to its own journal before it acknowledges it and
+// before it acts, and it MUST NOT perform an operation it has already performed because of a redelivery: it reports what it did.
+//
+// The epoch is the consumer's: the first Attach claims any epoch of at least 1, and a reattach claims a strictly higher one. An
+// Attach at an epoch below the one the host accepted is fenced (the host sends Fence and ends the stream); an Attach at the same epoch of
+// a live session is ALREADY_EXISTS. A message of a fenced session is refused and ignored.
+message BindingClientMessage {
+  uint64 epoch = 1;
+  oneof body {
+    BindingAttach attach = 10;
+    BindingOpened opened = 11;
+    BindingReceipt receipt = 12;
+    BindingFailure failure = 13;
+    InterventionReceipt intervention_receipt = 14;
+    BindingBarrierReached barrier = 15;
+    BindingPong pong = 16;
+    BindingResume resume = 17;
+    BindingClosed closed = 18;
+    BindingDetach detach = 19;
+    BindingDeliveryAck delivery_ack = 20;
+  }
+}
+
+message BindingHostMessage {
+  uint64 epoch = 1;
+  oneof body {
+    BindingAttached attached = 10;
+    BindingOpen open = 11;
+    BindingInvoke invoke = 12;
+    BindingIntervene intervene = 13;
+    BindingPing ping = 14;
+    BindingCancel cancel = 15;
+    BindingFinish finish = 16;
+    BindingFence fence = 17;
+  }
+}
+
+message BindingAttach {
+  string run_id = 1;
+  string host_instance_id = 2;
+  repeated string required_features = 3;
+  // The digest the host reported for the declaration (Run.execution.binding.digest): the consumer attaches to the run it declared for.
+  string declaration_digest = 4;
+  // The process that holds the consumer's journal. Only the SAME instance can attest that it never acted on a delivery (rule D3): a fresh
+  // process cannot prove it, and answers UNKNOWN.
+  string consumer_instance_id = 5;
+}
+
+message BindingAttached {
+  Run run = 1;
+  uint32 heartbeat_interval_millis = 2;
+  uint32 reattach_bound_millis = 3;
+  // True when a session attached to this run before this one: the consumer's first message after this one MUST be a Resume saying where it stands
+  // (a process that holds the journal of the session before it attests from it; a fresh process says UNKNOWN). False for the first attach, and
+  // when `run` is already TERMINAL (nothing is redelivered and the stream ends).
+  bool resume_expected = 4;
+}
+
+// The host provisioned the cluster: open the clients. Idempotent by contract (a redelivery under the same `open_id`): close any client already
+// created under the issued prefix, then open again.
+message BindingOpen {
+  // What the consumer's clients connect to: the cluster's bootstrap servers (the same as Run.bootstrap_servers of an external run).
+  repeated string bootstrap_servers = 1;
+  // The host-issued per-run client id prefix: the client of actor `a` uses client id `<prefix>.<a>`, which is how the broker-side evidence of
+  // the consumer's own traffic is attributed to it. A consumer that does not use it leaves attribution-dependent oracles without their
+  // evidence, and the run ends INVALID, never PASSED.
+  string client_id_prefix = 2;
+  uint32 open_bound_millis = 3;
+  string open_id = 4;
+  uint32 delivery = 5;
+  // The topic the experiment's actions address when an action names none: what an in-process binding is given as the plan's topic. It is where the
+  // cluster is to be used, not what the experiment expects; a consumer that reads or writes another topic leaves the experiment's evidence without it.
+  string topic = 6;
+}
+
+// Perform ONE operation. `request` is the closed typed ActorAction with its INPUTS only: every embedded expectation is cleared, and a consumer is
+// never told what is expected. `invocation_id` is `<run id>/<action id>` and never changes across redelivery.
+message BindingInvoke {
+  string invocation_id = 1;
+  ActionRef action = 2;
+  ActorAction request = 3;
+  uint32 deadline_millis = 4;   // relative: min(the action's bound, the run's remaining deadline); no shared clock is assumed
+  uint32 delivery = 5;          // 1 on first delivery
+}
+
+// Perform the product intervention bound to a checkpoint, at most once, then answer with an InterventionReceipt.
+message BindingIntervene {
+  string checkpoint = 1;
+  InterventionBinding choice = 2;
+  string run_id = 3;
+  uint32 bound_millis = 4;
+  string intervention_id = 5;
+  uint32 delivery = 6;
+}
+
+// A delivery reached the consumer and is in its journal: it is about to act. Distinct from a receipt, carries no observation and is never
+// evidence or completion.
+message BindingDeliveryAck {
+  string subject_id = 1;   // the invocation id, the intervention id or the open id
+  uint32 delivery = 2;
+}
+
+message BindingOpened { string open_id = 1; }
+
+// What the consumer ACTUALLY observed for `invocation_id`. `report` carries only this action's typed receipts, in the same envelope as an
+// external completion (`actors` for the acknowledgments of queued sends, `control_receipts`, `reads`, `wire_responses`, keyed by this action's
+// ActionRef) and is admitted by the same contract; `done` is for an action that has no receipt family (it was performed). A receipt is a claim
+// and never substitutes independent evidence.
+message BindingReceipt {
+  string invocation_id = 1;
+  oneof body {
+    BindingDone done = 2;
+    ActorCompletionReport report = 3;
+  }
+}
+message BindingDone {}
+
+enum BindingFailureKind {
+  BINDING_FAILURE_KIND_UNSPECIFIED = 0;
+  BINDING_FAILURE_KIND_UNSUPPORTED = 1;      // an operation it declared but cannot perform
+  BINDING_FAILURE_KIND_UNKNOWN_OUTCOME = 2;  // it cannot say whether it performed the operation
+  BINDING_FAILURE_KIND_INTERNAL = 3;         // the binding itself failed
+}
+
+// The binding itself failing, never an observed Kafka error (that is a receipt). It ends the run INFRASTRUCTURE_ERROR.
+message BindingFailure {
+  string invocation_id = 1;
+  BindingFailureKind kind = 2;
+  string detail = 3;
+}
+
+enum BindingResumeState {
+  BINDING_RESUME_STATE_UNSPECIFIED = 0;
+  BINDING_RESUME_STATE_NOT_SEEN = 1;             // never saw the delivery (attested from the journal of the same consumer instance)
+  BINDING_RESUME_STATE_RECEIVED_NOT_STARTED = 2; // saw it, and had not started (attested from that journal)
+  BINDING_RESUME_STATE_STARTED = 3;              // is performing it and will send a receipt
+  BINDING_RESUME_STATE_COMPLETED = 4;            // performed it: `receipt` or `intervention_receipt` is the stored one
+  BINDING_RESUME_STATE_UNKNOWN = 5;              // cannot say (a fresh process, a lost journal)
+  BINDING_RESUME_STATE_OPEN_DONE = 6;            // the Open is done: the clients are open
+}
+
+// Mandatory on every reattach, and the first message after it: the state of the one outstanding subject (an Open, an Invoke or an Intervene) the
+// consumer holds a delivery of, named by `subject_id`. A consumer that holds no unsettled delivery (it never saw the host's last one, or it is a fresh
+// process with no journal) names none: NOT_SEEN says it holds nothing unsettled (attested only by the process that holds the journal), UNKNOWN says
+// it cannot say. Every other state names its subject.
+message BindingResume {
+  string subject_id = 1;
+  BindingResumeState state = 2;
+  BindingReceipt receipt = 3;
+  InterventionReceipt intervention_receipt = 4;
+}
+
+message BindingClosed {}
+message BindingDetach {}
+message BindingPing { uint64 nonce = 1; }
+message BindingPong { uint64 nonce = 1; }
+message BindingCancel { string subject_id = 1; string reason = 2; }
+message BindingFinish {}
+message BindingFence { uint64 current_epoch = 1; }
+// A declared external barrier was reached. A plan never needs one, so this is refused INVALID_ARGUMENT and ends the run INFRASTRUCTURE_ERROR.
+message BindingBarrierReached { string name = 1; }
+
 message CreateManagedRunRequest {
   string idempotency_key = 1;
   ScenarioDefinition definition = 2;
@@ -4510,6 +4756,22 @@ message ExecutionProvenance {
   optional string implementation_version = 2;
   // PROPOSED: present only for managed execution, fixed at admission; a client profile is not wire evidence.
   ManagedExecutorDescriptor managed_executor = 3;
+  // Present only on a run executed by a consumer's registered binding (CreateBoundRun), fixed at admission.
+  BindingProvenance binding = 4;
+}
+
+enum BindingKind {
+  BINDING_KIND_UNSPECIFIED = 0;
+  BINDING_KIND_REMOTE_SESSION = 1;   // the consumer's implementation, invoked by the host over OpenBindingSession
+}
+
+// What performed the operations of a bound run. The implementation name and version are what the consumer SAID (self-reported, a label and
+// never evidence); the digest is the host's own digest of the declaration the run was admitted with.
+message BindingProvenance {
+  BindingKind kind = 1;
+  string digest = 2;
+  string implementation_name = 3;
+  string implementation_version = 4;
 }
 
 message CreateRunResult {

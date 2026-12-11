@@ -37,6 +37,8 @@ public final class ScenarioFeatureRequirements {
     public static final String STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
     /** Executing a plan by an installed provider (the managed lane). */
     public static final String MANAGED_EXECUTION = "scenario.managed-execution.v1";
+    /** Executing a plan by the consumer's own registered operations, invoked by the host over a binding session (the remote operation binding). */
+    public static final String BINDING_SESSION = "scenario.binding-session.v1";
     /** Typed control-lane reports and the actor binding. */
     public static final String ACTOR_REPORT = "scenario.actor-report.v1";
     /** The data reads a typed plan declares. */

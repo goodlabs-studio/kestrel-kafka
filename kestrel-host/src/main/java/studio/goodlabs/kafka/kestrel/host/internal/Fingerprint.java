@@ -197,6 +197,25 @@ final class Fingerprint {
         return retainEvidence ? sha256("run-creation-retain-terminal/v1\n" + base) : base;
     }
 
+    /**
+     * The identity of what a consumer declared it can perform (a host-driven binding): the operations and barriers and runtime profiles as
+     * sets, the intervention choices in the order the definition declares them, the client profile and the self-reported name and version.
+     * It is the digest the consumer attaches with and the one the run reports in its provenance.
+     */
+    static String ofBindingDeclaration(RemoteProto.BindingDeclaration declaration) {
+        var canonical = new StringBuilder("binding-declaration/v1\n");
+        field(canonical, "operations", framedAll(new java.util.TreeSet<>(declaration.getOperationsList())));
+        var choices = new java.util.ArrayList<String>();
+        for (var choice : declaration.getInterventionsList()) choices.add(framed(choice.getCheckpoint()) + framed(choice.getMode().name()) + framed(choice.getActionId()));
+        field(canonical, "interventions", framedAll(choices));
+        field(canonical, "barriers", framedAll(new java.util.TreeSet<>(declaration.getBarriersList())));
+        field(canonical, "profiles", framedAll(new java.util.TreeSet<>(declaration.getExternalRuntimeProfilesList())));
+        var profile = declaration.getClientProfile();
+        field(canonical, "client", framed(profile.getLibrary()) + framedAll(new java.util.TreeSet<>(profile.getModesList())));
+        field(canonical, "implementation", framed(declaration.getImplementationName()) + framed(declaration.getImplementationVersion()));
+        return sha256(canonical.toString());
+    }
+
     static String ofActorBinding(RemoteProto.ActorBinding binding) {
         // No maps, secrets or unknown fields; order is validated against the definition.
         return sha256("actor-binding/v1\n" + java.util.Base64.getEncoder().encodeToString(binding.toByteArray()));

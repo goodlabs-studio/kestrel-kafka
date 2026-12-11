@@ -38,7 +38,7 @@ final class ActorReports {
         return binding;
     }
 
-    private static ActorBinding.Intervention intervention(RemoteProto.InterventionBinding binding) {
+    static ActorBinding.Intervention intervention(RemoteProto.InterventionBinding binding) {
         var mode = switch (binding.getMode()) {
             case INTERVENTION_MODE_DIRECT_CONTROL -> ActorBinding.Mode.DIRECT_CONTROL;
             case INTERVENTION_MODE_EXTERNAL -> ActorBinding.Mode.EXTERNAL;

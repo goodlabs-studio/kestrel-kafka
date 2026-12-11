@@ -1,0 +1,10 @@
+experiment produce.unknown-producer-recovery 1
+digest sha-256:4abe0a68462f3d7ea4a6f2cc5a8a887e5b2fabbc164db5ef0207a63dd0bd4795
+outcome PASSED
+assertion complete log values at complete-log true
+assertion no missing or extra appends true
+assertion producer identity recovery orders-0 true
+lane arrived:before
+lane resumed:before
+lane arrived:recovered
+lane resumed:recovered
