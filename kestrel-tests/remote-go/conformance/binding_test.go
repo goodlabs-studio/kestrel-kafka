@@ -7,6 +7,8 @@ package conformance
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,6 +153,12 @@ func (f *fixture) attachWith(t *testing.T, epoch uint64, attach *remotev1.Bindin
 func (b *boundStream) say(m *remotev1.BindingClientMessage) {
 	b.t.Helper()
 	if err := b.stream.Send(m); err != nil {
+		// Send ends with io.EOF when the stream is already over, and says nothing of why: the host's answer (a refusal, or the run's end that the
+		// consumer is told) is what Recv returns, and the reader goroutine has queued it for the test to read. A host that ended the stream before this
+		// message was written is not a failure of the sender; only another error is.
+		if errors.Is(err, io.EOF) {
+			return
+		}
 		b.t.Fatalf("sending to the host: %v", err)
 	}
 }
@@ -874,5 +882,25 @@ func TestC250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCall
 	}
 	if m := late.nextOrEnd(); m.err == nil {
 		t.Fatalf("the stream ends after it: %v", m.host)
+	}
+}
+
+// endedStream is a session the host has already ended: Send says only io.EOF, and the status that ended it is what Recv returns.
+type endedStream struct {
+	remotev1.Scenarios_OpenBindingSessionClient
+	status error
+}
+
+func (e *endedStream) Send(*remotev1.BindingClientMessage) error { return io.EOF }
+func (e *endedStream) Recv() (*remotev1.BindingHostMessage, error) { return nil, e.status }
+
+// A message written to a stream the host has already ended is not a failure of the writer: the answer is read from the stream, and it is the host's.
+func TestASendToAStreamTheHostHasEndedLeavesTheHostsAnswerToBeRead(t *testing.T) {
+	ended := status.Error(codes.FailedPrecondition, "the run has ended")
+	b := &boundStream{t: t, stream: &endedStream{status: ended}, cancel: func() {}, in: make(chan boundMessage, 1), epoch: 1}
+	b.closed() // would fail the test with "sending to the host: EOF" if the end of the stream were taken for the sender's failure
+	_, err := b.stream.Recv()
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("the host's status is what the stream returns: %v", err)
 	}
 }

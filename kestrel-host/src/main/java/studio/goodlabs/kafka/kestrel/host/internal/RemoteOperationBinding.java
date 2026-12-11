@@ -52,34 +52,58 @@ final class RemoteOperationBinding implements OperationBinding {
     @Override public Session open(ActorWorkload actors, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
         var open = RemoteProto.BindingOpen.newBuilder().addAllBootstrapServers(List.of(endpoints.asBootstrapServers().split(",")))
                 .setClientIdPrefix("kestrel-" + context.runId()).setTopic(actors.topic()).build();
-        var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open, session.limits().openMillis()));
-        if (!(resolved instanceof BindingMachine.Resolved.Opened)) throw unexpected(resolved);
+        try {
+            var resolved = call(new BindingMachine.In.OpenCommand(context.runId() + "/open", open, session.limits().openMillis()));
+            if (!(resolved instanceof BindingMachine.Resolved.Opened)) throw unexpected(resolved);
+        } catch (Throwable notOpened) {
+            // The consumer may have opened clients the host never heard of: no session exists to close, so the consumer is released here, within its bound.
+            try { release(); } catch (RuntimeException unreleased) { notOpened.addSuppressed(unreleased); }
+            throw notOpened;
+        }
         return new Performed();
     }
 
     /** The engine's one command, awaited on the engine's own thread; an interrupt is the run being cancelled or out of time, and the session is told which. */
     private BindingMachine.Resolved call(BindingMachine.In command) throws Exception {
-        CompletableFuture<BindingMachine.Resolved> future = session.lane().command(command);
+        return EngineWait.await(session.lane().command(command),
+                () -> session.lane().submit(session.cancelRequested() ? new BindingMachine.In.CancelRequested() : new BindingMachine.In.RunDeadline()),
+                session.limits().cleanupMillis());
+    }
+
+    /**
+     * Releases the consumer: {@code Finish} after a run that went well, {@code Cancel} after one that did not, and the consumer's own confirmation is
+     * awaited within the cleanup bound. An interrupt does not shorten it (a cancelled run still releases what it holds), and it is done for a run whose
+     * clients were being opened as much as for one whose session opened: the consumer may hold either.
+     */
+    private void release() {
+        boolean interrupted = false;
         try {
-            var resolved = future.get();
-            if (resolved instanceof BindingMachine.Resolved.Ended ended) throw ending(ended.ending());
-            return resolved;
-        } catch (InterruptedException interrupted) {
-            session.lane().submit(session.cancelRequested() ? new BindingMachine.In.CancelRequested() : new BindingMachine.In.RunDeadline());
-            throw interrupted;
-        } catch (ExecutionException failed) {
-            if (failed.getCause() instanceof Exception cause) throw cause;
-            throw failed;
+            CompletableFuture<BindingMachine.Resolved> future = session.lane().command(new BindingMachine.In.FinishCommand());
+            while (true) {
+                try {
+                    var resolved = future.get();
+                    if (resolved instanceof BindingMachine.Resolved.Closed closed && !closed.released() && failedOrIncomplete())
+                        throw new IllegalStateException("the binding did not confirm that it released its clients: " + detail());
+                    return;
+                } catch (InterruptedException again) {
+                    interrupted = true;
+                } catch (ExecutionException failed) {
+                    throw new IllegalStateException("the binding session failed during cleanup", failed.getCause());
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
-    /** What the session's ending is to the engine: a failure of the binding is an infrastructure failure, a refused receipt is an unusable observation. */
-    private static Exception ending(BindingMachine.Ending ending) {
-        return switch (ending.kind()) {
-            case INFRASTRUCTURE -> new IllegalStateException(ending.detail());
-            case INVALID -> new WorkloadDriver.Rejected(ending.detail());
-            case CANCELLED, DEADLINE -> new InterruptedException(ending.detail());
-        };
+    private boolean failedOrIncomplete() {
+        var ending = session.lane().machine().ending();
+        return ending == null || ending.kind() == BindingMachine.EndKind.INFRASTRUCTURE;
+    }
+
+    private String detail() {
+        var ending = session.lane().machine().ending();
+        return ending == null ? "no confirmation within the cleanup bound" : ending.detail();
     }
 
     private static IllegalStateException unexpected(BindingMachine.Resolved resolved) {
@@ -120,35 +144,6 @@ final class RemoteOperationBinding implements OperationBinding {
          * Releases the consumer: {@code Finish} after a run that went well, {@code Cancel} after one that did not, and the consumer's own
          * confirmation is awaited within the cleanup bound. An interrupt does not shorten it (a cancelled run still releases what it holds).
          */
-        @Override public void close() {
-            boolean interrupted = false;
-            try {
-                CompletableFuture<BindingMachine.Resolved> future = session.lane().command(new BindingMachine.In.FinishCommand());
-                while (true) {
-                    try {
-                        var resolved = future.get();
-                        if (resolved instanceof BindingMachine.Resolved.Closed closed && !closed.released() && failedOrIncomplete())
-                            throw new IllegalStateException("the binding did not confirm that it released its clients: " + detail());
-                        return;
-                    } catch (InterruptedException again) {
-                        interrupted = true;
-                    } catch (ExecutionException failed) {
-                        throw new IllegalStateException("the binding session failed during cleanup", failed.getCause());
-                    }
-                }
-            } finally {
-                if (interrupted) Thread.currentThread().interrupt();
-            }
-        }
-
-        private boolean failedOrIncomplete() {
-            var ending = session.lane().machine().ending();
-            return ending == null || ending.kind() == BindingMachine.EndKind.INFRASTRUCTURE;
-        }
-
-        private String detail() {
-            var ending = session.lane().machine().ending();
-            return ending == null ? "no confirmation within the cleanup bound" : ending.detail();
-        }
+        @Override public void close() { release(); }
     }
 }
