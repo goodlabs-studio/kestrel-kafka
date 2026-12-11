@@ -33,3 +33,5 @@ kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kf
 kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ManagedReuseWorkflowTest.java
 kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/AuthoredPlanWorkflowTest.java
 kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ComposeWorkflowTest.java
+kestrel-tests/remote-go/reference-binding/orderpublisher.go
+kestrel-tests/remote-go/workflows/workflow_bind_test.go
