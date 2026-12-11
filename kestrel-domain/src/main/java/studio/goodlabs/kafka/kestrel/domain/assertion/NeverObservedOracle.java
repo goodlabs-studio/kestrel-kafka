@@ -89,4 +89,11 @@ public final class NeverObservedOracle implements EvidenceAssertion {
         }
         return AssertionResult.pass(name());
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof NeverObservedOracle that && java.util.Objects.equals(api, that.api) && java.util.Objects.equals(error, that.error);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(api, error); }
 }

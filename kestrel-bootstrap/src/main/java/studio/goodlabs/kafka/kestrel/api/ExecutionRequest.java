@@ -48,11 +48,10 @@ public sealed interface ExecutionRequest {
     }
 
     /**
-     * A draft of a catalogue entry. The entry is first checked against the catalogue's own registration of its exact revision
-     * ({@link Catalogue#verify}), so the run's provenance can name that revision and its bound arguments.
+     * A draft of a catalogue entry. The entry is checked against the catalogue's own registration of its exact revision when the
+     * definition source is built ({@link DefinitionSource.Portable}), so the run's provenance can name that revision and its bound arguments.
      */
     static Draft.Portable of(Catalogue.Entry entry) {
-        Catalogue.verify(entry);
         return new Draft.Portable(new DefinitionSource.Portable(entry.definition(), Optional.of(entry)), null, RunPolicy.defaults());
     }
 

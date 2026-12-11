@@ -68,4 +68,11 @@ public final class NoLossOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name())
                 : AssertionResult.fail(name(), lost.size() + " acknowledged input(s) are not in the log: " + lost);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof NoLossOracle that && java.util.Objects.equals(logWitnesses, that.logWitnesses);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(logWitnesses); }
 }

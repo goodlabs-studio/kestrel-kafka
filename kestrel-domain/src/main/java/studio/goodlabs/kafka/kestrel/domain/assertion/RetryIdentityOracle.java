@@ -188,4 +188,11 @@ public final class RetryIdentityOracle implements EvidenceAssertion {
         if (!clean && unknown) throw new AssertionEvidenceException("retry response errors are incomplete");
         return clean ? AssertionResult.pass(name()) : AssertionResult.fail(name(), "no clean retry response before checkpoint");
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof RetryIdentityOracle that && java.util.Objects.equals(rule, that.rule) && java.util.Objects.equals(partition, that.partition) && java.util.Objects.equals(after, that.after) && java.util.Objects.equals(appliedErrorCode, that.appliedErrorCode) && java.util.Objects.equals(beforeApply, that.beforeApply) && java.util.Objects.equals(nonIdempotent, that.nonIdempotent);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(rule, partition, after, appliedErrorCode, beforeApply, nonIdempotent); }
 }
