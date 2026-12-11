@@ -62,6 +62,9 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * enforces can be shown to bite. A double for the runner's tests, not a simulator.
  */
 final class ScriptedCluster implements ClusterBackend {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
     static final Set<CapabilityId> EVERYTHING = Set.of(
             CoreCapabilities.FAULT_ARMING,

@@ -54,6 +54,9 @@ class DeleteOnlyBackendContractTest
     public ClusterBackend createBackend() {
         InMemoryBackend delegate = new InMemoryBackend();
         return new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
             @Override
             public BackendCapabilities capabilities() {
                 return CAPABILITIES;

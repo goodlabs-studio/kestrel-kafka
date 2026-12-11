@@ -138,7 +138,7 @@ final class RemoteScenarios {
         }
 
         RemoteProto.ExecutionProvenance provenance() {
-            // The Java ports do not report the backend implementation's version, and the host never invents one.
+            // The backend's version is known only once the run has created its backend: HostRuns.Run adds it. The host never invents one.
             var wire = RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend());
             // Fixed at admission and present only on a managed run; the profile is a declaration, not wire evidence.
             managed.ifPresent(descriptor -> wire.setManagedExecutor(managedExecutor(descriptor)));

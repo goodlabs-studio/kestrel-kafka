@@ -83,6 +83,9 @@ class TlsContractBitesTest {
         Map<String, ClusterSession> inners = new ConcurrentHashMap<>(); // the double's own sessions, which its helpers need
         java.util.function.UnaryOperator<ClusterSession> real = s -> inners.get(s.id().value());
         ClusterBackend backend = new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
             @Override
             public BackendCapabilities capabilities() {
                 return inner.capabilities();

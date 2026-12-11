@@ -328,8 +328,8 @@ final class HostRuns {
                 result = executeManaged(run);
             } else {
                 ExecuteScenario executing = run.plan.externalWorkload()
-                        ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control)
-                        : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options());
+                        ? KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run.control, run.control, run::backendIdentified)
+                        : KestrelBootstrap.executeScenarioOn(registry, run.launch.target().backend(), run.launch.target().options(), run::backendIdentified);
                 result = executing.run(run.launch.scenario(), run.progress);
             }
         } catch (IllegalArgumentException refused) {
@@ -363,7 +363,7 @@ final class HostRuns {
         if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());
         var plan = run.plan.actorWorkload().orElseThrow();
         var driver = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.driver(plan, executor, run::managedCompleted);
-        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver).run(run.launch.scenario(), run.progress);
+        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, run::backendIdentified).run(run.launch.scenario(), run.progress);
     }
 
     private record FinalClaim(RemoteProto.WorkloadReport legacy, RemoteProto.ActorCompletionReport actors) {}
@@ -438,6 +438,23 @@ final class HostRuns {
         private List<StepResult> finalSteps = List.of();
         private int publishedStepChanges;
 
+        /**
+         * The implementation version of the backend this run created, once it has: told by the run's own thread as soon as the backend
+         * exists. Empty until then and when the backend states it does not know it; the host never invents one.
+         */
+        private volatile Optional<String> backendVersion = Optional.empty();
+
+        void backendIdentified(Optional<String> version) {
+            backendVersion = version;
+        }
+
+        /** What the run executed on: the backend the target named, and the version that backend reports once the run has created it. */
+        RemoteProto.ExecutionProvenance executionProvenance() {
+            var wire = launch.provenance().toBuilder();
+            backendVersion.ifPresent(wire::setImplementationVersion);
+            return wire.build();
+        }
+
         Run(String id, RemoteScenarios.Launch launch) {
             this.id = id;
             this.launch = launch;
@@ -474,7 +491,7 @@ final class HostRuns {
 
         private RemoteProto.Run snapshotForEvidence() {
             var builder = RemoteProto.Run.newBuilder().setRunId(id).setProvenance(plan.provenance())
-                    .setExecution(launch.provenance()).setOutcome(outcome);
+                    .setExecution(executionProvenance()).setOutcome(outcome);
             if (finalEvidence != null) builder.setEvidence(finalEvidence);
             return builder.build();
         }
@@ -581,7 +598,7 @@ final class HostRuns {
         synchronized RemoteProto.Run snapshot() {
             var lane = control.snapshot();
             RemoteProto.Run.Builder run = RemoteProto.Run.newBuilder().setRunId(id).setState(state).setWorkloadSignalled(lane.completed())
-                    .setProvenance(plan.provenance()).setExecution(launch.provenance())
+                    .setProvenance(plan.provenance()).setExecution(executionProvenance())
                     .addAllSignalledBarriers(lane.barriers())
                     .addAllWorkloadCheckpoints(lane.checkpoints())
                     .addAllArrivedWorkloadCheckpoints(lane.arrived())
@@ -744,9 +761,9 @@ final class HostRuns {
             exportDocument = EvidenceExport.toJson(new ScenarioResult(result.outcome(), result.selection(), finalSteps, progress.evidence()),
                             new EvidenceExport.Provenance(plan.provenance().getDigest(), plan.provenance().getSchemaVersion(),
                                     plan.provenance().getName(), plan.provenance().getRevision(), plan.provenance().getParametersMap(),
-                                    plan.provenance().getRequiredCapabilityIdsList(), launch.provenance().getBackend(),
-                                    launch.provenance().hasImplementationVersion()
-                                            ? Optional.of(launch.provenance().getImplementationVersion()) : Optional.empty()))
+                                    plan.provenance().getRequiredCapabilityIdsList(), executionProvenance().getBackend(),
+                                    executionProvenance().hasImplementationVersion()
+                                            ? Optional.of(executionProvenance().getImplementationVersion()) : Optional.empty()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8);
             RemoteProto.RunTerminal.Builder terminal = RemoteProto.RunTerminal.newBuilder().setOutcome(wire);
             if (finalEvidence != null) {

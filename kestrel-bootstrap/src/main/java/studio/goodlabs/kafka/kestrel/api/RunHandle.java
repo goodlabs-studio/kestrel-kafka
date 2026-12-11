@@ -62,6 +62,7 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     }
     static final Duration CLOSE_BOUND = Duration.ofSeconds(15);
     private final RunProvenance provenance;
+    private final Supplier<Optional<String>> backendVersion;
     private final StepProgress progress = StepProgress.create();
     private final Thread worker;
     private final Runnable onCancel;
@@ -80,7 +81,17 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     }
     RunHandle(RunProvenance provenance, java.util.function.Function<StepProgress, ScenarioResult> execute, Supplier<R> report,
             RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
+        this(provenance, Optional::empty, execute, report, retention, onCancel, onTerminal);
+    }
+    /** {@code backendVersion}: what the run has learned of its backend's implementation version (empty until it created its backend). */
+    RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
+            Supplier<R> report, RunOptions.EvidenceRetention retention) {
+        this(provenance, backendVersion, execute, report, retention, () -> {}, () -> {});
+    }
+    RunHandle(RunProvenance provenance, Supplier<Optional<String>> backendVersion, java.util.function.Function<StepProgress, ScenarioResult> execute,
+            Supplier<R> report, RunOptions.EvidenceRetention retention, Runnable onCancel, Runnable onTerminal) {
         this.provenance = Objects.requireNonNull(provenance, "provenance");
+        this.backendVersion = Objects.requireNonNull(backendVersion, "backendVersion");
         this.onCancel = Objects.requireNonNull(onCancel);
         this.onTerminal = Objects.requireNonNull(onTerminal);
         var evidence = new AtomicReference<Evidence>();
@@ -110,8 +121,9 @@ public final class RunHandle<R extends WorkloadObservations> implements AutoClos
     }
     void start() { worker.start(); }
     private synchronized boolean cancelled() { return cancelled; }
-    /** Definition and execution identity; remains readable after terminal cleanup and close. */
-    public RunProvenance provenance() { return provenance; }
+    /** Definition and execution identity; remains readable after terminal cleanup and close. The backend's implementation version is
+     * part of it once the run has created its backend, and stays empty when the backend does not know its version. */
+    public RunProvenance provenance() { return provenance.withImplementationVersion(backendVersion.get()); }
     /** The current state; non-blocking. */
     public synchronized State state() { return state; }
     /** A snapshot of what became of each step so far, in commit order. Safe to call while the run executes; once the run is

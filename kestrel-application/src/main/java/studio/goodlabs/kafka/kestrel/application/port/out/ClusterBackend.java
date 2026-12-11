@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.domain.capability.BackendCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.CompatibilityRequirement;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -19,6 +20,18 @@ public interface ClusterBackend {
 
     /** What this backend can ever do, regardless of configuration. */
     BackendCapabilities capabilities();
+
+    /**
+     * The version of the backend implementation that actually serves this backend (the simulator the sidecar reports, or the
+     * broker release a real cluster is started with), for a run's provenance. It is never invented and never blank: a backend that
+     * does not know its version answers {@link Optional#empty()}, which is the explicit statement that it is unknown. Every backend
+     * states it; there is no default, so none can leave it unconsidered.
+     *
+     * <p>It may have to reach the backend to know (a sidecar is started and negotiated with), as {@link #capabilities()} may, and
+     * it provisions no cluster. A backend that cannot tell because it cannot be reached answers {@link Optional#empty()} rather
+     * than failing: the failure belongs to the run that needs the backend.
+     */
+    Optional<String> implementationVersion();
 
     /**
      * Whether this backend can run {@code spec} with the {@code required} capabilities.

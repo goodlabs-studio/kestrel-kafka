@@ -155,6 +155,9 @@ final class ConsumerContractCases {
             public String name() { return "gated"; }
             public ClusterBackend create(Map<String,String> options) {
                 return new ClusterBackend() {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
                     public BackendCapabilities capabilities() { return BackendCapabilities.none(); }
                     public PreflightResult preflight(ClusterSpecification spec, Set<CapabilityRequirement> required) { return new PreflightResult.Supported(); }
                     public ClusterSession start(ClusterSpecification spec) {

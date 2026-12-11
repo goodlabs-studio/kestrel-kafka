@@ -70,6 +70,9 @@ class RegistryOwnershipTest {
 
     /** A backend whose starts can be suspended and whose closes can be made to fail. */
     private static final class ControllableBackend implements ClusterBackend {
+        /** A test double or stub states no implementation version: unknown, explicitly. */
+        @Override public java.util.Optional<String> implementationVersion() { return java.util.Optional.empty(); }
+
 
         final AtomicInteger starts = new AtomicInteger();
         final AtomicInteger closes = new AtomicInteger();

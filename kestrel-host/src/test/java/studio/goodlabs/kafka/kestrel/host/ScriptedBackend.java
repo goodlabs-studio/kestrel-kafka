@@ -55,6 +55,14 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
  * event was delivered, as the port promises. A double for the host's semantics, not a simulator.
  */
 final class ScriptedBackend implements ClusterBackend, BackendProvider {
+    /** The implementation version this double reports: unknown (empty) unless a test says what it is. */
+    volatile java.util.Optional<String> implementationVersion = java.util.Optional.empty();
+
+    @Override
+    public java.util.Optional<String> implementationVersion() {
+        return implementationVersion;
+    }
+
 
     /**
      * The time this backend stamps its events with. Nothing the host does or a test asserts reads a stamp, so a fixed clock makes
