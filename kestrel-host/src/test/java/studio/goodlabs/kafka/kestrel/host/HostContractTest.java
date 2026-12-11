@@ -8941,13 +8941,14 @@ class HostContractTest {
         var descriptor = new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor(reference, "installed, executes nothing", client);
         return new studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public studio.goodlabs.kafka.kestrel.api.ActorExecutor create() {
-                return new studio.goodlabs.kafka.kestrel.api.ActorExecutor() {
+            @Override public studio.goodlabs.kafka.kestrel.api.OperationBinding create() {
+                return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
+                    @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return client; }
                     @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
                             studio.goodlabs.kafka.kestrel.api.ExecutionTarget target) { return java.util.Optional.of("this test executor runs no plan"); }
                     @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan,
-                            studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) { throw new AssertionError("never opened"); }
+                            studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("never opened"); }
                 };
             }
         };

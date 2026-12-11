@@ -24,7 +24,7 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
@@ -230,13 +230,14 @@ class ManagedHostWorkflowTest {
         @Override public Descriptor descriptor() {
             return new Descriptor(new Reference("blocking-test", "1"), "holds its first action", delegate.clientProfile());
         }
-        @Override public ActorExecutor create() {
-            return new ActorExecutor() {
+        @Override public OperationBinding create() {
+            return new OperationBinding() {
                 @Override public ClientProfile clientProfile() { return delegate.clientProfile(); }
+                @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                 @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) {
                     return delegate.unsupported(definition, target);
                 }
-                @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) {
+                @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
                     return new Session() {
                         @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, ActorWorkload.Action action) throws Exception {
                             entered.countDown();
@@ -273,11 +274,12 @@ class ManagedHostWorkflowTest {
         var descriptor = new ActorExecutorProvider.Descriptor(reference, "claims every plan", ClientProfile.undeclared());
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public ActorExecutor create() {
-                return new ActorExecutor() {
+            @Override public OperationBinding create() {
+                return new OperationBinding() {
                     @Override public ClientProfile clientProfile() { return ClientProfile.undeclared(); }
+                    @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public java.util.Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return java.util.Optional.empty(); }
-                    @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) { throw new AssertionError("a refused plan must never be provisioned or opened"); }
+                    @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a refused plan must never be provisioned or opened"); }
                 };
             }
         };

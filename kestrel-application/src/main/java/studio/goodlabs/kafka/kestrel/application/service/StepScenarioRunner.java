@@ -1610,6 +1610,9 @@ public final class StepScenarioRunner implements ScenarioRunner {
                 } catch (CompletionException e) {
                     cause = e.getCause();
                 }
+                if (cause instanceof WorkloadDriver.Rejected rejected) {
+                    throw new Abort(new ScenarioOutcome.Invalid("the workload's observations are unusable as evidence: " + rejected.getMessage()));
+                }
                 throw new Abort(new ScenarioOutcome.InfrastructureError(
                         "the workload failed: " + cause.getClass().getSimpleName() + ": " + cause.getMessage()));
             }

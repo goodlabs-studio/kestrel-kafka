@@ -1855,7 +1855,7 @@ public final class HostCore {
         var descriptor = managedDescriptor(reference);
         var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
         var target = managedTarget(request.hasTarget(), request.getTarget());
-        final studio.goodlabs.kafka.kestrel.api.ActorExecutor executor;
+        final studio.goodlabs.kafka.kestrel.api.OperationBinding executor;
         try { executor = managed.create(reference); }
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());

@@ -1,8 +1,8 @@
 # The four consumer workflows
 
-Choose a workflow according to what you want to reuse and which code you need to exercise. The excerpts below use the public `Kestrel` facade and come from repository acceptance tests against kfake; they are not standalone packaged examples. KESTREL owns the generic Kafka verdict, while your harness owns application-specific assertions.
+Choose a workflow according to what you want to reuse and which code you need to exercise. The excerpts below use the public `Kestrel` facade and come from repository acceptance tests against kfake; they are not standalone packaged examples. KESTREL owns the generic Kafka verdict and the experiment's sequence, while your implementation owns its own operations and application-specific assertions.
 
-Java and the remote API express the same semantics. The remote equivalents are `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, `Scenarios.PreflightRun` and `CreateManagedRun`, `Scenarios.ComposeScenario`, and `CreateRun` with `SignalRun` for a consumer-owned client (see [the remote mapping](../../design/java-remote-mapping.md)). A Go consumer runs the same workflows in `consumer_workflow_test.go` and `managed_test.go`.
+Java and the remote API express the same semantics. The remote equivalents are `Catalogue.ListScenarioDescriptors` and `InstantiateScenario`, `Scenarios.PreflightRun` and `CreateManagedRun`, `Scenarios.ComposeScenario`, and `CreateRun` with `SignalRun` for a consumer-owned client (see [the remote mapping](../../design/java-remote-mapping.md)). A Go consumer runs the same workflows in `consumer_workflow_test.go` and `managed_test.go`. **Binding your own implementation is Java only today** (the sections below): a remote consumer's own client runs on the external lane (`CreateRun` with `SignalRun`) until the host-driven binding session of #525 slice S7b exists, and that is a stated gap, not an equivalence.
 
 ## Reuse a catalogue scenario through a managed adapter
 
@@ -12,23 +12,73 @@ Discover an exact revision, bind it, preflight the complete plan against an inst
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ManagedReuseWorkflowTest.java:reuse"
 ```
 
-## Test an implementation
+## Test your own implementation
 
-Your own client is the system under test. The harness waits for the run's bootstrap servers (`awaitEndpoints`), drives the plan's declared operations with it, arrives at each declared pause and waits to be resumed (`arriveAndAwaitResume`), then says which operations it performed. Both waits are bounded and return at once if the run ends or is cancelled first, so the harness owns no wait loop. The application is a small publisher; the defect of the defective variant is that it neither retries nor reports its failure.
+Your own client or application is the system under test. You give KESTREL the operations your implementation performs, and the product interventions it can perform; KESTREL runs the experiment. It invokes the operations you declared in the order the experiment declares, handing each one its inputs and nothing the experiment expects, stops at each pause, applies the fault, takes its own witnesses, admits what you report you actually observed and judges the Kafka obligations. You write no endpoint wait, no pause loop, no completion signal and no assertion about Kafka, and your code holds no catalogue identity, pause name, record value or readback position. The application below is a small publisher; the defect of the defective variant is that it neither retries nor reports its failure.
 
 ```java
---8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:system-under-test"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisher.java:system-under-test"
+```
+
+The binding is the one thing you write: an `OperationBinding` that declares the operations and interventions it performs (`capabilities()`), performs each one when KESTREL invokes it (`Session.execute`) and reports what it actually observed (`Session.reports`). It is the same contract the managed Kafka executor implements; the only difference is who wrote it.
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherBinding.java:product-binding"
+```
+
+Running an experiment with it is one request. The experiment is chosen by the request, and the same binding runs every experiment whose operations it declares:
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-implementation"
+```
+
+The defective publisher is judged `Failed` by the engine's retry-identity and state witnesses even though the binding reports everything it did. What the binding reports is a claim: it is admitted against the plan and never substitutes for the broker's own evidence.
+
+**What KESTREL does with a binding that goes wrong.** None of these is a pass, and none of them is told what the experiment expects.
+
+| The binding | Outcome | Where |
+|---|---|---|
+| does not declare an operation the experiment needs, an intervention it is asked to perform, or a plan whose operations have no inputs-only form yet | `Unsupported` at `PREFLIGHT`, naming the actions, with a structured diagnostic (`executor.unsupported`, `executor.interventions-unsupported`, `executor.intervention-unsupported`, `executor.no-inputs-only-form`); no backend or client is created | `scenarios().preflight(request)` and every start |
+| has no choice bound for a checkpoint the experiment declares, or binds one it does not | `Invalid` (`binding.interventions-mismatch`) | preflight |
+| returns no receipt for an observation the plan requires, or one attributed to another action | `Invalid`: an omitted or inadmissible consumer observation is never an infrastructure error and never a pass | at completion |
+| reports an observation that contradicts what the broker recorded | `Failed` on KESTREL's own witnesses | at judgment |
+| throws, or does not perform an intervention it was asked to | `InfrastructureError` naming the cause (an intervention that returns no receipt is `Invalid`); the run does not resume past the pause | at the failure |
+| hangs | bounded by the run's deadline and its cleanup bound; never a pass | at the deadline |
+
+A plan that awaits an external barrier is never bindable, whoever the binding is: no action of a plan signals a barrier, so a binding could signal one only by knowing the recipe. Run such a plan on the external lane.
+
+## Product interventions
+
+An experiment can ask the product to do something at a pause (restart a service, flush a cache). You derive the experiment that declares the pause as an intervention checkpoint, bind the product action your binding performs to it, and KESTREL invokes that action exactly once, at the pause, with the run's stable identity, so the product side can be idempotent. It records the receipt (`RunEvent.InterventionRecorded`), and the receipt must equal the action you bound. KESTREL never retries an intervention and does not claim exactly-once external effects.
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/InterveneWorkflowTest.java:intervene"
+```
+
+The receipt is a claim, never proof of the product's effect. The effect is judged where you declared it: by a KESTREL witness taken at the pause (here, that the record sent before the pause is durable), and by whatever the product verifies about itself inside the intervention. The generic Kafka verdict and the product verdict stay separate: the run must be `Passed`, and your own checks hold as well. An intervention that fails ends the run `InfrastructureError`, one that is not performed is `Invalid`, and neither ever resumes the pause.
+
+## Legacy phase recipes
+
+A retained catalogue revision whose workload is an ordered list of phases (not a typed plan) runs through a `PhaseExecutor`, a Java-only bridge. KESTREL walks the phases; the executor performs the operation of each and reads back, and it holds no pause name and no readback position. The remote API has no counterpart: a remote request for a phase recipe is refused at preflight, and such a recipe is migrated to a typed plan, which both the Java and the remote binding run (the bridge is removed after the last phase recipe has a qualified typed successor).
+
+```java
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherPhases.java:phase-executor"
 ```
 
 ```java
---8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:drive-declared-workload"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-phases"
 ```
 
-```java
---8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:test-an-implementation"
-```
+## Own the control lane (advanced)
 
-A completion claim is the harness's own statement, never evidence. The defective publisher is judged `Failed` by the engine's retry-identity and state witnesses even though the harness reports completion.
+When your code must own the sequence (a product loop KESTREL cannot invoke operation by operation, or an experiment that drives the lane by hand) use `startExternal` and the run's bounded waits; see [external integration](external-harness.md). It remains supported and is documented as the advanced path, not as the way to test an implementation.
+
+**Measured, before and after (#525 S7).** The binding itself is 98 lines (the consumer's operations, receipts and readback client; see the design's [measured table](../../design/consumer-api-consolidation.md#143-measured-after-s7-java-operation-binding) for where a target was not met). The baseline is the external-lane test of an implementation (`driveLostResponse`, `awaitState`, `pause`); the counting rule is in [the design](../../design/consumer-api-consolidation.md#142-baseline-measured-on-commit-8c83b0ea-and-targets).
+
+| | Consumer-owned orchestration | Abstractions named by the test | Lifecycle duties | Kafka assertions outside KESTREL | Recipe-specific knowledge in the binding |
+|---|---|---|---|---|---|
+| Before: control lane, typed plan | 35 lines | 8 | 6 | 1 | 5 constants |
+| After: operation binding | 0 lines of lane code (4 to bind the entry, build the request, run and assert) | 5 | 2 | 0 | 0 in the binding (checked by `OperationBindingWorkflowTest`), 1 in the test (which experiment) |
 
 ## Author an experiment with stable action ids
 

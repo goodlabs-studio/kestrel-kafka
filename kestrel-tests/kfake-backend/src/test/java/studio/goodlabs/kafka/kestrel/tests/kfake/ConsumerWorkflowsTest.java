@@ -60,6 +60,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Fragment;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
@@ -81,97 +82,24 @@ class ConsumerWorkflowsTest {
     private static final String CLIENT = "order-publisher/1";
     private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
 
-    // --8<-- [start:system-under-test]
-    /** The application under test: a small publisher a team owns. Its recovery behavior is what the experiment judges. */
-    static final class OrderPublisher implements AutoCloseable {
-        private final KafkaProducer<byte[], byte[]> producer;
-        private final boolean retries;
-
-        OrderPublisher(String bootstrap, boolean resilient) {
-            var config = new Properties();
-            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-            config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
-            config.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
-            config.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, "none");
-            config.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, 50);
-            config.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5_000);
-            config.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 30_000);
-            // The defect: "fire and forget" without idempotence or retries, swallowing the failure it cannot report.
-            config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, resilient);
-            config.put(ProducerConfig.ACKS_CONFIG, resilient ? "all" : "1");
-            if (!resilient) config.put(ProducerConfig.RETRIES_CONFIG, 0);
-            this.producer = new KafkaProducer<>(config);
-            this.retries = resilient;
-        }
-
-        void publish(String topic, int partition, String value) throws Exception {
-            try {
-                producer.send(new ProducerRecord<>(topic, partition, null, value.getBytes(StandardCharsets.UTF_8))).get(60, TimeUnit.SECONDS);
-            } catch (Exception failed) {
-                if (retries) throw failed;
-            }
-        }
-
-        @Override public void close() { producer.close(Duration.ofSeconds(5)); }
-    }
-    // --8<-- [end:system-under-test]
-
-    /** What the application's own consumer receives from the start of the partition, as it saw it: topic, partition, offset, key and value. */
-    private static List<ActorReadReport.ObservedRecord> readBack(String bootstrap, String topic, int expected) {
-        var config = new Properties();
-        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
-        config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
-        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-        var seen = new ArrayList<ActorReadReport.ObservedRecord>();
-        try (var consumer = new KafkaConsumer<byte[], byte[]>(config)) {
-            var partition = new org.apache.kafka.common.TopicPartition(topic, 0);
-            consumer.assign(List.of(partition));
-            consumer.seekToBeginning(List.of(partition));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-            while (seen.size() < expected && System.nanoTime() < deadline)
-                consumer.poll(Duration.ofMillis(200)).forEach(r -> seen.add(new ActorReadReport.ObservedRecord(r.topic(), r.partition(), r.offset(),
-                        r.key() == null ? null : new String(r.key(), StandardCharsets.UTF_8), new String(r.value(), StandardCharsets.UTF_8))));
-        }
-        return seen;
-    }
-
     private static ExecutionTarget target(SidecarProcess sidecar) {
         return new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
     }
 
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
 
-    private static final ActorBinding.Intervention FLUSH = new ActorBinding.Intervention("baseline", ActorBinding.Mode.EXTERNAL, "flush-application-cache");
+    private static final ActorBinding.Intervention FLUSH = new ActorBinding.Intervention("baseline", ActorBinding.Mode.EXTERNAL, OrderPublisherBinding.FLUSH_CACHE);
 
     /**
-     * Executes the plan's declared operations with the consumer's own publisher, in the declared order and at the declared
-     * pauses, and reports which it performed. Ordinals: 1 open, 2 send before, 3 pause baseline, 4 send retried, 5 pause
-     * retried, 6 read back, 7 close.
+     * Runs a definition through the team's own publisher. The binding is told what to do, one operation at a time, in the order the
+     * definition declares; this helper holds no checkpoint, no record and no readback position.
      */
-    // --8<-- [start:drive-declared-workload]
-    private static RunHandle.Result<WorkloadObservations> driveLostResponse(Kestrel kestrel, SidecarProcess sidecar,
-            studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition, boolean resilient, boolean intervene) throws Exception {
-        var binding = ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
-                new ActorBinding("order-harness", intervene ? List.of(FLUSH) : List.of()));
-        try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(definition).on(target(sidecar)).policy(JUDGED).external(binding))) {
-            var bootstrap = run.awaitEndpoints(BOUND).get(0);
-            try (var app = new OrderPublisher(bootstrap, resilient)) {
-                app.publish(TOPIC, 0, "before");
-                run.arriveAndAwaitResume("baseline", intervene ? Optional.of(FLUSH) : Optional.empty(), BOUND);
-                app.publish(TOPIC, 0, "retried");
-                run.arriveAndAwaitResume("retried", BOUND);
-            }
-            // Action 6 declares a read back of both records: report the records the application's own consumer actually received.
-            // The defective application received one, and says so; the host's own judgment of the read does not take the report on trust.
-            var seen = readBack(bootstrap, TOPIC, 2);
-            if (resilient) assertThat(seen).extracting(ActorReadReport.ObservedRecord::value).as("the application's own readback").containsExactly("before", "retried");
-            run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(java.util.stream.IntStream.rangeClosed(1, 7).mapToObj(studio.goodlabs.kafka.kestrel.domain.identity.ActionId::legacy).toList(), List.of("writer"),
-                    List.of(new ActorReadReport(List.of(new ActorReadReport.Read(ActionId.legacy(6), ActorReadReport.Kind.READBACK, ReadIsolation.READ_UNCOMMITTED, 0, seen)))))));
-            return run.await(BOUND);
-        }
+    private static RunHandle.Result<WorkloadObservations> run(Kestrel kestrel, SidecarProcess sidecar, PortableScenario definition, boolean resilient,
+            boolean intervene) throws Exception {
+        var binding = new OrderPublisherBinding(resilient);
+        var request = ExecutionRequest.of(definition).on(target(sidecar)).policy(JUDGED);
+        return kestrel.scenarios().run(intervene ? request.operations(binding, FLUSH) : request.operations(binding), BOUND);
     }
-    // --8<-- [end:drive-declared-workload]
 
     @Test void testAnImplementation() throws Exception {
         try (var sidecar = new SidecarProcess(0);
@@ -179,13 +107,14 @@ class ConsumerWorkflowsTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // --8<-- [start:test-an-implementation]
             var entry = kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", TOPIC));
-            var result = driveLostResponse(kestrel, sidecar, entry.definition(), true, false);
+            var request = ExecutionRequest.of(entry).on(target(sidecar)).policy(JUDGED).operations(new OrderPublisherBinding(true));
+            var result = kestrel.scenarios().run(request, BOUND);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:test-an-implementation]
             assertThat(result.judgedEvidence()).as("a pass rests on independently witnessed evidence").isPresent();
 
-            // A defective implementation is detected by what KESTREL itself observed, not by what the harness reports.
-            var defective = driveLostResponse(kestrel, sidecar, entry.definition(), false, false);
+            // A defective implementation is detected by what KESTREL itself observed, not by what the binding reports.
+            var defective = run(kestrel, sidecar, entry.definition(), false, false);
             assertThat(defective.scenario().outcome()).isInstanceOf(ScenarioOutcome.Failed.class);
             var failed = ((ScenarioOutcome.Failed) defective.scenario().outcome()).assertions();
             assertThat(failed).filteredOn(a -> !a.passed()).as("the retry-identity oracle did not accept the missing retry").isNotEmpty();
@@ -228,10 +157,9 @@ class ConsumerWorkflowsTest {
             // --8<-- [start:compose]
             var composed = kestrel.scenarios().compose(entry, consumerObligation(1));
             var requirements = kestrel.scenarios().inspect(composed);
-            assertThat(kestrel.scenarios().preflight(ExecutionRequest.of(composed).on(target(sidecar)).policy(JUDGED)
-                    .external(ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
-                            new ActorBinding("order-harness", List.of())))).refusal()).isEmpty();
-            var result = driveLostResponse(kestrel, sidecar, composed, true, false);
+            var request = ExecutionRequest.of(composed).on(target(sidecar)).policy(JUDGED).operations(new OrderPublisherBinding(true));
+            assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
+            var result = kestrel.scenarios().run(request, BOUND);
             Kestrel.assertPassed(result.scenario());
             // --8<-- [end:compose]
             assertThat(requirements.union()).isNotEmpty();
@@ -244,14 +172,14 @@ class ConsumerWorkflowsTest {
 
             // The consumer's own obligation can fail on its own: the base still passes, and the composition does not.
             var wrongExpectation = kestrel.scenarios().compose(entry, consumerObligation(5));
-            var outcome = driveLostResponse(kestrel, sidecar, wrongExpectation, true, false).scenario().outcome();
+            var outcome = run(kestrel, sidecar, wrongExpectation, true, false).scenario().outcome();
             assertThat(outcome).isInstanceOf(ScenarioOutcome.Failed.class);
             var judged = ((ScenarioOutcome.Failed) outcome).assertions();
             assertThat(judged).filteredOn(a -> !a.passed()).extracting(AssertionResult::assertion)
                     .containsExactly("the application has sent exactly the record before the pause");
 
             // A defective application still fails the base obligations inside the composition.
-            var defective = driveLostResponse(kestrel, sidecar, composed, false, false).scenario().outcome();
+            var defective = run(kestrel, sidecar, composed, false, false).scenario().outcome();
             assertThat(defective).isInstanceOf(ScenarioOutcome.Failed.class);
             assertThat(((ScenarioOutcome.Failed) defective).assertions()).filteredOn(a -> !a.passed()).extracting(AssertionResult::assertion)
                     .as("the preserved base obligation is what failed").anyMatch(name -> name.contains("retry"));
@@ -259,7 +187,7 @@ class ConsumerWorkflowsTest {
             // A product intervention and an extra witness change what the experiment does: a derived definition, never the original.
             // --8<-- [start:derive]
             var derived = kestrel.scenarios().derive(consumerDerivation(entry, 1));
-            var flushed = driveLostResponse(kestrel, sidecar, derived, true, true);
+            var flushed = run(kestrel, sidecar, derived, true, true);
             Kestrel.assertPassed(flushed.scenario());
             // --8<-- [end:derive]
             assertThat(derived.lineage().orElseThrow().kind()).isEqualTo(studio.goodlabs.kafka.kestrel.domain.scenario.Lineage.Kind.DERIVATION);
@@ -313,7 +241,7 @@ class ConsumerWorkflowsTest {
                 try (var run = kestrel.scenarios().startExternal(request)) {
                     var bootstrap = run.awaitEndpoints(BOUND).get(0);
                     try (var app = new OrderPublisher(bootstrap, true)) {
-                        for (int i = 0; i < appended; i++) app.publish("ledger", 0, "entry-" + i);
+                        for (int i = 0; i < appended; i++) app.publish("ledger", 0, null, "entry-" + i);
                     }
                     run.complete(new ExternalRun.Bare());
                     outcomes.add(run.await(BOUND).scenario().outcome());

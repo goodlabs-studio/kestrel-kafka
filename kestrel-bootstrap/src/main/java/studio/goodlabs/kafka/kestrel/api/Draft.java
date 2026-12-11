@@ -5,8 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import java.util.List;
 import java.util.Objects;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 
 /**
  * An {@link ExecutionRequest} still missing its binding. The drafts are immutable: every step returns a new draft. The target
@@ -35,9 +37,27 @@ public final class Draft {
         public ExecutionRequest.Hosted<WorkloadObservations> managed(ActorExecutorProvider.Reference executor) {
             return hosted(new HostedBinding.Managed(executor));
         }
-        /** The typed actor plan runs through an executor the caller supplies. */
-        public ExecutionRequest.Hosted<WorkloadObservations> operations(ActorExecutor executor) {
-            return hosted(new HostedBinding.Operations(executor));
+        /**
+         * The typed actor plan runs through the caller's own implementation: KESTREL invokes the operations it declares, in the plan's
+         * sequence, with inputs only, and judges what it reports. For a plan that declares intervention checkpoints use
+         * {@link #operations(OperationBinding, ActorBinding.Intervention...)}.
+         */
+        public ExecutionRequest.Hosted<WorkloadObservations> operations(OperationBinding binding) {
+            return hosted(new HostedBinding.Operations(binding, List.of()));
+        }
+        /**
+         * As {@link #operations(OperationBinding)}, with the consumer's explicit choice for each intervention checkpoint the plan declares
+         * (an {@code EXTERNAL} choice names a product action the binding declares), in the plan's order.
+         */
+        public ExecutionRequest.Hosted<WorkloadObservations> operations(OperationBinding binding, ActorBinding.Intervention... interventions) {
+            return hosted(new HostedBinding.Operations(binding, List.of(interventions)));
+        }
+        /**
+         * A retained legacy phase recipe (a catalogue entry whose workload is a list of phases) runs through the caller's
+         * {@link PhaseExecutor}. A Java-only bridge; see {@link PhaseExecutor}.
+         */
+        public ExecutionRequest.Hosted<WorkloadObservations> phases(PhaseExecutor executor) {
+            return hosted(new HostedBinding.Phases(executor));
         }
         /** The caller drives the control lane: start it with {@link Kestrel.ScenarioAccess#startExternal}. */
         public ExecutionRequest.External external(ExternalWorkloadBinding binding) {

@@ -390,7 +390,8 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** Fresh consumer's expected visible prefix at the declared isolation level. */
     public record Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, List<Catalogue.ExpectedRecord> records) implements Action {
-        public Readback { records=nonempty(records); new Catalogue.Readback(isolation,records); }
+        /** A plan's readback states its expected prefix ({@link ActorWorkload} refuses one that does not); only {@link ActionInputs} makes one with no expectation, the inputs a performer is given. */
+        public Readback { Objects.requireNonNull(isolation,"isolation"); records=List.copyOf(records); if(!records.isEmpty()) new Catalogue.Readback(isolation,records); }
         public Readback(List<Catalogue.ExpectedRecord> records) { this(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records); }
     }
     public record TopicRead(String topic,List<Catalogue.ExpectedRecord> records) {
@@ -975,6 +976,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             } else if(action instanceof NoCommittedRecords) {
                 // bounded observation by an independent reader
             } else if(action instanceof Readback || action instanceof ReadTopics) {
+                if(action instanceof Readback r && r.records().isEmpty()) throw new IllegalArgumentException("a readback in a plan states the prefix it expects");
                 // independent bounded client read, no mutation to the named actor lifetimes
             } else if(action instanceof WaitInterval) {
                 // A bounded control-lane interval changes no actor lifecycle.

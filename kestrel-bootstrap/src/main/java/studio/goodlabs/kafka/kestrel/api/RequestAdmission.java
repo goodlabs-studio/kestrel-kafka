@@ -66,7 +66,7 @@ final class RequestAdmission {
      * other binding; an unknown managed reference never reaches here ({@link #unknownExecutor}). At {@link Preflight.Depth#TARGET}
      * a request not refused before its target is also put to {@code probe}.
      */
-    static Preflight judge(ExecutionRequest request, Optional<ActorExecutor> executor, Preflight.Depth depth, TargetProbe probe) {
+    static Preflight judge(ExecutionRequest request, Optional<OperationBinding> executor, Preflight.Depth depth, TargetProbe probe) {
         return assemble(request, find(request, executor), depth, probe);
     }
 
@@ -201,25 +201,34 @@ final class RequestAdmission {
     }
 
     /** The terminal outcome a start of the request ends with, empty when no refusal is known. */
-    static Optional<ScenarioOutcome> refusal(ExecutionRequest request, Optional<ActorExecutor> executor) {
+    static Optional<ScenarioOutcome> refusal(ExecutionRequest request, Optional<OperationBinding> executor) {
         return find(request, executor).map(Refusal::outcome);
     }
 
-    private static Optional<Refusal> find(ExecutionRequest request, Optional<ActorExecutor> executor) {
+    private static Optional<Refusal> find(ExecutionRequest request, Optional<OperationBinding> executor) {
         if (request instanceof ExecutionRequest.External external) return external(external);
         var hosted = (ExecutionRequest.Hosted<?>) request;
         if (hosted.definition() instanceof DefinitionSource.Native<?> nativeDefinition) return nativeDefinition(hosted, nativeDefinition);
-        var portable = ((DefinitionSource.Portable) hosted.definition()).definition();
+        var source = (DefinitionSource.Portable) hosted.definition();
+        var portable = source.definition();
         var binding = hosted.binding();
         if (binding instanceof HostedBinding.None) return unbound(hosted, portable);
+        if (binding instanceof HostedBinding.Phases phases) return phases(hosted, source, phases);
         if (binding instanceof HostedBinding.NativeWorkload<?>)
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.native-workload",
                     new ScenarioOutcome.Invalid("a native workload requires a native definition, not a portable one"), Set.of(Preflight.Part.DEFINITION)));
         return managed(hosted, portable, executor);
     }
 
-    private static Optional<Refusal> managed(ExecutionRequest.Hosted<?> hosted, PortableScenario definition, Optional<ActorExecutor> executor) {
-        return ManagedActorExecution.refusal(definition, hosted.target(), executor.orElseThrow())
+    private static Optional<Refusal> managed(ExecutionRequest.Hosted<?> hosted, PortableScenario definition, Optional<OperationBinding> executor) {
+        var hosting = hosted.binding() instanceof HostedBinding.Operations operations
+                ? new ManagedActorExecution.Hosting(true, operations.interventions()) : ManagedActorExecution.Hosting.MANAGED;
+        return ManagedActorExecution.refusal(definition, hosted.target(), executor.orElseThrow(), hosting)
+                .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
+    }
+
+    private static Optional<Refusal> phases(ExecutionRequest.Hosted<?> hosted, DefinitionSource.Portable source, HostedBinding.Phases binding) {
+        return PhaseExecution.refusal(source, hosted.target(), binding.executor())
                 .map(found -> new Refusal(found.part(), found.code(), found.outcome(), found.passed()));
     }
 
@@ -228,7 +237,7 @@ final class RequestAdmission {
         if (invalid.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow(), Set.of()));
         if (definition.hasWorkload())
             return Optional.of(new Refusal(Preflight.Part.BINDING, "binding.workload-required",
-                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding or the external lane"),
+                    new ScenarioOutcome.Invalid("the definition declares a workload, so it needs a managed executor, an operations binding, a phase executor or the external lane"),
                     Set.of(Preflight.Part.DEFINITION)));
         var whole = ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withoutWorkload());
         if (whole.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(), Set.of()));

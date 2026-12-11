@@ -75,8 +75,9 @@ For example, a Given/When/Then test of a lost acknowledgement needs more than a 
 The [catalogue](../using/catalogue.md) is a source of versioned scenario definitions, not a third execution engine. You may also author portable definitions yourself. The control transport does not dictate the orchestration model: both Java and the remote API support imperative and scenario workflows.
 
 For runner-owned execution, choose the workload binding independently of the backend. The Java managed actor API
-executes a declared plan with an `ActorExecutor`; the Java external API and remote workload signals let a caller
-perform native operations and interventions at explicit boundaries. A supplied native workload is also supported
+executes a declared plan with an `OperationBinding`, either the managed executor that ships with KESTREL or your own implementation, which
+performs the operations KESTREL invokes and the product interventions you bind; the Java external API and remote workload signals let a caller
+own the control lane instead, at explicit boundaries. A supplied native workload is also supported
 for Java-authored scenarios. These are access modes over one runner, not separate engines.
 See [managed actor execution](../using/managed-actors.md) and [scenario execution](../using/scenarios.md).
 

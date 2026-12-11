@@ -21,7 +21,7 @@ import java.util.TreeSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionRequest;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
@@ -69,11 +69,12 @@ class PreflightEquivalenceTest {
         var descriptor = new ActorExecutorProvider.Descriptor(ACCEPTING, "admits every plan", CLIENT);
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public ActorExecutor create() {
-                return new ActorExecutor() {
+            @Override public OperationBinding create() {
+                return new OperationBinding() {
+                    @Override public Capabilities capabilities() { return Capabilities.OPERATIONS_ONLY; }
                     @Override public ClientProfile clientProfile() { return CLIENT; }
                     @Override public Optional<String> unsupported(PortableScenario definition, ExecutionTarget target) { return Optional.empty(); }
-                    @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) { throw new AssertionError("a preflight never opens a client"); }
+                    @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) { throw new AssertionError("a preflight never opens a client"); }
                 };
             }
         };

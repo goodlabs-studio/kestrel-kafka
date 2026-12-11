@@ -247,7 +247,7 @@ class ArchitectureRulesTest {
                     studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.class,
                     // The managed-execution contract the host shares with the Java API (consumer-SDK proposal, ADR-0022):
                     // one provider boundary, one registry and one driver, so the host never re-implements the runner.
-                    studio.goodlabs.kafka.kestrel.api.ActorExecutor.class,
+                    studio.goodlabs.kafka.kestrel.api.OperationBinding.class,
                     studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedExecutorRegistry.class,
                     studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.class,

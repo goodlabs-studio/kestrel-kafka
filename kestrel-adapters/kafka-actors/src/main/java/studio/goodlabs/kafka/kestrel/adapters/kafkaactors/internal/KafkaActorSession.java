@@ -38,7 +38,7 @@ import org.apache.kafka.common.errors.RetriableException;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
@@ -52,7 +52,7 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /** All native clients are owned by the run's workload thread; producer callbacks have their own
  * synchronized receipt buffer and may run while the control lane is paused. */
-public final class KafkaActorSession implements ActorExecutor.Session {
+public final class KafkaActorSession implements OperationBinding.Session {
     private static final Duration CLOSE = Duration.ofSeconds(2);
     private static final int DEFAULT_SEND_MILLIS = 120_000;
     private static final int DEFAULT_WIRE_CONNECT_MILLIS = 10_000;

@@ -38,7 +38,7 @@ class ExecutionRequestPreflightTest {
         var descriptor = new ActorExecutorProvider.Descriptor(reference, "test executor", ExternalRunCases.CLIENT);
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public ActorExecutor create() { return make.get(); }
+            @Override public OperationBinding create() { return make.get(); }
         };
     }
 

@@ -38,9 +38,9 @@ class KafkaActorExecutorTest {
 
     private static void run(String id, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) throws Exception {
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake",Map.of("address",sidecar.address()));
-            var request = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(new KafkaActorExecutor());
+            var request = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
             assertThat(kestrel.scenarios().preflight(request).refusal()).isEmpty();
             var result = kestrel.scenarios().run(request,Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).as("actual native workload: %s",id).isInstanceOf(ScenarioOutcome.Passed.class);
@@ -118,13 +118,14 @@ class KafkaActorExecutorTest {
      * #455: the engine judges what the executor reports it read. The same plan, run for real against kfake, Fails when a managed executor
      * would report a record the Kafka client did not receive, and is Invalid when it reports no read at all; the real executor Passes.
      */
-    private static studio.goodlabs.kafka.kestrel.api.ActorExecutor altering(java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations>> change) {
+    private static studio.goodlabs.kafka.kestrel.api.OperationBinding altering(java.util.function.UnaryOperator<List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations>> change) {
         var real = new KafkaActorExecutor();
-        return new studio.goodlabs.kafka.kestrel.api.ActorExecutor() {
+        return new studio.goodlabs.kafka.kestrel.api.OperationBinding() {
+            @Override public Capabilities capabilities() { return real.capabilities(); }
             @Override public studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile clientProfile() { return real.clientProfile(); }
             @Override public java.util.Optional<String> unsupported(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario d, ExecutionTarget t) { return real.unsupported(d, t); }
-            @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints) throws Exception {
-                var session = real.open(plan, endpoints);
+            @Override public Session open(studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload plan, studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints, BindingContext context) throws Exception {
+                var session = real.open(plan, endpoints, context);
                 return new Session() {
                     @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
                     @Override public List<studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations> reports() { return change.apply(session.reports()); }
@@ -134,12 +135,12 @@ class KafkaActorExecutorTest {
         };
     }
 
-    private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) throws Exception {
+    private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.OperationBinding executor) throws Exception {
         var definition = Catalogue.instantiate("produce.held-head-pipeline", "2", Map.of()).definition();
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new Installed(executor)).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))
-                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(executor);
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(Installed.REF);
             return kestrel.scenarios().run(request, Duration.ofMinutes(5)).scenario().outcome();
         }
     }

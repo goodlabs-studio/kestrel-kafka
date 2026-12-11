@@ -5,10 +5,15 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.function.Consumer;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
@@ -16,30 +21,62 @@ import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
-import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
 /**
  * Composition-root wiring shared by {@link Kestrel} and the host, not a consumer scenario engine: the one admission and
- * the one actor driver of a managed run. The canonical runner still owns order, checkpoints, independent witnesses and the
- * verdict; the executor only performs client I/O.
+ * the one actor driver of a hosted run, whether its {@link OperationBinding} is the managed executor KESTREL ships or a consumer's
+ * own. The canonical runner still owns order, checkpoints, independent witnesses and the verdict; the binding only performs client
+ * I/O and reports what it observed.
  */
 public final class ManagedActorExecution {
     private ManagedActorExecution() {}
 
     /**
+     * How a binding is hosted: a managed executor is installed by the operator and is handed its actions whole; a consumer-supplied
+     * binding is handed inputs only and has the consumer's explicit choice for each intervention checkpoint.
+     */
+    record Hosting(boolean inputsOnly, List<ActorBinding.Intervention> interventions) {
+        static final Hosting MANAGED = new Hosting(false, List.of());
+
+        Hosting { interventions = List.copyOf(interventions); }
+
+        ActorBinding.Intervention choice(String checkpoint) {
+            return interventions.stream().filter(i -> i.checkpoint().equals(checkpoint)).findFirst().orElse(null);
+        }
+    }
+
+    /** What the run records about its own lane: a checkpoint reached, a checkpoint resumed and an intervention receipt recorded. */
+    interface Lane {
+        Lane SILENT = new Lane() {};
+        default void arrived(String checkpoint) {}
+        default void resumed(String checkpoint) {}
+        default void interventionRecorded(String checkpoint) {}
+    }
+
+    /** What one run adds to a binding's context: its identity, the time it has and where its lane transitions are announced. */
+    record RunContext(String runId, Duration bound, Lane lane) {
+        static RunContext of(PortableScenario definition, Lane lane) {
+            return new RunContext(UUID.randomUUID().toString(), definition.scenario().deadline(), lane);
+        }
+    }
+
+    /**
      * Pure admission of the complete plan. No client, backend or process is opened. Invalid definitions and targets are
-     * {@link ScenarioOutcome.Invalid}; a well-formed plan that the executor or the Java receipt vocabulary cannot execute,
-     * or one that needs an external intervention or barrier, is {@link ScenarioOutcome.Unsupported} at PREFLIGHT.
+     * {@link ScenarioOutcome.Invalid}; a well-formed plan that the binding or the Java receipt vocabulary cannot execute,
+     * or one that needs an intervention or barrier the binding does not declare, is {@link ScenarioOutcome.Unsupported} at PREFLIGHT.
      * Empty means no known refusal: not a verdict and not backend qualification.
      */
-    public static Optional<ScenarioOutcome> validate(PortableScenario definition, ExecutionTarget target, ActorExecutor executor) {
-        return refusal(definition, target, executor).map(Finding::outcome);
+    public static Optional<ScenarioOutcome> validate(PortableScenario definition, ExecutionTarget target, OperationBinding binding) {
+        return refusal(definition, target, binding, Hosting.MANAGED).map(Finding::outcome);
     }
 
     /** The first refusal of the plan, with the part of the request it belongs to; {@code passed} are the parts already established. */
@@ -49,28 +86,63 @@ public final class ManagedActorExecution {
         return Optional.of(new Finding(part, code, outcome, Set.of(passed)));
     }
 
-    /** The one admission of a managed run, in the order every caller sees: definition, typed plan, executor, target. */
-    static Optional<Finding> refusal(PortableScenario definition, ExecutionTarget target, ActorExecutor executor) {
-        Objects.requireNonNull(definition); Objects.requireNonNull(target); Objects.requireNonNull(executor);
+    private static Optional<Finding> unsupported(String code, String detail, Preflight.Part... passed) {
+        return found(Preflight.Part.EXECUTOR, code, new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, detail), passed);
+    }
+
+    /** The one admission of a hosted run, in the order every caller sees: definition, typed plan, binding, target. */
+    static Optional<Finding> refusal(PortableScenario definition, ExecutionTarget target, OperationBinding binding, Hosting hosting) {
+        Objects.requireNonNull(definition);
+        Objects.requireNonNull(target);
+        Objects.requireNonNull(binding);
+        Objects.requireNonNull(hosting);
         var invalid = ScenarioValidation.validate(definition);
         if (invalid.isPresent()) return found(Preflight.Part.DEFINITION, "definition.invalid", invalid.orElseThrow());
         if (definition.actorPlan().isEmpty())
             return found(Preflight.Part.BINDING, "binding.typed-plan-required",
-                    new ScenarioOutcome.Invalid("managed execution requires a typed actor plan"), Preflight.Part.DEFINITION);
+                    new ScenarioOutcome.Invalid("a binding performs the operations of a typed actor plan"), Preflight.Part.DEFINITION);
         var plan = definition.actorPlan().orElseThrow();
         var before = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING};
-        if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
-            return found(Preflight.Part.EXECUTOR, "executor.external-interventions-unsupported",
-                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                            "managed actor execution requires a plan without external interventions or barriers (#361)"), before);
+        var capabilities = binding.capabilities();
+        if (!definition.externalBarriers().isEmpty())
+            return unsupported("executor.barriers-unsupported",
+                    "the plan awaits external barriers " + new TreeSet<>(definition.externalBarriers())
+                            + ", which no action of a plan signals, so a binding could signal one only by knowing the recipe; run it on the external lane (#361)", before);
+        var checkpoints = plan.interventionCheckpoints();
+        var chosen = hosting.interventions().stream().map(ActorBinding.Intervention::checkpoint).toList();
+        if (!checkpoints.isEmpty()) {
+            if (capabilities.interventions().isEmpty())
+                return unsupported("executor.interventions-unsupported",
+                        "the plan declares intervention checkpoints " + checkpoints + " at which the consumer acts on the system under test, and the binding declares no "
+                                + "interventions: bind one that does with operations(binding, interventions...) (#361)", before);
+            if (!checkpoints.equals(chosen))
+                return found(Preflight.Part.BINDING, "binding.interventions-mismatch", new ScenarioOutcome.Invalid(
+                        "the intervention choices " + chosen + " differ from the plan's checkpoints " + checkpoints
+                                + ": each declared checkpoint needs exactly one explicit choice, in the plan's order"), Preflight.Part.DEFINITION);
+            for (var choice : hosting.interventions()) {
+                if (choice.mode() == ActorBinding.Mode.DIRECT_CONTROL)
+                    return unsupported("executor.direct-control-unsupported", "checkpoint '" + choice.checkpoint()
+                            + "' is bound to direct control, but a hosted run has no control lane for the consumer to act on: bind an intervention the binding performs, or use the external lane", before);
+                if (!capabilities.interventions().contains(choice.actionId()))
+                    return unsupported("executor.intervention-unsupported", "the binding does not declare the intervention '" + choice.actionId()
+                            + "' bound to checkpoint '" + choice.checkpoint() + "'; it declares " + new TreeSet<>(capabilities.interventions()), before);
+            }
+        } else if (!chosen.isEmpty()) {
+            return found(Preflight.Part.BINDING, "binding.interventions-mismatch", new ScenarioOutcome.Invalid(
+                    "interventions are bound for checkpoints " + chosen + " the plan does not declare"), Preflight.Part.DEFINITION);
+        }
         if (!ActorReportContract.supportsJava(plan))
-            return found(Preflight.Part.EXECUTOR, "executor.receipt-vocabulary",
-                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                            "Java typed receipt vocabulary does not cover this actor plan"), before);
-        var refusal = executor.unsupported(definition, target);
-        if (refusal.isPresent())
-            return found(Preflight.Part.EXECUTOR, "executor.unsupported",
-                    new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, refusal.orElseThrow()), before);
+            return unsupported("executor.receipt-vocabulary", "Java typed receipt vocabulary does not cover this actor plan", before);
+        var refusal = binding.unsupported(definition, target);
+        if (refusal.isPresent()) return unsupported("executor.unsupported", refusal.orElseThrow(), before);
+        if (hosting.inputsOnly()) {
+            var unprojectable = plan.actions().stream()
+                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ActionInputs.projectable(p.action()))
+                    .map(p -> p.id().value() + " (" + p.action().getClass().getSimpleName() + ")").toList();
+            if (!unprojectable.isEmpty())
+                return unsupported("executor.no-inputs-only-form", "actions " + unprojectable
+                        + " embed an expectation that cannot yet be separated from what the performer is told, so a consumer's binding is never handed them", before);
+        }
         var executed = new Preflight.Part[] {Preflight.Part.DEFINITION, Preflight.Part.BINDING, Preflight.Part.EXECUTOR};
         final Scenario bound;
         try { bound = definition.bindTarget(target.bind(definition.scenario().cluster())); }
@@ -79,39 +151,58 @@ public final class ManagedActorExecution {
         }
         var targetInvalid = ScenarioValidation.validateTarget(bound);
         if (targetInvalid.isPresent()) return found(Preflight.Part.TARGET, "target.invalid", targetInvalid.orElseThrow(), executed);
-        var whole = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(driver(plan, executor, completion -> {})));
+        var whole = ScenarioValidation.validate(bound, StepScenarioRunner.withWorkload(
+                driver(plan, binding, hosting, RunContext.of(definition, Lane.SILENT), completion -> {})));
         return whole.isPresent()
                 ? found(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(), Preflight.Part.BINDING, Preflight.Part.EXECUTOR, Preflight.Part.TARGET)
                 : Optional.empty();
     }
 
     /**
-     * Canonical plan order, checkpoint coordination and receipt admission on the run-owned workload thread. One session owns
-     * every native or exact-wire resource; actions run under the ids the plan gave them. The actual completion is
+     * Canonical plan order, checkpoint coordination and receipt admission on the run-owned workload thread, for a managed executor. One
+     * session owns every native or exact-wire resource; actions run under the ids the plan gave them. The actual completion is
      * validated against the plan before it is exposed, and delivered to {@code completed} only after the session has closed
      * successfully and the thread was never interrupted. A failed, partial or cancelled run never delivers a completion.
      */
-    public static WorkloadDriver.Cooperative driver(ActorWorkload plan, ActorExecutor executor,
+    public static WorkloadDriver.Cooperative driver(ActorWorkload plan, OperationBinding binding, Consumer<ActorReportContract.Completion> completed) {
+        return driver(plan, binding, Hosting.MANAGED, new RunContext(UUID.randomUUID().toString(), Duration.ofDays(1), Lane.SILENT), completed);
+    }
+
+    static WorkloadDriver.Cooperative driver(ActorWorkload plan, OperationBinding binding, Hosting hosting, RunContext run,
             Consumer<ActorReportContract.Completion> completed) {
-        Objects.requireNonNull(plan); Objects.requireNonNull(executor); Objects.requireNonNull(completed);
+        Objects.requireNonNull(plan);
+        Objects.requireNonNull(binding);
+        Objects.requireNonNull(hosting);
+        Objects.requireNonNull(run);
+        Objects.requireNonNull(completed);
         return new WorkloadDriver.Cooperative() {
-            @Override public ClientProfile clientProfile() { return executor.clientProfile(); }
+            @Override public ClientProfile clientProfile() { return binding.clientProfile(); }
+
             @Override public WorkloadObservations run(studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints endpoints,
                     Checkpoints checkpoints) throws Exception {
                 if (!plan.checkpoints().equals(checkpoints.names())) throw new IllegalStateException("selected checkpoints differ from actor plan");
+                var context = new OperationBinding.BindingContext() {
+                    @Override public String runId() { return run.runId(); }
+                    @Override public Clock clock() { return Clock.systemUTC(); }
+                };
+                long started = System.nanoTime();
                 final ActorReportContract.Completion completion;
                 var done = new ArrayList<ActionId>();
-                try (var session = executor.open(plan, endpoints)) {
+                try (var session = binding.open(plan, endpoints, context)) {
                     for (var planned : plan.actions()) {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted");
                         var action = planned.action();
-                        if (action instanceof ActorWorkload.Checkpoint checkpoint) checkpoints.checkpoint(checkpoint.name());
-                        else session.execute(planned.id(), action);
+                        if (action instanceof ActorWorkload.Checkpoint checkpoint) {
+                            var choice = hosting.choice(checkpoint.name());
+                            if (choice != null) intervene(session, checkpoint.name(), choice, run, started);
+                            run.lane().arrived(checkpoint.name());
+                            checkpoints.checkpoint(checkpoint.name());
+                            run.lane().resumed(checkpoint.name());
+                        } else session.execute(planned.id(), hosting.inputsOnly() ? ActionInputs.of(action) : action);
                         done.add(planned.id());
                     }
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
-                    completion = new ActorReportContract.Completion(done, plan.actors().stream().map(ActorWorkload.Actor::id).toList(), session.reports());
-                    ActorReportContract.validateJava(plan, completion);
+                    completion = admitted(plan, done, session.reports(), hosting);
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted during cleanup");
                 // The projection and the full typed completion are one admitted claim.
@@ -119,5 +210,42 @@ public final class ManagedActorExecution {
                 return completion.observations().orElseGet(ExternalWorkloadControl.Done::new);
             }
         };
+    }
+
+    /**
+     * The intervention lifecycle at one checkpoint: INVOKED at most once, then RECEIPTED. Nothing here retries. A throw is the binding
+     * failing (an infrastructure error naming the checkpoint and the cause); a missing or different receipt means the intervention was
+     * not performed as bound, which is an omitted observation, so the run is {@code Invalid}. Either way the lane never advances.
+     */
+    private static void intervene(OperationBinding.Session session, String checkpoint, ActorBinding.Intervention choice, RunContext run,
+            long startedNanos) throws InterruptedException {
+        var remaining = run.bound().minusNanos(System.nanoTime() - startedNanos);
+        final OperationBinding.InterventionReceipt receipt;
+        try {
+            receipt = session.intervene(new OperationBinding.InterventionContext(checkpoint, choice, run.runId(),
+                    remaining.isNegative() ? Duration.ZERO : remaining));
+        } catch (InterruptedException cancelled) {
+            throw cancelled;
+        } catch (Exception failed) {
+            throw new IllegalStateException("intervention '" + choice.actionId() + "' at checkpoint '" + checkpoint + "' failed: "
+                    + failed.getClass().getSimpleName() + (failed.getMessage() == null ? "" : ": " + failed.getMessage()), failed);
+        }
+        if (receipt == null || !choice.equals(receipt.choice()))
+            throw new WorkloadDriver.Rejected("intervention '" + choice.actionId() + "' at checkpoint '" + checkpoint
+                    + "' was not performed as bound: the binding returned " + (receipt == null ? "no receipt" : "a receipt for " + receipt.choice()));
+        run.lane().interventionRecorded(checkpoint);
+    }
+
+    /** Admits what the binding reported against the plan. A consumer's binding that omits or misattributes a receipt makes the run {@code Invalid}. */
+    private static ActorReportContract.Completion admitted(ActorWorkload plan, List<ActionId> done, List<WorkloadObservations> reports, Hosting hosting) {
+        try {
+            var completion = new ActorReportContract.Completion(done, plan.actors().stream().map(ActorWorkload.Actor::id).toList(),
+                    Objects.requireNonNull(reports, "the binding returned no report list"));
+            ActorReportContract.validateJava(plan, completion);
+            return completion;
+        } catch (IllegalArgumentException | NullPointerException inadmissible) {
+            if (hosting.inputsOnly()) throw new WorkloadDriver.Rejected(inadmissible.getMessage(), inadmissible);
+            throw inadmissible;
+        }
     }
 }

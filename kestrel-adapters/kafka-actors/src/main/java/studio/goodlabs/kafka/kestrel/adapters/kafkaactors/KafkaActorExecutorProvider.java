@@ -5,8 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.adapters.kafkaactors;
 
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 
 /**
  * The optional Apache Kafka Java-client provider for managed execution. Register it explicitly with
@@ -21,5 +21,5 @@ public final class KafkaActorExecutorProvider implements ActorExecutorProvider {
             "Apache Kafka Java client: native producer and direct-consumer operations", new KafkaActorExecutor().clientProfile());
 
     @Override public Descriptor descriptor() { return descriptor; }
-    @Override public ActorExecutor create() { return new KafkaActorExecutor(); }
+    @Override public OperationBinding create() { return new KafkaActorExecutor(); }
 }
