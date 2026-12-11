@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.host.internal;
+
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
 import org.junit.jupiter.api.Test;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
@@ -10,8 +13,8 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 class ScopedTopicReportsTest {
     @Test void namedBatchDefinitionRoundTripsAndBindsItsValues() {
         var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("authorization.scoped-topic-batch","1",Map.of());
-        var d=RemoteCatalogue.definition(entry);
-        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        var d=DefinitionEncoder.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getActorWorkload()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var modified=d.toBuilder();
         modified.getActorWorkloadBuilder().getActionsBuilder(2).getScopedTopicExchangeBuilder().putValues("allowed","different");

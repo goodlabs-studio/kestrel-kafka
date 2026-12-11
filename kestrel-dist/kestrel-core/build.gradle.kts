@@ -3,10 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 
-// kestrel-core (ADR-0008, B): the domain, the application, the composition root and the compatibility
-// registry, assembled into ONE published jar. The internal Gradle modules keep their boundaries (and
-// ArchUnit keeps checking them where they are); they are not published separately. There is no gRPC
-// here: the transport belongs to the backend artifact.
+// kestrel-core (ADR-0008, B): the domain, the application, the composition root, the compatibility
+// registry and the canonical definition codec, assembled into ONE published jar. The internal Gradle
+// modules keep their boundaries (and ArchUnit keeps checking them where they are); they are not published
+// separately. There is no gRPC here: the transport belongs to the backend artifact. The definition codec
+// (#525, O3) is the one place of this jar that uses protobuf, so protobuf-java is its one runtime dependency;
+// the domain and the application stay protobuf-free.
 plugins {
     `maven-publish`
 }
@@ -16,9 +18,15 @@ val merged = listOf(
     ":kestrel-domain",
     ":kestrel-application",
     ":kestrel-bootstrap",
+    ":kestrel-definition",
     ":kestrel-adapters:compatibility-registry",
 )
 merged.forEach { evaluationDependsOn(it) }
+
+dependencies {
+    // What the merged definition codec needs at runtime; the consumer resolves it from the POM, as for every other artifact.
+    api(libs.protobuf.java)
+}
 
 fun mainOf(path: String) = project(path).extensions.getByType<SourceSetContainer>()["main"]
 
@@ -33,12 +41,16 @@ tasks.jar {
 
 val sourcesJar by tasks.registering(Jar::class) {
     archiveClassifier.set("sources")
-    from(merged.map { mainOf(it).allSource })
+    // Hand-written sources; the generated wire classes are derived from the schema, which is included instead.
+    from(merged.map { mainOf(it).allSource }) { exclude("**/wire/**", "kestrel/**/*.proto") }
+    from(rootProject.layout.projectDirectory.dir("kestrel-protocol/src/main/proto/kestrel/remote")) { into("proto/kestrel/remote") }
     duplicatesStrategy = DuplicatesStrategy.FAIL
 }
 
 tasks.javadoc {
     source(merged.map { mainOf(it).allJava })
+    // The generated wire types are internal and are not documented.
+    exclude("**/wire/**")
     classpath = files(merged.map { mainOf(it).compileClasspath }, merged.map { mainOf(it).output })
 }
 

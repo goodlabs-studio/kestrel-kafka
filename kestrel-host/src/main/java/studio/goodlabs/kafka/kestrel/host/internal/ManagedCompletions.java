@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec;
+
 import static studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.*;
 
 import java.util.LinkedHashMap;
@@ -267,7 +269,7 @@ final class ManagedCompletions {
                 }
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ShareCoordinatorReport shares) {
                 for (var r : shares.receipts()) actor(actors, r.actor()).addShareCoordinatorReceipts(ActorShareCoordinatorReceipt.newBuilder()
-                        .setActionOrdinal(r.ordinal()).setKey(RemoteWitnesses.shareKey(r.key())).setTopicId(r.topicId())
+                        .setActionOrdinal(r.ordinal()).setKey(StateQueryCodec.shareKey(r.key())).setTopicId(r.topicId())
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
                 for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r));

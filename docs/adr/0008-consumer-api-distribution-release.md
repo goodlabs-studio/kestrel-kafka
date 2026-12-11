@@ -77,7 +77,7 @@ Artifacts are a small public surface, not one per internal Gradle module. Intern
 
 | Artifact | Contains | Why separate |
 | --- | --- | --- |
-| `kestrel-core` | domain, application (ports, services, runner), composition root, the compatibility registry adapter | Pure Java, **no gRPC**: usable with any backend, and the core stays free of transport dependencies as today. |
+| `kestrel-core` | domain, application (ports, services, runner), composition root, the compatibility registry adapter, the canonical definition codec (`kestrel-definition`, #525) | **No gRPC**: usable with any backend, and the core stays free of transport dependencies. The definition codec gives Java and the remote host one `definition/v1` digest; it is the one part of the jar that uses protobuf, so protobuf-java is the core's one declared runtime dependency (the domain and the application stay protobuf-free, ArchUnit-checked). |
 | `kestrel-junit5` | the JUnit 5 extension | JUnit is optional and never a dependency of the core (ADR-0002). |
 | `kestrel-kafka-actors` | the managed Kafka actor executor (`KafkaActorExecutorProvider`) | The Kafka client is optional and never a dependency of the core; the consumer registers the provider, or a remote host names it with `--managed-executor`. |
 | `kestrel-backend-kfake` | the gRPC adapter, the sidecar launcher, and the embedded checksums of the binaries | Everything transport-specific, and everything about running the Go process, is here. Replacing the backend replaces this artifact. |

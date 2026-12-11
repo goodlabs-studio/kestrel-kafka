@@ -1,0 +1,99 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.definition.internal;
+
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport;
+import studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
+
+/** The wire forms of the actor read and wire-response assertions and of the few identifiers they and a mutation name, shared by the host and the definition encoder. */
+public final class AssertionWireCodec {
+    private AssertionWireCodec() {}
+
+    public static RemoteProto.ActorReadKind actorReadKind(ActorReadReport.Kind kind) {
+        return switch (kind) {
+            case READBACK -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READBACK;
+            case READ_TOPICS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_TOPICS;
+            case READ_WINDOW -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_READ_WINDOW;
+            case NO_COMMITTED_RECORDS -> RemoteProto.ActorReadKind.ACTOR_READ_KIND_NO_COMMITTED_RECORDS;
+        };
+    }
+
+    public static RemoteProto.ReadIsolation readIsolation(ReadIsolation isolation) {
+        return isolation == ReadIsolation.READ_COMMITTED ? RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED
+                : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
+    }
+
+    public static RemoteProto.ActorReadAssertion actorReadAssertion(ActorReadOracle oracle) {
+        var wire = RemoteProto.ActorReadAssertion.newBuilder();
+        for (var read : oracle.reads()) {
+            var e = RemoteProto.ActorReadExpectation.newBuilder().setActionOrdinal(read.ordinal()).setKind(actorReadKind(read.kind())).setIsolation(readIsolation(read.isolation()));
+            if (read instanceof ActorReadOracle.Prefix prefix) {
+                for (var topic : prefix.topics()) {
+                    var t = RemoteProto.ActorTopicPrefix.newBuilder().setTopic(topic.topic());
+                    for (var r : topic.records()) {
+                        var record = RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value());
+                        if (r.key() != null) record.setKey(r.key());
+                        t.addRecords(record);
+                    }
+                    e.addTopics(t);
+                }
+            } else if (read instanceof ActorReadOracle.Window window) {
+                e.setTopic(window.topic()).setPartition(window.partition()).addAllValues(window.values());
+            }
+            wire.addReads(e);
+        }
+        return wire.build();
+    }
+
+    public static RemoteProto.ActorWireKind actorWireKind(ActorWireReport.Kind kind) {
+        return switch (kind) {
+            case PRODUCE -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE;
+            case LIST_OFFSET -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET;
+            case PARTITION_READ -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PARTITION_READ;
+            case GROUP -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_GROUP;
+            case TRANSACTION -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_TRANSACTION;
+            case ROUTING -> RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_ROUTING;
+        };
+    }
+
+    public static RemoteProto.ActorWireAssertion actorWireAssertion(ActorWireOracle oracle) {
+        var wire = RemoteProto.ActorWireAssertion.newBuilder();
+        for (var expected : oracle.responses()) {
+            var e = RemoteProto.ActorWireExpectation.newBuilder().setActionOrdinal(expected.ordinal()).setKind(actorWireKind(expected.kind()))
+                    .setMatch(switch (expected.match()) {
+                        case EXACT -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT;
+                        case NONZERO -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_NONZERO;
+                        case ANY -> RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_ANY;
+                    }).addAllErrorCodes(expected.errors());
+            expected.offset().ifPresent(e::setOffset);
+            wire.addResponses(e);
+        }
+        return wire.build();
+    }
+
+    public static List<RemoteProto.ScopedTopicVerdict> scopedTopicVerdicts(Map<String,Integer> values){return new TreeMap<>(values).entrySet().stream().map(e->RemoteProto.ScopedTopicVerdict.newBuilder().setTopic(e.getKey()).setErrorCode(e.getValue()).build()).toList();}
+
+    public static SaslMechanism saslMechanism(RemoteProto.SaslMechanismSpec wire) {
+        switch (wire) {
+            case SASL_MECHANISM_SPEC_PLAIN:
+                return SaslMechanism.PLAIN;
+            case SASL_MECHANISM_SPEC_SCRAM_SHA_256:
+                return SaslMechanism.SCRAM_SHA_256;
+            case SASL_MECHANISM_SPEC_SCRAM_SHA_512:
+                return SaslMechanism.SCRAM_SHA_512;
+            default:
+                throw new IllegalArgumentException("a SASL user states a mechanism this host knows");
+        }
+    }
+}

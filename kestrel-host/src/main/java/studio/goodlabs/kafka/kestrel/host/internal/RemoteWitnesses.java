@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec;
+
 import com.google.protobuf.ByteString;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -21,6 +23,11 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateQuery;
 import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 import studio.goodlabs.kafka.kestrel.domain.state.StateSnapshot;
 import studio.goodlabs.kafka.kestrel.domain.state.StateValue;
+import static studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec.ORDER;
+import static studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec.queryToWire;
+import static studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec.ref;
+import static studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec.refs;
+import static studio.goodlabs.kafka.kestrel.definition.internal.StateQueryCodec.shareKey;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -92,7 +99,7 @@ final class RemoteWitnesses {
                 var groups=new LinkedHashSet<>(t.getGroupsList());
                 var transactions=new LinkedHashSet<>(t.getTransactionalIdsList());
                 if(topics.size()!=t.getTopicsCount() || groups.size()!=t.getGroupsCount() || transactions.size()!=t.getTransactionalIdsCount())throw invalid("duplicate topology identity");
-                var shares=t.getShareKeysList().stream().map(RemoteWitnesses::shareKey).collect(java.util.stream.Collectors.toSet());if(shares.size()!=t.getShareKeysCount())throw invalid("duplicate share partition");return new StateQuery.Topology(topics,groups,transactions,shares);
+                var shares=t.getShareKeysList().stream().map(StateQueryCodec::shareKey).collect(java.util.stream.Collectors.toSet());if(shares.size()!=t.getShareKeysCount())throw invalid("duplicate share partition");return new StateQuery.Topology(topics,groups,transactions,shares);
             }
             case TRANSACTION_STATE:
                 try {
@@ -184,48 +191,9 @@ final class RemoteWitnesses {
         }
     }
 
-    static RemoteProto.StateQuery queryToWire(StateQuery query) {
-        RemoteProto.StateQuery.Builder wire = RemoteProto.StateQuery.newBuilder();
-        if (query instanceof StateQuery.CommittedOffsets committed) {
-            wire.setCommittedOffsets(RemoteProto.CommittedOffsetsQuery.newBuilder()
-                    .setGroup(committed.group())
-                    .addAllPartitions(refs(committed.partitions())));
-        } else if (query instanceof StateQuery.PartitionOffsets offsets) {
-            wire.setPartitionOffsets(RemoteProto.PartitionOffsetsQuery.newBuilder().addAllPartitions(refs(offsets.partitions())));
-        } else if (query instanceof StateQuery.LogRead log) {
-            wire.setLog(RemoteProto.LogReadQuery.newBuilder()
-                    .setPartition(ref(log.partition()))
-                    .setMaxRecords(log.maxRecords())
-                    .setIsolation(log.isolation() == ReadIsolation.READ_COMMITTED
-                            ? RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED
-                            : RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED));
-        } else if (query instanceof StateQuery.GroupState group) {
-            wire.setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup(group.group()));
-        } else if (query instanceof StateQuery.TransactionState transaction) {
-            wire.setTransactionState(RemoteProto.TransactionStateQuery.newBuilder().setTransactionalId(transaction.transactionalId()));
-        } else if (query instanceof StateQuery.ConnectionStats stats) {
-            wire.setConnectionStats(RemoteProto.ConnectionStatsQuery.newBuilder()
-                    .addAllBrokers(stats.brokers().stream().sorted().toList()));
-        } else if (query instanceof StateQuery.Topology topology) {
-            wire.setTopology(RemoteProto.TopologyQuery.newBuilder()
-                    .addAllTopics(topology.topics().stream().sorted().toList())
-                    .addAllGroups(topology.groups().stream().sorted().toList()).addAllTransactionalIds(topology.transactionalIds().stream().sorted().toList()).addAllShareKeys(topology.shareKeys().stream().sorted().map(RemoteWitnesses::shareKey).toList()));
-        } else {
-            throw unmapped(query);
-        }
-        return wire.build();
-    }
 
-    private static List<RemoteProto.TopicPartitionRef> refs(Collection<TopicPartition> partitions) {
-        return partitions.stream().sorted(ORDER).map(RemoteWitnesses::ref).toList();
-    }
 
-    private static final Comparator<TopicPartition> ORDER =
-            Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition);
 
-    private static RemoteProto.TopicPartitionRef ref(TopicPartition partition) {
-        return RemoteProto.TopicPartitionRef.newBuilder().setTopic(partition.topic()).setPartition(partition.partition()).build();
-    }
 
     private static RemoteProto.StateValue valueToWire(StateValue value) {
         RemoteProto.StateValue.Builder wire = RemoteProto.StateValue.newBuilder();
@@ -335,6 +303,4 @@ final class RemoteWitnesses {
         }
         return wire.build();
     }
-    static RemoteProto.ShareCoordinatorKey shareKey(studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey key){return RemoteProto.ShareCoordinatorKey.newBuilder().setGroup(key.group()).setTopic(key.topic()).setPartition(key.partition()).build();}
-    static studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey shareKey(RemoteProto.ShareCoordinatorKey key){return new studio.goodlabs.kafka.kestrel.domain.kafka.ShareCoordinatorKey(key.getGroup(),key.getTopic(),key.getPartition());}
 }

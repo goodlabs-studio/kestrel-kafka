@@ -178,7 +178,8 @@ val verifyStagedRepository by tasks.registering {
             dependencies.filter { it in internalModules || it == "kestrel-tests" }.forEach { problems += "$id: the POM depends on the internal module $it, which is not published" }
         }
         val coreDeps = (1..50).map { i -> xpath(pom(core), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
-        if (coreDeps.isNotEmpty()) problems += "$core must depend on nothing (it is transport-free and JDK-only), but depends on $coreDeps"
+        // The definition codec (#525, O3) is the core's one use of protobuf: its runtime is the core's one dependency, and no transport is.
+        if (coreDeps != listOf("protobuf-java")) problems += "$core must depend on protobuf-java alone (the definition codec's runtime; it is transport-free otherwise), but depends on $coreDeps"
         val backendDeps = (1..50).map { i -> xpath(pom(backend), "/project/dependencies/dependency[$i]/artifactId") }.takeWhile { it.isNotEmpty() }
         if (core !in backendDeps) problems += "$backend must depend on $core, its dependencies are $backendDeps"
         // The JUnit adapter is optional and backend-independent: it needs the core and JUnit, and chooses no backend.
@@ -254,11 +255,17 @@ val verifyArtifactContents by tasks.registering {
         // kestrel-core: the core packages only, and no transport.
         val coreJar = primaryJar(core)
         val coreEntries = entries(coreJar)
-        val coreAllowed = listOf("domain", "application", "bootstrap", "api", "adapters/compatibility").map { base + it + "/" }
+        // The definition codec's generated consumer-API messages (host/wire) belong to it; no service stub and no other host class does.
+        val coreAllowed = listOf("domain", "application", "bootstrap", "api", "adapters/compatibility", "definition", "host/wire").map { base + it + "/" }
         coreEntries.filter { it.endsWith(".class") && coreAllowed.none { p -> it.startsWith(p) } }
             .forEach { problems += "$core contains a class outside the core packages: $it" }
-        coreEntries.filter { it.contains("grpc") || it.contains("protobuf") || it.contains("/wire/") || it.contains("inmemory") }
+        coreEntries.filter { it.contains("grpc") || it.contains("Grpc") || it.contains("inmemory") }
             .forEach { problems += "$core must be transport-free and free of test doubles, but contains $it" }
+        coreEntries.filter { it.startsWith("com/google/protobuf/") }
+            .forEach { problems += "$core must not bundle the protobuf runtime (it is a declared dependency), but contains $it" }
+        coreEntries.filter { it.contains("/wire/") && !it.startsWith(base + "host/wire/") }
+            .forEach { problems += "$core holds generated wire classes outside the definition codec's messages: $it" }
+        if (coreEntries.none { it.startsWith(base + "definition/") }) problems += "$core has no definition codec"
         if (coreEntries.none { it.startsWith(base + "domain/") }) problems += "$core has no domain classes"
         if (coreEntries.none { it.startsWith(base + "bootstrap/") }) problems += "$core has no composition root"
 

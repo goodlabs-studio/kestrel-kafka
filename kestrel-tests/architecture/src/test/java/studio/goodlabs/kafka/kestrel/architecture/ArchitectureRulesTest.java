@@ -71,13 +71,17 @@ class ArchitectureRulesTest {
             .because("backend discovery belongs to the composition root, studio.goodlabs.kafka.kestrel.bootstrap");
 
     /**
-     * Protobuf and gRPC live in the backend adapter and in the remote host (ADR-0017, "Changes it needs": a second slice
-     * permitted to use them), and nowhere else; the host's generated types are as much a wire contract as the adapter's.
+     * Protobuf and gRPC live in the backend adapter, in the remote host (ADR-0017, "Changes it needs": a second slice
+     * permitted to use them) and in the shared definition codec (#525, O3: one canonical encoder and digest for the Java engine and
+     * the host), and nowhere else; the host's generated types are as much a wire contract as the adapter's. The domain and the
+     * application stay protobuf-free by the two rules above, and the composition root reaches the codec only through its
+     * protobuf-free facade (the rule below).
      */
     @ArchTest
     static final ArchRule only_the_grpc_adapter_and_the_host_touch_transport_types = noClasses()
             .that()
-            .resideOutsideOfPackages("studio.goodlabs.kafka.kestrel.adapters.grpc..", "studio.goodlabs.kafka.kestrel.host..")
+            .resideOutsideOfPackages("studio.goodlabs.kafka.kestrel.adapters.grpc..", "studio.goodlabs.kafka.kestrel.host..",
+                    "studio.goodlabs.kafka.kestrel.definition..")
             .should()
             .dependOnClassesThat()
             .resideInAnyPackage(TRANSPORT)
@@ -148,15 +152,70 @@ class ArchitectureRulesTest {
             .dependOnClassesThat()
             .resideInAnyPackage("org.junit..", "org.opentest4j..", "studio.goodlabs.kafka.kestrel.adapters.junit5..");
 
-    /** The host is a driving adapter above the composition root: nothing of the core, the backends or the wiring may know it. */
+    /**
+     * The host is a driving adapter above the composition root: nothing of the core, the backends or the wiring may know it. Its
+     * generated message classes are the one exception, and only for the shared definition codec that compiles them (next rule).
+     */
     @ArchTest
     static final ArchRule nothing_depends_on_the_host = noClasses()
             .that()
             .resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.host..")
             .should()
-            .dependOnClassesThat()
-            .resideInAPackage("studio.goodlabs.kafka.kestrel.host..")
+            .dependOnClassesThat(JavaClass.Predicates.resideInAPackage("studio.goodlabs.kafka.kestrel.host..")
+                    .and(JavaClass.Predicates.resideOutsideOfPackage("studio.goodlabs.kafka.kestrel.host.wire..")))
             .allowEmptyShould(true);
+
+    /** The generated consumer-API messages (the host's wire package) are used by the host and by the shared definition codec alone. */
+    @ArchTest
+    static final ArchRule only_the_host_and_the_definition_codec_use_the_generated_messages = noClasses()
+            .that()
+            .resideOutsideOfPackages("studio.goodlabs.kafka.kestrel.host..", "studio.goodlabs.kafka.kestrel.definition..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.host.wire..")
+            .allowEmptyShould(true);
+
+    /**
+     * The shared definition codec (#525, O3) depends inward on the domain and on the protobuf runtime, and on nothing else: no
+     * application, no composition root, no transport (gRPC), no backend, no host.
+     */
+    @ArchTest
+    static final ArchRule the_definition_codec_depends_on_the_domain_and_protobuf_only = classes()
+            .that()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.definition..")
+            .should()
+            .onlyDependOnClassesThat()
+            .resideInAnyPackage(
+                    "studio.goodlabs.kafka.kestrel.definition..",
+                    "studio.goodlabs.kafka.kestrel.domain..",
+                    "studio.goodlabs.kafka.kestrel.host.wire..",
+                    "com.google.protobuf..",
+                    // The keyed digest a write-only secret is reduced to in an identity form.
+                    "javax.crypto..",
+                    "java..")
+            .allowEmptyShould(true);
+
+    /** The codec's protobuf-facing classes are internal: the composition root and the Java API see only the protobuf-free facade. */
+    @ArchTest
+    static final ArchRule only_the_host_uses_the_definition_codec_internals = noClasses()
+            .that()
+            .resideOutsideOfPackages("studio.goodlabs.kafka.kestrel.host..", "studio.goodlabs.kafka.kestrel.definition..")
+            .should()
+            .dependOnClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.definition.internal..")
+            .allowEmptyShould(true)
+            .because("the facade studio.goodlabs.kafka.kestrel.definition exposes no protobuf type; the codec's internals do");
+
+    @ArchTest
+    static final ArchRule the_definition_facade_exposes_no_generated_types = codeUnits()
+            .that()
+            .areDeclaredInClassesThat()
+            .resideInAPackage("studio.goodlabs.kafka.kestrel.definition")
+            .and()
+            .arePublic()
+            .should(NOT_EXPOSE_GENERATED_TYPES)
+            .allowEmptyShould(true)
+            .because("the Java engine asks for a digest in domain terms and never sees the wire form");
 
     /** The host drives the application through its ports and the composition root; it holds no backend, adapter or engine. */
     @ArchTest
@@ -166,6 +225,7 @@ class ArchitectureRulesTest {
             .should()
             .onlyDependOnClassesThat(JavaClass.Predicates.resideInAnyPackage(
                     "studio.goodlabs.kafka.kestrel.host..",
+                    "studio.goodlabs.kafka.kestrel.definition..",
                     "studio.goodlabs.kafka.kestrel.domain..",
                     "studio.goodlabs.kafka.kestrel.application.port..",
                     "studio.goodlabs.kafka.kestrel.bootstrap",
@@ -250,14 +310,16 @@ class ArchitectureRulesTest {
     /**
      * The top-level packages, with each adapter as a slice of its own: a driving adapter (JUnit, ADR-0008) sits
      * above the composition root and a driven one (the compatibility registry) below it, so "adapters" as a single
-     * slice would be a cycle through {@code bootstrap} that is not one.
+     * slice would be a cycle through {@code bootstrap} that is not one. The consumer API's generated messages
+     * ({@code host.wire}) are a slice of their own too: they depend on nothing of KESTREL, and both the host and the shared definition
+     * codec (#525) use them, so counting them with the host would make the codec and the host one cycle that is not one.
      */
     private static final SliceAssignment TOP_LEVEL_WITH_EACH_ADAPTER_SEPARATE = new SliceAssignment() {
         private static final String ROOT = "studio.goodlabs.kafka.kestrel.";
 
         @Override
         public String getDescription() {
-            return "top-level package, adapters one by one";
+            return "top-level package, adapters and the generated messages one by one";
         }
 
         @Override
@@ -267,7 +329,8 @@ class ArchitectureRulesTest {
                 return SliceIdentifier.ignore();
             }
             String[] parts = name.substring(ROOT.length()).split("[.]");
-            return SliceIdentifier.of(parts[0].equals("adapters") && parts.length > 1 ? "adapters." + parts[1] : parts[0]);
+            boolean separate = parts.length > 1 && (parts[0].equals("adapters") || parts[0].equals("host") && parts[1].equals("wire"));
+            return SliceIdentifier.of(separate ? parts[0] + "." + parts[1] : parts[0]);
         }
     };
 

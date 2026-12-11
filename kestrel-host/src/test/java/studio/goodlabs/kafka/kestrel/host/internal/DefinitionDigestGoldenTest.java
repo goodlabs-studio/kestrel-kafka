@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
@@ -38,7 +39,7 @@ class DefinitionDigestGoldenTest {
     static Map<String, String> current() {
         Map<String, String> digests = new LinkedHashMap<>();
         for (Catalogue.Entry entry : Catalogue.list()) {
-            digests.put("catalogue " + entry.id() + " " + entry.revision(), Fingerprint.ofDefinition(RemoteCatalogue.definition(entry)));
+            digests.put("catalogue " + entry.id() + " " + entry.revision(), Fingerprint.ofDefinition(DefinitionEncoder.definition(entry)));
         }
         handBuilt().forEach((name, definition) -> digests.put("hand-built " + name, Fingerprint.ofDefinition(definition)));
         return digests;

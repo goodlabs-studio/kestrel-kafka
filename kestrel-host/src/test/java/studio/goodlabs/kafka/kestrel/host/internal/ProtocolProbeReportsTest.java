@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // -- END LICENSE HEADER --------------------------------------
 package studio.goodlabs.kafka.kestrel.host.internal;
+
+import studio.goodlabs.kafka.kestrel.definition.internal.DefinitionEncoder;
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
 import org.junit.jupiter.api.Test;
 import java.util.Map;
 import com.google.protobuf.ByteString;
@@ -11,8 +14,8 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 class ProtocolProbeReportsTest {
     @Test void exactPairDefinitionRoundTripsAndFingerprintsTag(){
         var entry=studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("protocol.unknown-tag-equivalence","1",Map.of());
-        var d=RemoteCatalogue.definition(entry);
-        assertEquals(entry.actorWorkload().orElseThrow(),RemoteActorWorkloads.decode(d.getActorWorkload()));
+        var d=DefinitionEncoder.definition(entry);
+        assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getActorWorkload()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var changed=d.toBuilder();changed.getActorWorkloadBuilder().getActionsBuilder(1).getProtocolProbePairBuilder().getTagBuilder().setId(65001);
         assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(changed.build()));

@@ -5,6 +5,8 @@
 
 package studio.goodlabs.kafka.kestrel.host.internal;
 
+import studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec;
+
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReceiptFamilies;
 import studio.goodlabs.kafka.kestrel.domain.assertion.CoordinatorDiscoveryReport;
@@ -13,7 +15,7 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 final class CoordinatorReports {
     private CoordinatorReports(){}
     private static CoordinatorDiscoveryReport.Lookup lookup(String actor,RemoteProto.ActorCoordinatorLookupObservation x) {
-        return new CoordinatorDiscoveryReport.Lookup(actor,x.getActionOrdinal(),RemoteActorWorkloads.coordinatorKind(x.getKind()),x.getVersion(),x.getAttempts(),x.getPrecedingErrorsList(),x.getKeysList().stream().map(k->{
+        return new CoordinatorDiscoveryReport.Lookup(actor,x.getActionOrdinal(),ActorWorkloadCodec.coordinatorKind(x.getKind()),x.getVersion(),x.getAttempts(),x.getPrecedingErrorsList(),x.getKeysList().stream().map(k->{
             if(!k.hasErrorCode() || !k.hasNode())throw invalid("missing coordinator key verdict");
             return new CoordinatorDiscoveryReport.Key(k.getKey(),k.getErrorCode(),k.getNode(),k.getEndpoint());
         }).toList());

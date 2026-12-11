@@ -13,6 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.SaslMechanism;
 import studio.goodlabs.kafka.kestrel.domain.cluster.SaslSettings;
 import studio.goodlabs.kafka.kestrel.domain.cluster.SaslUser;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TlsSettings;
+import studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
 
 /**
@@ -44,7 +45,7 @@ final class RemoteSecurity {
                     acls.add(new AclEntry(resource(entry.getResource()), entry.getName(), pattern(entry.getPattern()),
                             operation(entry.getOperation()), entry.getAllow()));
                 }
-                users.add(new SaslUser(mechanism(user.getMechanism()), user.getName(), user.getPassword(), user.getSuperuser(), acls));
+                users.add(new SaslUser(AssertionWireCodec.saslMechanism(user.getMechanism()), user.getName(), user.getPassword(), user.getSuperuser(), acls));
             }
             security = security.andSasl(new SaslSettings(users, wire.getSasl().getAuthorisation()));
         }
@@ -75,18 +76,6 @@ final class RemoteSecurity {
         }
     }
 
-    static SaslMechanism mechanism(RemoteProto.SaslMechanismSpec wire) {
-        switch (wire) {
-            case SASL_MECHANISM_SPEC_PLAIN:
-                return SaslMechanism.PLAIN;
-            case SASL_MECHANISM_SPEC_SCRAM_SHA_256:
-                return SaslMechanism.SCRAM_SHA_256;
-            case SASL_MECHANISM_SPEC_SCRAM_SHA_512:
-                return SaslMechanism.SCRAM_SHA_512;
-            default:
-                throw new IllegalArgumentException("a SASL user states a mechanism this host knows");
-        }
-    }
 
     private static AclEntry.Resource resource(RemoteProto.AclResourceSpec wire) {
         switch (wire) {
