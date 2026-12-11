@@ -7,13 +7,19 @@ package example.consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
@@ -31,13 +37,45 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * with the blocker named, and is reported as not qualified. Nothing is listed here: the inventory is the catalogue and the provider's preflight.
  *
  * <p>The in-repository twin (ManagedQualificationTest) establishes the same inventory against the source modules; this one establishes it
- * against the artifacts a consumer receives.
+ * against the artifacts a consumer receives. It is tagged {@code packaged-qualification} and excluded from the plain {@code test} run (the
+ * exhaustive inventory is run once, from the pin, by :kestrel-dist:acceptPinnedConsumption, which passes
+ * {@code -Pkestrel.qualification.packaged=true}); the representative smoke tests of PackagedManagedCatalogueTest stay in every run.
+ *
+ * <p>When {@code kestrel.qualification.report} names a file, the inventory writes its report there, in the tab-separated format of
+ * {@code QualificationReport} (kestrel-tests/simulator-conformance), which this project cannot depend on: it sees only the staged artifacts.
+ * The format is: header {@code id revision provider backend admission result blocker lane}, one row per revision ordered by id then numeric
+ * revision, the blocker verbatim with backslash, tab, line feed and carriage return escaped.
  */
+@Tag("packaged-qualification")
 @Timeout(1800)
 class PackagedManagedQualificationTest {
     private static final Duration RUN = Duration.ofMinutes(4);
 
     private record Established(Catalogue.Reference reference, Optional<String> blocker) {}
+
+    private static final String HEADER = "id\trevision\tprovider\tbackend\tadmission\tresult\tblocker\tlane";
+
+    private static String escape(String s) {
+        return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r");
+    }
+
+    private static int compareRevisions(String a, String b) {
+        try { return Long.compare(Long.parseLong(a), Long.parseLong(b)); } catch (NumberFormatException e) { return a.compareTo(b); }
+    }
+
+    private static void writeReport(List<Established> established) throws IOException {
+        var target = System.getProperty("kestrel.qualification.report");
+        if (target == null || target.isBlank()) return;
+        var provider = KafkaActorExecutorProvider.REFERENCE.id() + "@" + KafkaActorExecutorProvider.REFERENCE.revision();
+        var out = new StringBuilder(HEADER).append('\n');
+        established.stream()
+                .sorted(Comparator.comparing((Established e) -> e.reference().id()).thenComparing((a, b) -> compareRevisions(a.reference().revision(), b.reference().revision())))
+                .forEach(e -> out.append(String.join("\t", e.reference().id(), e.reference().revision(), provider, "kfake",
+                        e.blocker().isEmpty() ? "admitted" : "refused-at-preflight", e.blocker().isEmpty() ? "passed" : "not-qualified",
+                        escape(e.blocker().orElse("")), "pinned")).append('\n'));
+        Files.createDirectories(Path.of(target).toAbsolutePath().getParent());
+        Files.writeString(Path.of(target), out.toString(), StandardCharsets.UTF_8);
+    }
 
     private static String label(Catalogue.Reference r) {
         return r.id() + "@" + r.revision();
@@ -92,6 +130,7 @@ class PackagedManagedQualificationTest {
             try {
                 assertThat(seen).extracting(Established::reference).containsExactlyInAnyOrderElementsOf(candidates);
                 assertThat(seen.stream().filter(e -> e.blocker().isEmpty())).as("at least one admitted revision was run").isNotEmpty();
+                writeReport(List.copyOf(seen));
             } finally {
                 kestrel.close();
             }

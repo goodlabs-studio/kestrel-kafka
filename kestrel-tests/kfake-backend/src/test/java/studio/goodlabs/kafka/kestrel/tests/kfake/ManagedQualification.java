@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.tests.kfake;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.DynamicTest;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
 import studio.goodlabs.kafka.kestrel.api.RunOptions;
+import studio.goodlabs.kafka.kestrel.conformance.QualificationReport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
@@ -78,6 +80,23 @@ final class ManagedQualification {
             established.blocker().ifPresent(blocker ->
                     System.out.println("managed inventory: " + label(reference) + " NOT QUALIFIED, refused at PREFLIGHT: " + blocker));
         }));
+    }
+
+    /** The report row of what was established, in the lane that established it. */
+    static QualificationReport.Row row(Established e, ActorExecutorProvider.Reference provider, String backend, String lane) {
+        var ref = provider.id() + "@" + provider.revision();
+        return e.qualified()
+                ? new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.ADMITTED,
+                        QualificationReport.Result.PASSED, "", lane)
+                : new QualificationReport.Row(e.reference().id(), e.reference().revision(), ref, backend, QualificationReport.Admission.REFUSED_AT_PREFLIGHT,
+                        QualificationReport.Result.NOT_QUALIFIED, e.blocker().orElseThrow(), lane);
+    }
+
+    /** Writes the generated report where the build asked for it ({@code kestrel.qualification.report}); generated evidence, never committed. */
+    static void writeReport(List<Established> established, ActorExecutorProvider.Reference provider, String backend, String lane) {
+        var target = System.getProperty("kestrel.qualification.report");
+        if (target == null || target.isBlank()) return;
+        QualificationReport.write(Path.of(target), established.stream().map(e -> row(e, provider, backend, lane)).toList());
     }
 
     static String label(Catalogue.Reference reference) { return reference.id() + "@" + reference.revision(); }

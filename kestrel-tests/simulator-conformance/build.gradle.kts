@@ -21,3 +21,25 @@ tasks.test {
     inputs.dir(rootProject.layout.projectDirectory.dir("docs/conformance")).withPropertyName("conformanceEvidence")
     inputs.file(rootProject.layout.projectDirectory.file("kestrel-backends/kfake/adapter/capability/capability.go")).withPropertyName("kfakeCapabilities")
 }
+
+// The managed qualification gate (#344): compares the reports the inventory runs generate. The source report is written by
+// :kestrel-tests:kfake-backend:test (build/qualification/source.tsv), the pinned one by the consumer acceptance
+// (kestrel-consumer-acceptance/build/qualification/pinned.tsv); this task only reads them, it runs no inventory. Fails when the lanes disagree
+// or when a revision that passed in the baseline is refused, not qualified or absent now, unless a justification names it:
+//   ./gradlew :kestrel-tests:simulator-conformance:compareQualification -Pkestrel.qualification.pinned=<file>
+//       -Pkestrel.qualification.baseline=<file of a previous build> -Pkestrel.qualification.justifications=<file>
+// (-Pkestrel.qualification.source defaults to the source report of this checkout). See docs/development/pinned-consumption.md.
+val compareQualification by tasks.registering(JavaExec::class) {
+    description = "Compares the source and pinned managed qualification reports with each other and with a baseline; fails on an unjustified regression."
+    group = "verification"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("studio.goodlabs.kafka.kestrel.conformance.QualificationComparison")
+    outputs.upToDateWhen { false }
+    doFirst {
+        fun property(name: String) = providers.gradleProperty("kestrel.qualification.$name").orNull
+        val source = property("source") ?: rootProject.file("kestrel-tests/kfake-backend/build/qualification/source.tsv").absolutePath
+        val arguments = mutableListOf("--source", source)
+        for (name in listOf("pinned", "baseline", "justifications")) property(name)?.let { arguments += listOf("--$name", it) }
+        args = arguments
+    }
+}

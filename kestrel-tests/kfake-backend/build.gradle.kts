@@ -46,6 +46,11 @@ tasks.test {
             listOf("-Dkestrel.sidecar=" + buildSidecar.get().outputs.files.singleFile.absolutePath)
         },
     )
+    // The managed qualification inventory (ManagedQualificationTest) writes its machine-readable report here: generated evidence of the
+    // run (#344), compared by :kestrel-tests:simulator-conformance:compareQualification, never committed.
+    val qualificationReport = layout.buildDirectory.file("qualification/source.tsv")
+    outputs.file(qualificationReport).withPropertyName("qualificationReport").optional()
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dkestrel.qualification.report=" + qualificationReport.get().asFile.absolutePath) })
     // The sidecar is an external process whose source Gradle cannot see through the Java inputs. Both inputs are keyed by content,
     // never by where the checkout is, so a result recorded in another worktree with the same sidecar and scenario can be reused.
     inputs.files(buildSidecar.get().outputs.files).withPathSensitivity(PathSensitivity.NONE).withPropertyName("sidecar")

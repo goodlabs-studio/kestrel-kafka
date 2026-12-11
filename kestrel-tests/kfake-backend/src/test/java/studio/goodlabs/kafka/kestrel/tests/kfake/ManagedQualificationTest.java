@@ -74,6 +74,7 @@ class ManagedQualificationTest {
                 var candidates = ManagedQualification.candidates(kestrel);
                 assertThat(seen).extracting(ManagedQualification.Established::reference).containsExactlyInAnyOrderElementsOf(candidates);
                 assertThat(seen.stream().filter(ManagedQualification.Established::qualified)).as("at least one admitted revision was run").isNotEmpty();
+                ManagedQualification.writeReport(List.copyOf(seen), KafkaActorExecutorProvider.REFERENCE, "kfake", "source");
             } finally {
                 kestrel.close();
                 registry.close();

@@ -1,0 +1,10 @@
+# Justifications for reduced managed admission (#344).
+#
+# The qualification gate (build workflow, qualification-gate; locally :kestrel-tests:simulator-conformance:compareQualification) fails when a
+# catalogue revision that passed in the previous successful build of main is refused at preflight, not qualified or absent now. Reducing what the
+# managed provider admits is sometimes right (a fix that was wrongly admitted, a revision retired); say so here, in the pull request that does it:
+#
+#   <id>@<revision> <why admission is reduced, and the issue that tracks restoring it, if any>
+#
+# One line per revision, the reason is required. A line naming a revision that did not regress is only reported as unused; remove it once the
+# change has merged. This file lists exceptions to a gate. It is not a list of what is supported: that is derived from the executable contracts.

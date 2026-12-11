@@ -62,6 +62,25 @@ Three statements are kept apart, and none is listed in this documentation:
 - **Artifact-qualified:** the same inventory is run from the pinned consumer (`PackagedManagedQualificationTest` in `kestrel-consumer-acceptance`),
   which resolves only the staged artifacts, with the distributed provider and the packaged sidecar, as part of `:kestrel-dist:acceptPinnedConsumption`.
 
+Every refusal names its blocker and its kind. A `[kfake qualification]` blocker, and any text that says its cause is not established, is a
+**temporary conservative admission blocker**: a plan declaring it did not pass in an observed run on that backend, and the executor does not admit
+it until the cause is found. It is not a proven limit of kfake or of the Java client, and it is lifted by a fix or by a qualification run, not by an
+edit to a list. A `[client limit]` states what the Java client's API lacks, a `[consumer binding]` what only a consumer's own runtime can supply, and
+`[not implemented]` work that has not been done.
+
+#### The qualification report and the regression gate
+
+Each inventory run writes a machine-readable report, one tab-separated record per registered revision in a deterministic order: its id and
+revision, the provider reference, the backend, the admission status (`admitted` or `refused-at-preflight`), the qualification result (`passed` or
+`not-qualified`), the blocker text verbatim, and the lane (`source` or `pinned`). The reports are generated evidence: CI uploads them as the
+artifacts `managed-qualification-source` and `managed-qualification-pinned`, and they are never committed or kept as a support matrix.
+
+A gate (`:kestrel-tests:simulator-conformance:compareQualification`, the `qualification-gate` job of CI) compares them. The source and pinned
+lanes must agree on every revision. Against the report of a previous build, a revision that passed there and is now refused, not qualified or absent
+fails the gate unless a justification names that revision and says why, so reduced admission is always a stated decision; a revision that newly
+passes is reported as an improvement. How to run it, and how to supply a baseline and justifications, is in
+[pinned consumption](../../development/pinned-consumption.md#managed-qualification-report-and-regression-gate).
+
 To see what a given provider admits, ask it: `validateManaged` for each revision of `kestrel.catalogue().listDescriptors()`.
 
 The [native acceptance fixture](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/KafkaActorExecutorTest.java)

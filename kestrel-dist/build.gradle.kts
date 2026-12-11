@@ -773,6 +773,8 @@ val acceptPinnedConsumption by tasks.registering(Exec::class) {
                 "-p", "kestrel-consumer-acceptance", "--console=plain", "cleanTest", "test",
                 "--tests", "example.consumer.PinnedConsumptionTest", "--tests", "example.consumer.PackagedScenarioTest", "--tests", "example.consumer.PackagedLostAcknowledgementTest", "--tests", "example.consumer.PackagedCatalogueTest", "--tests", "example.consumer.PackagedManagedCatalogueTest", "--tests", "example.consumer.PackagedManagedQualificationTest",
                 "-Pkestrel.version=$releaseVersion",
+                // The exhaustive packaged qualification inventory runs here, from the pin, and nowhere else (acceptConsumer excludes it).
+                "-Pkestrel.qualification.packaged=true",
                 "-Pkestrel.staging=${pinDir.get().dir("consumed/repo").asFile.invariantSeparatorsPath}",
                 "-Pkestrel.pin.script=${pinScript.invariantSeparatorsPath}",
                 "-Pkestrel.pin.bash=$pinBash",
