@@ -171,6 +171,7 @@ nav:
       - Project principles: policy/PROJECT_PRINCIPLES.md
       - Architecture policy: policy/ARCHITECTURE.md
       - API design: policy/API_DESIGN.md
+      - API vision: policy/API_VISION.md
       - Development method: policy/DEVELOPMENT_METHOD.md
       - AI-assisted workflow: development/ai-workflow.md
       - Deterministic tests: development/test-determinism.md
