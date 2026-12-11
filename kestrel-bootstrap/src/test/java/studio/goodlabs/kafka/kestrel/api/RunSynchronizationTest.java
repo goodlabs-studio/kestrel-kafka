@@ -264,4 +264,26 @@ class RunSynchronizationTest {
         assertEquals(AwaitResult.Kind.SATISFIED, log.await(new RunCondition.EndpointsPublished(), BOUND).kind());
         assertEquals(Optional.of(List.of("a:1")), log.endpoints());
     }
+
+    @Test void aWaitThatEndsBecauseTheRunEndedAfterCancellationWasRequestedReportsCancellationInEitherOrder() throws Exception {
+        // C225, driven in an explicit order on the log itself: both facts hold before the waiter looks, so what it reports cannot depend on timing.
+        var failedAfterCancel = new RunEventLog();
+        failedAfterCancel.cancelRequested();
+        failedAfterCancel.terminal(new RunHandle.Result<WorkloadObservations>(new ScenarioResult(
+                new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED, List.of(), "ended by its own deadline"), Optional.empty()),
+                Optional.empty(), Optional.empty()));
+        assertEquals(AwaitResult.Kind.CANCELLED, failedAfterCancel.await(new RunCondition.CheckpointResumed("cut"), BOUND).kind(),
+                "cancellation was requested for the run before it ended: it is the reason, not the end");
+        var cancelledOutcome = new RunEventLog();
+        cancelledOutcome.cancelRequested();
+        cancelledOutcome.terminal(new RunHandle.Result<WorkloadObservations>(new ScenarioResult(
+                new ScenarioOutcome.Cancelled("cancelled", List.of()), Optional.empty()), Optional.empty(), Optional.empty()));
+        assertEquals(AwaitResult.Kind.CANCELLED, cancelledOutcome.await(new RunCondition.CheckpointResumed("cut"), BOUND).kind());
+        var endedOnItsOwn = new RunEventLog();
+        endedOnItsOwn.terminal(new RunHandle.Result<WorkloadObservations>(new ScenarioResult(
+                new ScenarioOutcome.Failed(FailureReason.DEADLINE_EXCEEDED, List.of(), "ended by its own deadline"), Optional.empty()),
+                Optional.empty(), Optional.empty()));
+        assertEquals(AwaitResult.Kind.TERMINAL_FIRST, endedOnItsOwn.await(new RunCondition.CheckpointResumed("cut"), BOUND).kind(),
+                "no cancellation was requested: the run's own end");
+    }
 }

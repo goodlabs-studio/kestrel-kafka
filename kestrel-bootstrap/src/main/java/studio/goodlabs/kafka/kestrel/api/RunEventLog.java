@@ -171,7 +171,8 @@ final class RunEventLog implements RunEvents {
             // A condition is decided before the end of the run: the terminal event is the last, so anything that held then held first.
             if (holds(condition)) return new AwaitResult(AwaitResult.Kind.SATISFIED, last, done);
             if (terminal != null) {
-                var cancelled = terminal.scenario().outcome() instanceof ScenarioOutcome.Cancelled;
+                // Cancellation requested while the run was live is the reason it ended, whichever of the two a waiter wakes to first.
+                var cancelled = cancelRequested || terminal.scenario().outcome() instanceof ScenarioOutcome.Cancelled;
                 return new AwaitResult(cancelled ? AwaitResult.Kind.CANCELLED : AwaitResult.Kind.TERMINAL_FIRST, last, done);
             }
             if (cancelRequested) return new AwaitResult(AwaitResult.Kind.CANCELLED, last, done);

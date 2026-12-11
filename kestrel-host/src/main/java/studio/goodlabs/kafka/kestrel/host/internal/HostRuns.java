@@ -290,6 +290,19 @@ final class HostRuns {
     }
 
     /**
+     * Why a wait for resume ends, from the three facts that can end it, or null while none has. The one resolution rule: a grant
+     * stands; otherwise an admitted cancellation outranks the run's end, because a cancelled run becomes terminal moments later and a
+     * waiter that wakes after both must not report the end as if nothing had asked for it; RUN_ENDED is only for a run that ended
+     * with no cancellation admitted. Pure, so the same facts always give the same answer whichever happened first.
+     */
+    static RemoteProto.ResumeWaitOutcome resumeWaitDecision(boolean granted, boolean cancellationAdmitted, boolean runEnded) {
+        if (granted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED;
+        if (cancellationAdmitted) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_CANCELLED;
+        if (runEnded) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED;
+        return null;
+    }
+
+    /**
      * Cancels a run that is not terminal and waits, bounded, for it to end; a terminal run is returned unchanged. If the run
      * does not end within the bound its state is returned as it stands, and the caller reads it again.
      */
@@ -669,9 +682,9 @@ final class HostRuns {
             long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
             try {
                 while (true) {
-                    if (control.snapshot().resumed().contains(name)) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RESUME_GRANTED;
-                    if (state == RemoteProto.RunState.RUN_STATE_TERMINAL) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_RUN_ENDED;
-                    if (cancellationRequested) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_CANCELLED;
+                    var decided = resumeWaitDecision(control.snapshot().resumed().contains(name), cancellationRequested,
+                            state == RemoteProto.RunState.RUN_STATE_TERMINAL);
+                    if (decided != null) return decided;
                     long remaining = limit - System.nanoTime();
                     if (remaining <= 0) return RemoteProto.ResumeWaitOutcome.RESUME_WAIT_OUTCOME_WAIT_EXPIRED;
                     TimeUnit.NANOSECONDS.timedWait(this, remaining);
