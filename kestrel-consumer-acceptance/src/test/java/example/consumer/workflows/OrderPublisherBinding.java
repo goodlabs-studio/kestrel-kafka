@@ -40,6 +40,8 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
  * position to read back. What to do and in what order is KESTREL's; what happened is this class's honest report.
  */
 final class OrderPublisherBinding implements OperationBinding {
+    /** The group the product records its progress in when it flushes. */
+    static final String PROGRESS_GROUP = "order-publisher-progress";
     static final String FLUSH_CACHE = "flush-application-cache";
     private final boolean resilient;
 
@@ -107,6 +109,10 @@ final class OrderPublisherBinding implements OperationBinding {
         @Override public InterventionReceipt intervene(InterventionContext context) {
             // At most once per run is KESTREL's rule; the run identity makes the product side safe were it ever repeated.
             if (flushed.add(context.runId() + "/" + context.checkpoint())) {
+                // The product's effect, observable beside the product: before it forgets what it published it records how far it got as its committed
+                // offset in its own consumer group, which a KESTREL witness can read at the pause. A receipt without this proves nothing about the product.
+                long published = publishers.values().stream().mapToLong(OrderPublisher::cached).sum();
+                commitProgress(published);
                 publishers.values().forEach(OrderPublisher::flushCache);
                 // The product's own verdict on its own effect: the cache really is empty.
                 if (!publishers.values().stream().allMatch(OrderPublisher::cacheIsEmpty)) throw new IllegalStateException("the application cache was not flushed");
@@ -129,6 +135,21 @@ final class OrderPublisherBinding implements OperationBinding {
         private static int partition(ActorWorkload.Record record) {
             if (record.partition() instanceof ActorWorkload.Fixed fixed) return fixed.partition();
             throw new UnsupportedOperationException("this publisher addresses a partition by number only");
+        }
+
+        /** The application's own record of its progress: committed offsets of its own group, which is how an operator (and a witness) can see it. */
+        private void commitProgress(long published) {
+            var config = new Properties();
+            config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
+            config.put(ConsumerConfig.GROUP_ID_CONFIG, PROGRESS_GROUP);
+            config.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
+            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+            try (var consumer = new KafkaConsumer<byte[], byte[]>(config)) {
+                var partition = new TopicPartition(topic, 0);
+                consumer.assign(List.of(partition));
+                consumer.commitSync(Map.of(partition, new org.apache.kafka.clients.consumer.OffsetAndMetadata(published)));
+            }
         }
 
         /** What the application's own consumer receives from the start of every partition up to where the log ended when it looked. */

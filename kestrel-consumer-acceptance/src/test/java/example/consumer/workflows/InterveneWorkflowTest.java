@@ -44,17 +44,19 @@ import studio.goodlabs.kafka.kestrel.domain.state.StateRequest;
 class InterveneWorkflowTest {
     private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
     private static final Duration BOUND = Duration.ofMinutes(5);
-    private static final String APPLICATION_CHECK = "the application has flushed before the pause";
+    private static final String APPLICATION_CHECK = "the application recorded its progress when it flushed, before the pause";
 
     private static ExecutionTarget target(Path cache) { return new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())); }
 
     /** The consumer's own experiment: the catalogue one, plus its product action and the witness of its effect at the pause. */
     private static PortableScenario withTheFlushAtThePause(Kestrel kestrel, Catalogue.Entry entry) {
         var partition = new TopicPartition("orders", 0);
+        // What the intervention does that a witness can see: the product commits how far it had published (one record) as its own group's offset.
+        // The receipt is only a claim; this is the effect, read from the broker at the pause, and it is not a property of the log the experiment writes.
         var witness = new Step.Witness("application-check", new StateRequest(
-                new StateQuery.PartitionOffsets(Set.of(partition)), ConsistencyGuarantee.AT_LEAST_FRONTIER), Step.WitnessTiming.WHEN_REACHED);
+                new StateQuery.CommittedOffsets(OrderPublisherBinding.PROGRESS_GROUP, Set.of(partition)), ConsistencyGuarantee.AT_LEAST_FRONTIER), Step.WitnessTiming.WHEN_REACHED);
         var obligation = new StateInvariantOracle(APPLICATION_CHECK, List.of(
-                new StateInvariant.EndOffset("application-check", partition, Comparison.EXACTLY, 1)));
+                new StateInvariant.CommittedOffset("application-check", partition, Comparison.EXACTLY, 1)));
         return kestrel.scenarios().derive(Derivation.from(entry).renamed("order-publisher-flush-recovery").restateAll()
                 .atCheckpoint("baseline", true, witness).assertThat(obligation).build());
     }
@@ -86,6 +88,20 @@ class InterveneWorkflowTest {
                 assertThat(events).as("invoked exactly once, then the pause, then the resume")
                         .containsSubsequence("InterventionRecorded:baseline", "CheckpointArrived:baseline", "CheckpointResumed:baseline", "Terminal")
                         .filteredOn(event -> event.startsWith("InterventionRecorded")).hasSize(1);
+            }
+        }
+    }
+
+    @Test
+    void aFalseSuccessThatClaimsTheInterventionWithoutItsEffectFailsOnTheWitness(@TempDir Path cache) throws Exception {
+        try (Kestrel kestrel = Kestrel.builder().defaultTarget(target(cache)).build()) {
+            var derived = withTheFlushAtThePause(kestrel, kestrel.catalogue().instantiate(LOST_RESPONSE, Arguments.of("topic", "orders")));
+            // the binding returns the receipt that equals the bound choice and performs nothing: the effect the witness reads is absent, so the verdict fails
+            try (var run = kestrel.scenarios().start(ExecutionRequest.of(derived).on(target(cache))
+                    .operations(Sabotaged.claimingTheInterventionWithoutItsEffect(new OrderPublisherBinding(true)), FLUSH))) {
+                var outcome = run.await(BOUND).scenario().outcome();
+                assertThat(outcome).as("a receipt is a claim, and a claim without its effect is never a pass").isInstanceOf(ScenarioOutcome.Failed.class);
+                assertThat(((ScenarioOutcome.Failed) outcome).assertions()).filteredOn(a -> !a.passed()).extracting(AssertionResult::assertion).contains(APPLICATION_CHECK);
             }
         }
     }

@@ -65,10 +65,13 @@ final class OrderPublisher implements AutoCloseable {
     /** Asks the cluster where the topic's partitions are, as the product does before it routes by partition. */
     void refreshMetadata(String topic) { producer.partitionsFor(topic); }
 
-    /** Product operator action: forget what was last published. */
+    /** Product operator action: forget what was last published (the caller records its progress where Kafka can show it). */
     void flushCache() { cache.clear(); }
 
     boolean cacheIsEmpty() { return cache.isEmpty(); }
+
+    /** How many records this publisher has sent and not yet forgotten. */
+    int cached() { return cache.size(); }
 
     @Override public void close() { producer.close(Duration.ofSeconds(5)); }
 }
