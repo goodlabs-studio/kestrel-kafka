@@ -46,7 +46,7 @@ public final class ManagedActorExecution {
         var plan = definition.actorWorkload().orElseThrow();
         if (!definition.externalBarriers().isEmpty() || !plan.interventionCheckpoints().isEmpty())
             return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
-                    "managed actor execution requires a plan without external interventions or barriers"));
+                    "managed actor execution requires a plan without external interventions or barriers (#361)"));
         if (!ActorReportContract.supportsJava(plan))
             return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT,
                     "Java typed receipt vocabulary does not cover this actor plan"));

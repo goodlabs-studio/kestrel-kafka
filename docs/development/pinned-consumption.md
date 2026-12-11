@@ -57,7 +57,37 @@ The sidecar is then verified a second time by the launcher against the checksum 
 How consumption is verified:
 
 - **A consumer** verifies by consuming: the script above is the verification, and a changed archive fails before anything is used. A consumer that wants a second opinion compares `source.revision` in `PIN-MANIFEST.properties` with the commit it expects.
-- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, with no Go on the `PATH`, and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+- **KESTREL** verifies with `:kestrel-dist:acceptPinnedConsumption` (part of `verifyDistribution`, so of CI's `dist` job): it consumes the freshly built archive with the script, runs `PackagedScenarioTest` from the verified repository only, with no Go on the `PATH`, runs `PackagedManagedQualificationTest` (only here: the plain `acceptConsumer` run excludes it by its `packaged-qualification` tag and keeps the representative `PackagedManagedCatalogueTest`), a generated inventory of every registered catalogue revision that declares an actor plan, run with the distributed managed provider and the packaged sidecar (an admitted revision must `Pass`; a refused one must be refused at preflight with its blocker named; the inventory lists no revisions and counts nothing, see [managed actors](../guide/using/managed-actors.md)), and runs `PinnedConsumptionTest`, which feeds the script a corrupted archive, a truncated one, the wrong pin, a missing archive, a substituted artifact inside an archive that matches its own pin, an extra file, a missing platform jar, a platform the archive does not cover, a wrong version, a SNAPSHOT, a `JAVA_HOME` with no Java, a Java older than the minimum and a Java whose version cannot be read. Each must fail with its reason and leave nothing unpacked.
+
+## Managed qualification report and regression gate
+
+The managed qualification inventories (the source one, `ManagedQualificationTest`, and the packaged one run by `acceptPinnedConsumption`) each write a
+tab-separated report, in a deterministic order, with one record per registered catalogue revision: id, revision, provider reference, backend,
+admission status (`admitted` or `refused-at-preflight`), qualification result (`passed` or `not-qualified`), the blocker text verbatim and the lane
+(`source` or `pinned`). They are written to `kestrel-tests/kfake-backend/build/qualification/source.tsv` and
+`kestrel-consumer-acceptance/build/qualification/pinned.tsv`. They are generated evidence of one run: never committed, not a support matrix.
+
+`:kestrel-tests:simulator-conformance:compareQualification` reads them (it runs no inventory) and fails when
+
+- the source and the pinned lane disagree on any revision (admission, result, blocker, provider or backend), or one lane lacks a revision the other has;
+- compared with a baseline report, a revision that passed there is refused, not qualified or absent now, unless a justification names it (reduced
+  admission must be justified).
+
+A revision that newly passes is reported as an improvement and a justification that matches no regression as unused; neither fails. Parameters:
+
+```text
+./gradlew :kestrel-tests:simulator-conformance:compareQualification \
+    '-Pkestrel.qualification.pinned=<pinned.tsv>' \
+    '-Pkestrel.qualification.baseline=<the report of a previous build>' \
+    '-Pkestrel.qualification.justifications=<file>'
+```
+
+`kestrel.qualification.source` defaults to the source report of the checkout. A justification file has one `<id>@<revision> <reason>` line per
+revision (`#` starts a comment; the reason is required). CI's `qualification-gate` job runs it on every build: it downloads the two lane artifacts,
+takes as the baseline the source report artifact of the last successful `build` workflow run on `main` (without one, for instance on the first run
+or after the artifact expired, it compares the lanes only and says so) and reads justifications from `.github/qualification-justifications.txt`, so a
+justified reduction is a reviewed line in the pull request that makes it. To compare against a build of your own, download its
+`managed-qualification-source` artifact and pass it as the baseline.
 
 ## Starting the remote host
 

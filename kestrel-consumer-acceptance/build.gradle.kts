@@ -79,7 +79,10 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
+    // The exhaustive packaged qualification inventory (#344) is run once, from the pin (:kestrel-dist:acceptPinnedConsumption passes
+    // -Pkestrel.qualification.packaged=true); the plain run keeps the representative smoke tests and does not run it a second time.
+    val packagedQualification = providers.gradleProperty("kestrel.qualification.packaged").map { it != "false" }.getOrElse(false)
+    useJUnitPlatform { if (!packagedQualification) excludeTags("packaged-qualification") }
 }
 // --8<-- [end:consumer-tasks]
 
@@ -100,6 +103,10 @@ tasks.test {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showStandardStreams = false
     }
+    // The qualification report of the packaged inventory, generated evidence for the gate (#344); removed first so a stale one is never read.
+    val qualificationReport = layout.buildDirectory.file("qualification/pinned.tsv").get().asFile
+    systemProperty("kestrel.qualification.report", qualificationReport.absolutePath)
+    doFirst { qualificationReport.delete() }
     // Opening a cluster launches a process and runs a client against it.
     systemProperty("kestrel.acceptance.version", kestrelVersion)
 
