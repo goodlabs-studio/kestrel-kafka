@@ -169,7 +169,7 @@ The parts of it, as excerpts:
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-workload"
 ```
 
-```go title="quickstart_test.go (excerpt): create the run, produce, signal the workload, wait for the outcome"
+```go title="quickstart_test.go (excerpt): create the run, wait for its endpoints event, produce, signal the workload, read the terminal event"
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 

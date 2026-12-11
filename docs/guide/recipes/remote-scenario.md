@@ -47,10 +47,11 @@ The application under test is an unmodified franz-go producer that retries:
 ```
 
 The test loads the definition (which also checks that it parses as a `kestrel.remote.v1` `ScenarioDefinition`),
-creates the run, runs the workload against the bootstrap servers the host publishes, signals the workload, and waits
-for the outcome:
+creates the run, follows the run's own event stream until the host announces the bootstrap servers
+(`endpoints_published`, which a client that relies on it requires with the feature `scenario.run-sync.v1`), runs the workload
+against them, signals the workload, and reads the terminal event that carries the outcome. Nothing polls `GetRun`:
 
-```go title="quickstart_test.go (excerpt): create the run, produce, signal, wait"
+```go title="quickstart_test.go (excerpt): create the run, await the endpoints event, produce, signal, await the terminal event"
 --8<-- "kestrel-tests/remote-go/quickstart/quickstart_test.go:quickstart-run"
 ```
 

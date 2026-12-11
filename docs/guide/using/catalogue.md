@@ -65,11 +65,12 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered checkpoints, and the harness protocol is:
+The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered checkpoints (`ExternalRun.checkpoints()`), and the harness protocol is two bounded waits the run provides, `awaitEndpoints` and `arriveAndAwaitResume`, so the harness owns no wait loop. A wait returns at once, saying why, if the run ends or is cancelled first:
 
 | Phase of the definition | What your harness does |
 |---|---|
-| `ready` | Start the client and arrive at `ready` **before** the first Produce; wait for the resume. |
+| endpoints | `awaitEndpoints`, then start the client on the bootstrap servers it returns. |
+| `ready` | Arrive at `ready` **before** the first Produce, and wait for the resume (`arriveAndAwaitResume`). |
 | `baseline` | Send the first record, wait for its acknowledgement, arrive at `baseline`; wait for the resume. |
 | `retried` | Send the second record (the fault applies to this Produce and the idempotent producer retries it), wait for its acknowledgement, arrive at `retried`; wait for the resume. |
 | final | Send the third record, read all three records back through your client, then complete the run with the readbacks you observed (`ExternalRun.Legacy.readback(...)`). Use `ExternalRun.Bare` only for a definition that declares no readback. |

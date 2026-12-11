@@ -289,3 +289,21 @@ A run states what it is a run of and what it ran on, and the two surfaces state 
 
 Digests of the catalogue's immutable revisions are pinned by a checked-in baseline (`definition-digests.golden`), so moving the codec or changing the wire form never changes one silently.
 
+
+## Run synchronization (issue #525, D8)
+
+A consumer waits for a run through the run's own events and the arrival it makes, on both surfaces; neither owns a wait loop and there is **no wait RPC** (`StreamRunEvents` is already the right primitive: a cursor, a bounded replay window and a terminal event that is always last). Feature `scenario.run-sync.v1` covers the three event bodies and `await_resume_millis`, so a client that relies on them is refused by a host that lacks them instead of being left to poll.
+
+| Java (`Run`, `ExternalRun`) | Remote | Rule |
+| --- | --- | --- |
+| `Run.events()` (`RunEvents.after`, `next`), `RunEvent` | `StreamRunEvents` and `RunEvent` | The same gap-free sequence from 1 in a bounded window; a cursor older than the window is `RunEvents.ObservationLost` and `OBSERVATION_LOST` (never a silent skip), one beyond the last event is `IllegalArgumentException` and `INVALID_ARGUMENT`; nothing follows the terminal event. |
+| `RunEvent.StateChanged`, `StepChanged`, `BarrierSignalled`, `Terminal` | `state_changed`, `step_changed`, `barrier_signalled`, `terminal` | Unchanged bodies. |
+| `RunEvent.CheckpointArrived`, `CheckpointResumed` | `workload_checkpoint_changed` (`resumed` false or true) | One remote body is two Java records: an arrival is the caller's claim, a resume is the engine's grant. |
+| `RunEvent.EndpointsPublished`, `ExternalRun.awaitEndpoints(bound)` | `endpoints_published` (7), `GetRun.bootstrap_servers` | Recorded in the same critical section that publishes the addresses, so a reader that has seen the event finds them on a `GetRun` taken after it (while the run is `RUNNING`), and a reader that connects later replays it. `RUNNING` does not imply it. Not announced by a run that ends first; `awaitEndpoints` then throws `RunEndedException` carrying the result, and a remote reader reads the terminal event. |
+| `RunEvent.CompletionAccepted` | `completion_accepted` (8) | Once, when the completion claim is admitted; an identical replay is not announced again. |
+| `RunEvent.InterventionRecorded` | `intervention_recorded` (9) | Once per checkpoint, after the arrival's own event, when its receipt is recorded. |
+| `ExternalRun.arriveAndAwaitResume(checkpoint, receipt, bound)` | `SignalWorkload.checkpoint` with `await_resume_millis` (9, until `SignalRun` replaces the message) | The host answers when the engine grants resume, the run ends or cancellation is admitted, or the time is up, with the run as it stands. State based: a timeout is an ordinary answer (Java: `TimeoutException`; the arrival stands in both), a repeat only waits again. Over `Limits.max_await_millis` or on anything but an arrival is `INVALID_ARGUMENT`; without the feature listed it is `UNSUPPORTED`. |
+| `Run.awaitCondition(RunCondition, bound)`, `AwaitResult` | none | A condition is a fact in the event sequence, so a remote reader evaluates it on the stream. Terminal-first and cancelled return at once (`TERMINAL_FIRST`, `CANCELLED`); a timeout is `TIMED_OUT` and is not cancellation. |
+| `Run.cancel()` | `CancelRun` | Never rewrites a result already recorded. |
+
+Rows C223 (the endpoints event), C224 (the completion and intervention events) and C225 (the arrival that waits) are implemented in both suites. Java names a checkpoint by its name; a typed `CheckpointRef` arrives with the portable model revision, and `readbackObligations()` with it.

@@ -14,14 +14,10 @@ Discover an exact revision, bind it, preflight the complete plan against an inst
 
 ## Test an implementation
 
-Your own client is the system under test. The harness drives the plan's declared operations with it, arrives at each declared pause and waits to be resumed, then says which operations it performed. The application is a small publisher; the defect of the defective variant is that it neither retries nor reports its failure.
+Your own client is the system under test. The harness waits for the run's bootstrap servers (`awaitEndpoints`), drives the plan's declared operations with it, arrives at each declared pause and waits to be resumed (`arriveAndAwaitResume`), then says which operations it performed. Both waits are bounded and return at once if the run ends or is cancelled first, so the harness owns no wait loop. The application is a small publisher; the defect of the defective variant is that it neither retries nor reports its failure.
 
 ```java
 --8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:system-under-test"
-```
-
-```java
---8<-- "kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/ConsumerWorkflowsTest.java:checkpoint-handshake"
 ```
 
 ```java

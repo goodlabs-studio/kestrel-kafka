@@ -53,14 +53,18 @@ func (f *fixture) hostFeatures(t *testing.T) []string {
 
 func (f *fixture) arriveAt(t *testing.T, id, checkpoint string, receipt *remotev1.InterventionBinding, features []string) {
 	t.Helper()
-	req := &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &checkpoint, RequiredFeatures: features}
+	// Arrive and ask to be answered once the engine has granted resume (feature scenario.run-sync.v1): no poll of GetRun.
+	req := &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &checkpoint, RequiredFeatures: features, AwaitResumeMillis: 60000}
 	if receipt != nil {
 		req.InterventionReceipt = &remotev1.InterventionReceipt{Binding: receipt}
 	}
-	if _, err := f.scenarios().SignalWorkload(f.h.principal(), req); err != nil {
+	run, err := f.scenarios().SignalWorkload(f.h.principal(), req)
+	if err != nil {
 		t.Fatalf("arriving at %s: %v", checkpoint, err)
 	}
-	f.awaitRun(t, id, func(r *remotev1.Run) bool { return slices.Contains(r.GetResumedWorkloadCheckpoints(), checkpoint) })
+	if !slices.Contains(run.GetResumedWorkloadCheckpoints(), checkpoint) {
+		t.Fatalf("the engine did not grant resume at %s: %v", checkpoint, run)
+	}
 }
 
 // runAgainstOwnClient drives the declared operations of the lost-response plan with the Go caller's own producer. Ordinals:

@@ -51,23 +51,6 @@ class RequiredReadbackTest {
 
     private enum Readback { MATCHING, OMITTED, DIFFERING, WRONG_ISOLATION }
 
-    private static ExternalRun.State awaitState(ExternalRun run, java.util.function.Predicate<ExternalRun.State> ready) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
-        var state = run.state();
-        while (!ready.test(state)) {
-            if (state.terminal()) throw new AssertionError("the run ended before the awaited control state: " + run.outcome());
-            long left = deadline - System.nanoTime();
-            if (left <= 0) throw new AssertionError("control wait expired");
-            state = run.awaitChange(state, Duration.ofNanos(left));
-        }
-        return state;
-    }
-
-    private static void arriveAndAwaitResume(ExternalRun run, String checkpoint) throws Exception {
-        run.arrive(checkpoint);
-        awaitState(run, s -> s.resumed().contains(checkpoint));
-    }
-
     private static void send(KafkaProducer<byte[], byte[]> producer, String value) throws Exception {
         producer.send(new ProducerRecord<>(TOPIC, 0, null, value.getBytes(StandardCharsets.UTF_8))).get(30, TimeUnit.SECONDS);
     }
@@ -105,7 +88,7 @@ class RequiredReadbackTest {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target)
                     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).external(binding))) {
-                var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
+                var bootstrap = run.awaitEndpoints(BOUND).get(0);
                 var config = new Properties();
                 config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
                 config.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
@@ -116,12 +99,12 @@ class RequiredReadbackTest {
                 List<ReadbackReport.ObservedRecord> atRetried;
                 List<ReadbackReport.ObservedRecord> atEnd;
                 try (var producer = new KafkaProducer<byte[], byte[]>(config)) {
-                    arriveAndAwaitResume(run, "ready");
+                    run.arriveAndAwaitResume("ready", BOUND);
                     send(producer, "before");
-                    arriveAndAwaitResume(run, "baseline");
+                    run.arriveAndAwaitResume("baseline", BOUND);
                     send(producer, "ambiguous");
                     atRetried = read(bootstrap, 2);
-                    arriveAndAwaitResume(run, "retried");
+                    run.arriveAndAwaitResume("retried", BOUND);
                     send(producer, "after");
                     atEnd = read(bootstrap, 3);
                 }

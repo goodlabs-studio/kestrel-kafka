@@ -28,18 +28,9 @@ final class ExternalRunCases {
     static final ClientProfile CLIENT=ClientProfile.undeclared();
     static void check(boolean b,String why){if(!b)throw new AssertionError(why);}
     private static void reject(Runnable body){try{body.run();}catch(IllegalArgumentException expected){return;}throw new AssertionError("invalid claim admitted");}
-    private static ExternalRun.State await(ExternalRun run, Predicate<ExternalRun.State> ready) throws Exception {
-        long start=System.nanoTime(); var s=run.state();
-        while(!ready.test(s)){
-            check(!s.terminal()&&!s.cancelled(),"run ended before expected control state: "+run.outcome());
-            long remaining=BOUND.toNanos()-(System.nanoTime()-start);check(remaining>0,"control wait expired");
-            s=run.awaitChange(s,Duration.ofNanos(remaining));
-        }
-        return s;
-    }
     private static final ProtocolProbePair PAIR=new ProtocolProbePair("wire",18,3,ProbeRoute.CONNECTION_LOCAL,"plain","tagged",new UnknownBodyTag(65000,new byte[]{1,2}),1000);
-    private static final ActorBinding.Intervention RECEIPT=new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"test-intervention");
-    private static final ActorBinding ACTORS=new ActorBinding("test-adapter",List.of(RECEIPT));
+    static final ActorBinding.Intervention RECEIPT=new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"test-intervention");
+    static final ActorBinding ACTORS=new ActorBinding("test-adapter",List.of(RECEIPT));
     static PortableScenario definition(){
         var spec=new ClusterSpecification(1,List.of(new TopicSpec("plain",1),new TopicSpec("tagged",1)),KafkaTarget.of(4,1));
         var steps=List.<Step>of(new Step.StartWorkload(),new Step.AwaitSignal("ready"),new Step.AwaitWorkloadCheckpoint("cut"),new Step.ResumeWorkload("cut"),new Step.AwaitWorkload());
@@ -52,7 +43,7 @@ final class ExternalRunCases {
         var b=new ProtocolProbeReport.Leg(18,3,"tagged","2".repeat(32),2,0,-1,"tagged:9092",Optional.of(PAIR.tag()),"2".repeat(64),List.of(0),List.of(0),List.of(equivalent?0:42));
         return new ProtocolProbeReport.Receipt("wire",3,a,b);
     }
-    private static ExternalRun.Actors complete(boolean equivalent){return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(equivalent))))));}
+    static ExternalRun.Actors complete(boolean equivalent){return new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of(new ProtocolProbeReport(List.of(receipt(equivalent))))));}
     static final class Provider implements BackendProvider {
         final AtomicInteger created=new AtomicInteger(),started=new AtomicInteger(),closed=new AtomicInteger();
         /** The implementation version the backends of this provider report: unknown unless a test states one. */
@@ -86,14 +77,14 @@ final class ExternalRunCases {
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
             for(boolean equivalent:List.of(true,false)){
                 try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(binding))){
-                    await(run,s->!s.bootstrapServers().isEmpty());
+                    run.awaitEndpoints(BOUND);
                     reject(()->run.complete(complete(equivalent))); // Mandatory checkpoint not resumed.
                     reject(()->run.signalBarrier("foreign"));
                     reject(()->run.arrive("cut"));
                     reject(()->run.arrive("cut",new ActorBinding.Intervention("cut",ActorBinding.Mode.EXTERNAL,"wrong")));
                     run.signalBarrier("ready");run.signalBarrier("ready");
-                    run.arrive("cut",RECEIPT);run.arrive("cut",RECEIPT);
-                    await(run,s->s.resumed().equals(List.of("cut")));
+                    run.arriveAndAwaitResume("cut",RECEIPT,BOUND);run.arriveAndAwaitResume("cut",RECEIPT,BOUND);
+                    check(run.state().resumed().equals(List.of("cut")),"resume was not granted");
                     reject(()->run.complete(new ExternalRun.Bare()));
                     reject(()->run.complete(new ExternalRun.Actors(new ActorReportContract.Completion(List.of(1,2,3,4),List.of("wire"),List.of()))));
                     check(!run.state().completed()&&run.completion().isEmpty(),"refused report mutated completion");
@@ -108,7 +99,7 @@ final class ExternalRunCases {
                 }
             }
             try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(definition()).on(target).policy(policy).external(binding))){
-                await(run,s->!s.bootstrapServers().isEmpty());run.cancel();run.cancel();
+                run.awaitEndpoints(BOUND);run.cancel();run.cancel();
                 check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Cancelled,"cancel was not retained");
                 reject(()->run.arrive("cut",RECEIPT));reject(()->run.complete(complete(true)));
                 check(run.completion().isEmpty()&&run.state().terminal(),"cancelled run accepted report");
@@ -254,7 +245,7 @@ final class ExternalRunCases {
                 new Case("window read for too short a time",reads(readback(good.toArray(new ActorReadReport.ObservedRecord[0])),none(49)),false,null));
             for(var c:cases){
                 try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(readsDefinition()).on(target).policy(policy).external(binding))){
-                    await(run,s->!s.bootstrapServers().isEmpty());
+                    run.awaitEndpoints(BOUND);
                     if(!c.admitted()){reject(()->run.complete(c.report()));check(!run.state().completed(),c.name()+": a refused report mutated completion");run.cancel();continue;}
                     run.complete(c.report());
                     var outcome=run.await(BOUND).scenario().outcome();
@@ -284,7 +275,7 @@ final class ExternalRunCases {
         var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
         try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build();
             var run=kestrel.scenarios().startExternal(ExecutionRequest.of(reads).on(target).policy(policy).external(binding))){
-            await(run,s->!s.bootstrapServers().isEmpty());
+            run.awaitEndpoints(BOUND);
             run.complete(reads());
             check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"an unreported observation is never a pass");
         }

@@ -71,32 +71,29 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 		t.Fatalf("creating run: %v", op)
 	}
 	id := op.GetCreateRun().GetRunId()
-	await := func(done func(*remotev1.Run) bool) *remotev1.Run {
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
+	// The run's events are what to wait on: the endpoints announcement, then (below) the terminal event; no GetRun poll.
+	syncFeatures := append(slices.Clone(features), "scenario.run-sync.v1")
+	events, err := scenarios.StreamRunEvents(ctx, &remotev1.StreamRunEventsRequest{RunId: id, RequiredFeatures: syncFeatures})
+	if err != nil {
+		t.Fatalf("streaming events: %v", err)
+	}
+	awaitEvent := func(wanted func(*remotev1.RunEvent) bool) *remotev1.RunEvent {
 		for {
-			r, e := scenarios.GetRun(ctx, &remotev1.GetRunRequest{RunId: id, RequiredFeatures: features})
-			if e != nil {
-				t.Fatalf("reading run: %v", e)
+			event, err := events.Recv()
+			if err != nil {
+				t.Fatalf("events ended before the awaited one: %v", err)
 			}
-			if done(r) {
-				return r
+			if wanted(event) {
+				return event
 			}
-			if r.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
-				t.Fatalf("run ended before awaited boundary: %v", r)
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			case <-ticker.C:
+			if event.GetTerminal() != nil {
+				t.Fatalf("run ended before awaited boundary: %v", event.GetTerminal())
 			}
 		}
 	}
 	// The exclusive host owns cleanup even on assertion failure. The run is
 	// never recreated on a missing acknowledgement or a failed assertion.
-	published := await(func(r *remotev1.Run) bool {
-		return r.GetState() == remotev1.RunState_RUN_STATE_RUNNING && len(r.GetBootstrapServers()) > 0
-	})
+	published := awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetEndpointsPublished() != nil }).GetEndpointsPublished()
 	cl, err := kgo.NewClient(kgo.SeedBrokers(published.GetBootstrapServers()...), kgo.DefaultProduceTopic("t"), kgo.RecordPartitioner(kgo.ManualPartitioner()), kgo.ProducerBatchCompression(kgo.NoCompression()), kgo.RecordRetries(5), kgo.ProduceRequestTimeout(5*time.Second), kgo.RecordDeliveryTimeout(30*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -106,11 +103,12 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 		t.Fatal(err)
 	}
 	ready := "ready"
-	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &ready, RequiredFeatures: features}); err != nil {
+	// Arrive and ask to be answered once the engine has granted resume: one call, no poll.
+	resumed, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &ready, AwaitResumeMillis: 60000, RequiredFeatures: syncFeatures})
+	if err != nil {
 		t.Fatal(err)
 	}
-	resumed := await(func(r *remotev1.Run) bool { return slices.Contains(r.GetResumedWorkloadCheckpoints(), ready) })
-	if resumed.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {
+	if resumed.GetState() == remotev1.RunState_RUN_STATE_TERMINAL || !slices.Contains(resumed.GetResumedWorkloadCheckpoints(), ready) {
 		t.Fatalf("ended before ready resumed: %v", resumed)
 	}
 	if err := cl.ProduceSync(ctx, &kgo.Record{Partition: 0, Value: []byte(value)}).FirstErr(); err != nil {
@@ -120,7 +118,11 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: id, RequiredFeatures: features}); err != nil {
 		t.Fatal(err)
 	}
-	run := await(func(r *remotev1.Run) bool { return r.GetState() == remotev1.RunState_RUN_STATE_TERMINAL })
+	awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetTerminal() != nil })
+	run, err := scenarios.GetRun(ctx, &remotev1.GetRunRequest{RunId: id, RequiredFeatures: features})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED
 	if !pass {
 		want = remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED

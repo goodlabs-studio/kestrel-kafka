@@ -1914,6 +1914,8 @@ type ScenariosClient interface {
 	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*Run, error)
 	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
 	// of backend state; idempotent by state. Refused if the run has no external workload.
+	// A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
+	// instead of at once, so a consumer need not poll GetRun; see the field.
 	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
 	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
 	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
@@ -1945,6 +1947,9 @@ type ScenariosClient interface {
 	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
 	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
 	// (CancelRun does).
+	// This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+	// `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+	// one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
 	StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error)
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2153,6 +2158,8 @@ type ScenariosServer interface {
 	GetRun(context.Context, *GetRunRequest) (*Run, error)
 	// The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
 	// of backend state; idempotent by state. Refused if the run has no external workload.
+	// A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
+	// instead of at once, so a consumer need not poll GetRun; see the field.
 	// A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
 	// three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
 	// arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
@@ -2184,6 +2191,9 @@ type ScenariosServer interface {
 	// such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
 	// authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
 	// (CancelRun does).
+	// This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+	// `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+	// one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
 	StreamRunEvents(*StreamRunEventsRequest, grpc.ServerStreamingServer[RunEvent]) error
 	// A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
 	// #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
