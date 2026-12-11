@@ -119,4 +119,11 @@ public final class TransactionVisibilityOracle implements EvidenceAssertion {
         }
         return offset;
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof TransactionVisibilityOracle that && java.util.Objects.equals(during, that.during) && java.util.Objects.equals(after, that.after) && java.util.Objects.equals(partition, that.partition);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(during, after, partition); }
 }

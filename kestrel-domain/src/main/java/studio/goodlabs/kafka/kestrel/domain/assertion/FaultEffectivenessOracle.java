@@ -80,4 +80,11 @@ public final class FaultEffectivenessOracle implements EvidenceAssertion {
     private boolean visible(InputRecord input) {
         return input.sends() > 1 || !input.acknowledged();
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof FaultEffectivenessOracle that && java.util.Objects.equals(rules, that.rules);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(rules); }
 }

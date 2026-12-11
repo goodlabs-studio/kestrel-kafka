@@ -62,4 +62,11 @@ public final class ObservedOrderOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name())
                 : AssertionResult.fail(name(), "only the first " + next + " of " + order.size() + " were observed in that order");
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof ObservedOrderOracle that && java.util.Objects.equals(order, that.order);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(order); }
 }

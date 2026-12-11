@@ -365,7 +365,9 @@ public final class Catalogue {
 
     /**
      * Check, before an entry's identity is recorded, that it is what the catalogue registers for its exact revision and
-     * canonical bound arguments: same declaration, topology, steps and assertions of the re-bound recipe. A hand-built or
+     * canonical bound arguments. The registered recipe is re-instantiated with the entry's arguments and the entry must be equal to it in
+     * every part: the whole definition by value (topology, every step and assertion with its parameters, the workload plan), the
+     * declaration, the parameters and the workload description. A hand-built or
      * altered entry that merely carries a catalogue label is refused, so provenance never claims a catalogue origin the
      * definition does not have. A refusal is {@link IllegalArgumentException}.
      */
@@ -380,14 +382,7 @@ public final class Catalogue {
                 && fresh.instructions().equals(entry.instructions()) && fresh.phases().equals(entry.phases())
                 && fresh.nonIdempotentProducer() == entry.nonIdempotentProducer() && fresh.maxClientTarget().equals(entry.maxClientTarget())
                 && sameParameters(fresh.parameters(), entry.parameters())
-                && fresh.actorWorkload().isPresent() == entry.actorWorkload().isPresent()
-                && fresh.definition().externalWorkload() == entry.definition().externalWorkload()
-                && fresh.scenario().name().equals(entry.scenario().name()) && fresh.scenario().cluster().equals(entry.scenario().cluster())
-                && fresh.scenario().deadline().equals(entry.scenario().deadline())
-                && fresh.scenario().steps().stream().map(Object::getClass).toList()
-                        .equals(entry.scenario().steps().stream().map(Object::getClass).toList())
-                && fresh.scenario().assertions().stream().map(Assertion::name).toList()
-                        .equals(entry.scenario().assertions().stream().map(Assertion::name).toList());
+                && fresh.definition().equals(entry.definition());
         if (!same) throw new IllegalArgumentException("entry does not match catalogue revision " + entry.id() + "@" + entry.revision());
     }
 
