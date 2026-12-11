@@ -6548,7 +6548,7 @@ class HostContractTest {
         }
     }
 
-    // ---- C223 .. C225: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
+    // ---- C223 .. C226: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
 
     private static final String RUN_SYNC_FEATURE = "scenario.run-sync.v1";
 
@@ -6665,6 +6665,29 @@ class HostContractTest {
         assertThat(ended.getArrivedWorkloadCheckpointsList()).containsExactly("first");
         assertThat(ended.getResumedWorkloadCheckpointsList()).isEmpty();
         assertThat(awaitTerminal(cancelled).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+    }
+
+    @Test
+    void c226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsBoundAndTheRunIsFailedNeverAPass() throws Exception {
+        // The gate is never given: the run's deadline ends the run while the arrival's wait (an hour of bound) is pending.
+        var d = definition("c226").setDeadlineMillis(600).addSteps(startWorkloadStep()).addSteps(checkpointStep("first")).addSteps(awaitSignalStep("gate"))
+                .addSteps(resumeStep("first")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        RemoteProto.Run ended = arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true);
+        assertThat(ended.getState()).as("the wait ended because the run did").isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        assertThat(ended.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        assertThat(ended.getArrivedWorkloadCheckpointsList()).as("the arrival stands").containsExactly("first");
+        assertThat(ended.getResumedWorkloadCheckpointsList()).as("an arrival never authorizes resume by itself").isEmpty();
+        assertThat(RUNS.isRunPass(ended)).isFalse();
+        // The same answer, from the run's authoritative state and from its event stream.
+        RemoteProto.Run recorded = getRun(id);
+        assertThat(recorded.getOutcome()).isEqualTo(ended.getOutcome());
+        assertThat(stepStates(recorded)).containsEntry("3", RemoteProto.StepState.STEP_STATE_FAILED);
+        List<RemoteProto.RunEvent> events = streamAll(id, null);
+        assertThat(events.get(events.size() - 1).getTerminal().getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        // A wait on a run that is already over answers at once, with the same outcome.
+        assertThat(arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis(), true).getOutcome()).isEqualTo(recorded.getOutcome());
     }
 
     @Test

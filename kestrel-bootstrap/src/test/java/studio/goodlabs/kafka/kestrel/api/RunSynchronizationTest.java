@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepStatus;
@@ -42,7 +43,11 @@ class RunSynchronizationTest {
         }
 
         ExternalRun start(ActorBinding actors) {
-            return kestrel.scenarios().startExternal(ExecutionRequest.of(ExternalRunCases.definition())
+            return start(actors, ExternalRunCases.definition());
+        }
+
+        ExternalRun start(ActorBinding actors, studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition) {
+            return kestrel.scenarios().startExternal(ExecutionRequest.of(definition)
                     .on(ExecutionTarget.of(backend.name())).external(ExternalWorkloadBinding.actors(ExternalRunCases.CLIENT, actors)));
         }
 
@@ -126,6 +131,39 @@ class RunSynchronizationTest {
             var terminal = run.awaitCondition(new RunCondition.Terminal(), BOUND);
             assertEquals(AwaitResult.Kind.SATISFIED, terminal.kind());
             assertSame(run.await(BOUND), terminal.terminal().orElseThrow());
+        }
+    }
+
+    @Test void aRunThatEndsByItsOwnDeadlineEndsAPendingWaitAtOnceAsAFailureNeverAPass() throws Exception {
+        try (var f = Fixture.open(); var run = f.start(ExternalRunCases.ACTORS, ExternalRunCases.definition(Duration.ofMillis(300)))) {
+            run.awaitEndpoints(BOUND);
+            // Nothing signals the barrier the run awaits: its deadline ends the run while this wait, with a bound far beyond it, is pending.
+            var waited = run.awaitCondition(new RunCondition.CheckpointArrived("cut"), Duration.ofMinutes(10));
+            assertEquals(AwaitResult.Kind.TERMINAL_FIRST, waited.kind(), "the wait ended because the run did, not because of its bound");
+            var failed = assertInstanceOf(ScenarioOutcome.Failed.class, waited.terminal().orElseThrow().scenario().outcome());
+            assertEquals(FailureReason.DEADLINE_EXCEEDED, failed.reason());
+            assertSame(run.await(BOUND), waited.terminal().orElseThrow());
+            assertThrows(RunEndedException.class, () -> run.arriveAndAwaitResume("cut", ExternalRunCases.RECEIPT, BOUND));
+            assertEquals(List.of(), run.state().resumed());
+        }
+    }
+
+    @Test void anArrivalDoesNotAuthorizeResumeAndALateConsumerRecoversWhatHappenedFromTheRunsState() throws Exception {
+        try (var f = Fixture.open(); var run = f.start()) {
+            run.awaitEndpoints(BOUND);
+            run.arrive("cut", ExternalRunCases.RECEIPT);
+            // The barrier the engine waits for is not given: the arrival is recorded and the engine has granted nothing.
+            assertEquals(AwaitResult.Kind.SATISFIED, run.awaitCondition(new RunCondition.CheckpointArrived("cut"), BOUND).kind());
+            assertEquals(AwaitResult.Kind.TIMED_OUT, run.awaitCondition(new RunCondition.CheckpointResumed("cut"), SHORT).kind());
+            assertEquals(List.of("cut"), run.state().arrived());
+            assertEquals(List.of(), run.state().resumed());
+            // Resume happens with no one subscribed to anything.
+            run.signalBarrier("ready");
+            assertEquals(AwaitResult.Kind.SATISFIED, run.awaitCondition(new RunCondition.CheckpointResumed("cut"), BOUND).kind());
+            // A consumer that starts reading now recovers it from the run's state and from the retained history, with no event stream cursor of its own.
+            assertEquals(List.of("cut"), run.state().resumed());
+            assertEquals(AwaitResult.Kind.SATISFIED, run.awaitCondition(new RunCondition.CheckpointResumed("cut"), SHORT).kind());
+            assertTrue(run.events().after(0).stream().anyMatch(e -> e instanceof RunEvent.CheckpointResumed));
         }
     }
 
