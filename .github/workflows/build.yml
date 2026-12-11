@@ -6,10 +6,10 @@
 name: build
 
 on:
-  # Pushes are verified on main and on the long-lived integration branch for the consumer API programme, where verified
-  # slices are merged; every other branch is covered by its pull request.
+  # Pushes are verified on main and on long-lived feature/* integration branches, where verified slices are merged;
+  # every other branch is covered by its pull request.
   push:
-    branches: [main, feature/consumer-api-consolidation]
+    branches: [main, 'feature/**']
   pull_request:
 
 # Pull request and push builds can read the repository and nothing else, and reference no secret
