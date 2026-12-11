@@ -35,6 +35,7 @@ Use targeted verification during development (a tier, a module or a `--tests` fi
 - **Deterministic tests:** Control time and asynchronous execution wherever feasible; synchronize on explicit state transitions, not elapsed time. Use real time and I/O only to verify intrinsic integration behaviour or bound test execution. See `docs/development/test-determinism.md`.
 - Inspect existing reference implementations before reinventing mechanisms or escalating backend limitations.
 - Deliver complete behavioural capabilities. Continue independent work; escalate material architectural, compatibility or product decisions.
+- Evaluate API changes against `docs/policy/API_VISION.md`, not only issue criteria or milestones. Never modify the vision or governing policy documents without explicit owner approval, and never weaken the intended end state because implementation is difficult: resolve it or escalate a genuine blocker.
 
 ## Git and documentation
 
@@ -49,12 +50,11 @@ Use targeted verification during development (a tier, a module or a `--tests` fi
 
 - `docs/policy/PROJECT_VISION.md` — product vision; `docs/policy/PROJECT_PRINCIPLES.md` — scope and principles.
 - `docs/policy/ARCHITECTURE.md` — ownership and dependency rules.
-- `docs/policy/API_DESIGN.md` — public API changes.
+- `docs/policy/API_DESIGN.md` — public API changes; `docs/policy/API_VISION.md` — the consumer API end state.
 - `docs/policy/DEVELOPMENT_METHOD.md` — BDD requirements.
 - `docs/development/ai-workflow.md` — agent autonomy and review gates.
 - `docs/development/test-determinism.md` — time, scheduling and completion in tests.
-- `docs/adr/README.md` — authoritative decisions and implementation status.
-- `docs/ARCHITECTURE.md` — architecture and implementation navigation.
+- `docs/adr/README.md` — authoritative decisions and status; `docs/ARCHITECTURE.md` — architecture navigation.
 - `docs/RELEASING.md` — distribution and release procedures.
 
 Keep this file under 60 lines. Do not duplicate discoverable information, implementation details or task-specific instructions.
