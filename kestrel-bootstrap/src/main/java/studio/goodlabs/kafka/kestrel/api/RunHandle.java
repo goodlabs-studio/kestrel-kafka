@@ -138,6 +138,8 @@ public final class RunHandle<R extends WorkloadObservations> implements Run<R> {
     @Override public RunProvenance provenance() { return provenance.withImplementationVersion(backendVersion.get()); }
     /** The current state; non-blocking. */
     public synchronized State state() { return state; }
+    /** The run's lifecycle, the same as {@link #state()}; see {@link Run#lifecycle()}. */
+    @Override public State lifecycle() { return state(); }
     /** A snapshot of what became of each step so far, in commit order. Safe to call while the run executes; once the run is
      * terminal it is the final, frozen record. */
     @Override public List<StepResult> steps() { return progress.snapshot(); }

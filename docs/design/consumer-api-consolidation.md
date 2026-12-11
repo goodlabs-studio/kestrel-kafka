@@ -571,7 +571,7 @@ Each factory produces the existing `FaultRule(RuleId, RequestSelector, RequestPh
 ```java
 public interface Run<R extends WorkloadObservations> extends AutoCloseable {   // new common supertype of RunHandle and ExternalRun
     RunProvenance provenance();
-    RunHandle.State state();
+    RunHandle.State lifecycle();   // implemented as `lifecycle()`: `ExternalRun.state()` already returns the control lane's State (endpoints, arrivals, completion), so the common lifecycle takes its own name and `RunHandle.state()` stays as it was (#525, S4)
     List<StepResult> steps();
     Optional<RunHandle.Result<R>> outcome();
     RunHandle.Result<R> await(Duration bound) throws InterruptedException, TimeoutException;       // retained

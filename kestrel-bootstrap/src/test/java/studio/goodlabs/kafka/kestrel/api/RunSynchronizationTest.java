@@ -62,6 +62,18 @@ class RunSynchronizationTest {
         return fail("no " + type.getSimpleName() + " in " + events);
     }
 
+    @Test void everyRunExposesOneLifecycleStateWhateverItsHandleAndExternalRunKeepsItsOwnControlLaneState() throws Exception {
+        try (var f = Fixture.open(); var run = f.start()) {
+            Run<?> common = run;
+            run.awaitEndpoints(BOUND);
+            assertEquals(RunHandle.State.RUNNING, common.lifecycle(), "the common lifecycle, readable through Run");
+            assertTrue(run.state().bootstrapServers().size() > 0, "ExternalRun.state() is still the control-lane state, which does not collide");
+            run.cancel();
+            common.await(BOUND);
+            assertEquals(RunHandle.State.TERMINAL, common.lifecycle());
+        }
+    }
+
     @Test void endpointsAndCheckpointsAreAwaitedWithoutPolling() throws Exception {
         try (var f = Fixture.open(); var run = f.start()) {
             assertEquals(List.of("test-double:9092"), run.awaitEndpoints(BOUND));

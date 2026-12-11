@@ -86,6 +86,8 @@ public final class ExternalRun implements Run<WorkloadObservations> {
     /** An immutable snapshot of the control lane. The bootstrap servers are empty until the workload is active, and empty
      * again once the run is terminal. */
     public State state() { return state(control.snapshot()); }
+    /** The run's lifecycle, as on every handle; {@link #state()} is the control lane's view and keeps its name. */
+    @Override public RunHandle.State lifecycle() { return run.state(); }
     /** The completion claim the consumer recorded, if any. A claim only; not backend evidence. */
     public Optional<Completion> completion() { return control.claim(); }
     /** The intervention receipts accepted so far, by checkpoint. They are consumer claims. */
