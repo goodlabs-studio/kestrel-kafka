@@ -44,11 +44,15 @@ type session struct {
 	t         *testing.T
 	ctx       context.Context
 	scenarios remotev1.ScenariosClient
+	conn      *grpc.ClientConn
+	address   string
+	instance  string
+	secret    string
 }
 
-func connect(t *testing.T) *session {
+func connect(t *testing.T, hostArguments ...string) *session {
 	t.Helper()
-	address, secret := startHost(t)
+	address, secret, instance := startHost(t, hostArguments...)
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +60,7 @@ func connect(t *testing.T) *session {
 	t.Cleanup(func() { _ = conn.Close() })
 	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+secret), 4*time.Minute)
 	t.Cleanup(cancel)
-	return &session{t: t, ctx: ctx, scenarios: remotev1.NewScenariosClient(conn)}
+	return &session{t: t, ctx: ctx, scenarios: remotev1.NewScenariosClient(conn), conn: conn, address: address, instance: instance, secret: secret}
 }
 
 func target() *remotev1.ExecutionTarget {

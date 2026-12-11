@@ -26,7 +26,7 @@ import (
 // startHost launches the host as a child process, hands it the verifier of a secret only this test knows, waits for its
 // ready line and returns the loopback address and the secret. When the test ends it closes the host's input, which is
 // how the host is told to stop, and requires it to exit cleanly.
-func startHost(t *testing.T) (address, secret string) {
+func startHost(t *testing.T, args ...string) (address, secret, instance string) {
 	t.Helper()
 	java, classpath := os.Getenv("KESTREL_JAVA"), os.Getenv("KESTREL_HOST_CLASSPATH")
 	if java == "" || classpath == "" {
@@ -38,7 +38,7 @@ func startHost(t *testing.T) (address, secret string) {
 	}
 	secret = hex.EncodeToString(raw)
 
-	cmd := exec.Command(java, "-cp", classpath, "studio.goodlabs.kafka.kestrel.host.HostMain")
+	cmd := exec.Command(java, append([]string{"-cp", classpath, "studio.goodlabs.kafka.kestrel.host.HostMain"}, args...)...)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -97,10 +97,13 @@ func startHost(t *testing.T) (address, secret string) {
 			if strings.HasPrefix(field, "address=") {
 				address = strings.TrimPrefix(field, "address=")
 			}
+			if strings.HasPrefix(field, "instance=") {
+				instance = strings.TrimPrefix(field, "instance=")
+			}
 		}
 	case <-time.After(60 * time.Second):
 		_ = cmd.Process.Kill()
 		t.Fatal("the host was not ready within 60s")
 	}
-	return address, secret
+	return address, secret, instance
 }
