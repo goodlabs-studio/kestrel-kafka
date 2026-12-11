@@ -37,13 +37,13 @@ func producesAtLeast(n uint32) *remotev1.ScenarioAssertion {
 // Produce was observed".
 func scenarioDefinition(name string) *remotev1.ScenarioDefinition {
 	return &remotev1.ScenarioDefinition{
-		SchemaVersion:    1,
-		Name:             name,
-		Cluster:          &remotev1.ClusterSpec{Brokers: 1, Topics: []*remotev1.TopicSpec{{Name: "t", Partitions: 1}}, KafkaRelease: &remotev1.KafkaRelease{Major: 3, Minor: 7}},
-		Assertions:       []*remotev1.ScenarioAssertion{producesAtLeast(1)},
-		DeadlineMillis:   120000,
-		ExternalWorkload: true,
-		Steps:            []*remotev1.ScenarioStep{startWorkloadStep(), awaitWorkloadStep()},
+		SchemaVersion:  1,
+		Name:           name,
+		Cluster:        &remotev1.ClusterSpec{Brokers: 1, Topics: []*remotev1.TopicSpec{{Name: "t", Partitions: 1}}, KafkaRelease: &remotev1.KafkaRelease{Major: 3, Minor: 7}},
+		Assertions:     []*remotev1.ScenarioAssertion{producesAtLeast(1)},
+		DeadlineMillis: 120000,
+		Workload:       untypedWorkload(),
+		Steps:          []*remotev1.ScenarioStep{startWorkloadStep(), awaitWorkloadStep()},
 	}
 }
 
@@ -64,7 +64,7 @@ func (f *fixture) createRunRaw(key string, d *remotev1.ScenarioDefinition) (*rem
 }
 
 func (f *fixture) createRunOn(key string, d *remotev1.ScenarioDefinition, target *remotev1.ExecutionTarget) (*remotev1.Operation, error) {
-	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target, RequiredFeatures: []string{"scenario.assert.group-recovery.v1"}})
+	return f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: target, RequiredFeatures: withContract([]string{"scenario.assert.group-recovery.v1"})})
 }
 
 // --8<-- [start:remote-run-helpers]
@@ -194,7 +194,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		}),
 		"no deadline": with(func(d *remotev1.ScenarioDefinition) { d.DeadlineMillis = 0 }),
 		"a wait with no workload": with(func(d *remotev1.ScenarioDefinition) {
-			d.ExternalWorkload = false
+			d.Workload = noWorkload()
 			d.Steps = []*remotev1.ScenarioStep{prepare, await}
 		}),
 		"await without preparation": with(func(d *remotev1.ScenarioDefinition) {
@@ -275,7 +275,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 	sort.Strings(names)
 	for _, name := range names {
 		d := invalid[name]
-		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d})
+		_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: d})
 		if err == nil {
 			t.Fatalf("validating %q was not refused", name)
 		}
@@ -288,7 +288,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		}
 	}
 	future := with(func(d *remotev1.ScenarioDefinition) { d.SchemaVersion = 2 })
-	_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: future})
+	_, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: future})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_UNSUPPORTED)
 	if got := errorDetail(err).GetMissingCapabilityIds(); len(got) != 1 || got[0] != "scenario.schema.v2" {
 		t.Fatalf("the refusal names the version: %v", got)
@@ -309,7 +309,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 		d.Assertions = append(d.Assertions, &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_FaultApplied{
 			FaultApplied: &remotev1.FaultAppliedAssertion{RuleId: "r1", Exactly: u32(1)}}})
 	})
-	got, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: ok})
+	got, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: ok})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 			t.Fatalf("a valid definition needs %s: %v", id, got.GetRequiredCapabilityIds())
 		}
 	}
-	got, err = f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: withSteps})
+	got, err = f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: withSteps})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestC74_validatingAScenarioDefinitionHasNoEffectAndAnInvalidOneOrAnUnknownV
 			awaitWorkloadStep(),
 		}
 	})
-	got, err = f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: withHold})
+	got, err = f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: withHold})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestExplicitWorkloadActivation(t *testing.T) {
 	f := newFixture(t)
 	d := scenarioDefinition("explicit-workload")
 	d.Steps = []*remotev1.ScenarioStep{awaitSignalStep("permit"), startWorkloadStep(), awaitWorkloadStep()}
-	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "activation", Definition: d, Target: kfakeTarget(), RequiredFeatures: []string{"scenario.explicit-workload.v1"}})
+	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "activation", Definition: d, Target: kfakeTarget(), RequiredFeatures: withContract([]string{"scenario.explicit-workload.v1"})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestPreparedObservationsSurvivePastMatches(t *testing.T) {
 		await("second"),
 		awaitWorkloadStep(),
 	}
-	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "prepared", Definition: d, Target: kfakeTarget(), RequiredFeatures: []string{"scenario.prepared-observation.v1", "scenario.explicit-workload.v1"}})
+	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "prepared", Definition: d, Target: kfakeTarget(), RequiredFeatures: withContract([]string{"scenario.prepared-observation.v1", "scenario.explicit-workload.v1"})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +620,7 @@ func TestC80_theRunCapsRefuseAtTheLifetimeCapTheConcurrentCapAndTheDefinitionSiz
 	}
 	_, err = h.createRunRaw("large", large)
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_RESOURCE_EXHAUSTED)
-	_, err = h.scenarios().ValidateScenario(h.h.principal(), &remotev1.ValidateScenarioRequest{Definition: large})
+	_, err = h.scenarios().ValidateScenario(h.h.principal(), &remotev1.ValidateScenarioRequest{RequiredFeatures: withContract(nil), Definition: large})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_RESOURCE_EXHAUSTED)
 }
 
@@ -710,11 +710,11 @@ func TestC83_scenarioCallsObeyTheSameAdmissionAsTheOtherServicesAndAHostWithoutS
 	instance := "another-instance"
 	calls := map[string]func(ctx context.Context, features []string, instance string) error{
 		"validate": func(ctx context.Context, features []string, instance string) error {
-			_, err := f.scenarios().ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: features, HostInstanceId: instance})
+			_, err := f.scenarios().ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features), HostInstanceId: instance})
 			return err
 		},
 		"create": func(ctx context.Context, features []string, instance string) error {
-			_, err := f.scenarios().CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "k", Definition: d, Target: kfakeTarget(), RequiredFeatures: features, HostInstanceId: instance})
+			_, err := f.scenarios().CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "k", Definition: d, Target: kfakeTarget(), RequiredFeatures: withContract(features), HostInstanceId: instance})
 			return err
 		},
 		"get": func(ctx context.Context, features []string, instance string) error {
@@ -823,7 +823,7 @@ func TestAKilledHostNeverYieldsAPassedRunAndARestartedHostHasNoSuchRun(t *testin
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_NOT_FOUND)
 	_, err = g.scenarios().GetRun(g.h.principal(), &remotev1.GetRunRequest{RunId: id, HostInstanceId: deadInstance})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_HOST_RESTARTED)
-	_, err = g.scenarios().CreateRun(g.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "k1", Definition: scenarioDefinition("killed"), Target: kfakeTarget(), HostInstanceId: deadInstance})
+	_, err = g.scenarios().CreateRun(g.h.principal(), &remotev1.CreateRunRequest{RequiredFeatures: withContract(nil), IdempotencyKey: "k1", Definition: scenarioDefinition("killed"), Target: kfakeTarget(), HostInstanceId: deadInstance})
 	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_HOST_RESTARTED)
 }
 

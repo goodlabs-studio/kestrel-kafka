@@ -30,7 +30,7 @@ func TestCooperativeCheckpointArmsForLaterTrafficAndRequiresExplicitPermission(t
 		{Kind: &remotev1.ScenarioStep_AwaitObservation{AwaitObservation: &remotev1.AwaitObservationStep{RuleId: "late"}}},
 		checkpointStep("second"), resumeStep("second"), awaitWorkloadStep(),
 	}
-	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "checkpoint", Definition: d, Target: kfakeTarget(), RequiredFeatures: []string{"scenario.workload-checkpoint.v1"}})
+	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "checkpoint", Definition: d, Target: kfakeTarget(), RequiredFeatures: withContract([]string{"scenario.workload-checkpoint.v1"})})
 	if err != nil {
 		t.Fatal(err)
 	}

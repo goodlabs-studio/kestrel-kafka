@@ -22,7 +22,7 @@ func TestWorkflowPreflight_RefusalsAreStructuredAndNothingIsProvisioned(t *testi
 	s := connect(t)
 	features := []string{preflight}
 	external := func(d *remotev1.ScenarioDefinition, withTarget bool) *remotev1.PreflightRunRequest {
-		request := &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: features,
+		request := &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),
 			Binding: &remotev1.PreflightRunRequest_External{External: &remotev1.ActorBinding{}}}
 		if withTarget {
 			request.Target = target()
@@ -67,7 +67,7 @@ func TestWorkflowPreflight_RefusalsAreStructuredAndNothingIsProvisioned(t *testi
 	}
 
 	// A combination that cannot run: a declared workload with nobody to perform it. Invalid, in the binding part.
-	none, err := s.scenarios.PreflightRun(s.ctx, &remotev1.PreflightRunRequest{Definition: definition("preflight-none"), RequiredFeatures: features,
+	none, err := s.scenarios.PreflightRun(s.ctx, &remotev1.PreflightRunRequest{Definition: definition("preflight-none"), RequiredFeatures: withContract(features),
 		Binding: &remotev1.PreflightRunRequest_None{None: &emptypb.Empty{}}})
 	if err != nil || none.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID {
 		t.Fatalf("a binding that does not fit the definition is Invalid: %v %v", none, err)

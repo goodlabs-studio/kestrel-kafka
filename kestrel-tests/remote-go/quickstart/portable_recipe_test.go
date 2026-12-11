@@ -56,14 +56,14 @@ func runPortableRecipe(t *testing.T, target *remotev1.ExecutionTarget, value str
 	features := []string{"scenario.v1", "scenario.composition.v1", "scenario.assert.exact-log.v1", "scenario.evidence.v1", "scenario.workload-checkpoint.v1", "scenario.explicit-workload.v1", "scenario.witness.v2"}
 	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+secret), 4*time.Minute)
 	defer cancel()
-	v, err := scenarios.ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: features})
+	v, err := scenarios.ValidateScenario(ctx, &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features)})
 	if err != nil || v.GetDefinitionDigest() == "" {
 		t.Fatalf("validating external recipe: %v %v", v, err)
 	}
 	if !slices.Contains(v.GetRequiredCapabilityIds(), "state.read.log") || !slices.Contains(v.GetRequiredCapabilityIds(), "fault.before-apply.disconnect.api-0") {
 		t.Fatalf("definition did not derive the exact required capabilities: %v", v)
 	}
-	op, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "portable-recipe", Definition: d, Target: target, RequiredFeatures: features, EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
+	op, err := scenarios.CreateRun(ctx, &remotev1.CreateRunRequest{IdempotencyKey: "portable-recipe", Definition: d, Target: target, RequiredFeatures: withContract(features), EvidencePolicy: remotev1.RunEvidencePolicy_RUN_EVIDENCE_POLICY_RETAIN_TERMINAL})
 	if err != nil {
 		t.Fatal(err)
 	}

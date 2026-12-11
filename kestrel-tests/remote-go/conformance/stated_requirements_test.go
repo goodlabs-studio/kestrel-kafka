@@ -33,7 +33,7 @@ func TestStated_aRequirementTheTargetDoesNotAdvertiseEndsTheRunUnsupportedBefore
 	}
 
 	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "stated", Definition: d, Target: kfakeTarget(),
-		RequiredFeatures: []string{statedFeature}})
+		RequiredFeatures: withContract([]string{statedFeature})})
 	if err != nil {
 		t.Fatalf("creating the run: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestStated_theRequirementsRoundTripThroughValidationAndComposition(t *testi
 	d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), awaitWorkloadStep()}
 	d.StatedCapabilityIds = []string{"z.extra", "a.extra"}
 
-	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: features})
+	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatalf("validating: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestStated_theRequirementsRoundTripThroughValidationAndComposition(t *testi
 		t.Fatalf("stated ids join the derived ones and the definition needs the feature: %v", validated)
 	}
 	composed, err := f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: d, Extension: &remotev1.ScenarioExtension{Name: "stated-extended"},
-		RequiredFeatures: features})
+		RequiredFeatures: withContract(features)})
 	if err != nil {
 		t.Fatalf("composing: %v", err)
 	}

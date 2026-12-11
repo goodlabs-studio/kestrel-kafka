@@ -130,17 +130,17 @@ func TestC224_aRunAnnouncesTheAdmissionOfTheCompletionClaimAndOfAnInterventionRe
 	writer := &remotev1.ActorRef{Actor: "writer"}
 	d := scenarioDefinition("c224")
 	d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), checkpointStep("cut"), resumeStep("cut"), awaitWorkloadStep()}
-	d.ActorWorkload = &remotev1.ActorWorkload{Topic: "t",
+	d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
 		Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
 		Actions: []*remotev1.ActorAction{
 			{Kind: &remotev1.ActorAction_Open{Open: writer}},
 			{Kind: &remotev1.ActorAction_Checkpoint{Checkpoint: &remotev1.AwaitWorkloadCheckpointStep{Name: "cut"}}},
 			{Kind: &remotev1.ActorAction_Close{Close: writer}},
 		},
-		InterventionCheckpoints: []string{"cut"}}
+		InterventionCheckpoints: []string{"cut"}})
 	slot := &remotev1.InterventionBinding{Checkpoint: "cut", Mode: remotev1.InterventionMode_INTERVENTION_MODE_EXTERNAL, ActionId: "restart-proxy"}
 	op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: "c224", Definition: d, Target: kfakeTarget(),
-		RequiredFeatures: features, ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-restarter", Interventions: []*remotev1.InterventionBinding{slot}}})
+		RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-restarter", Interventions: []*remotev1.InterventionBinding{slot}}})
 	if err != nil {
 		t.Fatalf("creating the run: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestC224_aRunAnnouncesTheAdmissionOfTheCompletionClaimAndOfAnInterventionRe
 			t.Fatalf("the arrival is answered once resume is granted: %v %v", run, err)
 		}
 	}
-	report := &remotev1.ActorCompletionReport{CompletedActions: []uint32{1, 2, 3}, Actors: []*remotev1.ActorObservation{{Actor: "writer"}}}
+	report := &remotev1.ActorCompletionReport{Completed: ords(1, 2, 3), Actors: []*remotev1.ActorObservation{{Actor: "writer"}}}
 	for i := 0; i < 2; i++ {
 		if _, err := f.signal(actorSignal(id, report, features...)); err != nil {
 			t.Fatalf("reporting completion: %v", err)

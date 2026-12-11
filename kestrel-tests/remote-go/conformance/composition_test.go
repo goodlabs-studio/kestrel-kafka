@@ -90,7 +90,7 @@ func (f *fixture) signalBarrier(t *testing.T, id, barrier string) (*remotev1.Run
 }
 
 func (f *fixture) validate(d *remotev1.ScenarioDefinition) (*remotev1.ValidateScenarioResponse, error) {
-	return f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: []string{"scenario.assert.group-recovery.v1"}})
+	return f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: d, RequiredFeatures: withContract([]string{"scenario.assert.group-recovery.v1"})})
 }
 
 func withSteps(steps ...*remotev1.ScenarioStep) *remotev1.ScenarioDefinition {
@@ -120,7 +120,7 @@ func TestC84_aCompositionThatCannotMeanOneThingIsRefusedBeforeAnyRunRecordOrClus
 	w := witnessStep("w", "t", 0)
 	join := remotev1.JoinPolicy_JOIN_POLICY_WAIT_ALL
 	external := func(d *remotev1.ScenarioDefinition) *remotev1.ScenarioDefinition {
-		d.ExternalWorkload = false
+		d.Workload = noWorkload()
 		return d
 	}
 	quiet := createTopicStep("new-topic", 1)
