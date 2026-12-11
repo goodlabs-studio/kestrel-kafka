@@ -543,6 +543,9 @@ final class Fingerprint {
                 case ACTOR_READ:
                     assertions.add("actor-read:" + framed(assertion.getActorRead().toString()));
                     break;
+                case ACTOR_WIRE:
+                    assertions.add("actor-wire:" + framed(assertion.getActorWire().toString()));
+                    break;
                 case NO_LOSS:
                     assertions.add("no-loss:" + framed(assertion.getNoLoss().toString()));
                     break;

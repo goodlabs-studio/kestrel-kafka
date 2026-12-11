@@ -30,13 +30,15 @@ class ActorReadCatalogueTest {
     }
 
     @Test void theRevisionsThatDidNotJudgeTheirReadsAreRetired() {
-        for (var id : List.of("produce.held-head-pipeline", "transaction.invalid-epoch-end", "fetch.fenced-epoch-relay", "transaction.classic-coordinator-move")) {
+        for (var id : List.of("produce.held-head-pipeline", "transaction.invalid-epoch-end", "transaction.classic-coordinator-move")) {
             assertFalse(Catalogue.contains(id, "1"), id);
             assertTrue(Catalogue.contains(id, "2"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", Map.of()), id);
         }
         assertFalse(Catalogue.contains("produce.acknowledgment-modes", "2"));
         assertTrue(Catalogue.contains("produce.acknowledgment-modes", "3"));
+        // an entry that also declares an exact-wire request is one revision further on (see ActorWireCatalogueTest)
+        assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "2"));
         // an entry with no data read keeps its revision
         assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "1"));
     }

@@ -53,15 +53,14 @@ final class ManagedCompletions {
                 // opening a client yields no receipt
                 || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
                 // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
-                || action instanceof ActorWorkload.GroupExchange || action instanceof ActorWorkload.TransactionExchange
-                || action instanceof ActorWorkload.WireProduce || action instanceof ActorWorkload.WireListOffset
                 || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.Metadata || action instanceof ActorWorkload.SeedRecord
                 || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
-                || action instanceof ActorWorkload.EstablishRouting
                 || action instanceof ActorWorkload.WaitInterval
                 || action instanceof ActorWorkload.AbandonTransaction
                 // data reads carry a receipt of what the client read
                 || studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.supports(action)
+                // exact-wire requests carry a receipt of the response the client received
+                || studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.supports(action)
                 // receipts the encoder carries
                 || action instanceof ActorWorkload.QueueProduce || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
                 || action instanceof ActorWorkload.ProduceAttempt
@@ -248,6 +247,8 @@ final class ManagedCompletions {
                 for (var read : reads.reads()) report.addLogs(ActorLogObservation.newBuilder().setWitness(read.witness()).addAllValues(read.values()));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport reads) {
                 for (var read : reads.reads()) report.addReads(ActorReadReports.encode(read));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireReport wires) {
+                for (var response : wires.responses()) report.addWireResponses(ActorWireReports.encode(response));
             } else if (claim instanceof CoordinatorDiscoveryReport coordinators) {
                 for (var init : coordinators.inits()) actor(actors, init.actor()).addCoordinatorInits(ActorCoordinatorInitObservation.newBuilder()
                         .setActionOrdinal(init.ordinal()).setLookupOrdinal(init.lookupOrdinal()).setKey(init.key()).setNode(init.node())

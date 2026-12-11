@@ -824,6 +824,8 @@ final class RemoteScenarios {
                 }
                 case ACTOR_READ:
                     return ActorReadReports.oracle(wire.getActorRead());
+                case ACTOR_WIRE:
+                    return ActorWireReports.oracle(wire.getActorWire());
                 case NO_LOSS:
                     return new NoLossOracle(names(wire.getNoLoss().getLogWitnessesList(), binding));
                 case NO_UNJUSTIFIED_DUPLICATES:

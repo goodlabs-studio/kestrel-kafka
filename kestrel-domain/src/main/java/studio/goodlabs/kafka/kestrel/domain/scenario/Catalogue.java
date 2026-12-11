@@ -160,8 +160,21 @@ public final class Catalogue {
                      List<Fragment.Parameter> parameters, Map<String,String> arguments, String topic, String group,
                      List<Phase> phases, List<String> instructions, boolean nonIdempotentProducer,
                      Optional<KafkaTarget> maxClientTarget, Optional<ActorWorkload> actorWorkload) {
-            this(id, revision, description, new PortableScenario(scenario, true, actorWorkload), parameters,
+            this(id, revision, description, new PortableScenario(statingJudged(scenario, actorWorkload), true, actorWorkload), parameters,
                     arguments, topic, group, phases, instructions, nonIdempotentProducer, maxClientTarget);
+        }
+        /**
+         * Recipe construction states, explicitly and after the recipe's own assertions, the data-read and exact-wire obligations the plan
+         * declares, because {@link PortableScenario} refuses a definition that omits them (#455). It never adds one an author wrote.
+         */
+        private static Scenario statingJudged(Scenario scenario, Optional<ActorWorkload> plan) {
+            if (plan.isEmpty()) return scenario;
+            var assertions = new ArrayList<>(scenario.assertions());
+            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) ActorWireAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.size() == scenario.assertions().size()) return scenario;
+            return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
+                    scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom());
         }
         public Entry {
             parameters = List.copyOf(parameters); arguments = Map.copyOf(arguments);
@@ -170,6 +183,10 @@ public final class Catalogue {
             if (!definition.externalWorkload()) throw new IllegalArgumentException("catalogue requires an external workload");
             if (definition.actorWorkload().isPresent() && (!phases.isEmpty() || !definition.actorWorkload().orElseThrow().topic().equals(topic)))
                 throw new IllegalArgumentException("actor workload must match the recipe topic and replace linear phases");
+            // A legacy phase readback is a verdict-bearing obligation too (#455): the entry must state exactly the assertion that judges it.
+            var judgedReadbacks = definition.scenario().assertions().stream().filter(ReadbackOracle.class::isInstance).toList();
+            if (!judgedReadbacks.equals(readbackOracle(phases).stream().toList()))
+                throw new IllegalArgumentException("the phase readbacks and the readback assertions of the entry differ");
             if (nonIdempotentProducer && phases.stream().anyMatch(p -> p.operation() == Operation.COMMIT_TRANSACTION || p.operation() == Operation.ABORT_TRANSACTION))
                 throw new IllegalArgumentException("transactional producer must be idempotent");
         }
@@ -203,8 +220,30 @@ public final class Catalogue {
             "transaction.rejected-end-reuse", "transaction.wire-commit-abort-continuity", "transaction.wire-competing-sockets",
             "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort", "transaction.wire-unknown-producer-reinit",
             "transaction.wire-wrong-epoch-recovery");
+    /**
+     * Typed plans that declare an exact-wire request (WireProduce, WireListOffset, WirePartitionRead below Fetch v13, GroupExchange,
+     * TransactionExchange, EstablishRouting) are registered only as the revision that judges the response the client reports it
+     * received (#455): one revision after the one that judged the reads (or after the recipe's own where the entry declares no data
+     * read). The recipe is unchanged; the earlier revision, whose Passed did not establish the response, is retired. A test holds this
+     * set equal to the typed entries that declare such a request.
+     */
+    private static final Set<String> ACTOR_WIRE_IDS = Set.of(
+            "consumer.applied-commit-timeout-retained", "consumer.classic-wire-lifecycle", "consumer.coordinator-loading-retained",
+            "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch", "consumer.coordinator-move-join",
+            "consumer.coordinator-move-leave", "consumer.coordinator-move-sync", "consumer.coordinator-unavailable-rediscovery",
+            "consumer.departed-offset-commit", "consumer.group-authorization-retained", "consumer.group-capacity-retained",
+            "consumer.late-join-after-removal", "consumer.mixed-coordinator-discovery", "consumer.mixed-offset-fetch",
+            "consumer.retired-generation-late-heartbeat", "consumer.transactional-offset-stability", "fetch.fenced-epoch-relay",
+            "fetch.future-epoch-relay", "fetch.live-fenced-epoch", "fetch.retention-mid-read", "fetch.retention-reset-policy",
+            "produce.after-append-replica-shortfall", "produce.duplicate-sequence-relay", "produce.non-transactional-init",
+            "produce.replica-shortfall-before-apply", "transaction.overlapping-init-fencing", "transaction.wire-commit-abort-continuity",
+            "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort",
+            "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    private static int enforcements(String id) {
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0);
+    }
     private static String enforcedRevision(String id, String recipeRevision) {
-        return ACTOR_READ_IDS.contains(id) ? Integer.toString(Integer.parseInt(recipeRevision) + 1) : recipeRevision;
+        return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
     }
     /** The single registration source: every exact (id, revision) the catalogue holds, in catalogue order. Discovery,
      * lookup and instantiation all derive from it; there is no second index. */
@@ -376,17 +415,24 @@ public final class Catalogue {
      * unknown or invalid argument, is {@link IllegalArgumentException}. */
     public static Entry instantiate(String id, String revision, Map<String,String> arguments) {
         if (!contains(id,revision)) throw new IllegalArgumentException("unknown catalogue id or revision");
-        if (!ACTOR_READ_IDS.contains(id)) return instantiateRegistered(id, revision, arguments);
-        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - 1), arguments);
+        if (enforcements(id) == 0) return instantiateRegistered(id, revision, arguments);
+        var built = instantiateRegistered(id, Integer.toString(Integer.parseInt(revision) - enforcements(id)), arguments);
         var plan = built.actorWorkload().orElseThrow();
-        var reads = ActorReadAdmission.oracle(plan).orElseThrow();
         var assertions = new ArrayList<>(built.scenario().assertions());
-        assertions.add(reads);
+        var instructions = new ArrayList<>(built.instructions());
+        if (ACTOR_READ_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
+            instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
+                    + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
+        }
+        if (ACTOR_WIRE_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
+            instructions.add("Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
+                    + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
+                    + "Completing without that report, or with a differing response, is never a pass.");
+        }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
-        var instructions = new ArrayList<>(built.instructions());
-        instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
-                + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
         return new Entry(built.id(), revision, built.description(), new PortableScenario(scenario, true, built.actorWorkload()), built.parameters(), built.arguments(),
                 built.topic(), built.group(), built.phases(), instructions, built.nonIdempotentProducer(), built.maxClientTarget());
     }
@@ -474,16 +520,21 @@ public final class Catalogue {
     }
     /** Every phase that declares a readback becomes a verdict-bearing obligation: the workload must report what it read (#455). */
     private static List<Assertion> withReadback(List<Assertion> assertions, List<Phase> phases) {
+        var oracle = readbackOracle(phases);
+        if (oracle.isEmpty()) return assertions;
+        var all = new ArrayList<>(assertions);
+        all.add(oracle.get());
+        return List.copyOf(all);
+    }
+    /** The obligation every phase readback states, by zero-based phase position; empty when no phase declares one. */
+    static Optional<ReadbackOracle> readbackOracle(List<Phase> phases) {
         var expected = new ArrayList<ReadbackOracle.Expected>();
         for (int i = 0; i < phases.size(); i++) {
             int index = i;
             phases.get(i).readback().ifPresent(r -> expected.add(new ReadbackOracle.Expected(index, r.isolation(),
                     r.records().stream().map(x -> new ReadbackOracle.ExpectedRecord(x.partition(), x.offset(), x.key(), x.value())).toList())));
         }
-        if (expected.isEmpty()) return assertions;
-        var all = new ArrayList<>(assertions);
-        all.add(new ReadbackOracle(expected));
-        return List.copyOf(all);
+        return expected.isEmpty() ? Optional.empty() : Optional.of(new ReadbackOracle(expected));
     }
     private static List<String> withReadbackInstruction(List<String> instructions, List<Phase> phases) {
         if (phases.stream().noneMatch(p -> p.readback().isPresent())) return instructions;

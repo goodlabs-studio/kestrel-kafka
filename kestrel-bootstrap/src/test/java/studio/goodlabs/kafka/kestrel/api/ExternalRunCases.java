@@ -258,5 +258,30 @@ final class ExternalRunCases {
             }
         }
     }
-    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");readsAreJudgedFromTheReport();System.out.println("PASS actor reads judged from the report");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
+    /** #455: the canonical contract refuses an authored definition that declares a read or exact-wire response but omits its assertion, and an unreported observation of the stated one is Invalid. */
+    static void authoredDefinitionsCannotOmitTheirJudgedObservations() throws Exception {
+        var reads=readsDefinition();
+        var plan=reads.actorWorkload().orElseThrow();
+        var spec=reads.scenario().cluster();
+        var ordinary=new ProtocolProbeOracle(PAIR.expectation(),3);
+        var omitting=new Scenario("omits-reads",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
+        reject(()->new PortableScenario(omitting,true,Optional.of(plan)));
+        var wirePlan=new ActorWorkload("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new WireConnect("wire",0,1000,""),new WireListOffset("wire",0,7,-1,1L,1000),new Close("wire")));
+        check(ActorWireAdmission.oracle(wirePlan).isPresent(),"the wire plan declares an exact-wire response");
+        var omittingWire=new Scenario("omits-wire",spec,Set.of(),reads.scenario().steps(),List.of(ordinary),Duration.ofSeconds(20));
+        reject(()->new PortableScenario(omittingWire,true,Optional.of(wirePlan)));
+        var stated=new Scenario("states-wire",spec,Set.of(),reads.scenario().steps(),List.of(ActorWireAdmission.oracle(wirePlan).orElseThrow()),Duration.ofSeconds(20));
+        check(new PortableScenario(stated,true,Optional.of(wirePlan)).actorWorkload().isPresent(),"a definition stating its wire assertion is valid");
+        // the accepted form never passes without the observation
+        var provider=new Provider();
+        var options=new RunOptions(ExecutionTarget.of(provider.name()),RunOptions.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
+        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build();
+            var run=kestrel.scenarios().startExternal(reads,options,binding)){
+            await(run,s->!s.bootstrapServers().isEmpty());
+            run.complete(reads());
+            check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"an unreported observation is never a pass");
+        }
+    }
+    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");readsAreJudgedFromTheReport();System.out.println("PASS actor reads judged from the report");authoredDefinitionsCannotOmitTheirJudgedObservations();System.out.println("PASS authored definitions cannot omit judged observations");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
 }

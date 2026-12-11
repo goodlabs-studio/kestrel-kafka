@@ -128,7 +128,7 @@ final class ReceiptAdmissionCases {
         }
         // A completed ordinal cannot replace any newly admitted report. Exercise the actual plans, not just isolated helpers.
         for(var id:List.of("coordinator.ordered-directory-batches","consumer.departed-offset-commit","transaction.overlapping-init-fencing","metadata.leader-epoch-history","consumer.mixed-offset-fetch","client.sarama-broker-roll","consumer.late-join-after-removal","transaction.unknown-producer-recovery")) {
-            var p=Catalogue.instantiate(id,id.equals("transaction.overlapping-init-fencing")?"2":"1",Map.of()).actorWorkload().orElseThrow();
+            var p=Catalogue.instantiate(id,Catalogue.list().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow().revision(),Map.of()).actorWorkload().orElseThrow();
             if(!ActorReportContract.supportsJava(p))throw new AssertionError("expected plan supported: "+id);
             var done=java.util.stream.IntStream.rangeClosed(1,p.actions().size()).boxed().toList();
             reject(()->ActorReportContract.validateJava(p,new ActorReportContract.Completion(done,p.actors().stream().map(Actor::id).toList(),List.of())));

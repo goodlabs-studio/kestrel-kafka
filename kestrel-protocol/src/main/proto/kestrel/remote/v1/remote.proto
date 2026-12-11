@@ -3700,6 +3700,7 @@ message ScenarioAssertion {
     TransactionCoordinatorRecoveryAssertion transaction_coordinator_recovery = 33; // scenario.transaction-coordinator.v1
     ReadbackAssertion readback = 102; // scenario.assert.readback.v1
     ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
+    ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4488,6 +4489,54 @@ message ActorCompletionReport {
   // Feature scenario.actor-read.v1: what the client actually read for each data read action the plan declares (Readback, ReadTopics,
   // ReadValuesWindow without a log witness, NoCommittedRecords). Omitting one is never a pass: the run is INVALID.
   repeated ActorReadObservation reads = 6;
+  // Feature scenario.actor-wire-response.v1: the response the client actually received for each exact-wire request the plan declares
+  // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
+  // lookups). Omitting one is never a pass: the run is INVALID.
+  repeated ActorWireObservation wire_responses = 7;
+}
+
+enum ActorWireKind {
+  ACTOR_WIRE_KIND_UNSPECIFIED = 0;  // never valid
+  ACTOR_WIRE_KIND_PRODUCE = 1;
+  ACTOR_WIRE_KIND_LIST_OFFSET = 2;
+  ACTOR_WIRE_KIND_PARTITION_READ = 3;
+  ACTOR_WIRE_KIND_GROUP = 4;
+  ACTOR_WIRE_KIND_TRANSACTION = 5;
+  ACTOR_WIRE_KIND_ROUTING = 6;
+}
+
+// The response the client received for the action at `action_ordinal` (1-based), of the stated kind: one Kafka error code per response
+// in request order (two for ROUTING, the group and then the transaction coordinator lookup; exactly one otherwise) and, only for a
+// ListOffsets or a group offset fetch, the offset the response answered (unset when it answered none). The client reports what it
+// received, never a belief that an expectation held and never the expectation itself.
+message ActorWireObservation {
+  uint32 action_ordinal = 1;
+  ActorWireKind kind = 2;
+  repeated int32 error_codes = 3;
+  optional int64 offset = 4;
+}
+
+// Feature scenario.actor-wire-response.v1: the exact-wire responses a typed plan declares, derived from the plan. EXACT: the received
+// codes equal `error_codes`. NONZERO: the single received code is not zero. ANY: the single received code is not judged (only that a
+// response was received). When `offset` is set the response must have answered exactly it. A response that is not reported is never
+// judged: the run is INVALID, naming the missing response.
+message ActorWireAssertion {
+  repeated ActorWireExpectation responses = 1;
+}
+
+enum ActorWireMatch {
+  ACTOR_WIRE_MATCH_UNSPECIFIED = 0;  // never valid
+  ACTOR_WIRE_MATCH_EXACT = 1;
+  ACTOR_WIRE_MATCH_NONZERO = 2;
+  ACTOR_WIRE_MATCH_ANY = 3;
+}
+
+message ActorWireExpectation {
+  uint32 action_ordinal = 1;
+  ActorWireKind kind = 2;
+  ActorWireMatch match = 3;
+  repeated int32 error_codes = 4;  // EXACT only
+  optional int64 offset = 5;
 }
 
 enum ActorReadKind {

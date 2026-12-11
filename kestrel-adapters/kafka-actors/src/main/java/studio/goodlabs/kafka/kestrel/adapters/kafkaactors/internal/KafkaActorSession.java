@@ -42,6 +42,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.NativeConsumerAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProtocolExchangeAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ProducerOutcomeAdmission;
@@ -66,6 +67,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
     private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
     private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
     private final List<ActorReadReport.Read> actorReads = new ArrayList<>();
+    private final List<ActorWireReport.Response> wireResponses = new ArrayList<>();
     // Exact-wire component: sockets carrying stated request fields, owned by this session like every native client.
     private final Map<String, WireConnection> wires = new LinkedHashMap<>();
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
@@ -740,19 +742,29 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         var identity = ProducerIdentityProbe.read(w.producer);
         identities.add(new NativeProducerIdentityReport.Observation(a.actor(), ordinal, identity.producerId(), identity.epoch()));
     }
-    private void wireProduce(WireProduce a) throws Exception {
+    /**
+     * An exact-wire response as the client received it (#455): the error code(s) read from the response and the offset it answered, never
+     * the plan's expectation. The engine judges the report; a plan that expected another answer is Failed there, not here.
+     */
+    private void wireResponse(int ordinal, Action action, ActorWireReport.Kind kind, OptionalLong offset, int... errors) {
+        var codes = new ArrayList<Integer>();
+        for (int error : errors) codes.add(error);
+        var response = new ActorWireReport.Response(ordinal, kind, codes, offset);
+        ActorWireAdmission.validate(Map.of(ordinal, action), List.of(response));
+        wireResponses.add(response);
+    }
+    private void wireProduce(int ordinal, WireProduce a) throws Exception {
         int error = WireOperations.produce(wire(a.actor()), plan.topic(), a);
-        require(error == a.expectedError(), "exact Produce answered error " + error + ", expected " + a.expectedError());
+        wireResponse(ordinal, a, ActorWireReport.Kind.PRODUCE, OptionalLong.empty(), error);
     }
-    private void wireListOffset(WireListOffset a) throws Exception {
+    private void wireListOffset(int ordinal, WireListOffset a) throws Exception {
         var result = WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), a.timestamp(), -1, a.timeoutMillis());
-        require(result[0] == 0 && result[1] == a.expectedOffset(), "exact ListOffsets answered error " + result[0] + " offset " + result[1]
-                + ", expected offset " + a.expectedOffset());
+        wireResponse(ordinal, a, ActorWireReport.Kind.LIST_OFFSET, result[1] >= 0 ? OptionalLong.of(result[1]) : OptionalLong.empty(), (int) result[0]);
     }
-    private void wirePartitionRead(WirePartitionRead a) throws Exception {
+    private void wirePartitionRead(int ordinal, WirePartitionRead a) throws Exception {
         int error = a.operation() == PartitionReadOperation.FETCH ? WireOperations.fetch(wire(a.actor()), plan.topic(), a)
                 : (int) WireOperations.listOffset(wire(a.actor()), plan.topic(), a.partition(), a.version(), -1L, a.currentEpoch(), a.timeoutMillis())[0];
-        require(error == a.expectedError(), "exact partition read answered error " + error + ", expected " + a.expectedError());
+        wireResponse(ordinal, a, ActorWireReport.Kind.PARTITION_READ, OptionalLong.empty(), error);
     }
     private Admin admin(String actor, int timeoutMillis) {
         return admins.computeIfAbsent(actor, id -> {
@@ -954,7 +966,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         memberReceipts.add(receipt);
     }
     private GroupWire groupWire(String id) { return Objects.requireNonNull(groupWires.get(id), "classic group actor not open: " + id); }
-    private void groupExchange(GroupExchange a) throws Exception {
+    private void groupExchange(int ordinal, GroupExchange a) throws Exception {
         var member = groupWire(a.actor());
         int t = a.timeoutMillis();
         long[] fetched = null;
@@ -971,11 +983,10 @@ public final class KafkaActorSession implements ActorExecutor.Session {
             case FETCH -> { fetched = member.fetch(t); yield (int) fetched[0]; }
             default -> throw new IllegalArgumentException("unsupported group operation " + a.operation());
         };
-        require(error == a.expectedError(), "exact " + a.operation() + " answered error " + error + ", expected " + a.expectedError());
-        if (fetched != null && a.expectedError() == 0) require(fetched[1] == a.offset().orElseThrow(), "committed offset " + fetched[1] + " differs from " + a.offset().getAsLong());
+        wireResponse(ordinal, a, ActorWireReport.Kind.GROUP, fetched != null && fetched[1] >= 0 ? OptionalLong.of(fetched[1]) : OptionalLong.empty(), error);
     }
     private TransactionWire txnWire(String id) { return Objects.requireNonNull(txnWires.get(id), "classic transaction actor not open: " + id); }
-    private void transactionExchange(TransactionExchange a) throws Exception {
+    private void transactionExchange(int ordinal, TransactionExchange a) throws Exception {
         var wire = txnWire(a.actor());
         int t = a.timeoutMillis();
         int error;
@@ -990,11 +1001,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         } catch (java.io.IOException failed) {
             throw new IllegalStateException("exact " + a.operation() + " transport failure: " + failed, failed);
         }
-        switch (a.outcome()) {
-            case EXACT -> require(error == a.errorCode(), "exact " + a.operation() + " answered error " + error + ", expected " + a.errorCode());
-            case NONZERO -> require(error != 0, "exact " + a.operation() + " answered success where a refusal was required");
-            case ANY -> { }
-        }
+        wireResponse(ordinal, a, ActorWireReport.Kind.TRANSACTION, OptionalLong.empty(), error);
     }
     private void commitConsumed(int ordinal, CommitConsumed a) throws Exception {
         member(a.actor()).commit(a.timeoutMillis());
@@ -1015,15 +1022,18 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         errorActors.add(a.actor());
     }
     /** Real group and transaction routing on the actor's own connection: one FindCoordinator per key, each answered without error. */
-    private void establishRouting(EstablishRouting a) throws Exception {
+    private void establishRouting(int ordinal, EstablishRouting a) throws Exception {
         var wire = wire(a.actor());
+        var answers = new int[2];
+        int lookup = 0;
         for (var key : List.of(Map.entry(org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.GROUP, a.group()),
                 Map.entry(org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType.TRANSACTION, a.transactionalId()))) {
             var data = new org.apache.kafka.common.message.FindCoordinatorRequestData().setKeyType(key.getKey().id()).setKey(key.getValue());
             var response = wire.call(org.apache.kafka.common.requests.FindCoordinatorResponse.class, org.apache.kafka.common.protocol.ApiKeys.FIND_COORDINATOR,
                     (short) 3, new org.apache.kafka.common.requests.FindCoordinatorRequest.Builder(data), "kestrel-wire", a.timeoutMillis());
-            require(response.data().errorCode() == 0, "routing lookup of " + key.getKey() + " " + key.getValue() + " answered error " + response.data().errorCode());
+            answers[lookup++] = response.data().errorCode();
         }
+        wireResponse(ordinal, a, ActorWireReport.Kind.ROUTING, OptionalLong.empty(), answers);
     }
     /** An exact non-transactional InitProducerId at the stated version; the identity it returns is the observation. */
     private void wireInitProducerId(int ordinal, WireInitProducerId a) throws Exception {
@@ -1491,8 +1501,8 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof LookupCoordinator a) lookup(ordinal, a);
         else if (action instanceof WireConnect a) wireConnect(a);
         else if (action instanceof WireMetadata a) wireMetadata(ordinal, a);
-        else if (action instanceof WireProduce a) wireProduce(a);
-        else if (action instanceof EstablishRouting a) establishRouting(a);
+        else if (action instanceof WireProduce a) wireProduce(ordinal, a);
+        else if (action instanceof EstablishRouting a) establishRouting(ordinal, a);
         else if (action instanceof WireBatchProduce a) wireBatchProduce(ordinal, a);
         else if (action instanceof WireAcksProduce a) wireAcksProduce(ordinal, a);
         else if (action instanceof MemberRequest a) memberRequest(ordinal, a);
@@ -1523,12 +1533,12 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         else if (action instanceof EpochEndOffset a) epochEndOffset(ordinal, a);
         else if (action instanceof AwaitMemberRequest a) awaitMemberRequest(a);
         else if (action instanceof WireInitProducerId a) wireInitProducerId(ordinal, a);
-        else if (action instanceof WireListOffset a) wireListOffset(a);
-        else if (action instanceof WirePartitionRead a) wirePartitionRead(a);
+        else if (action instanceof WireListOffset a) wireListOffset(ordinal, a);
+        else if (action instanceof WirePartitionRead a) wirePartitionRead(ordinal, a);
         else if (action instanceof CreateTopics a) createTopics(ordinal, a);
         else if (action instanceof TopicAdmin a) topicAdmin(ordinal, a);
-        else if (action instanceof GroupExchange a) groupExchange(a);
-        else if (action instanceof TransactionExchange a) transactionExchange(a);
+        else if (action instanceof GroupExchange a) groupExchange(ordinal, a);
+        else if (action instanceof TransactionExchange a) transactionExchange(ordinal, a);
         else if (action instanceof CommitConsumed a) commitConsumed(ordinal, a);
         else if (action instanceof CheckConsumerErrors a) checkConsumerErrors(ordinal, a);
         else if (action instanceof AwaitAssignment a) awaitAssignment(ordinal, a);
@@ -1571,6 +1581,7 @@ public final class KafkaActorSession implements ActorExecutor.Session {
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));
         if (!reads.isEmpty()) result.add(new NamedLogReadReport(reads));
         if (!actorReads.isEmpty()) result.add(new ActorReadReport(actorReads));
+        if (!wireResponses.isEmpty()) result.add(new ActorWireReport(wireResponses));
         if (!lookups.isEmpty()) result.add(new CoordinatorDiscoveryReport(lookups, inits, groupBindings));
         if (!exchanges.isEmpty()) result.add(new ProtocolExchangeReport(exchanges));
         require(operations.isEmpty(), "an outstanding operation was never awaited");

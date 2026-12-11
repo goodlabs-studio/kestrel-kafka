@@ -8,6 +8,7 @@ package studio.goodlabs.kafka.kestrel.domain.scenario;
 import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.EvidenceAssertion;
@@ -22,7 +23,16 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.TopicIdFetchOracle;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
 
-/** Bound, transport-independent experiment and its declared workload contract. No target or client implementation. */
+/**
+ * Bound, transport-independent experiment and its declared workload contract. No target or client implementation.
+ *
+ * <p>Declared observations must be judged (#455). A typed plan that declares a verdict-bearing data read or exact-wire response is
+ * valid only if the definition states the assertion that judges it ({@link ActorReadAdmission#oracle}, {@link ActorWireAdmission#oracle}),
+ * exactly as the plan derives it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
+ * always names the assertions that judge the run, and no derived-versus-explicit pair of definitions can differ in identity.
+ * Catalogue construction states the assertions explicitly. Actions that remain completion ordinals (a native Produce, SeedRecord,
+ * Begin/End/AbandonTransaction, Metadata, WaitInterval) claim no response and are scheduled to #526.
+ */
 public record PortableScenario(Scenario scenario, boolean externalWorkload, Optional<ActorWorkload> actorWorkload) {
     public PortableScenario {
         Objects.requireNonNull(scenario, "scenario");
@@ -59,7 +69,7 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
                 || assertion instanceof ShareCoordinatorOracle || assertion instanceof OverlappingInitOracle
                 || assertion instanceof DepartedCommitOracle || assertion instanceof TopicIdFetchOracle
                 || assertion instanceof KeyedLogOracle || assertion instanceof MetadataTopologyOracle
-                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle;
+                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle;
     }
 
     private static void validateActor(Scenario scenario, ActorWorkload actorWorkload) {
@@ -75,7 +85,14 @@ public record PortableScenario(Scenario scenario, boolean externalWorkload, Opti
         }
         actorWorkload.validateTopics(scenario.cluster().topics());
         actorWorkload.validateAgainst(scenario.steps(), actorWorkload.partitionCount(scenario.cluster().topics()));
+        for(var assertion:assertions) if(assertion instanceof ActorWireOracle w && !ActorWireAdmission.oracle(actorWorkload).equals(java.util.Optional.of(w)))throw new IllegalArgumentException("actor wire assertion differs from the exact-wire responses the plan declares");
         for(var assertion:assertions) if(assertion instanceof ActorReadOracle r && !ActorReadAdmission.oracle(actorWorkload).equals(java.util.Optional.of(r)))throw new IllegalArgumentException("actor read assertion differs from the reads the plan declares");
+        // The correspondence between what the plan declares and what is judged is part of the contract, not of catalogue construction (#455):
+        // a declared exact-wire response or data read whose assertion is omitted would let the run pass without the observation.
+        if (ActorWireAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorWireOracle.class::isInstance))
+            throw new IllegalArgumentException("the plan declares exact-wire responses but the definition has no actor wire assertion judging them");
+        if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
+            throw new IllegalArgumentException("the plan declares data reads but the definition has no actor read assertion judging them");
         for(var assertion:assertions) if(assertion instanceof ProtocolProbeOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ProtocolProbePair pair)||!x.exchange().equals(pair.expectation()))throw new IllegalArgumentException("protocol probe oracle must reference exact paired action");}
         for(var assertion:assertions) if(assertion instanceof ScopedTopicOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ScopedTopicExchange a)||!a.actor().equals(x.actor())||!a.values().keySet().equals(x.expected().keySet()))throw new IllegalArgumentException("scoped assertion requires matching typed exchange");}
         for(var assertion:assertions) if(assertion instanceof ShareCoordinatorOracle x){if(x.ordinal()>actorWorkload.actions().size()||!(actorWorkload.actions().get(x.ordinal()-1) instanceof ActorWorkload.ShareCoordinatorLookup a)||!a.actor().equals(x.actor())||!a.key().equals(x.key()))throw new IllegalArgumentException("share assertion requires matching typed lookup");}
