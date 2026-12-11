@@ -128,16 +128,41 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
             // Negotiation succeeded. From here the backend has promised every required capability.
             stage = ClusterGate.Stage.RUN;
-            try (ClusterSession session = ((ClusterGate.Opening.Ready) opening).session()) {
+            ClusterSession session = ((ClusterGate.Opening.Ready) opening).session();
+            Throwable primary = null;
+            try {
                 ScenarioOutcome outcome = runner.run(resolved, session, progress);
                 Optional<ScenarioOutcome> rejected = rejectNegotiationOutcome(outcome);
                 if (rejected.isPresent()) {
                     return rejected.get();
                 }
                 return outcome;
+            } catch (Throwable failure) {
+                primary = failure;
+                throw failure;
+            } finally {
+                release(session, primary);
             }
         } catch (BackendError e) {
             return ClusterGate.failed(e, stage);
+        }
+    }
+
+    /**
+     * Releases the cluster the run opened. A cancelled run reaches here on a thread whose interrupt status is still set, and a
+     * blocking call made on such a thread fails before it is sent, so the backend would never be told to release the cluster.
+     * The release is made with the status cleared and the status is restored after it, so cancellation is not lost.
+     * A failure to release is added to {@code primary} (a run's own failure is not replaced), or thrown when there is none.
+     */
+    private static void release(ClusterSession session, Throwable primary) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            session.close();
+        } catch (RuntimeException | Error closeFailure) {
+            if (primary == null) throw closeFailure;
+            primary.addSuppressed(closeFailure);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

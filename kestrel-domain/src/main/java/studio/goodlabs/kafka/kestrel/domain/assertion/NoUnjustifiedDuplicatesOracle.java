@@ -63,4 +63,11 @@ public final class NoUnjustifiedDuplicatesOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name())
                 : AssertionResult.fail(name(), duplicated.size() + " record(s) are duplicated: " + duplicated);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof NoUnjustifiedDuplicatesOracle that && java.util.Objects.equals(logWitnesses, that.logWitnesses);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(logWitnesses); }
 }

@@ -306,4 +306,4 @@ A consumer waits for a run through the run's own events and the arrival it makes
 | `Run.awaitCondition(RunCondition, bound)`, `AwaitResult` | none | A condition is a fact in the event sequence, so a remote reader evaluates it on the stream. Terminal-first and cancelled return at once (`TERMINAL_FIRST`, `CANCELLED`); a timeout is `TIMED_OUT` and is not cancellation. |
 | `Run.cancel()` | `CancelRun` | Never rewrites a result already recorded. |
 
-Rows C223 (the endpoints event), C224 (the completion and intervention events) and C225 (the arrival that waits) are implemented in both suites. Java names a checkpoint by its name; a typed `CheckpointRef` arrives with the portable model revision, and `readbackObligations()` with it.
+Rows C223 (the endpoints event), C224 (the completion and intervention events) and C225 (the arrival that waits) and C226 (a pending wait ended by the run's own deadline) are implemented in both suites. Java names a checkpoint by its name; a typed `CheckpointRef` arrives with the portable model revision, and `readbackObligations()` with it.

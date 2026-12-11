@@ -160,4 +160,11 @@ public final class CountOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name())
                 : AssertionResult.fail(name(), "the trace holds " + count + ", not " + comparison.words() + " " + expected);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof CountOracle that && java.util.Objects.equals(api, that.api) && java.util.Objects.equals(target, that.target) && java.util.Objects.equals(comparison, that.comparison) && java.util.Objects.equals(expected, that.expected) && java.util.Objects.equals(afterWitness, that.afterWitness) && java.util.Objects.equals(throughWitness, that.throughWitness) && java.util.Objects.equals(namedTopic, that.namedTopic);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(api, target, comparison, expected, afterWitness, throughWitness, namedTopic); }
 }

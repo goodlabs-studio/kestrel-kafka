@@ -121,4 +121,11 @@ public final class RecoveryOracle implements EvidenceAssertion {
                 ? "every later response of API " + api.value() + " reported an error"
                 : "no later request of API " + api.value() + " was answered after the fault");
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof RecoveryOracle that && java.util.Objects.equals(rule, that.rule) && java.util.Objects.equals(api, that.api) && java.util.Objects.equals(within, that.within);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(rule, api, within); }
 }

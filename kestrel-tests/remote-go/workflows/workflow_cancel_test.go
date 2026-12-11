@@ -21,8 +21,6 @@ func TestWorkflowCancel_RunningRunEndsCancelledAndTheStreamSaysSo(t *testing.T) 
 		t.Fatalf("the run ended before it announced its endpoints: %v", published)
 	}
 	bootstrap := published.GetEndpointsPublished().GetBootstrapServers()[0]
-	// Not asserted: that the cluster of a cancelled run is released. It is not (it still answers long after the run is terminal);
-	// that is a cleanup defect of the cancel path, outside run synchronization, reported with this slice.
 	if !canDial(bootstrap) {
 		t.Fatalf("the cluster the run opened answers while it runs: %s", bootstrap)
 	}
@@ -37,6 +35,10 @@ func TestWorkflowCancel_RunningRunEndsCancelledAndTheStreamSaysSo(t *testing.T) 
 	// The stream says the same, and ends with it.
 	if outcome := await(t, events, isTerminal).GetTerminal().GetOutcome(); outcome.GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_CANCELLED {
 		t.Fatalf("the terminal event carries the cancellation: %v", outcome)
+	}
+	// A run is terminal only after its own cleanup, so no wait follows: the cluster it opened is already released.
+	if canDial(bootstrap) {
+		t.Fatalf("a terminal cancelled run has released its cluster, but %s still answers", bootstrap)
 	}
 }
 

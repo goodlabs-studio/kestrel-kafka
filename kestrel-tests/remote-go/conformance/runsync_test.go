@@ -17,7 +17,7 @@ import (
 )
 
 // Run synchronization (#525, S3; feature scenario.run-sync.v1). A consumer waits on the run's own events and on the arrival it
-// makes, never on a loop of GetRun: rows C223 to C225, which the Java suite implements under the same ids.
+// makes, never on a loop of GetRun: rows C223 to C226, which the Java suite implements under the same ids.
 
 const runSyncFeature = "scenario.run-sync.v1"
 
@@ -263,5 +263,45 @@ func TestC225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBas
 	}
 	if got := f.awaitTerminal(t, cancelled); got.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_CANCELLED {
 		t.Fatalf("the run is cancelled: %v", got)
+	}
+}
+
+func TestC226_aWaitPendingOnARunThatEndsByItsOwnDeadlineIsEndedByTheEndNotByItsBoundAndTheRunIsFailedNeverAPass(t *testing.T) {
+	f := newFixture(t)
+	d := scenarioDefinition("c226")
+	d.DeadlineMillis = 600
+	d.Steps = []*remotev1.ScenarioStep{startWorkloadStep(), checkpointStep("first"), awaitSignalStep("gate"), resumeStep("first"), awaitWorkloadStep()}
+	id := f.createRun(t, "k1", d)
+	f.awaitEvent(t, id, isEndpointsPublished)
+	limits, err := f.clients.host.GetCapabilities(f.h.principal(), &remotev1.GetCapabilitiesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := "first"
+	arrive := func() (*remotev1.Run, error) {
+		return f.scenarios().SignalWorkload(f.h.principal(), &remotev1.SignalWorkloadRequest{RunId: id, Checkpoint: &first, AwaitResumeMillis: limits.GetLimits().GetMaxAwaitMillis(), RequiredFeatures: []string{runSyncFeature}})
+	}
+	// The gate is never given: the run's deadline ends the run while the wait (the host's whole bound) is pending, and the wait
+	// answers because the run ended. Were it waiting out its bound this call would not return within the test's own limit.
+	ended, err := arrive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended.GetState() != remotev1.RunState_RUN_STATE_TERMINAL || ended.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED || isRunPass(ended) {
+		t.Fatalf("the wait ended because the run did, and a deadline is a failure, never a pass: %v", ended)
+	}
+	if !slices.Equal(ended.GetArrivedWorkloadCheckpoints(), []string{"first"}) || len(ended.GetResumedWorkloadCheckpoints()) != 0 {
+		t.Fatalf("the arrival stands and never authorized resume by itself: %v", ended)
+	}
+	// The same answer from the run's authoritative state and from its stream, and a later wait answers at once with it.
+	recorded := f.getRun(t, id)
+	if !proto.Equal(recorded.GetOutcome(), ended.GetOutcome()) || stepStates(recorded)["3"] != remotev1.StepState_STEP_STATE_FAILED {
+		t.Fatalf("GetRun says what the wait answered: %v %v", recorded, ended)
+	}
+	if terminal := f.awaitTerminal(t, id); !proto.Equal(terminal.GetOutcome(), ended.GetOutcome()) {
+		t.Fatalf("the terminal state carries the same outcome: %v", terminal)
+	}
+	if again, err := arrive(); err != nil || !proto.Equal(again.GetOutcome(), ended.GetOutcome()) {
+		t.Fatalf("a wait on a run that is over answers at once with its outcome: %v %v", again, err)
 	}
 }

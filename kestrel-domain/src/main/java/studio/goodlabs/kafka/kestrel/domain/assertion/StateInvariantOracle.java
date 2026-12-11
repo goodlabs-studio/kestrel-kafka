@@ -72,4 +72,11 @@ public final class StateInvariantOracle implements EvidenceAssertion {
                 ? AssertionResult.pass(name)
                 : AssertionResult.fail(name, violations.size() + " invariant(s) violated: " + violations);
     }
+
+    /** Value equality: two oracles with the same parameters make the same judgement. */
+    @Override public boolean equals(Object other) {
+        return other instanceof StateInvariantOracle that && java.util.Objects.equals(name, that.name) && java.util.Objects.equals(invariants, that.invariants) && java.util.Objects.equals(witnesses, that.witnesses);
+    }
+
+    @Override public int hashCode() { return java.util.Objects.hash(name, invariants, witnesses); }
 }
