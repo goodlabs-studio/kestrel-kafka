@@ -92,23 +92,19 @@ class PackagedCatalogueTest {
             ExecutionTarget target = new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString()));
 
             try (ExternalRun run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(target).external(binding))) {
-                ExternalRun.State state = run.state();
-                while (state.bootstrapServers().isEmpty()) {
-                    state = run.awaitChange(state, Duration.ofSeconds(10));
-                }
-                String bootstrap = state.bootstrapServers().get(0);
+                String bootstrap = run.awaitEndpoints(Duration.ofSeconds(60)).get(0);
 
-                // The phases of the definition, in order: arrive at a checkpoint, wait for its resume, then send. The phases
+                // The checkpoints of the definition, in order: arrive and wait for the resume, then send. The phases
                 // that declare a readback (here the third and the last, by position) need what the client actually read.
                 List<ReadbackReport.ObservedRecord> readAtRetried;
                 List<ReadbackReport.ObservedRecord> readAtEnd;
                 try (KafkaProducer<byte[], byte[]> producer = new KafkaProducer<>(idempotentProducer(bootstrap))) {
-                    arriveAndAwaitResume(run, "ready");
+                    run.arriveAndAwaitResume("ready", Duration.ofSeconds(60));
                     send(producer, "example-before");
-                    arriveAndAwaitResume(run, "baseline");
+                    run.arriveAndAwaitResume("baseline", Duration.ofSeconds(60));
                     send(producer, "example-ambiguous");
                     readAtRetried = readBack(bootstrap, 2);
-                    arriveAndAwaitResume(run, "retried");
+                    run.arriveAndAwaitResume("retried", Duration.ofSeconds(60));
                     send(producer, "example-after");
                     readAtEnd = readBack(bootstrap, 3);
                 }
@@ -123,13 +119,6 @@ class PackagedCatalogueTest {
         }
     }
 
-    private static void arriveAndAwaitResume(ExternalRun run, String checkpoint) throws Exception {
-        run.arrive(checkpoint);
-        ExternalRun.State state = run.state();
-        while (!state.resumed().contains(checkpoint)) {
-            state = run.awaitChange(state, Duration.ofSeconds(10));
-        }
-    }
     // --8<-- [end:catalogue-external-run]
 
     private static Properties idempotentProducer(String bootstrap) {

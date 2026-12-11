@@ -2301,6 +2301,8 @@ service Scenarios {
   rpc GetRun(GetRunRequest) returns (Run);
   // The external workload says it has finished driving traffic. A synchronization claim made by the caller, never evidence
   // of backend state; idempotent by state. Refused if the run has no external workload.
+  // A checkpoint arrival may carry `await_resume_millis` (feature `scenario.run-sync.v1`) to be answered when the engine grants resume
+  // instead of at once, so a consumer need not poll GetRun; see the field.
   // A signal has no idempotency key: it is idempotent by state, and a repeat is answered with the run as it stands. It is one of
   // three kinds: the final signal (`barrier`, `checkpoint` and the checkpoint-only fields empty), a named barrier, or the
   // arrival at a named checkpoint (the request fields say which fields may accompany which). A final signal is refused before the
@@ -2332,6 +2334,9 @@ service Scenarios {
   // such an end resume with the last sequence processed as `after_sequence`, or read the outcome with GetRun, which is
   // authoritative. A slow reader is flow controlled, never buffered without bound. Cancelling the stream does not affect the run
   // (CancelRun does).
+  // This stream is the one primitive for waiting on a run (feature `scenario.run-sync.v1` for the bodies `endpoints_published`,
+  // `completion_accepted` and `intervention_recorded`): a consumer reads from the first event until the body it waits for or the terminal
+  // one, which also ends a wait that can no longer succeed, and never polls GetRun. There is no separate wait RPC.
   rpc StreamRunEvents(StreamRunEventsRequest) returns (stream RunEvent);
   // A read of a TERMINAL run's REPORT as one deterministic document (D7-18, #205; feature `scenario.report.v1`; before
   // #205 `ExportRunEvidence`, feature `scenario.export.v1`, schema `kestrel.evidence.v1`). A report is a SUMMARY of how the run
@@ -2395,7 +2400,31 @@ message RunEvent {
     BarrierSignalled barrier_signalled = 4;
     RunTerminal terminal = 5;
     WorkloadCheckpointChanged workload_checkpoint_changed = 6;
+    // The three bodies below need the feature `scenario.run-sync.v1` of a reader that relies on them (a reader that does not list it
+    // still counts and ignores them, tier 1, and polls GetRun as before).
+    EndpointsPublished endpoints_published = 7;
+    CompletionAccepted completion_accepted = 8;
+    InterventionRecorded intervention_recorded = 9;
   }
+}
+
+// The run published the bootstrap servers its external workload connects to (feature `scenario.run-sync.v1`). Recorded in the
+// same critical section that publishes them, so a GetRun made after the event has been read already carries them in
+// `Run.bootstrap_servers` (while the run is RUNNING), and a reader that connects later replays it from the retained window.
+// RUNNING does not imply it: a run is RUNNING before its cluster is open, and a run that is refused, cancelled or fails first never
+// publishes, ending with its terminal event instead. At most once per run.
+message EndpointsPublished {
+  repeated string bootstrap_servers = 1;
+}
+
+// The consumer's completion claim (the final signal) was admitted (feature `scenario.run-sync.v1`). Not announced again for an
+// identical replay. A claim, never evidence.
+message CompletionAccepted {}
+
+// The intervention receipt the workload gave with an arrival at `checkpoint` was recorded (feature `scenario.run-sync.v1`): a claim of
+// the caller, never proof of the product's effect. Follows the arrival's own `workload_checkpoint_changed` event.
+message InterventionRecorded {
+  string checkpoint = 1;
 }
 
 message RunStateChanged {
@@ -4610,6 +4639,13 @@ message SignalWorkloadRequest {
   InterventionReceipt intervention_receipt = 7;
   // Final signal only, required for a run created with an actor binding.
   ActorCompletionReport actor_report = 8;
+  // Checkpoint arrival only (feature `scenario.run-sync.v1`, which the request must list: a host without it would ignore this field
+  // and answer at once, so it is refused UNSUPPORTED instead). 0: answer at once, as before. Otherwise, at most
+  // Limits.max_await_millis (a larger value is INVALID_ARGUMENT, as is any value without `checkpoint`): the host answers once the
+  // engine has granted resume for the checkpoint, the run is TERMINAL or cancellation has been admitted, or the time has elapsed,
+  // whichever comes first, with the run as it stands. State based: a timeout is an ordinary answer (read `resumed_workload_checkpoints`),
+  // never an error, and the arrival stands whatever happens to the wait. Replaces the poll of GetRun after every arrival.
+  uint32 await_resume_millis = 9;
 }
 
 message CancelRunRequest {
@@ -4621,7 +4657,7 @@ message CancelRunRequest {
 enum RunState {
   RUN_STATE_UNSPECIFIED = 0;  // never valid
   RUN_STATE_CREATED = 1;      // accepted, not yet executing
-  RUN_STATE_RUNNING = 2;      // executing; with an external workload and an open cluster, bootstrap_servers is set
+  RUN_STATE_RUNNING = 2;      // executing; with an external workload and an open cluster, bootstrap_servers is set (announced by the `endpoints_published` event, which RUNNING does not imply)
   RUN_STATE_TERMINAL = 3;     // ended: `outcome` is set and immutable
 }
 

@@ -320,16 +320,17 @@ public final class Kestrel implements AutoCloseable {
             var binding = request.binding();
             var target = request.target();
             var monitor = new Object();
-            var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), change -> {});
+            var log = new RunEventLog();
+            var control = new ExternalWorkloadControl<ExternalRun.Completion>(monitor, binding.client(), definition.externalBarriers(), log::controlChanged);
             var version = new BackendVersionObserver();
             var run = new RunHandle<WorkloadObservations>(provenanceOf(request, Optional.empty()), version, progress -> {
                 var refusal = RequestAdmission.refusal(request, Optional.empty());
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
                 return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, version).run(bound, progress);
-            }, () -> control.observations().orElse(null), request.policy(), control::cancel, control::terminate);
+            }, () -> control.observations().orElse(null), request.policy(), control::cancel, control::terminate, log);
             submit(run);
-            return new ExternalRun(monitor, control, run, definition, binding);
+            return new ExternalRun(monitor, control, run, log, definition, binding);
         }
 
         /** Starts the request, awaits it for at most {@code awaitBound} and closes the run. If the await times out, the run is

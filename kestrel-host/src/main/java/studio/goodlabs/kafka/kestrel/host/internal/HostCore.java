@@ -132,6 +132,8 @@ public final class HostCore {
     static final String FEATURE_COMPOSITION = "scenario.composition.v1";
     /** The run's own event stream, its replay and the evidence reference (D9-08, D9-09, D9-10). */
     static final String FEATURE_RUN_EVENTS = "scenario.events.v1";
+    /** Run synchronization (#525): the run events {@code endpoints_published}, {@code completion_accepted} and {@code intervention_recorded}, and {@code await_resume_millis} on a checkpoint arrival. */
+    static final String FEATURE_RUN_SYNC = "scenario.run-sync.v1";
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
     static final String FEATURE_STATED_REQUIREMENTS = "scenario.stated-requirements.v1";
@@ -231,6 +233,7 @@ public final class HostCore {
             all.add(FEATURE_WORKLOAD_CHECKPOINT);
             all.add(FEATURE_COMPOSITION);
             all.add(FEATURE_RUN_EVENTS);
+            all.add(FEATURE_RUN_SYNC);
             all.add(FEATURE_VARIANTS);
             all.add(FEATURE_STATED_REQUIREMENTS);
             all.add(FEATURE_PROVENANCE);
@@ -1845,9 +1848,20 @@ public final class HostCore {
         if ((request.hasActorReport() || request.hasInterventionReceipt()) && !request.getRequiredFeaturesList().contains(ActorReports.FEATURE)) {
             throw RemoteErrors.unsupportedFeatures(List.of(ActorReports.FEATURE));
         }
+        long awaitResumeMillis = Integer.toUnsignedLong(request.getAwaitResumeMillis());
+        if (awaitResumeMillis != 0) {
+            if (!request.getRequiredFeaturesList().contains(FEATURE_RUN_SYNC)) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_RUN_SYNC));
+            if (!request.hasCheckpoint()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "await_resume_millis belongs to a checkpoint arrival only");
+            }
+            if (awaitResumeMillis > limits.maxAwaitMillis()) {
+                throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                        "await_resume_millis " + awaitResumeMillis + " is over the host's limit of " + limits.maxAwaitMillis());
+            }
+        }
         return runs.signal(request.getRunId(), request.getBarrier(), request.hasCheckpoint() ? request.getCheckpoint() : null,
                 request.hasReport() ? request.getReport() : null, request.hasActorReport() ? request.getActorReport() : null,
-                request.hasInterventionReceipt() ? request.getInterventionReceipt() : null);
+                request.hasInterventionReceipt() ? request.getInterventionReceipt() : null, awaitResumeMillis);
     }
 
     public RemoteProto.Run cancelRun(String runId) {

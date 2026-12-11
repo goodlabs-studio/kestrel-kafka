@@ -131,27 +131,6 @@ class ConsumerWorkflowsTest {
         return seen;
     }
 
-    private static ExternalRun.State awaitState(ExternalRun run, Predicate<ExternalRun.State> ready) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
-        var state = run.state();
-        while (!ready.test(state)) {
-            if (state.terminal()) throw new AssertionError("the run ended before the awaited control state: " + run.outcome());
-            long left = deadline - System.nanoTime();
-            if (left <= 0) throw new AssertionError("control wait expired");
-            state = run.awaitChange(state, Duration.ofNanos(left));
-        }
-        return state;
-    }
-
-    // --8<-- [start:checkpoint-handshake]
-    /** Arrive at a declared pause, optionally reporting the consumer's own intervention, then wait to be resumed. */
-    private static void pause(ExternalRun run, String checkpoint, Optional<ActorBinding.Intervention> intervention) throws Exception {
-        if (intervention.isPresent()) run.arrive(checkpoint, intervention.get());
-        else run.arrive(checkpoint);
-        awaitState(run, s -> s.resumed().contains(checkpoint));
-    }
-    // --8<-- [end:checkpoint-handshake]
-
     private static ExecutionTarget target(SidecarProcess sidecar) {
         return new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
     }
@@ -171,12 +150,12 @@ class ConsumerWorkflowsTest {
         var binding = ExternalWorkloadBinding.actors(ClientProfile.declared(CLIENT, Set.of()),
                 new ActorBinding("order-harness", intervene ? List.of(FLUSH) : List.of()));
         try (var run = kestrel.scenarios().startExternal(ExecutionRequest.of(definition).on(target(sidecar)).policy(JUDGED).external(binding))) {
-            var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
+            var bootstrap = run.awaitEndpoints(BOUND).get(0);
             try (var app = new OrderPublisher(bootstrap, resilient)) {
                 app.publish(TOPIC, 0, "before");
-                pause(run, "baseline", intervene ? Optional.of(FLUSH) : Optional.empty());
+                run.arriveAndAwaitResume("baseline", intervene ? Optional.of(FLUSH) : Optional.empty(), BOUND);
                 app.publish(TOPIC, 0, "retried");
-                pause(run, "retried", Optional.empty());
+                run.arriveAndAwaitResume("retried", BOUND);
             }
             // Action 6 declares a read back of both records: report the records the application's own consumer actually received.
             // The defective application received one, and says so; the host's own judgment of the read does not take the report on trust.
@@ -297,7 +276,7 @@ class ConsumerWorkflowsTest {
             var outcomes = new ArrayList<ScenarioOutcome>();
             for (int appended : new int[] {3, 2}) {
                 try (var run = kestrel.scenarios().startExternal(request)) {
-                    var bootstrap = awaitState(run, s -> !s.bootstrapServers().isEmpty()).bootstrapServers().get(0);
+                    var bootstrap = run.awaitEndpoints(BOUND).get(0);
                     try (var app = new OrderPublisher(bootstrap, true)) {
                         for (int i = 0; i < appended; i++) app.publish("ledger", 0, "entry-" + i);
                     }

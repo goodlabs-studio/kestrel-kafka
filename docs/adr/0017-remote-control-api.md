@@ -229,6 +229,10 @@ One more additive slice of the `Scenarios` service (new rpc `StreamRunEvents`, n
 - **Limits (D9-18).** At most `max_streams_per_run` streams open on one run (default 8, `--max-run-streams`); one more is `RESOURCE_EXHAUSTED`, `retryable`. Both bounds and the existing ones are advertised in `Limits`.
 - **Retention and expiry (D9-17), not built.** Runs and their events stay for the host's life, bounded by the run cap and the event window; there is **no expiry**, because it would reverse the stated rule that a run is never evicted (a lost result must never be mistaken for a missing run). Whether terminal runs may expire after a period, and what `GetRun` then answers (`NOT_FOUND` against a typed `EXPIRED`), was the owner's decision, taken on 2026-11-22 ("Owner decisions of 2026-11-22" below): never-evict stays and expiry is deferred.
 
+## Decisions for review (run synchronization, #525; D8)
+
+One more additive slice of the run stream and of the checkpoint arrival (new `RunEvent` bodies `endpoints_published = 7`, `completion_accepted = 8` and `intervention_recorded = 9`, `SignalWorkloadRequest.await_resume_millis = 9`), gated by the feature `scenario.run-sync.v1`, with committed Go stubs and rows C223 to C225 in both suites. There is **no new wait RPC**: `StreamRunEvents` already has the cursor, the retention and the terminal guarantee a wait needs, and a unary wait would re-implement it with a worse failure model. The host announces the bootstrap servers in the same critical section that publishes them, so a reader that has seen the event finds them on the run, and a reader that relies on any of this lists the feature, which a host without it refuses. The arrival's `await_resume_millis` moves into `SignalRun.CheckpointArrival` when that message replaces `SignalWorkload`. See [java-remote-mapping.md](../design/java-remote-mapping.md#run-synchronization-issue-525-d8).
+
 
 ## Decisions for review (variants and definition provenance, #144, #93; D8-15, D8-19)
 

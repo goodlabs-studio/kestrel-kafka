@@ -183,42 +183,48 @@ func TestQuickstart_aProducerThatRetriesRecoversFromARetriableErrorAndTheRunPass
 	}
 	runID := created.GetCreateRun().GetRunId()
 
-	await := func(done func(*remotev1.Run) bool) *remotev1.Run {
-		deadline := time.Now().Add(120 * time.Second)
+	// The run's own events are the one thing to wait on: read them from the first until the run says what you wait for. Listing
+	// scenario.run-sync.v1 makes a host that cannot announce it refuse the stream instead of leaving you to poll.
+	streamCtx, stopStreaming := context.WithTimeout(ctx, 120*time.Second)
+	defer stopStreaming()
+	events, err := scenarios.StreamRunEvents(streamCtx, &remotev1.StreamRunEventsRequest{
+		RunId: runID, RequiredFeatures: []string{"scenario.run-sync.v1"},
+	})
+	if err != nil {
+		t.Fatalf("streaming the run's events: %v", err)
+	}
+	awaitEvent := func(wanted func(*remotev1.RunEvent) bool) *remotev1.RunEvent {
 		for {
-			run, err := scenarios.GetRun(ctx, &remotev1.GetRunRequest{RunId: runID})
+			event, err := events.Recv()
 			if err != nil {
-				t.Fatalf("reading the run: %v", err)
+				t.Fatalf("the run's events ended before the awaited one: %v", err)
 			}
-			if done(run) {
-				return run
+			if wanted(event) {
+				return event
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the run did not reach the awaited state within 120s: %v", run)
+			if event.GetTerminal() != nil {
+				t.Fatalf("the run ended before the awaited event: %v", event.GetTerminal().GetOutcome())
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 	}
 
-	// When the cluster is open the run publishes its bootstrap servers: point the application under test at them.
-	running := await(func(r *remotev1.Run) bool {
-		return r.GetState() == remotev1.RunState_RUN_STATE_RUNNING && len(r.GetBootstrapServers()) > 0
-	})
-	if err := produceWithRetries(running.GetBootstrapServers()[0]); err != nil {
+	// When the cluster is open the run announces its bootstrap servers: point the application under test at them.
+	published := awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetEndpointsPublished() != nil })
+	if err := produceWithRetries(published.GetEndpointsPublished().GetBootstrapServers()[0]); err != nil {
 		t.Fatalf("an unmodified client retries the retriable error and is answered: %v", err)
 	}
 	// Tell the host the workload is done, so it can judge the scenario's assertions on what it recorded.
 	if _, err := scenarios.SignalWorkload(ctx, &remotev1.SignalWorkloadRequest{RunId: runID}); err != nil {
 		t.Fatalf("signalling the workload: %v", err)
 	}
-	finished := await(func(r *remotev1.Run) bool { return r.GetState() == remotev1.RunState_RUN_STATE_TERMINAL })
+	// The terminal event is the last one and carries the immutable outcome.
+	outcome := awaitEvent(func(e *remotev1.RunEvent) bool { return e.GetTerminal() != nil }).GetTerminal().GetOutcome()
 
 	// --8<-- [end:quickstart-run]
 	// --8<-- [start:quickstart-verdict]
 
 	// Only PASSED is success, and only when exactly the assertions the scenario states were judged and every one held:
 	// a pass that judged fewer, more or other assertions than the definition asked for is not the evidence it claims.
-	outcome := finished.GetOutcome()
 	if outcome.GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED {
 		t.Fatalf("the run is not a pass: %v (%s)", outcome.GetKind(), outcome.GetDetail())
 	}

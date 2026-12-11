@@ -18,11 +18,12 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.*;
  * responsibility. A checkpoint stops the control lane; it does not prove background I/O quiescent.
  * The engine owns mutation, resume permission, independent witnesses and the terminal verdict.
  *
- * <p><b>Protocol.</b> The run publishes the bootstrap servers and the checkpoints it selected in {@link State}; use
- * {@link #awaitChange} to wait for each transition instead of polling. For each checkpoint in order, call
- * {@code arrive} when the client has reached it and wait until it appears in {@link State#resumed()}: only the engine
- * grants resume, after the steps between the checkpoints have finished. When all checkpoints have resumed, declare the
- * work done with {@link #complete}. Declared barriers may be signalled at any time while the run is live.
+ * <p><b>Protocol.</b> Wait for the bootstrap servers with {@link #awaitEndpoints}, then connect the client to them. For each
+ * of {@link #checkpoints()} in order, call {@link #arriveAndAwaitResume} when the client has reached it: only the engine grants
+ * resume, after the steps between the checkpoints have finished. When all checkpoints have resumed, declare the work done with
+ * {@link #complete}. Declared barriers may be signalled at any time while the run is live. Every wait is bounded, ends at once
+ * when the run ends or is cancelled, and reads the run's own {@link #events()}, so a consumer writes no wait loop;
+ * {@link #awaitChange} remains the low-level primitive over {@link State}.
  *
  * <p><b>Claims, not evidence.</b> Arrivals, barrier signals, intervention receipts and the completion are the
  * consumer's claims. They are admitted against the definition and binding; the verdict is judged on the
@@ -39,7 +40,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.*;
  * {@link RunHandle#close()} does, and {@link Kestrel#close()} closes it if the caller does not. Methods are
  * thread-safe; {@code arrive} and the receipts they record are serialised on one monitor.
  */
-public final class ExternalRun implements AutoCloseable {
+public final class ExternalRun implements Run<WorkloadObservations> {
     public sealed interface Completion permits Bare, Legacy, Actors {}
     public record Bare() implements Completion {}
     /**
@@ -68,15 +69,16 @@ public final class ExternalRun implements AutoCloseable {
     private final Object monitor;
     private final ExternalWorkloadControl<Completion> control;
     private final RunHandle<WorkloadObservations> run;
+    private final RunEventLog log;
     private final PortableScenario definition;
     private final ExternalWorkloadBinding binding;
     private final Map<String,ActorBinding.Intervention> receipts = new LinkedHashMap<>();
-    ExternalRun(Object monitor, ExternalWorkloadControl<Completion> control, RunHandle<WorkloadObservations> run,
+    ExternalRun(Object monitor, ExternalWorkloadControl<Completion> control, RunHandle<WorkloadObservations> run, RunEventLog log,
             PortableScenario definition, ExternalWorkloadBinding binding) {
-        this.monitor=monitor; this.control=control; this.run=run; this.definition=definition; this.binding=binding;
+        this.monitor=monitor; this.control=control; this.run=run; this.log=log; this.definition=definition; this.binding=binding;
     }
     /** Same provenance contract as managed and unbound runs. */
-    public RunProvenance provenance() { return run.provenance(); }
+    @Override public RunProvenance provenance() { return run.provenance(); }
     /** The portable definition this run was started from. */
     public PortableScenario definition() { return definition; }
     /** The client declaration and intervention choices this run was started with. */
@@ -118,8 +120,64 @@ public final class ExternalRun implements AutoCloseable {
     private void arrive(String checkpoint, Optional<ActorBinding.Intervention> receipt) { synchronized (monitor) {
         if (binding.actors().isPresent()) binding.actors().orElseThrow().validateReceipt(checkpoint, receipt.orElse(null));
         else if (receipt.isPresent()) throw new IllegalArgumentException("intervention receipt requires actor binding");
-        if (control.arrive(checkpoint)) receipt.ifPresent(r -> receipts.put(checkpoint,r));
+        if (control.arrive(checkpoint)) receipt.ifPresent(r -> { receipts.put(checkpoint,r); log.interventionRecorded(checkpoint); });
     }}
+    /**
+     * The bootstrap servers the workload connects to, as soon as the run has published them: the one wait before the workload
+     * can start. Returns at once if they were published already, and keeps returning them after the run ends.
+     *
+     * @throws IllegalArgumentException if {@code bound} is zero or negative
+     * @throws TimeoutException if they were not published within {@code bound}; the run is not affected, and the wait may be repeated
+     * @throws RunEndedException if the run ended, or cancellation was requested, before it published them (a refused definition or
+     *         binding never does); {@link RunEndedException#result()} carries the result
+     */
+    public List<String> awaitEndpoints(Duration bound) throws InterruptedException, TimeoutException {
+        var awaited = awaitCondition(new RunCondition.EndpointsPublished(), bound);
+        switch (awaited.kind()) {
+            case SATISFIED: return log.endpoints().orElseThrow();
+            case TIMED_OUT: throw new TimeoutException("the run has not published its bootstrap servers");
+            default: throw new RunEndedException("it published its bootstrap servers", awaited);
+        }
+    }
+    /** Like {@link #arriveAndAwaitResume(String, Optional, Duration)} for a checkpoint with no bound intervention. */
+    public void arriveAndAwaitResume(String checkpoint, Duration bound) throws InterruptedException, TimeoutException {
+        arriveAndAwaitResume(checkpoint, Optional.empty(), bound);
+    }
+    /** Like {@link #arriveAndAwaitResume(String, Optional, Duration)}, recording the intervention the consumer performed at the checkpoint. */
+    public void arriveAndAwaitResume(String checkpoint, ActorBinding.Intervention receipt, Duration bound) throws InterruptedException, TimeoutException {
+        arriveAndAwaitResume(checkpoint, Optional.of(Objects.requireNonNull(receipt, "receipt")), bound);
+    }
+    /**
+     * Reports that the client has reached {@code checkpoint} (as {@link #arrive(String)}, with the receipt as that overload takes
+     * it) and waits until the engine grants resume, which it does after the steps between the checkpoints have finished. It is
+     * the whole of the per-checkpoint duty of a consumer. Repeating it for an admitted checkpoint repeats only the wait, so a
+     * call that timed out can simply be made again; the checkpoint is never arrived at twice.
+     *
+     * @throws IllegalArgumentException if the arrival is refused as {@link #arrive} refuses it (not the next checkpoint, the workload
+     *         not yet active, a receipt that does not match the binding), or if {@code bound} is zero or negative
+     * @throws TimeoutException if resume was not granted within {@code bound}; the arrival stands and the run is not affected
+     * @throws RunEndedException if the run ended, or cancellation was requested, before resume was granted
+     */
+    public void arriveAndAwaitResume(String checkpoint, Optional<ActorBinding.Intervention> receipt, Duration bound) throws InterruptedException, TimeoutException {
+        Objects.requireNonNull(checkpoint, "checkpoint");
+        if (bound.isNegative() || bound.isZero()) throw new IllegalArgumentException("positive await bound required");
+        var resumed = new RunCondition.CheckpointResumed(checkpoint);
+        try { arrive(checkpoint, receipt); }
+        catch (IllegalArgumentException refused) {
+            // A run that is over refuses every arrival; say so as the wait would, instead of as a misuse of the lane.
+            var over = awaitCondition(resumed, Duration.ofNanos(1));
+            if (over.kind() == AwaitResult.Kind.TERMINAL_FIRST || over.kind() == AwaitResult.Kind.CANCELLED) throw new RunEndedException("it resumed " + checkpoint, over);
+            throw refused;
+        }
+        var awaited = awaitCondition(resumed, bound);
+        switch (awaited.kind()) {
+            case SATISFIED: return;
+            case TIMED_OUT: throw new TimeoutException("resume of " + checkpoint + " was not granted");
+            default: throw new RunEndedException("it resumed " + checkpoint, awaited);
+        }
+    }
+    /** The checkpoints the definition selects, in the order the workload must arrive at them. */
+    public List<String> checkpoints() { return Steps.workloadCheckpoints(definition.scenario().steps()); }
     /** Signals an external barrier the definition declares, which may be done before the workload is active. Repeating a
      * signal does nothing. An undeclared barrier, or a signal after the run is terminal or cancelled, is
      * {@link IllegalArgumentException}. */
@@ -152,13 +210,17 @@ public final class ExternalRun implements AutoCloseable {
         control.complete(completion,observations);
     }
     /** What became of each step so far; see {@link RunHandle#steps()}. */
-    public List<studio.goodlabs.kafka.kestrel.domain.outcome.StepResult> steps() { return run.steps(); }
+    @Override public List<studio.goodlabs.kafka.kestrel.domain.outcome.StepResult> steps() { return run.steps(); }
     /** The terminal result, or empty while the run executes; see {@link RunHandle#outcome()}. */
-    public Optional<RunHandle.Result<WorkloadObservations>> outcome() { return run.outcome(); }
+    @Override public Optional<RunHandle.Result<WorkloadObservations>> outcome() { return run.outcome(); }
     /** Blocks for the terminal result; the timeout is not cancellation. See {@link RunHandle#await}. */
-    public RunHandle.Result<WorkloadObservations> await(Duration bound) throws InterruptedException, TimeoutException { return run.await(bound); }
+    @Override public RunHandle.Result<WorkloadObservations> await(Duration bound) throws InterruptedException, TimeoutException { return run.await(bound); }
+    /** Waits for a fact the run recorded, the end of the run, a cancellation request or the bound; see {@link Run#awaitCondition}. */
+    @Override public AwaitResult awaitCondition(RunCondition condition, Duration bound) throws InterruptedException { return run.awaitCondition(condition, bound); }
+    /** The cursor over this run's events, control-lane transitions included; see {@link RunEvents}. */
+    @Override public RunEvents events() { return run.events(); }
     /** Requests cancellation without waiting; see {@link RunHandle#cancel()}. Later control calls are rejected. */
-    public void cancel() { run.cancel(); }
+    @Override public void cancel() { run.cancel(); }
     /** Cancels the run and waits, bounded, for its cleanup; see {@link RunHandle#close()}. */
     @Override public void close() { run.close(); }
 }

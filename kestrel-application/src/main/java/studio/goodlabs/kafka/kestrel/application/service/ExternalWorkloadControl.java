@@ -27,9 +27,16 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         Rejected(Refusal reason, String message) { super(message); this.reason = reason; }
         public Refusal reason() { return reason; }
     }
-    public sealed interface Change permits CheckpointChanged, BarrierSignalled {}
+    public sealed interface Change permits EndpointsPublished, CheckpointChanged, BarrierSignalled, CompletionAccepted {}
+    /** The workload was activated: its endpoints are published. Announced in the same critical section that publishes them, so a
+     * snapshot taken after the announcement already holds them. */
+    public record EndpointsPublished(List<String> addresses) implements Change {
+        public EndpointsPublished { addresses = List.copyOf(addresses); }
+    }
     public record CheckpointChanged(String name, boolean resumed) implements Change {}
     public record BarrierSignalled(String name) implements Change {}
+    /** The consumer's completion claim was admitted (an identical replay is not announced again). */
+    public record CompletionAccepted() implements Change {}
     public record Snapshot(List<String> addresses, List<String> checkpoints, List<String> arrived,
             List<String> resumed, List<String> barriers, boolean completed, boolean cancelled, boolean terminal) {}
     /** A bare completion is a claim only; it cannot supply typed evidence. */
@@ -93,7 +100,7 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         admit();
         if (!activated) throw invalid("the workload has not been activated; await bootstrap publication before signalling completion");
         if (resumed.size() != checkpoints.size()) throw invalid("workload completion requires all mandatory checkpoints to resume");
-        claim = given; observations = report; completed = true; monitor.notifyAll(); return true;
+        claim = given; observations = report; completed = true; changes.accept(new CompletionAccepted()); monitor.notifyAll(); return true;
     }}
     @Override public boolean await(String name, Duration max) throws InterruptedException { synchronized (monitor) {
         long started = System.nanoTime(), budget = max.toNanos();
@@ -108,7 +115,8 @@ public final class ExternalWorkloadControl<C> implements WorkloadDriver.Cooperat
         synchronized (monitor) {
             live();
             if (activated) throw new IllegalStateException("workload activated twice");
-            addresses = endpoints.addresses(); checkpoints = List.copyOf(selected.names()); activated = true; monitor.notifyAll();
+            addresses = endpoints.addresses(); checkpoints = List.copyOf(selected.names()); activated = true;
+            changes.accept(new EndpointsPublished(addresses)); monitor.notifyAll();
         }
         for (String name : checkpoints) {
             synchronized (monitor) { while (!arrived.contains(name)) { live(); monitor.wait(); } live(); }

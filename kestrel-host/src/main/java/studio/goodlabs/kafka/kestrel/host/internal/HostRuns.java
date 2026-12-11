@@ -248,6 +248,16 @@ final class HostRuns {
      */
     RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
             RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt) {
+        return signal(runId, barrier, checkpoint, report, actorReport, receipt, 0);
+    }
+
+    /**
+     * As above; {@code awaitResumeMillis} (checkpoint arrival only, already validated against the limit) waits, after the arrival is
+     * admitted, until the engine grants resume for the checkpoint, the run ends or is cancelled, or the time is up, and answers with
+     * the run as it stands: state based, a timeout is an ordinary answer.
+     */
+    RemoteProto.Run signal(String runId, String barrier, String checkpoint, RemoteProto.WorkloadReport report,
+            RemoteProto.ActorCompletionReport actorReport, RemoteProto.InterventionReceipt receipt, long awaitResumeMillis) {
         Run run = find(runId);
         if (run.launch.managed().isPresent()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
@@ -263,6 +273,7 @@ final class HostRuns {
                         "checkpoint arrival requires a nonempty name and cannot accompany a barrier or report");
             }
             run.arriveCheckpoint(checkpoint, receipt);
+            if (awaitResumeMillis > 0) run.awaitResumed(checkpoint, awaitResumeMillis);
             return run.snapshot();
         }
         if (receipt != null || (actorReport != null && !barrier.isEmpty())) {
@@ -460,7 +471,12 @@ final class HostRuns {
             this.launch = launch;
             this.plan = launch.plan();
             control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), change -> {
-                if (change instanceof ExternalWorkloadControl.CheckpointChanged checkpoint) {
+                if (change instanceof ExternalWorkloadControl.EndpointsPublished published) {
+                    append(RemoteProto.RunEvent.newBuilder().setEndpointsPublished(
+                            RemoteProto.EndpointsPublished.newBuilder().addAllBootstrapServers(published.addresses())));
+                } else if (change instanceof ExternalWorkloadControl.CompletionAccepted) {
+                    append(RemoteProto.RunEvent.newBuilder().setCompletionAccepted(RemoteProto.CompletionAccepted.getDefaultInstance()));
+                } else if (change instanceof ExternalWorkloadControl.CheckpointChanged checkpoint) {
                     append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(
                             RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint.name()).setResumed(checkpoint.resumed())));
                 } else if (change instanceof ExternalWorkloadControl.BarrierSignalled barrier) {
@@ -647,10 +663,28 @@ final class HostRuns {
         synchronized void arriveCheckpoint(String name, RemoteProto.InterventionReceipt receipt) {
             ActorReports.receipt(launch.actorBinding(), name, receipt);
             try {
-                if (control.arrive(name) && receipt != null) interventionReceipts.put(name, receipt);
+                if (control.arrive(name) && receipt != null) {
+                    interventionReceipts.put(name, receipt);
+                    append(RemoteProto.RunEvent.newBuilder().setInterventionRecorded(RemoteProto.InterventionRecorded.newBuilder().setCheckpoint(name)));
+                }
             } catch (ExternalWorkloadControl.Rejected bad) {
                 // Preserve the existing checkpoint-arrival refusal category on cancellation.
                 throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, bad.getMessage());
+            }
+        }
+
+        /** Waits, bounded, for the engine to grant resume for {@code name}, for the run to end or for cancellation to be admitted; the
+         * lane and the events notify this monitor, so nothing is polled. */
+        synchronized void awaitResumed(String name, long millis) {
+            long limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            try {
+                while (!control.snapshot().resumed().contains(name) && state != RemoteProto.RunState.RUN_STATE_TERMINAL && !cancellationRequested) {
+                    long remaining = limit - System.nanoTime();
+                    if (remaining <= 0) return;
+                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
 

@@ -6548,6 +6548,125 @@ class HostContractTest {
         }
     }
 
+    // ---- C223 .. C225: run synchronization (#525, S3; feature scenario.run-sync.v1) ---------------------------------------------
+
+    private static final String RUN_SYNC_FEATURE = "scenario.run-sync.v1";
+
+    /** The first event of the run's own stream that satisfies {@code wanted}, read live from the first event; the stream is released as soon as it is found. */
+    private RemoteProto.RunEvent awaitEvent(String runId, java.util.function.Predicate<RemoteProto.RunEvent> wanted) {
+        var reading = io.grpc.Context.current().withCancellation();
+        try {
+            return reading.call(() -> {
+                var events = principal.scenarios.streamRunEvents(RemoteProto.StreamRunEventsRequest.newBuilder().setRunId(runId).build());
+                while (events.hasNext()) {
+                    var event = events.next();
+                    if (wanted.test(event)) return event;
+                    if (event.hasTerminal()) break;
+                }
+                throw new AssertionError("the run ended before the awaited event");
+            });
+        } catch (AssertionError | RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new AssertionError(failure);
+        } finally {
+            reading.cancel(null);
+        }
+    }
+
+    private RemoteProto.Run arrivalAwaitingResume(String runId, String checkpoint, int awaitMillis, boolean listFeature) {
+        var request = RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(runId).setCheckpoint(checkpoint).setAwaitResumeMillis(awaitMillis);
+        if (listFeature) request.addRequiredFeatures(RUN_SYNC_FEATURE);
+        return principal.scenarios.signalWorkload(request.build());
+    }
+
+    @Test
+    void c223_aRunAnnouncesTheBootstrapServersOfItsExternalWorkloadAsOneEventRecordedWithTheirPublicationAndARunThatNeverPublishesHasNone() {
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).contains(RUN_SYNC_FEATURE);
+        String id = runIdOf(createRun("k1", definition("c223").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build()));
+        // Read live, with no poll of GetRun: the event is what says the workload can connect.
+        var published = awaitEvent(id, RemoteProto.RunEvent::hasEndpointsPublished);
+        assertThat(published.getEndpointsPublished().getBootstrapServersList()).containsExactly("127.0.0.1:9092");
+        // Recorded with the publication itself: a reader that has seen the event finds the same addresses on the run, with no wait.
+        RemoteProto.Run run = getRun(id);
+        assertThat(RUNS.run(run)).isEqualTo(RemoteReader.RunReading.RUNNING);
+        assertThat(run.getBootstrapServersList()).isEqualTo(published.getEndpointsPublished().getBootstrapServersList());
+        // A reader that connects later replays it from the retained window.
+        assertThat(awaitEvent(id, RemoteProto.RunEvent::hasEndpointsPublished)).isEqualTo(published);
+        signal(id);
+        awaitTerminal(id);
+        List<RemoteProto.RunEvent> events = streamAll(id, null);
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasEndpointsPublished)).as("at most once per run").hasSize(1);
+        int running = events.indexOf(events.stream().filter(e -> e.hasStateChanged() && e.getStateChanged().getState() == RemoteProto.RunState.RUN_STATE_RUNNING).findFirst().orElseThrow());
+        assertThat(events.indexOf(published)).as("after the run is RUNNING, before it ends").isGreaterThan(running).isLessThan(events.size() - 1);
+        assertThat(events.get(events.size() - 1).hasTerminal()).isTrue();
+        // A run the backend refuses before its cluster is open never publishes: it ends with its terminal event and no endpoints.
+        String refused = runIdOf(createRun("k2", definition("c223b").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build(),
+                target("scripted").putBackendOptions("unknown-option", "x").build()));
+        RemoteProto.Run ended = awaitTerminal(refused);
+        assertThat(ended.getOutcome().getKind()).isNotEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED);
+        assertThat(streamAll(refused, null)).noneMatch(RemoteProto.RunEvent::hasEndpointsPublished);
+    }
+
+    @Test
+    void c224_aRunAnnouncesTheAdmissionOfTheCompletionClaimAndOfAnInterventionReceiptOnceEachInTheOrderTheyHappened() {
+        var request = actorRun("c224", true).addRequiredFeatures(RUN_SYNC_FEATURE);
+        var slot = request.getActorBinding().getInterventions(0);
+        String id = runIdOf(principal.scenarios.createRun(request.build()));
+        awaitPublished(id);
+        backend.last().request();
+        var receipt = RemoteProto.InterventionReceipt.newBuilder().setBinding(slot).build();
+        var arrival = RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setCheckpoint("cut").addRequiredFeatures(ACTOR_REPORT_FEATURE)
+                .setInterventionReceipt(receipt).setAwaitResumeMillis(60_000).addRequiredFeatures(RUN_SYNC_FEATURE);
+        assertThat(principal.scenarios.signalWorkload(arrival.build()).getResumedWorkloadCheckpointsList()).containsExactly("cut");
+        principal.scenarios.signalWorkload(arrival.build()); // an exact replay announces nothing again
+        reportActorCompletion(id, clientReport(true));
+        reportActorCompletion(id, clientReport(true));
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+        List<RemoteProto.RunEvent> events = streamAll(id, null);
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasInterventionRecorded).map(e -> e.getInterventionRecorded().getCheckpoint()).toList()).containsExactly("cut");
+        assertThat(events.stream().filter(RemoteProto.RunEvent::hasCompletionAccepted)).hasSize(1);
+        List<String> story = events.stream().filter(e -> e.hasWorkloadCheckpointChanged() || e.hasInterventionRecorded() || e.hasCompletionAccepted() || e.hasTerminal())
+                .map(e -> e.hasWorkloadCheckpointChanged() ? "checkpoint:" + e.getWorkloadCheckpointChanged().getResumed() : e.getBodyCase().name()).toList();
+        assertThat(story).containsExactly("checkpoint:false", "INTERVENTION_RECORDED", "checkpoint:true", "COMPLETION_ACCEPTED", "TERMINAL");
+    }
+
+    @Test
+    void c225_aCheckpointArrivalMayWaitForResumeWithoutPollingAnAnswerIsStateBasedAndAWaitThatCouldNotBeHonouredIsRefused() throws Exception {
+        var d = definition("c225").addSteps(startWorkloadStep()).addSteps(checkpointStep("first")).addSteps(awaitSignalStep("gate"))
+                .addSteps(resumeStep("first")).addSteps(awaitWorkloadStep()).build();
+        String id = runIdOf(createRun("k1", d));
+        awaitPublished(id);
+        // Refused before anything changes: the feature is not listed, the bound is over the host's limit, or it is not an arrival.
+        assertThat(refusedWith(() -> arrivalAwaitingResume(id, "first", 100, false))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(refusedWith(() -> arrivalAwaitingResume(id, "first", HostLimits.defaults().maxAwaitMillis() + 1, true))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.signalWorkload(RemoteProto.SignalWorkloadRequest.newBuilder().setRunId(id).setBarrier("gate")
+                .setAwaitResumeMillis(100).addRequiredFeatures(RUN_SYNC_FEATURE).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(id).getArrivedWorkloadCheckpointsList()).as("a refused request changed nothing").isEmpty();
+        // The engine has not granted resume (the gate is closed): the answer is the run as it stands, never an error.
+        RemoteProto.Run waited = arrivalAwaitingResume(id, "first", 50, true);
+        assertThat(waited.getArrivedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(waited.getResumedWorkloadCheckpointsList()).as("a timeout is an ordinary answer").isEmpty();
+        // Granted resume ends the wait: the repeated arrival only waits again, and the answer already holds the resume.
+        var again = java.util.concurrent.CompletableFuture.supplyAsync(() -> arrivalAwaitingResume(id, "first", 60_000, true));
+        signalBarrier(id, "gate");
+        assertThat(again.get(60, TimeUnit.SECONDS).getResumedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(arrivalAwaitingResume(id, "first", 60_000, true).getResumedWorkloadCheckpointsList()).as("already resumed: answered at once").containsExactly("first");
+        backend.last().request();
+        signal(id);
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+        // Cancellation ends the wait with the run as it stands: the checkpoint is never resumed.
+        String cancelled = runIdOf(createRun("k2", d));
+        awaitPublished(cancelled);
+        var waiting = java.util.concurrent.CompletableFuture.supplyAsync(() -> arrivalAwaitingResume(cancelled, "first", 60_000, true));
+        awaitEvent(cancelled, e -> e.hasWorkloadCheckpointChanged() && !e.getWorkloadCheckpointChanged().getResumed());
+        cancel(cancelled);
+        RemoteProto.Run ended = waiting.get(60, TimeUnit.SECONDS);
+        assertThat(ended.getArrivedWorkloadCheckpointsList()).containsExactly("first");
+        assertThat(ended.getResumedWorkloadCheckpointsList()).isEmpty();
+        assertThat(awaitTerminal(cancelled).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+    }
+
     @Test
     void c220_aTypedPlansDeclaredReadsAreJudgedFromTheClientsReportAndAnOmittedReadIsNeverAPass() {
         var uncommitted = RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
