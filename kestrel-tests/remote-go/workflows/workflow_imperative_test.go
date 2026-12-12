@@ -178,11 +178,9 @@ func TestWorkflowImperative_ATrackedFaultIsArmedAwaitedAndCleanedUpByScope(t *te
 
 	// The connection rule is the other family: a refusal is the only thing it records.
 	c.armRefusal()
-	connection, err := net.DialTimeout("tcp", c.bootstrap, 10*time.Second)
-	if err != nil {
+	if err := dialRefusedConnection(func() (net.Conn, error) { return net.DialTimeout("tcp", c.bootstrap, 10*time.Second) }); err != nil {
 		t.Fatalf("connecting to the cluster: %v", err)
 	}
-	_ = connection.Close()
 	refused, err := c.faults.WaitConnectionRule(c.ctx, &remotev1.WaitConnectionRuleRequest{SessionId: c.id, HostInstanceId: c.instance,
 		RuleId: imperativeRuleRefuse, Kind: remotev1.ConnectionRuleWaitKind_CONNECTION_RULE_WAIT_KIND_REFUSED, TimeoutMillis: imperativeWaitBoundMs})
 	if err != nil || refused.GetRefused().GetConnectionClosed() == nil {
