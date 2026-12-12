@@ -6724,7 +6724,7 @@ class HostContractTest {
                 .addResponses(RemoteProto.ActorWireExpectation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_LIST_OFFSET)
                         .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0).setOffset(4))).build();
         var features = java.util.List.of("scenario.actor-workload.v1", "scenario.action-ids.v1", ACTOR_REPORT_FEATURE, "scenario.actor-read.v1", "scenario.actor-wire-response.v1",
-                "scenario.direct-consumer.v1", "scenario.protocol-actors.v1", "scenario.transaction-actors.v1");
+                "scenario.direct-consumer.v1", "scenario.protocol-actors.v1", "scenario.transaction-actors.v1", EXACT_WIRE_VERSIONS_FEATURE);
         // Each definition keeps a different, ordinary assertion, so only the omitted judgment distinguishes it from the accepted one.
         var omittingReads = definition("c222-reads").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(reads)).build();
         var omittingWire = definition("c222-wire").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(wire)).build();
@@ -7020,7 +7020,7 @@ class HostContractTest {
                 .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(declared));
         java.util.function.Function<String, String> start = key -> {
             var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").setTarget(target("scripted"))
-                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-wire-response.v1")
+                    .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-wire-response.v1").addRequiredFeatures(EXACT_WIRE_VERSIONS_FEATURE)
                     .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                     .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native"));
             String id = runIdOf(principal.scenarios.createRun(request.build()));
@@ -10329,6 +10329,78 @@ class HostContractTest {
         assertThat(told.getRun().getState()).isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
         assertThat(told.getRun().getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
         assertThat(late.nextOrEnd()).isInstanceOf(BoundConsumer.Ended.class);
+    }
+
+    // ---- S20: the protocol version an exact-wire action exchanges is the target's to accept ----
+
+    private static final String EXACT_WIRE_VERSIONS_FEATURE = "scenario.exact-wire-versions.v1";
+
+    /** A plan whose one exact-wire request is a Produce at {@code version} (actions: 1 open, 2 connect, 3 Produce, 4 close), judged to be answered without error. */
+    private RemoteProto.ScenarioDefinition exactWireDefinition(String name, int version) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("wire").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("wire")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireConnect(RemoteProto.ActorWireConnect.newBuilder().setActor("wire").setPartition(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setWireProduce(RemoteProto.ActorWireProduce.newBuilder().setActor("wire").setPartition(0).setVersion(version)
+                        .setValue("x").setExpectedError(0).setTimeoutMillis(1000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("wire")));
+        var declared = RemoteProto.ActorWireAssertion.newBuilder().addResponses(RemoteProto.ActorWireExpectation.newBuilder()
+                .setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(3)).setKind(RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE)
+                .setMatch(RemoteProto.ActorWireMatch.ACTOR_WIRE_MATCH_EXACT).addErrorCodes(0));
+        return definition(name).clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan))
+                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setActorWire(declared)).build();
+    }
+
+    private RemoteProto.CreateRunRequest exactWireRun(String key, int version, java.util.Collection<String> features) {
+        return RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(exactWireDefinition(key, version)).setTarget(target("scripted"))
+                .addAllRequiredFeatures(features).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+    }
+
+    private RemoteProto.ActorCompletionReport exactWireCompleted() {
+        return RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build()).toList())
+                .addActors(RemoteProto.ActorObservation.newBuilder().setActor("wire"))
+                .addWireResponses(responseOf(3, RemoteProto.ActorWireKind.ACTOR_WIRE_KIND_PRODUCE, -1, 0)).build();
+    }
+
+    @Test
+    void c270_aDefinitionThatExchangesAnExactWireVersionRequiresTheFeatureThatMakesTheTargetTheJudgeOfThatVersion() {
+        assertThat(hostFeatures()).contains(EXACT_WIRE_VERSIONS_FEATURE);
+        // a client that does not list the feature cannot create the run: a host without it would hold the action to the version range of its own codec
+        var without = hostFeatures().stream().filter(f -> !f.equals(EXACT_WIRE_VERSIONS_FEATURE)).toList();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(exactWireRun("c270-without", 7, without)))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // a version no codec of ours ever had is no longer refused as malformed: the target is asked, and a run that lists the feature is created
+        String id = runIdOf(principal.scenarios.createRun(exactWireRun("c270-listed", 9, hostFeatures())));
+        assertThat(getRun(id).getState()).isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // a request that cannot be a version of the protocol at all is still malformed
+        var malformed = exactWireDefinition("c270-malformed", 7).toBuilder();
+        malformed.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(2).getWireProduceBuilder().setVersion(70_000);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(exactWireRun("c270-malformed", 7, hostFeatures()).toBuilder().setDefinition(malformed.build()).build())))
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+    }
+
+    @Test
+    void c271_aVersionTheTargetDoesNotSupportEndsTheRunInapplicableBeforeAnythingIsProvisionedAndASupportedOneRunsAtExactlyThatVersion() {
+        backend.compatibilityPresented = true;
+        var produce = studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds.PRODUCE;
+        backend.promisedApis = java.util.Map.of(produce, studio.goodlabs.kafka.kestrel.domain.compatibility.ApiVersionRange.of(0, 9));
+        backend.effectiveApis = backend.promisedApis;
+        // the target presents Produce up to 9: version 10 is not supported, and nothing is provisioned to find out or substituted for it
+        var refused = awaitTerminal(runIdOf(principal.scenarios.createRun(exactWireRun("c271-v10", 10, hostFeatures()))));
+        assertThat(refused.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INAPPLICABLE);
+        assertThat(refused.getOutcome().getDetail()).contains("Produce").contains("10");
+        assertThat(backend.sessions).as("no cluster was provisioned").isEmpty();
+        // version 7 is inside the range: the run starts and is judged from what the client reports it received
+        String id = runIdOf(principal.scenarios.createRun(exactWireRun("c271-v7", 7, hostFeatures())));
+        awaitPublished(id);
+        backend.last().request();
+        reportActorCompletion(id, exactWireCompleted());
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+        // a target that states nothing before it starts does not refuse on a guess, but the session that starts states what it supports
+        backend.promisedApis = java.util.Map.of();
+        var late = awaitTerminal(runIdOf(principal.scenarios.createRun(exactWireRun("c271-late", 10, hostFeatures()))));
+        assertThat(late.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
+        assertThat(late.getOutcome().getDetail()).contains("Produce").contains("10");
     }
 
     // ---- S13: the receipts of the operations that send records, and the exact Metadata request handed to a binding ----

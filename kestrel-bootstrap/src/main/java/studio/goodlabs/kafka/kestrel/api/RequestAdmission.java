@@ -188,7 +188,7 @@ final class RequestAdmission {
     private static boolean needsNegotiation(ExecutionRequest request) {
         Scenario scenario = request.definition() instanceof DefinitionSource.Portable portable ? portable.definition().scenario()
                 : ((DefinitionSource.Native<?>) request.definition()).definition().scenario();
-        return !scenario.compatibility().requirements().broker().isEmpty()
+        return !scenario.compatibility().requirements().broker().isEmpty() || !scenario.compatibility().exactWire().isEmpty()
                 || scenario.variants().stream().anyMatch(variant -> !variant.applicability().isEmpty() || !variant.premises().isEmpty());
     }
 

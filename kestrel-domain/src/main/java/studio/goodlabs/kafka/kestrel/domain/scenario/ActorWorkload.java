@@ -205,7 +205,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public WireListOffset(String actor,int partition,int version,long timestamp,long expectedOffset,int timeoutMillis){this(actor,partition,version,timestamp,expectedOffset,timeoutMillis,TopicRef.primary());}
         public WireListOffset {
             Objects.requireNonNull(topic); name(actor); timeout(timeoutMillis);
-            if(partition<0 || version<4 || version>7 || (timestamp!= -1 && timestamp!= -2) || expectedOffset<0) throw new IllegalArgumentException("invalid ListOffsets query");
+            if(partition<0 || !protocolVersion(version) || (timestamp!= -1 && timestamp!= -2) || expectedOffset<0) throw new IllegalArgumentException("invalid ListOffsets query");
         }
     }
     /** Native polling expectations for recovery and diagnostic attempts. A single-call attempt claims no delivery result. */
@@ -341,7 +341,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         }
     }
     public record WireInitProducerId(String actor, int version, int timeoutMillis) implements Action {
-        public WireInitProducerId { name(actor); timeout(timeoutMillis); if (version<0 || version>5) throw new IllegalArgumentException("invalid InitProducerId version"); }
+        public WireInitProducerId { name(actor); timeout(timeoutMillis); if (!protocolVersion(version)) throw new IllegalArgumentException("invalid InitProducerId version"); }
     }
     /** Wait for the direct actor’s first successful Fetch write. No records or non-cancellation errors may be discarded. */
     public record ObserveProducerIdentity(String actor,int timeoutMillis) implements Action { public ObserveProducerIdentity { name(actor); timeout(timeoutMillis); } }
@@ -369,7 +369,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         public WireMetadata(String actor,String topic,int version,int expectedTopicError,List<MetadataPartition> partitions,List<Integer> absentBrokers,int timeoutMillis){this(actor,topic,version,expectedTopicError,partitions,absentBrokers,timeoutMillis,false);}
         public WireMetadata {
             name(actor); Objects.requireNonNull(topic); if(retryFreshTransport && allowAutoCreation)throw new IllegalArgumentException("cannot retry creating Metadata"); partitions=List.copyOf(partitions); absentBrokers=List.copyOf(absentBrokers); timeout(timeoutMillis);
-            if(topic.isBlank() || version<4 || version>12 || expectedTopicError<0 || expectedTopicError>Short.MAX_VALUE || partitions.size()>256 || partitions.stream().map(MetadataPartition::partition).distinct().count()!=partitions.size() || !brokerIds(absentBrokers) || version<5 && partitions.stream().anyMatch(p->!p.requiredOfflineReplicas().isEmpty())) throw new IllegalArgumentException("invalid exact Metadata operation");
+            if(topic.isBlank() || !protocolVersion(version) || expectedTopicError<0 || expectedTopicError>Short.MAX_VALUE || partitions.size()>256 || partitions.stream().map(MetadataPartition::partition).distinct().count()!=partitions.size() || !brokerIds(absentBrokers) || version<5 && partitions.stream().anyMatch(p->!p.requiredOfflineReplicas().isEmpty())) throw new IllegalArgumentException("invalid exact Metadata operation");
         }
     }
     public record Metadata(String actor) implements Action {}
@@ -476,13 +476,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** One exact name-addressed Produce on the retained socket, without retries or fan-out. */
     public record WireBatchProduce(String actor,int version,int acks,List<ProduceEntity> entities,int timeoutMillis) implements Action {
-        public WireBatchProduce {name(actor);timeout(timeoutMillis);entities=List.copyOf(entities);if(version<3 || version>8 || acks!=1 && acks!=-1 || entities.isEmpty() || entities.size()>64 || entities.stream().map(ProduceEntity::partition).distinct().count()!=entities.size())throw new IllegalArgumentException("invalid batched Produce");}
+        public WireBatchProduce {name(actor);timeout(timeoutMillis);entities=List.copyOf(entities);if(!protocolVersion(version) || acks!=1 && acks!=-1 || entities.isEmpty() || entities.size()>64 || entities.stream().map(ProduceEntity::partition).distinct().count()!=entities.size())throw new IllegalArgumentException("invalid batched Produce");}
     }
     public enum AcksMode { ACKED, SEND_ONLY, UNAVAILABLE, RECOVERED }
     /** Exact Produce, with no response read for acks=0; unavailable uses a new unhandshaken socket to the retained peer. */
     public record WireAcksProduce(String actor,int partition,int version,int acks,String value,AcksMode mode,int timeoutMillis,TopicRef topic) implements Action {
         public WireAcksProduce(String actor,int partition,int version,int acks,String value,AcksMode mode,int timeoutMillis){this(actor,partition,version,acks,value,mode,timeoutMillis,TopicRef.primary());}
-        public WireAcksProduce{Objects.requireNonNull(topic);name(actor);Objects.requireNonNull(value);Objects.requireNonNull(mode);timeout(timeoutMillis);if(partition<0 || version<3 || version>8 || switch(mode){case ACKED->acks!=1 && acks!=-1;case SEND_ONLY->acks!=0;case UNAVAILABLE,RECOVERED->acks!=1;})throw new IllegalArgumentException("invalid exact acknowledgment policy");}
+        public WireAcksProduce{Objects.requireNonNull(topic);name(actor);Objects.requireNonNull(value);Objects.requireNonNull(mode);timeout(timeoutMillis);if(partition<0 || !protocolVersion(version) || switch(mode){case ACKED->acks!=1 && acks!=-1;case SEND_ONLY->acks!=0;case UNAVAILABLE,RECOVERED->acks!=1;})throw new IllegalArgumentException("invalid exact acknowledgment policy");}
     }
     public enum ThrottleApi { PRODUCE, FETCH, METADATA }
     /** Exact response-field observation on an existing connection. No sleeping or retry based on the response value. */
@@ -493,13 +493,13 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record NativeTimedProduce(String actor,int partition,String value,int minimumMillis,OptionalInt maximumExclusiveMillis,OptionalInt observedThrottleMillis,int timeoutMillis) implements Action {
         public NativeTimedProduce{name(actor);Objects.requireNonNull(value);Objects.requireNonNull(maximumExclusiveMillis);Objects.requireNonNull(observedThrottleMillis);timeout(timeoutMillis);if(partition<0 || minimumMillis<0 || minimumMillis>=timeoutMillis || maximumExclusiveMillis.isPresent() && (maximumExclusiveMillis.getAsInt()<=minimumMillis || maximumExclusiveMillis.getAsInt()>timeoutMillis) || observedThrottleMillis.orElse(1)<=0)throw new IllegalArgumentException("invalid native timing expectation");}
     }
-    /** Single non-idempotent magic-2 batch on an exact-version connection to the advertised leader.
-     * No retries or downgrade; an explicit per-partition error response is required. */
+    /** Single non-idempotent batch, in the record format its Produce version requires, on an exact-version connection to the advertised leader.
+     * No retries or downgrade; an explicit per-partition error response is required. Whether the target supports the version is judged at preflight ({@link ExactWireVersions}). */
     public record WireProduce(String actor, int partition, int version, String value, int expectedError, int timeoutMillis, TopicRef topic) implements Action {
         public WireProduce(String actor, int partition, int version, String value, int expectedError, int timeoutMillis) { this(actor,partition,version,value,expectedError,timeoutMillis,TopicRef.primary()); }
         public WireProduce {
             Objects.requireNonNull(topic); name(actor); Objects.requireNonNull(value); timeout(timeoutMillis);
-            if(partition<0 || version<3 || version>8 && version!=10 || expectedError<Short.MIN_VALUE || expectedError>Short.MAX_VALUE)
+            if(partition<0 || !protocolVersion(version) || expectedError<Short.MIN_VALUE || expectedError>Short.MAX_VALUE)
                 throw new IllegalArgumentException("invalid exact Produce exchange");
         }
     }
@@ -514,8 +514,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(version==13){if(operation!=PartitionReadOperation.FETCH || metadata.isEmpty() || fetchOffset<0 || expectedHighWatermark.orElse(0)<0 || expectedError!=0 && (expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty()) || !requiredToken.isEmpty() && !requireRecords || requiredToken.length()>128)throw new IllegalArgumentException("invalid explicit topic-ID Fetch");}
             else if(metadata.isPresent() || fetchOffset!=0 || expectedHighWatermark.isPresent() || requireRecords || !requiredToken.isEmpty())throw new IllegalArgumentException("explicit identity and extent require Fetch v13");
             name(actor); Objects.requireNonNull(operation); timeout(timeoutMillis);
-            if(partition<0 || currentEpoch< -1 || expectedError<0 || expectedError>Short.MAX_VALUE ||
-                (operation==PartitionReadOperation.FETCH ? version<9 || version>13 && version!=16 : version<4 || version>7)) throw new IllegalArgumentException("invalid exact partition read");
+            if(partition<0 || currentEpoch< -1 || expectedError<0 || expectedError>Short.MAX_VALUE || !protocolVersion(version)) throw new IllegalArgumentException("invalid exact partition read");
         }
     }
     /** Exact classic protocol requests. The member identity belongs to the actor, not its socket.
@@ -1233,6 +1232,12 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
         if(p instanceof Bound b && !bound.contains(b.name())) throw new IllegalArgumentException("unknown partition binding " + b.name());
     }
     private static void name(String value) { if(value==null || !value.matches("[A-Za-z][A-Za-z0-9_-]{0,63}")) throw new IllegalArgumentException("invalid actor plan name " + value); }
+    /**
+     * Whether {@code version} can be the version of a request at all: a non-negative value of the protocol's int16 field. Which of the
+     * versions exist for an API is never decided here; it is the target's to state, and the plan's requirement on it is
+     * {@link ExactWireVersions}, judged at preflight (#525, S20).
+     */
+    private static boolean protocolVersion(int version) { return version>=0 && version<=Short.MAX_VALUE; }
     private static void timeout(int millis) { if(millis<1 || millis>120000) throw new IllegalArgumentException("invalid operation time bound"); }
     private static <T> List<T> nonempty(List<T> values) { var copy=List.copyOf(values); if(copy.isEmpty() || copy.size()>256) throw new IllegalArgumentException("empty or oversized operation list"); return copy; }
 }

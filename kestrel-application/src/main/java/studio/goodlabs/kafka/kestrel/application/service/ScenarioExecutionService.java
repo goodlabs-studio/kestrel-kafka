@@ -121,7 +121,8 @@ public final class ScenarioExecutionService implements ExecuteScenario {
 
             Optional<ClusterCompatibility> promised = negotiation.promised();
             ClusterGate.Opening opening = cluster.open(backend, resolved.cluster(), required, session ->
-                    promised.isPresent() ? compatibility.verify(resolved, session, promised.get()) : Optional.empty());
+                    (promised.isPresent() ? compatibility.verify(resolved, session, promised.get()) : Optional.<ScenarioOutcome>empty())
+                            .or(() -> compatibility.verifyExactWire(resolved, session)));
             if (opening instanceof ClusterGate.Opening.Stopped stopped) {
                 return stopped.outcome();
             }
