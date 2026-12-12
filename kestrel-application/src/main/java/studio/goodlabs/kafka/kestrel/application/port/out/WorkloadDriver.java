@@ -73,6 +73,7 @@ public interface WorkloadDriver {
     }
 
     /** The monotonic time of one run and the one wait an engine performs on it. */
+    @Consumer
     interface RunTime {
         /** The system clock, for a run that was not given another. */
         RunTime SYSTEM = new RunTime() {

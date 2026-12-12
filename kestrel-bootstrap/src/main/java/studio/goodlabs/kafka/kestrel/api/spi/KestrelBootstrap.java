@@ -70,24 +70,6 @@ public final class KestrelBootstrap {
     }
 
     /**
-     * As the signals overload, measuring the run's deadlines, waits and elapsed-time obligations on {@code time} (an internal seam: a test of the
-     * runner's temporal behaviour gives it a clock it controls, so an interval passes by advancing it and not by waiting).
-     */
-    public static ExecuteScenario executeScenarioOn(
-            BackendRegistry registry, String backendName, Map<String, String> config, WorkloadDriver workload,
-            studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals signals,
-            studio.goodlabs.kafka.kestrel.application.service.TimeSource time, Consumer<Optional<String>> implementationVersion) {
-        return wire(registry, backendName, config, StepScenarioRunner.withWorkload(workload).withSignals(signals).withTimeSource(time), implementationVersion);
-    }
-
-    /** As the workload overload, measuring the run's time on {@code time}; see the signals overload with a time source. */
-    public static ExecuteScenario executeScenarioOn(
-            BackendRegistry registry, String backendName, Map<String, String> config, WorkloadDriver workload,
-            studio.goodlabs.kafka.kestrel.application.service.TimeSource time, Consumer<Optional<String>> implementationVersion) {
-        return wire(registry, backendName, config, StepScenarioRunner.withWorkload(workload).withTimeSource(time), implementationVersion);
-    }
-
-    /**
      * For a caller that runs its own system under test against a cluster it controls, without a
      * scenario (ADR-0014). The cluster is negotiated exactly as a scenario's is.
      */

@@ -356,7 +356,7 @@ public final class Kestrel implements AutoCloseable {
                     var refusal = RequestAdmission.refusal(request, executor);
                     if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                     var bound = nativeDefinition.scenario().withCluster(target.bind(nativeDefinition.scenario().cluster()));
-                    return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, time, version), bound, progress);
+                    return onBackend(target, () -> executeOn(target, driver, null, version), bound, progress);
                 }, report::get, policy));
             }
             if (binding instanceof HostedBinding.None && request.definition() instanceof DefinitionSource.Portable source) {
@@ -393,7 +393,7 @@ public final class Kestrel implements AutoCloseable {
                             @Override public void interventionRecorded(String checkpoint) { log.interventionRecorded(checkpoint); }
                         }),
                         completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
-                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, time, version), bound, progress);
+                return onBackend(target, () -> executeOn(target, driver, null, version), bound, progress);
             }, report::get, request.policy(), () -> {}, () -> {}, log));
         }
         /**
@@ -417,7 +417,7 @@ public final class Kestrel implements AutoCloseable {
                 var refusal = RequestAdmission.refusal(request, Optional.empty());
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), control, control, time, version), bound, progress);
+                return onBackend(target, () -> executeOn(target, control, control, version), bound, progress);
             }, () -> control.observations().orElse(null), request.policy(), control::cancel, control::terminate, log);
             submit(run);
             return new ExternalRun(monitor, control, run, log, definition, binding);
@@ -438,6 +438,29 @@ public final class Kestrel implements AutoCloseable {
             if (hosted.binding() instanceof HostedBinding.Operations binding) return Optional.of(binding.binding());
             return Optional.empty();
         }
+    }
+    /**
+     * The scenario service of one run that has a workload, built as {@link KestrelBootstrap} builds it but measuring the run's deadlines, waits and
+     * elapsed-time obligations on this facade's own time. The public SPI cannot take that time (ADR-0008: a public signature names no internal type), so
+     * the facade wires it itself; {@code signals} is the lane that grants external barriers, absent for a run that has none.
+     */
+    private studio.goodlabs.kafka.kestrel.application.port.in.ExecuteScenario executeOn(ExecutionTarget target,
+            studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver workload,
+            studio.goodlabs.kafka.kestrel.application.port.out.ExternalSignals signals, java.util.function.Consumer<Optional<String>> implementationVersion) {
+        var runner = studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner.withWorkload(workload);
+        if (signals != null) runner = runner.withSignals(signals);
+        runner = runner.withTimeSource(time);
+        var backend = registry.create(target.backend(), target.options());
+        Optional<String> version;
+        try {
+            version = backend.implementationVersion();
+        } catch (RuntimeException unreachable) {
+            // Not knowing is not a failure of this call: a backend that cannot be reached fails the run that needs it, with its own cause.
+            version = Optional.empty();
+        }
+        implementationVersion.accept(version);
+        return registry.track(new studio.goodlabs.kafka.kestrel.application.service.ScenarioExecutionService(backend, runner,
+                new studio.goodlabs.kafka.kestrel.adapters.compatibility.VerifiedCompatibilityRegistry()));
     }
     /** Non-secret identity of what was admitted and where it runs; target options and credentials never appear. A catalogue entry's
      * identity is the one the entry carries (revision, bound arguments, and the digest of the entry's own definition, the one the
