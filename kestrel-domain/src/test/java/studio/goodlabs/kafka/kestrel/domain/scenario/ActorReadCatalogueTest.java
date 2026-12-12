@@ -32,19 +32,20 @@ class ActorReadCatalogueTest {
     @Test void theRevisionsThatDidNotJudgeTheirReadsAreRetired() {
         for (var id : List.of("produce.held-head-pipeline", "transaction.invalid-epoch-end", "transaction.classic-coordinator-move")) {
             assertFalse(Catalogue.contains(id, "1"), id);
-            assertTrue(Catalogue.contains(id, "2"), id);
+            assertFalse(Catalogue.contains(id, "2"), id + ": the revision that judged the reads but not the sends is retired too");
+            assertTrue(Catalogue.contains(id, "3"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "1", Map.of()), id);
         }
         assertFalse(Catalogue.contains("produce.acknowledgment-modes", "2"));
         assertTrue(Catalogue.contains("produce.acknowledgment-modes", "3"));
         // an entry that also declares an exact-wire request is one revision further on (see ActorWireCatalogueTest)
         assertFalse(Catalogue.contains("fetch.fenced-epoch-relay", "2"));
-        // an entry with no data read keeps its revision
-        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "1"));
+        // an entry with no data read follows its recipe revision by the revision that judges its sends (see ClientOperationCatalogueTest)
+        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "2"));
     }
 
     @Test void aRunCompletedWithoutItsReadsIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("produce.held-head-pipeline", "2", Map.of());
+        var entry = Catalogue.instantiate("produce.held-head-pipeline", "3", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ActorReadOracle.class::isInstance).map(ActorReadOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
@@ -52,7 +53,7 @@ class ActorReadCatalogueTest {
     }
 
     @Test void theEnforcedRevisionKeepsTheRecipeOfTheRetiredOne() {
-        var entry = Catalogue.instantiate("transaction.end-abort-response-loss", "2", Map.of());
+        var entry = Catalogue.instantiate("transaction.end-abort-response-loss", "3", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
         var reads = ActorReadAdmission.oracle(plan).orElseThrow().reads();
         assertTrue(reads.stream().anyMatch(r -> r.kind() == studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport.Kind.NO_COMMITTED_RECORDS));

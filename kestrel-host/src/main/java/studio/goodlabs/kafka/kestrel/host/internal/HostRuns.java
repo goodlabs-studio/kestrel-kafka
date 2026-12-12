@@ -829,6 +829,7 @@ final class HostRuns {
                 TransactionResolutionReports.domain(actorReport).ifPresent(claims::add);
                 NamedLogReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ActorReadReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
+                ClientOperationReports.decode(actorReport).ifPresent(claims::add);
                 ActorWireReports.domain(launch.actorWorkload(),actorReport).ifPresent(claims::add);
                 ControlLaneReports.domain(actorReport).ifPresent(claims::add);
                 BatchProduceReports.domain(actorReport).ifPresent(claims::add);

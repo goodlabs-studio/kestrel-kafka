@@ -50,7 +50,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioExtension;
  * ({@code workflow_compose_test.go}) and the host test requires the same canonical definition and digest.
  */
 class ComposeWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
     private static final String TOPIC = "orders";
     private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);

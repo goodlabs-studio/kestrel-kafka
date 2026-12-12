@@ -43,6 +43,8 @@ public final class ScenarioFeatureRequirements {
     public static final String ACTOR_REPORT = "scenario.actor-report.v1";
     /** The data reads a typed plan declares. */
     public static final String ACTOR_READ = "scenario.actor-read.v1";
+    /** What a client actually did for the operations that send records (Produce, SeedRecord) a typed plan declares. */
+    public static final String CLIENT_OPERATION_RECEIPTS = "scenario.client-operation-receipts.v1";
     /** The exact-wire responses a typed plan declares. */
     public static final String ACTOR_WIRE_RESPONSE = "scenario.actor-wire-response.v1";
 
@@ -83,6 +85,7 @@ public final class ScenarioFeatureRequirements {
         if (!scenario.requirements().isEmpty()) features.add(STATED_REQUIREMENTS);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_READ);
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission.kind(x) != null)).orElse(false)) features.add(ACTOR_WIRE_RESPONSE);
+        if (actorWorkload.map(w -> w.operations().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission::supports)).orElse(false)) features.add(CLIENT_OPERATION_RECEIPTS);
         if(actorWorkload.map(w->w.operations().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ACTOR_REPORT);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");

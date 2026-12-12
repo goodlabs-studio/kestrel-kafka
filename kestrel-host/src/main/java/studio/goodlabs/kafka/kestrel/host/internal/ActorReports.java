@@ -117,6 +117,7 @@ final class ActorReports {
         TopicIncarnationReports.validate(workload,report);
         ReportActions.admit(()->NamedLogReadReports.domain(workload,report));
         ActorReadReports.domain(workload,report);
+        ClientOperationReports.domain(workload,report);
         ActorWireReports.domain(workload,report);
         TransactionResolutionReports.validate(workload,report);
         KeyedReports.validate(workload,report);

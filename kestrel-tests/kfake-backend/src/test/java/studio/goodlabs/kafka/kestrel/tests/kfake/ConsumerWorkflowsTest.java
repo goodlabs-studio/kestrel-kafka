@@ -80,7 +80,7 @@ class ConsumerWorkflowsTest {
     private static final Duration BOUND = Duration.ofMinutes(3);
     private static final String TOPIC = "orders";
     private static final String CLIENT = "order-publisher/1";
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
 
     private static ExecutionTarget target(SidecarProcess sidecar) {
         return new ExecutionTarget("kfake", Map.of("address", sidecar.address()));

@@ -30,17 +30,24 @@ type equivalent struct {
 	file      string
 	ref       reference
 	resilient bool
+	// unreported is the consumer's defect of answering a repeated exact Metadata request from its own cache and reporting nothing of it.
+	unreported bool
+	// expectedToFail names a send the definition states is expected to fail instead of be acknowledged (empty: the catalogue's own statement, every send acknowledged).
+	expectedToFail string
 }
 
 var equivalents = []equivalent{
-	{"idempotent-produce", idempotentProduce, true},
-	{"held-head-pipeline", heldHead, true},
-	{"unknown-producer-recovery", unknownProducer, true},
-	{"existing-client-leader-move", leaderMove, true},
-	{"idempotent-produce-defective", idempotentProduce, false},
-	{"lost-acknowledgement-retry", lostAcknowledgement, true},
-	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false},
-	{"leader-move-retry", leaderMoveRetry, true},
+	{"idempotent-produce", idempotentProduce, true, false, ""},
+	{"held-head-pipeline", heldHead, true, false, ""},
+	{"unknown-producer-recovery", unknownProducer, true, false, ""},
+	{"existing-client-leader-move", leaderMove, true, false, ""},
+	{"idempotent-produce-defective", idempotentProduce, false, false, ""},
+	{"lost-acknowledgement-retry", lostAcknowledgement, true, false, ""},
+	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false, ""},
+	{"lost-acknowledgement-retry-defective-failure-expected", lostAcknowledgement, false, false, "produce-2"},
+	{"leader-move-retry", leaderMoveRetry, true, false, ""},
+	{"metadata-isolation", metadataIsolation, true, false, ""},
+	{"metadata-isolation-unreported", metadataIsolation, true, true, ""},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -74,6 +81,15 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		}
 	}
 	report := run.GetActorReport()
+	for _, actor := range report.GetActors() {
+		for _, m := range actor.GetWireMetadata() {
+			var partitions []string
+			for _, p := range m.GetPartitions() {
+				partitions = append(partitions, fmt.Sprintf("%d:%d", p.GetPartition(), p.GetErrorCode()))
+			}
+			fmt.Fprintf(&out, "metadata %s %s error=%d partitions=[%s] brokers=%d\n", refText(m.GetAction()), m.GetTopic(), m.GetTopicError(), strings.Join(partitions, " "), len(m.GetBrokers()))
+		}
+	}
 	for _, read := range report.GetReads() {
 		var records []string
 		for _, r := range read.GetRecords() {
@@ -81,6 +97,18 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		}
 		fmt.Fprintf(&out, "read %s %s %s [%s]\n", refText(read.GetAction()), strings.TrimPrefix(read.GetKind().String(), "ACTOR_READ_KIND_"),
 			strings.TrimPrefix(read.GetIsolation().String(), "READ_ISOLATION_"), strings.Join(records, " "))
+	}
+	// What the client reports it sent, record by record: where each was acknowledged, or that it failed (the text of an error is the client's own).
+	for _, receipt := range report.GetOperationReceipts() {
+		var sent []string
+		if produced := receipt.GetProduce(); produced != nil {
+			for _, r := range produced.GetRecords() {
+				sent = append(sent, sentText(r))
+			}
+		} else if seeded := receipt.GetSeed(); seeded != nil {
+			sent = append(sent, sentText(seeded.GetRecord()))
+		}
+		fmt.Fprintf(&out, "sent %s [%s]\n", refText(receipt.GetAction()), strings.Join(sent, " "))
 	}
 	for _, receipt := range report.GetControlReceipts() {
 		switch o := receipt.GetObservation().(type) {
@@ -97,13 +125,27 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 	return out.String()
 }
 
+// sentText is one sent record: partition@offset=value, or partition@failed=value when the client saw an error.
+func sentText(r *remotev1.ActorSentRecord) string {
+	if r.Offset == nil {
+		return fmt.Sprintf("%d@failed=%s", r.GetPartition(), r.GetValue())
+	}
+	return fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue())
+}
+
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {
 	s := connect(t)
 	update := os.Getenv("KESTREL_UPDATE_EQUIVALENCE") != ""
 	for i, experiment := range equivalents {
 		publisher := rb.NewOrderPublisher(experiment.resilient)
+		if experiment.unreported {
+			publisher.CacheMetadata()
+		}
 		binding := publisher.Binding()
 		d := s.instantiate(t, experiment.ref)
+		if experiment.expectedToFail != "" {
+			expectFailure(t, d, experiment.expectedToFail)
+		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration("order-publisher", "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
 		result, events := s.finish(t, run.ID)
@@ -129,4 +171,22 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 			t.Fatalf("%s: the remote binding's outcome is not the one the Java local binding's is.\nfixture:\n%s\nremote:\n%s", experiment.file, want, got)
 		}
 	}
+}
+
+// expectFailure changes the outcome the definition requires of one named send from acknowledged to failed, leaving everything else as it was. The result
+// is a derived definition and no longer the catalogue's revision, so it carries no revision, parameters or arguments: the form the Java side authors.
+func expectFailure(t *testing.T, d *remotev1.ScenarioDefinition, send string) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	for _, a := range d.GetAssertions() {
+		if sends := a.GetClientOperation(); sends != nil {
+			for _, e := range sends.GetOperations() {
+				if refText(e.GetAction()) == send {
+					e.Outcome = remotev1.ClientOperationOutcome_CLIENT_OPERATION_OUTCOME_FAILED
+					return
+				}
+			}
+		}
+	}
+	t.Fatalf("the definition has no client operation expectation for %s", send)
 }

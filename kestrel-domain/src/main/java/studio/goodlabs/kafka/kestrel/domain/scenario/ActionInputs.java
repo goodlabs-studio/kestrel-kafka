@@ -14,7 +14,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.Action;
  * read at) and returns what it actually observed; it is never told what the engine expects to observe, so it cannot make the
  * expectation true by reporting it. The engine keeps the original action and judges the actual receipt against it.
  *
- * <p>The projection is defined for the kinds below only. An action of any other kind embeds an expectation this projection does not
+ * <p>The projection is defined for the kinds below only (S13 adds the exact Metadata request, whose answer is reported as a receipt that the engine judges
+ * against the expectation it kept, and the seeded record, which has none). An action of any other kind embeds an expectation this projection does not
  * yet separate (the exact-wire exchanges and the polls of the operation algebra, slice S21), so a consumer-supplied binding cannot
  * be handed it and its plan is refused {@code Unsupported} at preflight; it is never handed an action with its expectation intact.
  * When S21 has removed every embedded expectation the projection is the identity and this class is deleted.
@@ -27,7 +28,7 @@ public final class ActionInputs {
         return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Metadata
                 || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.QueueProduce
                 || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
-                || action instanceof ActorWorkload.Readback;
+                || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.SeedRecord || action instanceof ActorWorkload.WireMetadata;
     }
 
     /**
@@ -39,6 +40,9 @@ public final class ActionInputs {
     public static Action of(Action action) {
         if (!projectable(action)) throw new IllegalArgumentException(action.getClass().getSimpleName() + " has no inputs-only form");
         if (action instanceof ActorWorkload.Readback readback) return new ActorWorkload.Readback(readback.isolation(), List.of());
+        // The exact Metadata request keeps what it asks (topic, version, deadline, auto-creation, retry) and loses what it expects of the answer.
+        if (action instanceof ActorWorkload.WireMetadata m)
+            return new ActorWorkload.WireMetadata(m.actor(), m.topic(), m.version(), 0, List.of(), List.of(), m.timeoutMillis(), m.allowAutoCreation(), m.retryFreshTransport());
         return action;
     }
 }

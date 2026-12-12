@@ -46,12 +46,16 @@ final class OrderPublisher implements AutoCloseable {
         this.retries = resilient;
     }
 
-    /** Publishes and waits for the broker's answer. A defective publisher swallows a failure it cannot report. */
-    void publish(String topic, int partition, String key, String value) throws Exception {
+    /** What became of one publish: where the broker acknowledged it, or the error the client saw ({@code error} is empty exactly when acknowledged). */
+    record Sent(long offset, String error) {}
+
+    /** Publishes and waits for the broker's answer. A defective publisher swallows a failure it cannot report, but still knows what it saw. */
+    Sent publish(String topic, int partition, String key, String value) throws Exception {
         try {
-            send(topic, partition, key, value).get(60, TimeUnit.SECONDS);
+            return new Sent(send(topic, partition, key, value).get(60, TimeUnit.SECONDS).offset(), "");
         } catch (Exception failed) {
             if (retries) throw failed;
+            return new Sent(-1, String.valueOf(failed));
         }
     }
 

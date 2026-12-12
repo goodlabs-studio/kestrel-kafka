@@ -413,6 +413,8 @@ public final class DefinitionEncoder {
             b.setExactLog(x);
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle reads) {
             b.setActorRead(AssertionWireCodec.actorReadAssertion(reads, form));
+        } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle sends) {
+            b.setClientOperation(AssertionWireCodec.clientOperationAssertion(sends, form));
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle wire) {
             b.setActorWire(AssertionWireCodec.actorWireAssertion(wire, form));
         } else if(a instanceof TransactionVisibilityOracle v) {

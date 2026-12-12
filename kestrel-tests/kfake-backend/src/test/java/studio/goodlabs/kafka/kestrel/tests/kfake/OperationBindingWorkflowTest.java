@@ -49,15 +49,15 @@ class OperationBindingWorkflowTest {
 
     /** The experiments the order publisher can perform with the operations it declares, and passes. */
     private static final List<Catalogue.Reference> PASSING = List.of(
-            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"),
-            new Catalogue.Reference("produce.held-head-pipeline", "2"),
-            new Catalogue.Reference("produce.unknown-producer-recovery", "1"),
-            new Catalogue.Reference("produce.existing-client-leader-move", "2"));
+            new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"),
+            new Catalogue.Reference("produce.held-head-pipeline", "3"),
+            new Catalogue.Reference("produce.unknown-producer-recovery", "2"),
+            new Catalogue.Reference("produce.existing-client-leader-move", "3"));
 
     /** The same publisher, performing experiments that demand something it does not do: it is idempotent, and does not compress. */
     private static final List<Catalogue.Reference> DEMANDING = List.of(
-            new Catalogue.Reference("produce.before-apply-disconnect-plain", "2"),
-            new Catalogue.Reference("produce.compressed-leader-roll-gzip", "2"));
+            new Catalogue.Reference("produce.before-apply-disconnect-plain", "3"),
+            new Catalogue.Reference("produce.compressed-leader-roll-gzip", "3"));
 
     /** Wraps a binding to say what KESTREL handed it. It adds nothing and decides nothing. */
     private static final class Observed implements OperationBinding {
@@ -124,7 +124,7 @@ class OperationBindingWorkflowTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // A transaction experiment: the publisher declares no transaction operation, so the plan is refused before a cluster exists.
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "2"), Arguments.of());
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "3"), Arguments.of());
             var request = ExecutionRequest.of(entry).on(target(sidecar)).operations(new OrderPublisherBinding(true));
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
             var refusal = (ScenarioOutcome.Unsupported) preflight.refusal().orElseThrow();

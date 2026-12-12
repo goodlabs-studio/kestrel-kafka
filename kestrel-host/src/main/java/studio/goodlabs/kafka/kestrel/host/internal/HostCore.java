@@ -359,6 +359,7 @@ public final class HostCore {
             all.add("scenario.assert.retry-identity.v2");
             all.add("scenario.assert.exact-log.v1");
             all.add(ActorReadReports.FEATURE);
+            all.add(ClientOperationReports.FEATURE);
             all.add(ActorWireReports.FEATURE);
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");

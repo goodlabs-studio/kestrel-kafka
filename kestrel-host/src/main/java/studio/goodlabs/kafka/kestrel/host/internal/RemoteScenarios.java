@@ -965,6 +965,8 @@ final class RemoteScenarios {
                 }
                 case ACTOR_READ:
                     return ActorReadReports.oracle(wire.getActorRead());
+                case CLIENT_OPERATION:
+                    return studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec.clientOperationOracle(wire.getClientOperation());
                 case ACTOR_WIRE:
                     return ActorWireReports.oracle(wire.getActorWire());
                 case NO_LOSS:

@@ -110,12 +110,21 @@ final class RemoteOperationBinding implements OperationBinding {
         return new IllegalStateException("the binding session answered with " + resolved.getClass().getSimpleName() + ", which is not what was asked");
     }
 
+    /**
+     * The wire form of the inputs of an action: the plan's own encoding of {@link ActionInputs}, with a field that states an expectation left
+     * unset rather than set to its neutral value (an exact Metadata request does not even say that it expects no error).
+     */
+    static RemoteProto.ActorAction request(ActionId id, ActorWorkload.Action inputs, ActionRefs.Form form) {
+        var wire = ActorWorkloadCodec.action(new PlannedAction(id, inputs), form);
+        return wire.hasWireMetadata() ? wire.toBuilder().setWireMetadata(wire.getWireMetadata().toBuilder().clearExpectedTopicError()).build() : wire;
+    }
+
     private final class Performed implements Session {
         @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
             // The action as the plan states it, in the plan's own id form, with its inputs only.
             var form = ActionRefs.formOf(plan.actions());
             var invoke = RemoteProto.BindingInvoke.newBuilder().setAction(ActionRefs.encode(id, form))
-                    .setRequest(ActorWorkloadCodec.action(new PlannedAction(id, inputs), form)).build();
+                    .setRequest(request(id, inputs, form)).build();
             var resolved = call(new BindingMachine.In.InvokeCommand(session.runId() + "/" + id.value(), invoke, session.invocationBoundMillis()));
             if (!(resolved instanceof BindingMachine.Resolved.Receipt)) throw unexpected(resolved);
         }

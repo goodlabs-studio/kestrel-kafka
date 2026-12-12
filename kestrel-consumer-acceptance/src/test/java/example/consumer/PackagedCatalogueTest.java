@@ -27,7 +27,7 @@ class PackagedCatalogueTest {
 
     // --8<-- [start:catalogue-bind]
     private static final Catalogue.Reference LOST_ACKNOWLEDGEMENT =
-            new Catalogue.Reference("produce.after-apply-response-loss-retry", "9");
+            new Catalogue.Reference("produce.after-apply-response-loss-retry", "10");
 
     private static Kestrel kestrel(Path sidecarCache) {
         return Kestrel.builder()

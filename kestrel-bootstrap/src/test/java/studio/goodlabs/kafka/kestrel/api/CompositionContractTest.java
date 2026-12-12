@@ -52,7 +52,7 @@ class CompositionContractTest {
     }
 
     private static Catalogue.Entry entry() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders"));
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"));
     }
 
     private static PortableScenario base() { return entry().definition(); }
@@ -131,7 +131,7 @@ class CompositionContractTest {
             var steps = new ArrayList<>(base.scenario().steps());
             steps.addAll(List.of(new Step.AwaitWorkloadCheckpoint("baseline"), new Step.ResumeWorkload("baseline")));
             var duplicated = new PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario("dup", base.scenario().cluster(),
-                    base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
+                    base.scenario().requirements(), steps, base.scenario().assertions().stream().filter(x -> !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle) && !(x instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle)).toList(), base.scenario().deadline(), base.scenario().compatibility(),
                     List.of()), new studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract.Untyped());
             var slottedDuplicate = new PortableScenario(duplicated.scenario(), duplicated.workload(), base.slots(), Optional.empty());
             assertThrows(IllegalArgumentException.class, () -> k.scenarios().compose(slottedDuplicate, extension("baseline", false)));

@@ -38,11 +38,11 @@ class CatalogueDescriptorTest {
             var form = entry.actorWorkload().isPresent() ? Catalogue.WorkloadForm.ACTOR_PLAN : Catalogue.WorkloadForm.EXTERNAL;
             assertEquals(form, d.workloadForm(), entry.id());
         }
-        var lost = Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, "9"));
+        var lost = Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, "10"));
         assertEquals(List.of("topic", "prefix"), lost.parameters().stream().map(Fragment.Parameter::name).toList());
         assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN, lost.workloadForm());
         assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN,
-                Catalogue.describe(new Catalogue.Reference(ActorCatalogue.UNAPPLIED_IDEMPOTENT, "2")).workloadForm());
+                Catalogue.describe(new Catalogue.Reference(ActorCatalogue.UNAPPLIED_IDEMPOTENT, "3")).workloadForm());
     }
 
     @Test void anUnknownExactReferenceIsNotFoundAndNeverResolvesToALatestRevision() {
@@ -55,7 +55,7 @@ class CatalogueDescriptorTest {
 
     /** A retired revision is removed from the registration, not filtered from discovery: it is an unknown revision like any other, and never resolves to its replacement. */
     @Test void aRetiredRevisionIsUnregisteredAndNeverResolvesToItsReplacement() {
-        for (var current : java.util.Map.of("produce.acknowledgment-modes", "3", "consumer.live-unknown-member", "2").entrySet()) {
+        for (var current : java.util.Map.of("produce.acknowledgment-modes", "3", "consumer.live-unknown-member", "3").entrySet()) {
             var id = current.getKey();
             var retired = new Catalogue.Reference(id, "1");
             assertTrue(!Catalogue.contains(id, "1"), id);

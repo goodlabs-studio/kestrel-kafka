@@ -34,6 +34,22 @@ class ActionInputsTest {
         assertEquals(open, ActionInputs.of(open));
     }
 
+    @Test void anExactMetadataRequestLosesWhatItExpectsOfTheAnswerAndKeepsWhatItAsks() {
+        var expected = new ActorWorkload.WireMetadata("probe", "t", 12, 3, List.of(new ActorWorkload.MetadataPartition(0, 0, java.util.OptionalInt.of(1), List.of(1), List.of())),
+                List.of(2), 20000, false, true);
+        assertTrue(ActionInputs.projectable(expected));
+        var inputs = (ActorWorkload.WireMetadata) ActionInputs.of(expected);
+        assertEquals(new ActorWorkload.WireMetadata("probe", "t", 12, 0, List.of(), List.of(), 20000, false, true), inputs);
+        assertEquals(3, expected.expectedTopicError(), "the engine keeps its original action, expectation included");
+        assertFalse(expected.partitions().isEmpty());
+    }
+
+    @Test void aSeededRecordHasNoExpectationAndIsHandedOverUnchanged() {
+        var seed = new ActorWorkload.SeedRecord("t", 1, "v", 5000);
+        assertTrue(ActionInputs.projectable(seed));
+        assertEquals(seed, ActionInputs.of(seed));
+    }
+
     @Test void anActionThatEmbedsAnExpectationHasNoInputsOnlyFormAndIsNeverHandedOverIntact() {
         Action wire = new ActorWorkload.WireProduce("wire", 0, 7, "v", 0, 1000);
         assertFalse(ActionInputs.projectable(wire));

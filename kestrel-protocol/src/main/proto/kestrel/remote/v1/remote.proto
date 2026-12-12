@@ -3887,6 +3887,7 @@ message ScenarioAssertion {
     ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
     ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
     PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
+    ClientOperationAssertion client_operation = 106; // scenario.client-operation-receipts.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4970,7 +4971,36 @@ message ActorCompletionReport {
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
   // lookups). Omitting one is never a pass: the run is INVALID.
   repeated ActorWireObservation wire_responses = 7;
+  // Feature scenario.client-operation-receipts.v1: what the client actually did for each Produce and SeedRecord action the plan declares: the record
+  // it sent and the offset it was acknowledged at, or the error it saw. Omitting one is never a pass: the run is INVALID (a skipped operation).
+  repeated ActorClientOperationReceipt operation_receipts = 8;
   reserved 1; reserved "completed_actions";
+}
+
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce or SeedRecord action `action`. The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; a SeedRecord reports its one record.
+message ActorClientOperationReceipt {
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
+  oneof operation {
+    ActorProduceReceipt produce = 2;
+    ActorSeedReceipt seed = 3;
+  }
+  reserved 1; reserved "action_ordinal";
+}
+
+message ActorProduceReceipt { string actor = 1; repeated ActorSentRecord records = 2; }
+
+message ActorSeedReceipt { ActorSentRecord record = 1; }
+
+// One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
+// key is a null key, which is distinct from an empty key.
+message ActorSentRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  optional int64 offset = 3;
+  optional string key = 4;
+  string value = 5;
+  string error = 6;
 }
 
 enum ActorWireKind {
@@ -5068,6 +5098,26 @@ message ActorReadExpectation {
   uint32 partition = 6;
   repeated string values = 7;
   reserved 1; reserved "action_ordinal";
+}
+
+// Feature scenario.client-operation-receipts.v1: the outcome the definition requires of each Produce and SeedRecord action of the plan, judged from the
+// receipt the client reported for it (ActorCompletionReport.operation_receipts). Admission of the receipt (a record that is the one the action sent, from the
+// action's actor) is distinct from this judgment: a failed acknowledgement is an honest observation that is admitted, and whether it satisfies the experiment is
+// decided here. The assertion names every send action of the plan exactly once and no other action (a definition that does not is refused INVALID_ARGUMENT).
+// An outcome that differs from the expectation is FAILED; a receipt that was not reported is never judged: the run is INVALID, naming the operation.
+message ClientOperationAssertion {
+  repeated ClientOperationExpectation operations = 1;
+}
+
+message ClientOperationExpectation {
+  ActionRef action = 1;
+  ClientOperationOutcome outcome = 2;
+}
+
+enum ClientOperationOutcome {
+  CLIENT_OPERATION_OUTCOME_UNSPECIFIED = 0;  // never valid
+  CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED = 1; // every record of the action was acknowledged by the broker
+  CLIENT_OPERATION_OUTCOME_FAILED = 2;       // every record of the action failed with an error the client saw
 }
 
 message ActorTopicPrefix {

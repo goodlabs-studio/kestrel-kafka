@@ -1,5 +1,5 @@
-experiment produce.after-apply-response-loss-retry 9
-digest sha-256:619bfaad0fdb57ef18131d2c83c0405d736dc784ed20483b817a65e5099a7204
+experiment produce.after-apply-response-loss-retry 10
+digest sha-256:d3a290c593a1528475369030a439c25fe4a84f33bbbe17e9b0054a472823f281
 outcome PASSED
 assertion exact-log:records true
 assertion exact-log:retry-records true
@@ -7,6 +7,7 @@ assertion fault-applied:lost=1 true
 assertion idempotent retry identity for lost true
 assertion isolated partition end offsets true
 assertion required actor reads true
+assertion required client operation outcomes true
 lane arrived:ready
 lane resumed:ready
 lane arrived:baseline
@@ -15,3 +16,6 @@ lane arrived:retried
 lane resumed:retried
 read readback-1 READBACK READ_UNCOMMITTED [0@0=before 0@1=ambiguous]
 read readback-2 READBACK READ_UNCOMMITTED [0@0=before 0@1=ambiguous 0@2=after]
+sent produce-1 [0@0=before]
+sent produce-2 [0@1=ambiguous]
+sent produce-3 [0@2=after]
