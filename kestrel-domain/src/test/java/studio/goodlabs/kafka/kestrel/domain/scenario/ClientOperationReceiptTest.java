@@ -77,7 +77,8 @@ class ClientOperationReceiptTest {
         var failed = new Ack("t", 0, -1, "k", "a", "the broker did not answer");
         assertDoesNotThrow(() -> validate(produced(failed, B), seeded(S)));
         assertThrows(IllegalArgumentException.class, () -> new Ack("t", 0, 3, "k", "a", "failed yet acknowledged"));
-        assertThrows(IllegalArgumentException.class, () -> new Ack("t", 0, -1, "k", "a", ""), "acknowledged at no offset");
+        assertThrows(IllegalArgumentException.class, () -> new Ack("t", 0, -2, "k", "a", ""), "acknowledged below the unknown offset");
+        assertDoesNotThrow(() -> new Ack("t", 0, -1, "k", "a", ""), "a relayed duplicate is acknowledged with Kafka's unknown offset");
     }
 
     @Test void theReceiptIsAdmittedOneActionAtATimeAndRequiredWhereverTheActionIs() {

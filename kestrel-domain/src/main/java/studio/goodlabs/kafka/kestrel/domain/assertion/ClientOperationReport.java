@@ -24,7 +24,7 @@ public record ClientOperationReport(List<Receipt> receipts) implements WorkloadO
     }
 
     /**
-     * The outcome of sending one record. {@code offset} is the acknowledged offset, or -1 when {@code error} says the send failed; a failed
+     * The outcome of sending one record. {@code offset} is the acknowledged offset (-1 when the broker acknowledged without one, as a relayed duplicate sequence number does), and -1 with a non-empty {@code error} when the send failed; a failed
      * send is an honest observation, judged by the definition's independent evidence, never a missing one. A null key is not an empty key.
      */
     public record Ack(String topic, int partition, long offset, String key, String value, String error) {
@@ -32,7 +32,7 @@ public record ClientOperationReport(List<Receipt> receipts) implements WorkloadO
             Objects.requireNonNull(topic, "topic");
             Objects.requireNonNull(value, "value");
             Objects.requireNonNull(error, "error");
-            if (topic.isEmpty() || partition < 0 || (error.isEmpty() ? offset < 0 : offset != -1))
+            if (topic.isEmpty() || partition < 0 || (error.isEmpty() ? offset < -1 : offset != -1))
                 throw new IllegalArgumentException("invalid record acknowledgement");
         }
 
