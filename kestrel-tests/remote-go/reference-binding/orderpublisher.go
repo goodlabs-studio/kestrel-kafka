@@ -34,6 +34,8 @@ type OrderPublisher struct {
 	// cachesMetadata is a defect: a topic asked about before is answered from the product's own cache and nothing is reported of it.
 	cachesMetadata bool
 	askedMetadata  map[string]bool
+	// impatient is a defect: an observation interval is not observed. The publisher returns at once and reports the whole interval as the time it took.
+	impatient bool
 
 	mu         sync.Mutex
 	publishers map[string]*publisher
@@ -65,6 +67,13 @@ func NewOrderPublisher(resilient bool) *OrderPublisher {
 // KESTREL cannot tell from a skipped request, so it must never pass.
 func (p *OrderPublisher) CacheMetadata() *OrderPublisher {
 	p.cachesMetadata = true
+	return p
+}
+
+// Impatient makes the publisher skip the quiet interval it is asked to observe and report the whole of it as the time it took: a claim is not the
+// obligation, because the engine measures the interval around the invocation, so the run must never pass.
+func (p *OrderPublisher) Impatient() *OrderPublisher {
+	p.impatient = true
 	return p
 }
 
@@ -348,10 +357,12 @@ func (p *OrderPublisher) noAcks(ctx context.Context, call *Call) (*remotev1.Acto
 		return nil, err
 	}
 	started := time.Now()
-	select {
-	case <-time.After(time.Duration(action.GetTimeoutMillis()) * time.Millisecond):
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if !p.impatient {
+		select {
+		case <-time.After(time.Duration(action.GetTimeoutMillis()) * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	p.mu.Lock()
 	completed := uint32(0)
@@ -364,6 +375,9 @@ func (p *OrderPublisher) noAcks(ctx context.Context, call *Call) (*remotev1.Acto
 	}
 	p.mu.Unlock()
 	elapsed := uint64(time.Since(started).Nanoseconds())
+	if p.impatient {
+		elapsed = uint64(time.Duration(action.GetTimeoutMillis()) * time.Millisecond)
+	}
 	return controlReceipt(call, &remotev1.ActorControlReceipt_Quiet{Quiet: &remotev1.ActorQuietCallbacks{Actor: action.GetActor(), ElapsedNanos: &elapsed, Completions: &completed}}), nil
 }
 

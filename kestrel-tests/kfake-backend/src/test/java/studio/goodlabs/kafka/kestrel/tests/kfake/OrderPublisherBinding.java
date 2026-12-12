@@ -42,8 +42,12 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 final class OrderPublisherBinding implements OperationBinding {
     static final String FLUSH_CACHE = "flush-application-cache";
     private final boolean resilient;
+    /** A defect: the observation interval is not observed. The binding returns at once and reports the whole interval as the time it took. */
+    private final boolean impatient;
 
-    OrderPublisherBinding(boolean resilient) { this.resilient = resilient; }
+    OrderPublisherBinding(boolean resilient) { this(resilient, false); }
+
+    OrderPublisherBinding(boolean resilient, boolean impatient) { this.resilient = resilient; this.impatient = impatient; }
 
     @Override public ClientProfile clientProfile() { return ClientProfile.declared("order-publisher/1", Set.of()); }
 
@@ -89,9 +93,11 @@ final class OrderPublisherBinding implements OperationBinding {
             } else if (inputs instanceof ActorWorkload.NoAcks quiet) {
                 // Observe, for the interval, how many of the queued sends the client reports done.
                 long started = System.nanoTime();
-                Thread.sleep(quiet.durationMillis());
+                if (!impatient) Thread.sleep(quiet.durationMillis());
                 int completed = (int) pending.getOrDefault(quiet.actor(), List.of()).stream().filter(q -> q.acknowledgement().isDone()).count();
-                control.add(new ControlLaneReport.Quiet(id, quiet.actor(), System.nanoTime() - started, completed));
+                // the impatient product claims the whole interval: the claim is not the obligation, the engine measures it
+                long elapsed = impatient ? TimeUnit.MILLISECONDS.toNanos(quiet.durationMillis()) : System.nanoTime() - started;
+                control.add(new ControlLaneReport.Quiet(id, quiet.actor(), elapsed, completed));
             } else if (inputs instanceof ActorWorkload.AwaitAcks await) {
                 var acks = new ArrayList<ControlLaneReport.Ack>();
                 for (var queued : pending.getOrDefault(await.actor(), List.of())) {

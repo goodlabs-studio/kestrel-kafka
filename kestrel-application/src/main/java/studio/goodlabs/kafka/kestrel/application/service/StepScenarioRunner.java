@@ -1441,9 +1441,29 @@ public final class StepScenarioRunner implements ScenarioRunner {
             actors.start(List.of(actor));
         }
 
+        /** This run's time as the workload's engine sees it: the readings and the timed wait are the runner's own {@link TimeSource}. */
+        private final WorkloadDriver.RunTime runTime = new WorkloadDriver.RunTime() {
+            @Override public long nanoTime() { return time.nanoTime(); }
+
+            @Override public void sleepUntil(long deadlineNanos) throws InterruptedException {
+                signal.lock.lockInterruptibly();
+                try {
+                    while (deadlineNanos - time.nanoTime() > 0) {
+                        if (checkpointsStopped) throw new InterruptedException("workload stopped");
+                        signal.awaitUntil(deadlineNanos);
+                    }
+                } finally {
+                    signal.lock.unlock();
+                }
+            }
+        };
+
         /** Run-owned rendezvous: arrival is published before waiting, permission only after interventions. */
         private final class Checkpoints implements WorkloadDriver.Checkpoints {
             @Override public List<String> names() { return checkpointNames; }
+
+            /** The run's own time source: an interval the engine performs or measures passes on the clock the run's deadline is measured on. */
+            @Override public WorkloadDriver.RunTime time() { return runTime; }
 
             @Override public void checkpoint(String name) throws InterruptedException {
                 signal.lock.lockInterruptibly();
