@@ -87,6 +87,8 @@ class OperationBindingTest {
         /** What it returns from an intervention: its own choice, nothing, or another choice. */
         ActorBinding.Intervention receipt = FLUSH;
         boolean nullReceipt;
+        /** Performs sends but reports none: the operation was, as far as KESTREL can tell, skipped. */
+        boolean skipSends;
 
         @Override public ClientProfile clientProfile() { return ExternalRunCases.CLIENT; }
         @Override public Capabilities capabilities() { return capabilities; }
@@ -95,6 +97,7 @@ class OperationBindingTest {
             assertNotEquals("", context.runId());
             return new Session() {
                 ActionId readId;
+                final List<studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Receipt> sent = new java.util.ArrayList<>();
                 @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
                     calls.add(id.value() + ":" + inputs.getClass().getSimpleName());
                     handed.add(inputs);
@@ -102,6 +105,9 @@ class OperationBindingTest {
                     if (inputs instanceof ActorWorkload.Readback) readId = id;
                     if (operation == Behaviour.THROW && inputs instanceof ActorWorkload.Produce) throw new IllegalStateException("the product failed to send");
                     if (operation == Behaviour.HANG && inputs instanceof ActorWorkload.Produce) new CountDownLatch(1).await();
+                    // The receipt of a send: what the product saw, record by record. A claim; the log is the evidence.
+                    if (!skipSends && inputs instanceof ActorWorkload.Produce produce) sent.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Produced(id, produce.actor(),
+                            produce.records().stream().map(r -> new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport.Ack(plan.topic(), 0, 0, r.key(), r.value(), "")).toList()));
                 }
                 @Override public InterventionReceipt intervene(InterventionContext context) throws Exception {
                     interventions.add(context);
@@ -109,9 +115,11 @@ class OperationBindingTest {
                     return nullReceipt ? null : new InterventionReceipt(receipt);
                 }
                 @Override public List<WorkloadObservations> reports() {
-                    if (read == null) return List.of();
-                    return List.of(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
+                    var reports = new java.util.ArrayList<WorkloadObservations>();
+                    if (!sent.isEmpty()) reports.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport(sent));
+                    if (read != null) reports.add(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
                             ReadIsolation.READ_UNCOMMITTED, 0, read))));
+                    return reports;
                 }
                 @Override public void close() { closed.incrementAndGet(); }
             };
@@ -168,6 +176,16 @@ class OperationBindingTest {
             var binding = new Script();
             binding.read = null;
             assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
+            assertEquals(1, binding.closed.get());
+        });
+    }
+
+    @Test void aBindingThatSkipsASendIsInvalidNotPassedEvenWhenItsReadbackIsExactlyWhatWasDeclared() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.skipSends = true;
+            var invalid = assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
+            assertTrue(invalid.toString().contains("Produce"), "the refusal names the operation that was skipped: " + invalid);
             assertEquals(1, binding.closed.get());
         });
     }
