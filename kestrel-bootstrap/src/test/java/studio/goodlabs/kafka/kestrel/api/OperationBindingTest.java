@@ -1,0 +1,330 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package studio.goodlabs.kafka.kestrel.api;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding.Capabilities;
+import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
+import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
+import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
+import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
+import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.outcome.FailureReason;
+import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PlanBuilder;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
+import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
+import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
+
+/**
+ * The operation-binding contract (#525 S7, consolidation design 8.2 and 8.3), against a lifecycle double backend: KESTREL invokes the
+ * operations a binding declares in the plan's sequence with inputs only, admits what the binding reports, runs an intervention at most
+ * once at its checkpoint and judges the result; a binding that omits, contradicts, fails or hangs is never a pass. No Kafka client is
+ * involved: the binding below is a script, the point being what the engine does with it.
+ */
+class OperationBindingTest {
+    private static final Duration BOUND = Duration.ofSeconds(30);
+    private static final ActorBinding.Intervention FLUSH = new ActorBinding.Intervention("cut", ActorBinding.Mode.EXTERNAL, "flush-cache");
+    private static final ActorReadReport.ObservedRecord SENT = new ActorReadReport.ObservedRecord("plain", 0, 0, null, "v");
+
+    /** open, send, pause at "cut", read back, close: the operations of a recipe the binding below knows nothing about. */
+    private static PortableScenario definition(Duration deadline, List<String> interventions) {
+        var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1));
+        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+                new ActorWorkload.Open("writer"),
+                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))),
+                new ActorWorkload.Checkpoint("cut"),
+                new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
+                new ActorWorkload.Close("writer")), interventions);
+        var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
+        var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow()), deadline);
+        return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
+    }
+
+    private static PortableScenario definition() { return definition(Duration.ofSeconds(20), List.of()); }
+
+    /** What a binding does at one point: perform normally, fail, hang or report something else. */
+    private enum Behaviour { NORMAL, THROW, HANG }
+
+    private static final class Script implements OperationBinding {
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final List<ActorWorkload.Action> handed = new CopyOnWriteArrayList<>();
+        final List<OperationBinding.InterventionContext> interventions = new CopyOnWriteArrayList<>();
+        final AtomicInteger opened = new AtomicInteger(), closed = new AtomicInteger();
+        final CountDownLatch entered = new CountDownLatch(1);
+        Behaviour operation = Behaviour.NORMAL, intervention = Behaviour.NORMAL;
+        Capabilities capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Produce.class, ActorWorkload.Readback.class,
+                ActorWorkload.Close.class).intervening("flush-cache");
+        /** What the binding reports it read; null reports no read at all. */
+        List<ActorReadReport.ObservedRecord> read = List.of(SENT);
+        ActionId readAs;
+        /** What it returns from an intervention: its own choice, nothing, or another choice. */
+        ActorBinding.Intervention receipt = FLUSH;
+        boolean nullReceipt;
+
+        @Override public ClientProfile clientProfile() { return ExternalRunCases.CLIENT; }
+        @Override public Capabilities capabilities() { return capabilities; }
+        @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
+            opened.incrementAndGet();
+            assertNotEquals("", context.runId());
+            return new Session() {
+                ActionId readId;
+                @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
+                    calls.add(id.value() + ":" + inputs.getClass().getSimpleName());
+                    handed.add(inputs);
+                    entered.countDown();
+                    if (inputs instanceof ActorWorkload.Readback) readId = id;
+                    if (operation == Behaviour.THROW && inputs instanceof ActorWorkload.Produce) throw new IllegalStateException("the product failed to send");
+                    if (operation == Behaviour.HANG && inputs instanceof ActorWorkload.Produce) new CountDownLatch(1).await();
+                }
+                @Override public InterventionReceipt intervene(InterventionContext context) throws Exception {
+                    interventions.add(context);
+                    if (intervention == Behaviour.THROW) throw new IllegalStateException("the product could not flush");
+                    return nullReceipt ? null : new InterventionReceipt(receipt);
+                }
+                @Override public List<WorkloadObservations> reports() {
+                    if (read == null) return List.of();
+                    return List.of(new ActorReadReport(List.of(new ActorReadReport.Read(readAs != null ? readAs : readId, ActorReadReport.Kind.READBACK,
+                            ReadIsolation.READ_UNCOMMITTED, 0, read))));
+                }
+                @Override public void close() { closed.incrementAndGet(); }
+            };
+        }
+    }
+
+    private interface Body { void run(Kestrel kestrel, ExternalRunCases.Provider backend, ExecutionTarget target) throws Exception; }
+
+    private static void withKestrel(Body body) throws Exception {
+        var backend = new ExternalRunCases.Provider();
+        try (var registry = BackendRegistry.of(List.of(backend)); var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+            body.run(kestrel, backend, ExecutionTarget.of(backend.name()));
+        }
+    }
+
+    private static ScenarioOutcome run(Kestrel kestrel, ExecutionTarget target, PortableScenario definition, Script binding, ActorBinding.Intervention... choices)
+            throws Exception {
+        return kestrel.scenarios().run(ExecutionRequest.of(definition).on(target).operations(binding, choices), BOUND).scenario().outcome();
+    }
+
+    @Test void theEngineInvokesTheDeclaredOperationsInThePlansSequenceWithInputsOnlyAndJudgesTheReceipt() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            var result = kestrel.scenarios().run(ExecutionRequest.of(definition()).on(target)
+                    .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(binding), BOUND);
+            assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+            // The engine owns the sequence: four operations, in order, none for the checkpoint it stops at itself.
+            assertEquals(4, binding.calls.size());
+            assertTrue(binding.calls.get(0).endsWith(":Open") && binding.calls.get(1).endsWith(":Produce") && binding.calls.get(2).endsWith(":Readback")
+                    && binding.calls.get(3).endsWith(":Close"), binding.calls.toString());
+            // The binding is told to read, never what the engine expects to find.
+            var readback = (ActorWorkload.Readback) binding.handed.get(2);
+            assertEquals(ReadIsolation.READ_UNCOMMITTED, readback.isolation());
+            assertTrue(readback.records().isEmpty(), "the binding was handed an expectation");
+            assertEquals(ActionInputs.of(definition().actorPlan().orElseThrow().actions().get(3).action()), readback);
+            assertEquals(1, binding.opened.get());
+            assertEquals(1, binding.closed.get());
+            assertTrue(result.report().isPresent() && result.judgedEvidence().isPresent());
+        });
+    }
+
+    @Test void aContradictoryObservationIsFailedOnKestrelsOwnJudgmentNeverPassed() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.read = List.of(new ActorReadReport.ObservedRecord("plain", 0, 0, null, "something else"));
+            var outcome = run(kestrel, target, definition(), binding);
+            assertInstanceOf(ScenarioOutcome.Failed.class, outcome);
+            assertEquals(1, binding.closed.get());
+        });
+    }
+
+    @Test void aBindingThatReturnsNoReceiptForARequiredObservationMakesTheRunInvalid() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.read = null;
+            assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, definition(), binding));
+            assertEquals(1, binding.closed.get());
+        });
+    }
+
+    @Test void aReceiptAttributedToAnotherActionIsInadmissibleAndTheRunInvalid() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.readAs = ActionId.legacy(99);
+            var outcome = run(kestrel, target, definition(), binding);
+            assertInstanceOf(ScenarioOutcome.Invalid.class, outcome);
+            assertTrue(((ScenarioOutcome.Invalid) outcome).detail().contains("receipt"), outcome.toString());
+        });
+    }
+
+    @Test void aBindingThatThrowsIsAnInfrastructureErrorNamingTheCauseAndIsCleanedUp() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.operation = Behaviour.THROW;
+            var outcome = run(kestrel, target, definition(), binding);
+            assertInstanceOf(ScenarioOutcome.InfrastructureError.class, outcome);
+            assertTrue(outcome.toString().contains("the product failed to send"), outcome.toString());
+            assertEquals(1, binding.closed.get());
+            assertEquals(2, binding.calls.size(), "the lane never advanced past the failure");
+        });
+    }
+
+    @Test void aBindingThatHangsIsBoundedByTheRunDeadlineAndNeverPasses() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.operation = Behaviour.HANG;
+            // The run's own deadline is the bound; a real, short one, since a hang is what is being bounded.
+            var outcome = run(kestrel, target, definition(Duration.ofSeconds(2), List.of()), binding);
+            var failed = assertInstanceOf(ScenarioOutcome.Failed.class, outcome);
+            assertEquals(FailureReason.DEADLINE_EXCEEDED, failed.reason());
+            assertEquals(1, binding.closed.get(), "the hung session was interrupted and released");
+        });
+    }
+
+    @Test void aBindingThatDoesNotDeclareAnOperationIsUnsupportedAtPreflightBeforeAnythingIsProvisioned() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.Readback.class);
+            var request = ExecutionRequest.of(definition()).on(target).operations(binding);
+            var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
+            var refusal = assertInstanceOf(ScenarioOutcome.Unsupported.class, preflight.refusal().orElseThrow());
+            assertEquals(UnsupportedStage.PREFLIGHT, refusal.stage());
+            assertEquals(Preflight.Status.REFUSED, preflight.executor().status());
+            var diagnostic = preflight.executor().diagnostics().get(0);
+            assertEquals("executor.unsupported", diagnostic.code());
+            assertTrue(diagnostic.message().contains("Produce"), "the refusal names what is missing: " + diagnostic.message());
+            // A start ends in the same outcome, with no cluster and no client.
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, run(kestrel, target, definition(), binding));
+            assertEquals(0, backend.created.get());
+            assertEquals(0, binding.opened.get());
+        });
+    }
+
+    @Test void aPlanThatNeedsInterventionsIsRefusedWhenTheBindingDeclaresNoneOrNotTheOneChosenOrTheChoiceIsMissing() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var intervening = definition(Duration.ofSeconds(20), List.of("cut"));
+            var none = new Script();
+            none.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Produce.class, ActorWorkload.Readback.class, ActorWorkload.Close.class);
+            var noneRefusal = kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(none, FLUSH));
+            assertEquals("executor.interventions-unsupported", noneRefusal.executor().diagnostics().get(0).code());
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, noneRefusal.refusal().orElseThrow());
+
+            var other = new Script();
+            var chosenOther = new ActorBinding.Intervention("cut", ActorBinding.Mode.EXTERNAL, "restart-service");
+            var otherRefusal = kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(other, chosenOther));
+            assertEquals("executor.intervention-unsupported", otherRefusal.executor().diagnostics().get(0).code());
+            assertTrue(otherRefusal.executor().diagnostics().get(0).message().contains("restart-service"));
+
+            var direct = new ActorBinding.Intervention("cut", ActorBinding.Mode.DIRECT_CONTROL, "");
+            assertEquals("executor.direct-control-unsupported",
+                    kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(other, direct)).executor().diagnostics().get(0).code());
+
+            var unchosen = kestrel.scenarios().preflight(ExecutionRequest.of(intervening).on(target).operations(other));
+            assertEquals("binding.interventions-mismatch", unchosen.binding().diagnostics().get(0).code());
+            assertInstanceOf(ScenarioOutcome.Invalid.class, unchosen.refusal().orElseThrow());
+
+            var undeclared = kestrel.scenarios().preflight(ExecutionRequest.of(definition()).on(target).operations(other, FLUSH));
+            assertEquals("binding.interventions-mismatch", undeclared.binding().diagnostics().get(0).code());
+            assertEquals(0, backend.created.get());
+            assertEquals(0, other.opened.get() + none.opened.get());
+        });
+    }
+
+    @Test void aPlanWithNoInputsOnlyFormIsRefusedForAConsumersBindingEvenWhenItDeclaresTheOperation() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.ProtocolProbePair.class);
+            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.managedDefinition()).on(target).operations(binding));
+            assertEquals("executor.no-inputs-only-form", refusal.executor().diagnostics().get(0).code());
+            assertInstanceOf(ScenarioOutcome.Unsupported.class, refusal.refusal().orElseThrow());
+        });
+    }
+
+    @Test void aPlanThatAwaitsAnExternalBarrierIsRefusedBecauseNoActionOfAPlanSignalsOne() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            binding.capabilities = Capabilities.performing(ActorWorkload.Open.class, ActorWorkload.Close.class, ActorWorkload.ProtocolProbePair.class).intervening("test-intervention");
+            var refusal = kestrel.scenarios().preflight(ExecutionRequest.of(ExternalRunCases.definition()).on(target)
+                    .operations(binding, ExternalRunCases.RECEIPT));
+            assertEquals("executor.barriers-unsupported", refusal.executor().diagnostics().get(0).code());
+        });
+    }
+
+    @Test void aDeclaredInterventionIsInvokedOnceAtItsCheckpointWithTheRunsIdentityAndItsReceiptIsRecorded() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            var intervening = definition(Duration.ofSeconds(20), List.of("cut"));
+            try (var run = kestrel.scenarios().start(ExecutionRequest.of(intervening).on(target).operations(binding, FLUSH))) {
+                var result = run.await(BOUND);
+                assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+                assertEquals(1, binding.interventions.size(), "an intervention is invoked at most once");
+                var context = binding.interventions.get(0);
+                assertEquals("cut", context.checkpoint());
+                assertEquals(FLUSH, context.choice());
+                assertNotEquals("", context.runId());
+                assertTrue(context.bound().compareTo(Duration.ofSeconds(20)) <= 0 && !context.bound().isNegative());
+                var recorded = run.events().after(0).stream().filter(RunEvent.InterventionRecorded.class::isInstance)
+                        .map(RunEvent.InterventionRecorded.class::cast).toList();
+                assertEquals(List.of("cut"), recorded.stream().map(RunEvent.InterventionRecorded::checkpoint).toList());
+            }
+            // The same binding, run again, is a different run: the identity a product can be idempotent on never repeats.
+            var again = new Script();
+            assertInstanceOf(ScenarioOutcome.Passed.class, run(kestrel, target, intervening, again, FLUSH));
+            assertNotEquals(binding.interventions.get(0).runId(), again.interventions.get(0).runId());
+        });
+    }
+
+    @Test void anInterventionThatIsNotPerformedAsBoundIsNeverAPassAndTheOriginalObligationsStillApply() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var intervening = definition(Duration.ofSeconds(20), List.of("cut"));
+            var silent = new Script();
+            silent.nullReceipt = true;
+            var noReceipt = run(kestrel, target, intervening, silent, FLUSH);
+            assertInstanceOf(ScenarioOutcome.Invalid.class, noReceipt);
+            assertTrue(noReceipt.toString().contains("not performed as bound"), noReceipt.toString());
+            assertEquals(1, silent.interventions.size(), "an intervention is never retried");
+
+            var other = new Script();
+            other.receipt = new ActorBinding.Intervention("cut", ActorBinding.Mode.EXTERNAL, "restart-service");
+            assertInstanceOf(ScenarioOutcome.Invalid.class, run(kestrel, target, intervening, other, FLUSH));
+
+            var failing = new Script();
+            failing.intervention = Behaviour.THROW;
+            var failed = run(kestrel, target, intervening, failing, FLUSH);
+            assertInstanceOf(ScenarioOutcome.InfrastructureError.class, failed);
+            assertTrue(failed.toString().contains("flush-cache") && failed.toString().contains("cut"), failed.toString());
+            assertEquals(1, failing.interventions.size());
+
+            // The intervention changes nothing about the base obligation: a contradicted readback still fails after a correct intervention.
+            var contradicting = new Script();
+            contradicting.read = List.of(new ActorReadReport.ObservedRecord("plain", 0, 0, null, "other"));
+            assertInstanceOf(ScenarioOutcome.Failed.class, run(kestrel, target, intervening, contradicting, FLUSH));
+            for (var binding : List.of(silent, other, failing, contradicting)) assertEquals(1, binding.closed.get(), "every session is released");
+        });
+    }
+}

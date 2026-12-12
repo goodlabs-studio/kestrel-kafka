@@ -40,7 +40,7 @@ class TargetPreflightTest {
         var descriptor = new ActorExecutorProvider.Descriptor(REF, "test executor", ExternalRunCases.CLIENT);
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public ActorExecutor create() { return new ExternalRunCases.ManagedExecutor(true, false, false, false, false); }
+            @Override public OperationBinding create() { return new ExternalRunCases.ManagedExecutor(true, false, false, false, false); }
         };
     }
 

@@ -40,9 +40,9 @@ class AcknowledgmentModesEvidenceTest {
         var definition = Catalogue.instantiate("produce.acknowledgment-modes", "3", Map.of()).definition();
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
-                var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
+                var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider()).build()) {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
-            var execution = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).operations(new KafkaActorExecutor());
+            var execution = ExecutionRequest.of(definition).on(target).policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE)).managed(studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider.REFERENCE);
             var result = kestrel.scenarios().run(execution, Duration.ofMinutes(5));
             assertThat(result.scenario().outcome()).isInstanceOf(ScenarioOutcome.Passed.class);
             Evidence evidence = result.judgedEvidence().orElseThrow();

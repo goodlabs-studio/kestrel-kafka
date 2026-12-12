@@ -87,7 +87,7 @@ public final class ScenarioBuilder {
     public PortableScenario buildPortable() { return new PortableScenario(build(), new WorkloadContract.None()); }
     /** Author an external workload without the typed actor vocabulary. Uses the existing explicit control lane. */
     public PortableScenario buildExternalPortable() { return new PortableScenario(build(), new WorkloadContract.Untyped()); }
-    /** A portable definition that declares a typed actor plan, executed by a managed {@link ActorExecutor} or driven by an
+    /** A portable definition that declares a typed actor plan, executed by a managed {@link OperationBinding} or driven by an
      * {@link ExternalRun}. The plan must be concrete: no variants. */
     public PortableScenario buildPortable(ActorWorkload actors) {
         return new PortableScenario(build(), new WorkloadContract.ActorPlan(actors));

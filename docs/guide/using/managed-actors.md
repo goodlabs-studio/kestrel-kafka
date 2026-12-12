@@ -5,7 +5,7 @@ description: Run declared Kafka actor workloads using a registered Java executor
 # Execute managed Java actors
 
 A portable definition can declare native actors and their ordered operations as data. With a supporting
-`ActorExecutor`, the Java runner executes those operations, coordinates checkpoints and admits the actual typed
+`OperationBinding`, the Java runner executes those operations, coordinates checkpoints and admits the actual typed
 client reports. You do not have to implement a checkpoint loop or send a completion signal yourself.
 The engine still owns the independent backend witnesses and correctness verdict.
 
@@ -13,8 +13,9 @@ The engine still owns the independent backend witnesses and correctness verdict.
 
 | Need | Use |
 |---|---|
-| Execute a declared actor plan with a supporting Java client adapter | `ExecutionRequest.of(...).on(target).managed(ref)` with a registered provider, or `.operations(executor)` for a directly supplied one, started with `kestrel.scenarios().start` or `run` |
-| Drive your own clients or bind application-specific interventions | `.external(binding)` with `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
+| Execute a declared actor plan with the Java client adapter KESTREL ships | `ExecutionRequest.of(...).on(target).managed(ref)` with a registered provider, started with `kestrel.scenarios().start` or `run` |
+| Test your own client or application, with its product interventions | `.operations(binding, interventions...)` with your own `OperationBinding`: KESTREL invokes the operations you declare in the experiment's sequence and judges the Kafka obligations ([consumer workflows](consumer-workflows.md#test-your-own-implementation)) |
+| Own the control lane yourself (advanced) | `.external(binding)` with `startExternal` and `ExternalWorkloadBinding`, or the remote run and workload-signal API |
 | Execute a Java-authored scenario with application code | A native workload binding or the lower-level `WorkloadDriver` |
 | Own the cluster and all sequencing yourself | [Imperative control](imperative.md) |
 
@@ -27,7 +28,7 @@ all catalogue plans, and it does not replace external application lifecycle or p
    `PortableScenario`. Inspect its actor workload and independent evidence obligations.
 2. Choose an `ExecutionTarget` and a `RunPolicy`, including the evidence-retention policy. Choose an executor
    that supports the declared client profile, actions and target security configuration.
-3. Register a provider with `Kestrel.builder().actorExecutor(provider)` and build the request with its exact reference (`managed`, or `operations` for a directly supplied executor) and call `scenarios().preflight(request)`. No refusal means preflight found none; it is not proof of
+3. Register a provider with `Kestrel.builder().actorExecutor(provider)`, build the request with its exact reference (`managed`) and call `scenarios().preflight(request)`. No refusal means preflight found none; it is not proof of
    backend support or native execution success. A managed run repeats admission before provisioning.
 4. Start the request with `start` (or `run`, which also awaits and closes); a request built from a catalogue entry retains its revision and parameters in provenance. Await the result within a bound. Close the handle and the owning `Kestrel` environment. An executor opens run-scoped clients,
    reports actual observations and performs bounded cleanup.
@@ -41,13 +42,11 @@ distribution beside the other artifacts. It declares the Apache Kafka client and
 client; the exact-wire operations are qualified against the client version recorded in the qualification runs, so keep to it.
 Nothing discovers the executor: register `new KafkaActorExecutorProvider()` with `Kestrel.builder().actorExecutor(...)`. A remote
 host installs it by putting the artifact and the Kafka client with its dependencies on the host classpath and naming the provider,
-`studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`. You may also implement
-`ActorExecutor` yourself using the public contracts.
+`studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider`, with `--managed-executor`. The adapter is an `OperationBinding` like your own: the same contract, with KESTREL as the implementer.
 
 The adapter supports a subset of native producer and direct-consumer operations. It refuses unsupported profiles,
 actions and target configurations, including unsupported security configurations, rather than approximating
-wire exchanges or inventing receipts. Managed runs with external barriers or interventions are refused by
-the runner before provisioning; use external control instead. A backend must separately advertise the capabilities required by the experiment.
+wire exchanges or inventing receipts. The adapter declares no product intervention (it has no product to act on), so a plan with intervention checkpoints is refused by the same capability check a consumer's binding meets, before provisioning; bind such a plan to your own `OperationBinding` that declares the intervention, or use external control. A plan that awaits an external barrier is refused for every binding. A backend must separately advertise the capabilities required by the experiment.
 
 ### What is qualified, and how it is established
 
@@ -100,7 +99,7 @@ for the actual default plans. For a packaged-consumer example that does not requ
 
 ## Implement a reusable executor
 
-The `ActorExecutor` preflight is pure: inspect the whole definition and target without opening clients or a backend.
+The `OperationBinding` preflight (`capabilities()` and `unsupported(...)`) is pure: inspect the whole definition and target without opening clients or a backend.
 Its `Session` receives bootstrap endpoints and each declared non-checkpoint action under the stable id the plan gave it. Execute actual native operations; retain observations at their proper boundaries, respect interruption,
 and report immutable typed claims only after the actions complete. Do not dispatch on catalogue IDs, convert
 expected values into observations, or reinterpret a local timeout as a Kafka response. The engine, not the adapter,

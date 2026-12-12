@@ -9,7 +9,7 @@ import java.util.Objects;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 
 /** Proposed managed-executor registration boundary. A locally installed provider owns no run resources.
- * Discovery and construction are pure; actual client I/O and cleanup belong to ActorExecutor.Session.
+ * Discovery and construction are pure; actual client I/O and cleanup belong to OperationBinding.Session.
  * One provider creates one fresh executor for a complete plan; the canonical runner still owns action order. */
 public interface ActorExecutorProvider {
     /** Non-secret identity, stable for the lifetime of a registered provider. */
@@ -34,5 +34,5 @@ public interface ActorExecutorProvider {
     Descriptor descriptor();
 
     /** Fresh executor with no allocated clients, processes, sockets or backend. Thread-safe factory. */
-    ActorExecutor create();
+    OperationBinding create();
 }

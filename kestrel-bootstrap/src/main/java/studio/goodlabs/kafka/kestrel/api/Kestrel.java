@@ -49,7 +49,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
  *
  * <p><b>Three ways to use it.</b> {@link #clusters()} opens a cluster for a test that orchestrates its own system
  * under test; {@link #scenarios()} judges and runs an {@link ExecutionRequest} (definition x target x binding x policy) on
- * the runner, with a native {@link Workload}, a managed {@link ActorExecutor} or a consumer-driven {@link ExternalRun};
+ * the runner, with a native {@link Workload}, a managed or consumer-bound {@link OperationBinding} or a consumer-driven {@link ExternalRun};
  * {@link #catalogue()} discovers and binds the built-in recipes. Which backend a run uses is an execution choice carried by
  * the request's {@link ExecutionTarget}, never part of the definition. The builder's default target is used by the cluster
  * methods that take none and throws {@link NullPointerException} if none was configured.
@@ -370,20 +370,43 @@ public final class Kestrel implements AutoCloseable {
             if ((binding instanceof HostedBinding.Managed || binding instanceof HostedBinding.Operations)
                     && request.definition() instanceof DefinitionSource.Portable source)
                 return (RunHandle<R>) startActors(request, source.definition(), executor.orElseThrow(), provenance, version);
+            if (binding instanceof HostedBinding.Phases phases && request.definition() instanceof DefinitionSource.Portable source)
+                return (RunHandle<R>) startPhases(request, source, phases.executor(), provenance, version);
             // A combination with no execution (a native definition with a portable binding, or the reverse): the run is refused, never executed.
             var refusal = RequestAdmission.refusal(request, executor).orElseThrow();
             return submit(new RunHandle<R>(provenance, version, progress -> new ScenarioResult(refusal, Optional.empty()), () -> null, policy));
         }
         private RunHandle<WorkloadObservations> startActors(ExecutionRequest.Hosted<?> request, PortableScenario definition,
-                ActorExecutor executor, RunProvenance provenance, BackendVersionObserver version) {
+                OperationBinding executor, RunProvenance provenance, BackendVersionObserver version) {
             var report = new AtomicReference<WorkloadObservations>();
             var target = request.target();
+            var log = new RunEventLog();
+            var hosting = request.binding() instanceof HostedBinding.Operations operations
+                    ? new ManagedActorExecution.Hosting(true, operations.interventions()) : ManagedActorExecution.Hosting.MANAGED;
             return submit(new RunHandle<>(provenance, version, progress -> {
                 var refusal = RequestAdmission.refusal(request, Optional.of(executor));
                 if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
                 var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                var driver = ManagedActorExecution.driver(definition.actorPlan().orElseThrow(), executor,
+                var driver = ManagedActorExecution.driver(definition.actorPlan().orElseThrow(), executor, hosting,
+                        ManagedActorExecution.RunContext.of(definition, new ManagedActorExecution.Lane() {
+                            @Override public void arrived(String checkpoint) { log.checkpointArrived(checkpoint); }
+                            @Override public void resumed(String checkpoint) { log.checkpointResumed(checkpoint); }
+                            @Override public void interventionRecorded(String checkpoint) { log.interventionRecorded(checkpoint); }
+                        }),
                         completion -> report.set(completion.observations().orElseGet(ExternalWorkloadControl.Done::new)));
+                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
+            }, report::get, request.policy(), () -> {}, () -> {}, log));
+        }
+        private RunHandle<WorkloadObservations> startPhases(ExecutionRequest.Hosted<?> request, DefinitionSource.Portable source,
+                PhaseExecutor executor, RunProvenance provenance, BackendVersionObserver version) {
+            var report = new AtomicReference<WorkloadObservations>();
+            var target = request.target();
+            return submit(new RunHandle<>(provenance, version, progress -> {
+                var refusal = RequestAdmission.refusal(request, Optional.empty());
+                if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
+                var definition = source.definition();
+                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
+                var driver = PhaseExecution.driver(source.origin().orElseThrow(), executor, report::set);
                 return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
             }, report::get, request.policy()));
         }
@@ -424,10 +447,10 @@ public final class Kestrel implements AutoCloseable {
 
         /** The executor a managed or operations binding resolves to, empty for every other binding. A managed reference nothing
          * registered is {@link NoSuchElementException}. */
-        private Optional<ActorExecutor> executorOf(ExecutionRequest request) {
+        private Optional<OperationBinding> executorOf(ExecutionRequest request) {
             if (!(request instanceof ExecutionRequest.Hosted<?> hosted)) return Optional.empty();
             if (hosted.binding() instanceof HostedBinding.Managed binding) return Optional.of(managed.create(binding.executor()));
-            if (hosted.binding() instanceof HostedBinding.Operations binding) return Optional.of(binding.executor());
+            if (hosted.binding() instanceof HostedBinding.Operations binding) return Optional.of(binding.binding());
             return Optional.empty();
         }
     }

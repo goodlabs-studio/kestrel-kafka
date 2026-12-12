@@ -149,7 +149,15 @@ final class ExternalRunCases {
         var plan=PlanBuilder.legacy("plain",List.of(Actor.wire("wire")),List.of(new Open("wire"),new Checkpoint("cut"),PAIR,new Close("wire")),List.of());
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
     }
-    static final class ManagedExecutor implements ActorExecutor {
+    /** A provider that installs whichever executor a test last chose: a managed executor is registered with the facade, never handed to a run. */
+    static final class Installed implements ActorExecutorProvider {
+        static final Reference REF=new Reference("test-installed","1");
+        volatile OperationBinding current;
+        @Override public Descriptor descriptor(){return new Descriptor(REF,"the executor under test",CLIENT);}
+        @Override public OperationBinding create(){return current;}
+        <T extends OperationBinding> T install(T executor){current=executor;return executor;}
+    }
+    static final class ManagedExecutor implements OperationBinding {
         final List<ActionId> calls=new CopyOnWriteArrayList<>();
         final AtomicInteger opened=new AtomicInteger(),closed=new AtomicInteger();
         final CountDownLatch entered=new CountDownLatch(1);
@@ -158,8 +166,9 @@ final class ExternalRunCases {
             this.equivalent=equivalent;this.missing=missing;this.cleanupFailure=cleanupFailure;this.blocked=blocked;this.unsupported=unsupported;
         }
         public ClientProfile clientProfile(){return CLIENT;}
+        public Capabilities capabilities(){return Capabilities.OPERATIONS_ONLY;}
         public Optional<String> unsupported(PortableScenario d,ExecutionTarget t){return unsupported?Optional.of("test unsupported native operation"):Optional.empty();}
-        public Session open(ActorWorkload plan,BootstrapEndpoints endpoints){
+        public Session open(ActorWorkload plan,BootstrapEndpoints endpoints,BindingContext context){
             check(endpoints.asBootstrapServers().equals("test-double:9092"),"managed endpoint differs");opened.incrementAndGet();
             return new Session(){
                 public void execute(ActionId ordinal,Action action) throws InterruptedException {
@@ -173,35 +182,36 @@ final class ExternalRunCases {
     static void managedExecution() throws Exception {
         var provider=new Provider();var target=ExecutionTarget.of(provider.name());
         var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
+        var installed=new Installed();
+        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).actorExecutor(installed).build()){
             for(boolean equivalent:List.of(true,false)){
-                var executor=new ManagedExecutor(equivalent,false,false,false,false);
-                check(kestrel.scenarios().preflight(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor)).refusal().isEmpty(),"managed preflight failed");
-                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor),BOUND);
+                var executor=installed.install(new ManagedExecutor(equivalent,false,false,false,false));
+                check(kestrel.scenarios().preflight(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF)).refusal().isEmpty(),"managed preflight failed");
+                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF),BOUND);
                 check(equivalent?result.scenario().outcome() instanceof ScenarioOutcome.Passed:result.scenario().outcome() instanceof ScenarioOutcome.Failed,"unexpected managed verdict "+result.scenario().outcome());
                 check(executor.calls.equals(List.of(ActionId.legacy(1),ActionId.legacy(3),ActionId.legacy(4))),"engine did not own checkpoint and action order");
                 check(executor.opened.get()==1&&executor.closed.get()==1,"managed client cleanup differs");
                 check(result.report().isPresent()&&result.judgedEvidence().isPresent(),"managed evidence missing");
             }
             for(boolean missing:List.of(true,false)){
-                var executor=new ManagedExecutor(true,missing,!missing,false,false);
-                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(executor),BOUND);
+                var executor=installed.install(new ManagedExecutor(true,missing,!missing,false,false));
+                var result=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF),BOUND);
                 check(!(result.scenario().outcome() instanceof ScenarioOutcome.Passed)&&result.report().isEmpty(),"invalid or unclean client report accepted");
                 check(executor.closed.get()==1,"failed executor was not cleaned");
             }
-            var blocked=new ManagedExecutor(true,false,false,true,false);
-            try(var run=kestrel.scenarios().start(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(blocked))){
+            var blocked=installed.install(new ManagedExecutor(true,false,false,true,false));
+            try(var run=kestrel.scenarios().start(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF))){
                 check(blocked.entered.await(BOUND.toMillis(),TimeUnit.MILLISECONDS),"managed action did not start");
                 run.cancel();var result=run.await(BOUND);
                 check(result.scenario().outcome() instanceof ScenarioOutcome.Cancelled,"managed cancellation differs: "+result.scenario().outcome());
                 check(result.report().isEmpty()&&blocked.calls.equals(List.of(ActionId.legacy(1)))&&blocked.closed.get()==1,"cancelled client retained claims or executed subsequent action");
             }
             int before=provider.created.get(),starts=provider.started.get();
-            var unsupported=new ManagedExecutor(true,false,false,false,true);
-            var refused=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).operations(unsupported),BOUND);
+            var unsupported=installed.install(new ManagedExecutor(true,false,false,false,true));
+            var refused=kestrel.scenarios().run(ExecutionRequest.of(managedDefinition()).on(target).policy(policy).managed(Installed.REF),BOUND);
             check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"unsupported adapter admitted");
-            var external=new ManagedExecutor(true,false,false,false,false);
-            refused=kestrel.scenarios().run(ExecutionRequest.of(definition()).on(target).policy(policy).operations(external),BOUND);
+            var external=installed.install(new ManagedExecutor(true,false,false,false,false));
+            refused=kestrel.scenarios().run(ExecutionRequest.of(definition()).on(target).policy(policy).managed(Installed.REF),BOUND);
             check(refused.scenario().outcome() instanceof ScenarioOutcome.Unsupported,"external intervention admitted through managed path");
             check(provider.created.get()==before&&provider.started.get()==starts&&unsupported.opened.get()==0&&external.opened.get()==0,"refused managed run provisioned resources");
             check(provider.closed.get()==5,"managed backend cleanup count differs");

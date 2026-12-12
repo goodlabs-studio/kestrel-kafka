@@ -26,7 +26,7 @@ import org.junit.jupiter.api.TestFactory;
 import studio.goodlabs.kafka.kestrel.adapters.grpc.KfakeBackendProvider;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutor;
 import studio.goodlabs.kafka.kestrel.adapters.kafkaactors.KafkaActorExecutorProvider;
-import studio.goodlabs.kafka.kestrel.api.ActorExecutor;
+import studio.goodlabs.kafka.kestrel.api.OperationBinding;
 import studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
@@ -88,22 +88,23 @@ class ManagedQualificationTest {
         return Stream.concat(tests, Stream.of(accounting));
     }
 
-    private static ActorExecutorProvider providerOf(Supplier<ActorExecutor> make) {
+    private static ActorExecutorProvider providerOf(Supplier<OperationBinding> make) {
         var real = new KafkaActorExecutorProvider().descriptor();
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return new Descriptor(new Reference("inventory-test-provider", "1"), "test provider", real.clientProfile()); }
-            @Override public ActorExecutor create() { return make.get(); }
+            @Override public OperationBinding create() { return make.get(); }
         };
     }
 
     /** The real executor with its reports changed and its admission replaced: how a provider can admit a plan and then not deliver. */
-    private static ActorExecutor wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<ActorExecutor, PortableScenario, Optional<String>> admission) {
+    private static OperationBinding wrapping(UnaryOperator<List<WorkloadObservations>> reports, BiFunction<OperationBinding, PortableScenario, Optional<String>> admission) {
         var real = new KafkaActorExecutor();
-        return new ActorExecutor() {
+        return new OperationBinding() {
             @Override public ClientProfile clientProfile() { return real.clientProfile(); }
+            @Override public Capabilities capabilities() { return real.capabilities(); }
             @Override public Optional<String> unsupported(PortableScenario d, ExecutionTarget t) { return admission.apply(real, d); }
-            @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints) throws Exception {
-                var session = real.open(plan, endpoints);
+            @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) throws Exception {
+                var session = real.open(plan, endpoints, context);
                 return new Session() {
                     @Override public void execute(studio.goodlabs.kafka.kestrel.domain.identity.ActionId ordinal, ActorWorkload.Action action) throws Exception { session.execute(ordinal, action); }
                     @Override public List<WorkloadObservations> reports() { return reports.apply(session.reports()); }

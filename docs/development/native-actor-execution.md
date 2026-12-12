@@ -14,14 +14,13 @@ Status: source candidate. Every plan the executor admits is run against the real
 ## Consumer workflow
 
 ```java
-var executor = new KafkaActorExecutor();
 var definition = Catalogue.list().stream()
     .filter(entry -> entry.id().equals("fetch.compaction-offset-gaps"))
     .findFirst().orElseThrow().definition();
 var request = ExecutionRequest.of(definition).on(ExecutionTarget.of("kfake"))
     .policy(RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE))
-    .operations(executor);
-try (var kestrel = Kestrel.builder().build();
+    .managed(KafkaActorExecutorProvider.REFERENCE);
+try (var kestrel = Kestrel.builder().actorExecutor(new KafkaActorExecutorProvider()).build();
      var run = kestrel.scenarios().start(request)) {
     var result = run.await(Duration.ofMinutes(5));
     // Inspect result.scenario().outcome(); only Passed is success.
@@ -29,7 +28,7 @@ try (var kestrel = Kestrel.builder().build();
 }
 ```
 
-The module `:kestrel-adapters:kafka-actors` is published as the optional artifact `kestrel-kafka-actors` (#344). Native client classes remain outside the domain, application, core and public adapter signatures. The driving adapter depends only on public consumer/domain contracts and the Kafka Java client. Consumers can supply their own `ActorExecutor` for other action families, or use `startExternal` to control native clients and product interventions explicitly.
+The module `:kestrel-adapters:kafka-actors` is published as the optional artifact `kestrel-kafka-actors` (#344). Native client classes remain outside the domain, application, core and public adapter signatures. The driving adapter depends only on public consumer/domain contracts and the Kafka Java client. Consumers bind their own `OperationBinding` for their own client or application (it is handed inputs only and reports what it observed; see [the consumer workflows](../guide/using/consumer-workflows.md)), or use `startExternal` to own the control lane explicitly.
 
 ## Actual source vocabulary
 

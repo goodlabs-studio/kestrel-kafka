@@ -77,7 +77,7 @@ public final class NativeActorSupport {
             reasons.add("[not implemented] native adapter currently supports plaintext only");
         var plan = definition.actorPlan().orElseThrow();
         if (!plan.interventionCheckpoints().isEmpty() || !definition.externalBarriers().isEmpty())
-            reasons.add("[consumer binding] external interventions and barriers need explicit consumer control: the plan names checkpoints at which the consumer acts on the system under test and signals, which a generic executor cannot do (#361)");
+            reasons.add("[consumer binding] interventions need a binding that declares them: the plan names checkpoints at which the consumer acts on the system under test, which a generic executor cannot do; bind the plan with operations(binding, interventions...) (#361)");
         // Restrictions found only by running a plan on kfake are a statement about kfake: they apply to that target and no other. On any
         // other target the plan is admitted with no qualification claim, so it can be qualified there; admission is not support.
         boolean kfake = "kfake".equals(target.backend());

@@ -38,7 +38,7 @@ final class ManagedCompletions {
      */
     static java.util.Optional<studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome> admit(
             studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition,
-            studio.goodlabs.kafka.kestrel.api.ExecutionTarget target, studio.goodlabs.kafka.kestrel.api.ActorExecutor executor) {
+            studio.goodlabs.kafka.kestrel.api.ExecutionTarget target, studio.goodlabs.kafka.kestrel.api.OperationBinding executor) {
         var refusal = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.validate(definition, target, executor);
         if (refusal.isPresent()) return refusal;
         return hostRefusal(definition).map(studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.class::cast);

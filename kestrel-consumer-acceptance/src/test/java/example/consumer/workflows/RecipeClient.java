@@ -34,9 +34,10 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
 /**
- * The workload of the lost-response recipe that the run-synchronization workflows share: an idempotent producer and a consumer of
- * the consumer's own, driven through the checkpoints the run declares with the run's own bounded waits, never a loop of the
- * consumer's.
+ * The external-lane harness of the run-synchronization workflows (W6, W7), which test the lane itself: a consumer that owns the control loop
+ * waits for the run's endpoints and for each resume with the run's own bounded waits, never a loop of its own. It is recipe-aware on purpose, since the lane
+ * is where a consumer owns the sequence. A consumer that wants KESTREL to own the sequence binds its implementation instead
+ * ({@code OrderPublisherBinding}, {@code OrderPublisherPhases}), and no workflow that judges an implementation uses this class.
  */
 final class RecipeClient {
     static final Catalogue.Reference RECIPE = new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");

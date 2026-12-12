@@ -42,6 +42,19 @@ public interface WorkloadDriver {
      */
     WorkloadObservations run(BootstrapEndpoints endpoints) throws Exception;
 
+    /**
+     * The workload's own account of itself is unusable as evidence: a receipt it was required to return is missing, malformed or
+     * contradicts what it was asked to do. The run ends {@code Invalid} (an omitted or inadmissible consumer observation), never
+     * {@code InfrastructureError} (the workload failing to run) and never a pass. Any other exception a workload throws is the latter.
+     */
+    final class Rejected extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public Rejected(String message) { super(message); }
+
+        public Rejected(String message, Throwable cause) { super(message, cause); }
+    }
+
     /** The selected run's mandatory checkpoints. Only the workload thread may arrive. */
     interface Checkpoints {
         java.util.List<String> names();

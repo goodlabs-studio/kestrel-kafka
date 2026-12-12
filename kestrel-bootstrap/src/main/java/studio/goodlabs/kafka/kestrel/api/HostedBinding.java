@@ -5,8 +5,10 @@
 
 package studio.goodlabs.kafka.kestrel.api;
 
+import java.util.List;
 import java.util.Objects;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 
 /**
  * Who performs the declared client operations of a hosted run, one whose whole lifecycle KESTREL drives. The consumer drives
@@ -26,9 +28,24 @@ public sealed interface HostedBinding<R extends WorkloadObservations> {
         public Managed { Objects.requireNonNull(executor, "executor"); }
     }
 
-    /** The typed actor plan runs through an executor the caller supplies. */
-    record Operations(ActorExecutor executor) implements HostedBinding<WorkloadObservations> {
-        public Operations { Objects.requireNonNull(executor, "executor"); }
+    /**
+     * The typed actor plan runs through the caller's own {@link OperationBinding}: KESTREL invokes its operations in the plan's
+     * sequence with inputs only and judges what it reports.
+     *
+     * @param binding the implementation under test
+     * @param interventions the consumer's explicit choice for each intervention checkpoint the plan declares, in the plan's order;
+     *        empty when the plan declares none
+     */
+    record Operations(OperationBinding binding, List<ActorBinding.Intervention> interventions) implements HostedBinding<WorkloadObservations> {
+        public Operations {
+            Objects.requireNonNull(binding, "binding");
+            interventions = List.copyOf(interventions);
+        }
+    }
+
+    /** A retained legacy phase recipe runs through the caller's {@link PhaseExecutor}, a Java-only bridge. */
+    record Phases(PhaseExecutor executor) implements HostedBinding<WorkloadObservations> {
+        public Phases { Objects.requireNonNull(executor, "executor"); }
     }
 
     /** A Java-only native definition runs the caller's {@link Workload}. */

@@ -29,7 +29,7 @@ class ManagedProviderTest {
         var descriptor = new ActorExecutorProvider.Descriptor(reference, "test executor", ExternalRunCases.CLIENT);
         return new ActorExecutorProvider() {
             @Override public Descriptor descriptor() { return descriptor; }
-            @Override public ActorExecutor create() { return make.get(); }
+            @Override public OperationBinding create() { return make.get(); }
         };
     }
 
@@ -54,7 +54,7 @@ class ManagedProviderTest {
             @Override public Descriptor descriptor() {
                 return new Descriptor(REF, "declares one client", ClientProfile.declared("declared-client", java.util.Set.of()));
             }
-            @Override public ActorExecutor create() { return new ExternalRunCases.ManagedExecutor(true, false, false, false, false); }
+            @Override public OperationBinding create() { return new ExternalRunCases.ManagedExecutor(true, false, false, false, false); }
         };
         var provider = new ExternalRunCases.Provider();
         try (var backends = BackendRegistry.of(List.of(provider));

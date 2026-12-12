@@ -65,7 +65,17 @@ The first test discovers a revision and binds its parameters. Instantiation is r
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-bind"
 ```
 
-The second runs the revision with a workload the test drives. A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered checkpoints (`ExternalRun.checkpoints()`), and the harness protocol is two bounded waits the run provides, `awaitEndpoints` and `arriveAndAwaitResume`, so the harness owns no wait loop. A wait returns at once, saying why, if the run ends or is cancelled first:
+Running a revision with your own implementation is the next step ([the consumer workflows](consumer-workflows.md#test-your-own-implementation)). A legacy-phase definition such as `produce.after-apply-response-loss-retry` revision 8 declares ordered phases and their checkpoints (`entry.phases()`); KESTREL walks them, so the code you supply is a `PhaseExecutor` that performs an operation with your client and reads back, and holds no checkpoint name, record value or readback position:
+
+```java title="BindOwnImplementationWorkflowTest.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java:bind-phases"
+```
+
+```java title="OrderPublisherPhases.java (excerpt)"
+--8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/OrderPublisherPhases.java:phase-executor"
+```
+
+When your code must own the control lane instead (arrive at each checkpoint and wait for the resume yourself), the run's bounded waits (`awaitEndpoints`, `arriveAndAwaitResume`) are the whole of the duty; see [external integration](external-harness.md). The table below is that lane's protocol for revision 8:
 
 | Phase of the definition | What your harness does |
 |---|---|
@@ -75,23 +85,12 @@ The second runs the revision with a workload the test drives. A legacy-phase def
 | `retried` | Send the second record (the fault applies to this Produce and the idempotent producer retries it), wait for its acknowledgement, arrive at `retried`; wait for the resume. |
 | final | Send the third record, read all three records back through your client, then complete the run with the readbacks you observed (`ExternalRun.Legacy.readback(...)`). Use `ExternalRun.Bare` only for a definition that declares no readback. |
 
-```java title="PackagedCatalogueTest.java (excerpt)"
---8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java:catalogue-external-run"
-```
+The phase executor above reads the records back through its own consumer when KESTREL asks it to, after the second and third sends, and the engine reports both. On the external lane, where you own the order, sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
 
-!!! note "The readback is judged"
-    A definition that declares a readback (a phase with a `readback`, its expected records at their actual offsets) is judged on what you report. Report, for each such phase by its zero-based position in the phase list, the records your client actually read (partition, offset, key, value) and the isolation you read under. KESTREL checks that they begin with the declared records, per topic-partition: exact offsets, keys (a null key is not an empty key) and values, under the declared isolation. A record after the declared prefix does not fail the check, and the check does not prove absence after the prefix; that is the job of an exact-state assertion. A run completed without the readback is `Invalid` and never `Passed`; a differing readback is `Failed`. Report what you read, never what you expect: a report built from the expected records proves nothing about your client.
+??? example "Complete file: BindOwnImplementationWorkflowTest.java"
 
-    Revisions that declared a readback without judging it (`produce.after-apply-response-loss-retry` revisions 1 to 4, `transaction.commit-abort-record-visibility` revisions 1 and 2, `produce.leader-move-retry` revision 1, `metadata.produce-fetch-roundtrip` revision 1 and `produce.after-apply-timeout-retry` revision 1) are retired ([#455](https://github.com/goodlabs-studio/kestrel-kafka/issues/455)); each has a replacement revision with the same workload. Requesting a retired revision fails as an unknown revision and never selects another.
-
-    The same holds for a typed actor plan: its `Readback`, `ReadTopics`, `ReadValuesWindow` (without a log witness) and `NoCommittedRecords` actions are judged on the records you report in `ActorCompletionReport.reads` (feature `scenario.actor-read.v1`). A missing read is `INVALID` and a differing one `FAILED`, and the entries that declare such a read are registered only at the revision that judges it (`produce.acknowledgment-modes` 3, the others 2). The exact-wire requests of a typed plan (`WireProduce`, `WireListOffset`, a partition read below Fetch v13, `GroupExchange`, `TransactionExchange`, `EstablishRouting`) are judged on the Kafka error code, and where it answers one the offset, of the response you actually received, reported in `ActorCompletionReport.wire_responses` (feature `scenario.actor-wire-response.v1`): a missing response is `INVALID`, a differing one `FAILED`, and the entries that declare one are registered only at the revision after that (one further than the read revision where the entry also reads). Report what you received, never what the plan expects. A definition you author yourself is held to the same rule: if its plan declares such reads or responses it must also state the assertion that judges them, and a definition that omits it is refused as invalid rather than run without the observation. The actions that stay ordinal-only (`Produce`, `SeedRecord`, `BeginTransaction`, `EndTransaction`, `AbandonTransaction`, `Metadata`, `WaitInterval`) are not individually verified by this; that is tracked in [#526](https://github.com/goodlabs-studio/kestrel-kafka/issues/526). Details: [portable workload contract](../../design/portable-workload-contract.md#typed-read-obligations-455).
-
-The example above reads the records back through its own consumer after the second and third sends and reports both. Sending records out of phase order is a common mistake; see [troubleshooting](../troubleshooting.md#the-harness-is-out-of-phase-order).
-
-??? example "Complete file: PackagedCatalogueTest.java"
-
-    ```java title="PackagedCatalogueTest.java (complete file)"
-    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/PackagedCatalogueTest.java"
+    ```java title="BindOwnImplementationWorkflowTest.java (complete file)"
+    --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/BindOwnImplementationWorkflowTest.java"
     ```
 
 ## Bind a definition with generated RPCs

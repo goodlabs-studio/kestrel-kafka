@@ -60,7 +60,7 @@ public final class ManagedExecutorRegistry {
      * {@link NoSuchElementException}; an executor whose actual client profile differs from the registered declaration is
      * refused before any client or backend exists ({@link IllegalStateException}).
      */
-    public ActorExecutor create(ActorExecutorProvider.Reference reference) {
+    public OperationBinding create(ActorExecutorProvider.Reference reference) {
         var registered = registered(reference);
         var executor = Objects.requireNonNull(registered.provider().create(), "provider executor");
         if (!registered.descriptor().clientProfile().equals(executor.clientProfile()))
