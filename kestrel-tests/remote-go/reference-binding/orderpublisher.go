@@ -31,6 +31,9 @@ const FlushCache = "flush-application-cache"
 // uses the client's idempotent producer and retries; a defective one does not and swallows the failure it cannot report.
 type OrderPublisher struct {
 	resilient bool
+	// cachesMetadata is a defect: a topic asked about before is answered from the product's own cache and nothing is reported of it.
+	cachesMetadata bool
+	askedMetadata  map[string]bool
 
 	mu         sync.Mutex
 	publishers map[string]*publisher
@@ -56,6 +59,13 @@ type queued struct {
 // NewOrderPublisher is the application; resilient says whether it recovers from a lost acknowledgement.
 func NewOrderPublisher(resilient bool) *OrderPublisher {
 	return &OrderPublisher{resilient: resilient, publishers: map[string]*publisher{}, flushed: map[string]bool{}}
+}
+
+// CacheMetadata makes the publisher answer a topic it has asked about before from its own cache and report nothing of that answer: a defect
+// KESTREL cannot tell from a skipped request, so it must never pass.
+func (p *OrderPublisher) CacheMetadata() *OrderPublisher {
+	p.cachesMetadata = true
+	return p
 }
 
 // Binding registers what the publisher can perform: the operations it knows how to do, and the product action it can perform at a pause.
@@ -244,6 +254,16 @@ func (p *OrderPublisher) wireMetadata(ctx context.Context, call *Call) (*remotev
 	response, err := request.RequestWith(wait, pub.client)
 	if err != nil {
 		return nil, err
+	}
+	p.mu.Lock()
+	cached := p.cachesMetadata && p.askedMetadata[name]
+	if p.askedMetadata == nil {
+		p.askedMetadata = map[string]bool{}
+	}
+	p.askedMetadata[name] = true
+	p.mu.Unlock()
+	if cached {
+		return nil, nil
 	}
 	observation := &remotev1.ActorWireMetadataObservation{Action: call.Ref, Topic: name}
 	for _, t := range response.Topics {

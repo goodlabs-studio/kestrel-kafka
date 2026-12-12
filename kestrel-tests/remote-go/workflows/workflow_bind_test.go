@@ -33,6 +33,7 @@ var (
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
 	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "9"}
 	leaderMoveRetry     = reference{"produce.leader-move-retry", "3"}
+	metadataIsolation   = reference{"metadata.late-topic-isolation", "2"}
 	unknownProducer     = reference{"produce.unknown-producer-recovery", "1"}
 	leaderMove          = reference{"produce.existing-client-leader-move", "2"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.

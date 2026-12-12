@@ -30,17 +30,21 @@ type equivalent struct {
 	file      string
 	ref       reference
 	resilient bool
+	// unreported is the consumer's defect of answering a repeated exact Metadata request from its own cache and reporting nothing of it.
+	unreported bool
 }
 
 var equivalents = []equivalent{
-	{"idempotent-produce", idempotentProduce, true},
-	{"held-head-pipeline", heldHead, true},
-	{"unknown-producer-recovery", unknownProducer, true},
-	{"existing-client-leader-move", leaderMove, true},
-	{"idempotent-produce-defective", idempotentProduce, false},
-	{"lost-acknowledgement-retry", lostAcknowledgement, true},
-	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false},
-	{"leader-move-retry", leaderMoveRetry, true},
+	{"idempotent-produce", idempotentProduce, true, false},
+	{"held-head-pipeline", heldHead, true, false},
+	{"unknown-producer-recovery", unknownProducer, true, false},
+	{"existing-client-leader-move", leaderMove, true, false},
+	{"idempotent-produce-defective", idempotentProduce, false, false},
+	{"lost-acknowledgement-retry", lostAcknowledgement, true, false},
+	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false},
+	{"leader-move-retry", leaderMoveRetry, true, false},
+	{"metadata-isolation", metadataIsolation, true, false},
+	{"metadata-isolation-unreported", metadataIsolation, true, true},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -74,6 +78,15 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		}
 	}
 	report := run.GetActorReport()
+	for _, actor := range report.GetActors() {
+		for _, m := range actor.GetWireMetadata() {
+			var partitions []string
+			for _, p := range m.GetPartitions() {
+				partitions = append(partitions, fmt.Sprintf("%d:%d", p.GetPartition(), p.GetErrorCode()))
+			}
+			fmt.Fprintf(&out, "metadata %s %s error=%d partitions=[%s] brokers=%d\n", refText(m.GetAction()), m.GetTopic(), m.GetTopicError(), strings.Join(partitions, " "), len(m.GetBrokers()))
+		}
+	}
 	for _, read := range report.GetReads() {
 		var records []string
 		for _, r := range read.GetRecords() {
@@ -122,6 +135,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 	update := os.Getenv("KESTREL_UPDATE_EQUIVALENCE") != ""
 	for i, experiment := range equivalents {
 		publisher := rb.NewOrderPublisher(experiment.resilient)
+		if experiment.unreported {
+			publisher.CacheMetadata()
+		}
 		binding := publisher.Binding()
 		d := s.instantiate(t, experiment.ref)
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration("order-publisher", "1.0.0"))
