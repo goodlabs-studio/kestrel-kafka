@@ -4587,40 +4587,75 @@ class HostContractTest {
                 .setSessionId(id).setIdempotencyKey("f").build()))).isEqualTo(RemoteProto.OperationState.SUCCEEDED);
     }
 
+    /** The catalogue as one vocabulary: every registered exact revision from the descriptors, each instantiated with its defaults. */
+    private List<RemoteProto.CatalogueScenario> defaultInstances(List<String> features) {
+        var descriptors = principal.catalogue.listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder()
+                .addRequiredFeatures("scenario.workload-contract.v1").build()).getDescriptorsList();
+        var instances = new java.util.ArrayList<RemoteProto.CatalogueScenario>();
+        for (var descriptor : descriptors) {
+            instances.add(principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().setId(descriptor.getId())
+                    .setRevision(descriptor.getRevision()).addAllRequiredFeatures(features).build()));
+        }
+        return instances;
+    }
+
+    @Test
+    void c252_theCatalogueIsOneVocabularyOfDescriptorsAndInstantiationAndTheTwoSupersededCallsNoLongerExistSoAnOldShapedCallIsNeverAnsweredByAnotherMeaning() {
+        for (var gone : List.of("ListScenarios", "DescribeScenario")) {
+            var method = io.grpc.MethodDescriptor.<com.google.protobuf.Empty, com.google.protobuf.Empty>newBuilder()
+                    .setType(io.grpc.MethodDescriptor.MethodType.UNARY).setFullMethodName("kestrel.remote.v1.Catalogue/" + gone)
+                    .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(com.google.protobuf.Empty.getDefaultInstance()))
+                    .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(com.google.protobuf.Empty.getDefaultInstance())).build();
+            var call = principal.catalogue.getChannel().newCall(method, principal.catalogue.getCallOptions());
+            StatusRuntimeException unimplemented = org.junit.jupiter.api.Assertions.assertThrows(StatusRuntimeException.class,
+                    () -> io.grpc.stub.ClientCalls.blockingUnaryCall(call, com.google.protobuf.Empty.getDefaultInstance()));
+            assertThat(unimplemented.getStatus().getCode()).as(gone).isEqualTo(io.grpc.Status.Code.UNIMPLEMENTED);
+        }
+        // The feature of the removed calls is no longer offered, and the surviving two are the whole catalogue: the descriptors name every
+        // registered exact revision, and instantiating each with its defaults gives the definition the Java catalogue binds.
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        assertThat(features).doesNotContain("scenario.catalogue.v1").contains("scenario.catalogue.descriptors.v1", "scenario.catalogue.instantiate.v1");
+        var instances = defaultInstances(features);
+        assertThat(instances.stream().map(i -> i.getId() + "@" + i.getRevision()).toList())
+                .isEqualTo(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors().stream()
+                        .map(d -> d.reference().id() + "@" + d.reference().revision()).toList());
+        assertThat(backend.sessions).as("discovery provisioned nothing").isEmpty();
+    }
+
     @Test
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
         var all = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(all).build());
-        assertThat(list.getScenariosList()).isNotEmpty().allSatisfy(s -> assertThat(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.contains(s.getId(), s.getRevision())).isTrue());
+        var list = defaultInstances(all);
+        assertThat(list).isNotEmpty().allSatisfy(s -> assertThat(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.contains(s.getId(), s.getRevision())).isTrue());
         // Revisions that are retired are not listed, and refused by exact request: the phase recipes of the first catalogue (#525, S7c) and the revisions whose Passed did not establish a declared client readback (#455).
         for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
                 Map.entry("transaction.commit-abort-record-visibility", "1"), Map.entry("produce.after-apply-response-loss-retry", "7"),
                 Map.entry("produce.after-apply-response-loss-retry", "8"), Map.entry("transaction.commit-abort-record-visibility", "4"),
                 Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "1"))) {
-            assertThat(list.getScenariosList()).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
-            assertThat(refusedWith(() -> principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+            assertThat(list).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
+            assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(retired.getKey()).setRevision(retired.getValue()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         }
-        for (var recipe : list.getScenariosList()) {
+        for (var recipe : list) {
             var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).addAllRequiredFeatures(all).build());
             assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
             assertThat(validatedRecipe.getRequiredCapabilityIdsList()).containsExactlyElementsOf(recipe.getRequiredCapabilityIdsList());
         }
-        var entry = list.getScenarios(0);
-        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(all).setId(entry.getId()).setRevision(entry.getRevision());
-        assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
+        var entry = list.get(0);
+        var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(all).setId(entry.getId()).setRevision(entry.getRevision());
+        assertThat(principal.catalogue.instantiateScenario(request.build())).isEqualTo(entry);
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                 .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(entry.getDefinitionDigest()).isEqualTo(validated.getDefinitionDigest());
         assertThat(entry.getRequiredCapabilityIdsList()).containsExactlyElementsOf(validated.getRequiredCapabilityIdsList());
         assertThat(entry.getDefinition().getRevision()).isEqualTo(entry.getRevision());
-        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().setRevision("unknown").build())))
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().setRevision("unknown").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
-        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().setHostInstanceId("old-instance").build())))
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().setHostInstanceId("old-instance").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_HOST_RESTARTED);
-        assertThat(refusedWith(() -> principal.catalogue.describeScenario(request.clone().addRequiredFeatures("scenario.catalogue.v99").build())))
+        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().addRequiredFeatures("scenario.catalogue.v99").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
-        assertThat(refusedWith(() -> session.catalogue.describeScenario(request.build())))
+        assertThat(refusedWith(() -> session.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNAUTHENTICATED);
         assertThat(backend.sessions).isEmpty();
     }
@@ -4643,7 +4678,7 @@ class HostContractTest {
             assertThat(wire.getParametersList().stream().map(RemoteProto.ParameterDecl::getName).toList())
                     .isEqualTo(expected.parameters().stream().map(p -> p.name()).toList());
             // The same metadata as the instantiated definition declares, from the single registration.
-            var instance = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+            var instance = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(wire.getId()).setRevision(wire.getRevision()).addAllRequiredFeatures(features).build());
             assertThat(instance.getDefinition().getParametersList()).isEqualTo(wire.getParametersList());
             assertThat(principal.catalogue.describeScenarioDescriptor(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
@@ -4668,7 +4703,7 @@ class HostContractTest {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         for (var entry : studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list()) {
             var inspected = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.inspect(entry.definition());
-            var wire = principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+            var wire = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(entry.id()).setRevision(entry.revision()).addAllRequiredFeatures(features).build());
             var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
                     .setDefinition(wire.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(features).build());
@@ -4683,9 +4718,9 @@ class HostContractTest {
     void catalogueManifestAgreesWithValidationAndRefusesUndeclaredFeaturesBeforeProvisioning() {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         assertThat(features).contains("scenario.definition-features.v1");
-        var listed = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(features).build());
-        assertThat(listed.getScenariosList()).hasSize(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().size());
-        for (var entry : listed.getScenariosList()) {
+        var listed = defaultInstances(features);
+        assertThat(listed).hasSize(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().size());
+        for (var entry : listed) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
             var instance = principal.catalogue.instantiateScenario(request.clone().addAllRequiredFeatures(features).build());
             var validation = RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(instance.getDefinition());
@@ -4706,8 +4741,12 @@ class HostContractTest {
             }
         }
         var reduced = features.stream().filter(f -> !f.equals("scenario.actor-workload.v1")).toList();
-        assertThat(principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(reduced).build()).getScenariosList())
-                .allMatch(e -> !e.getDefinition().getWorkload().hasActorPlan());
+        for (var entry : listed) {
+            if (!entry.getDefinition().getWorkload().hasActorPlan()) continue;
+            assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().setId(entry.getId())
+                    .setRevision(entry.getRevision()).addAllRequiredFeatures(reduced).build())))
+                    .as("a typed plan is never instantiated for a client that did not ask for the plan feature: " + entry.getId()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        }
         assertThat(backend.sessions).isEmpty();
     }
 
@@ -5076,10 +5115,9 @@ class HostContractTest {
 
     @Test
     void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputes() {
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(
-                principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
-        assertThat(list.getScenariosList()).isNotEmpty();
-        for (var recipe : list.getScenariosList()) {
+        var list = defaultInstances(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList());
+        assertThat(list).isNotEmpty();
+        for (var recipe : list) {
             var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(recipe.getId(), recipe.getRevision(), Map.of());
             assertThat(studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry))
                     .as(recipe.getId() + "@" + recipe.getRevision()).hasValue(recipe.getDefinitionDigest());
