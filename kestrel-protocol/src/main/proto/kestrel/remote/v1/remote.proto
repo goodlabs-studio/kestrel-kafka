@@ -1368,10 +1368,11 @@ service Faults {
   rpc ArmFault(ArmFaultRequest) returns (Operation);
   // Removes one rule the host armed. A mutation. Idempotent once it has succeeded.
   rpc DisarmFault(DisarmFaultRequest) returns (Operation);
-  // Removes every REQUEST rule armed through this service, continuing past failures. A mutation; its result is the report.
-  // It covers request rules only: a connection rule (ArmConnectionRule) is in a ledger of its own, is NOT disarmed by this
-  // call and stays armed until DisarmConnectionRule or the end of the session, so a clean report speaks for request rules
-  // and never for connection rules (owner decision of 2026-11-22: the separate ledger is retained provisionally).
+  // Removes every rule of the family `scope` names that was armed through this service, continuing past failures. A mutation;
+  // its result is the report. Without a scope it covers request rules only: a connection rule (ArmConnectionRule) is in a ledger
+  // of its own and is NOT disarmed by an unscoped call (owner decision of 2026-11-22: the separate ledger is retained
+  // provisionally), so a clean report speaks for the family it covered and never for another. Naming FAULT_SCOPE_CONNECTION_RULES
+  // or FAULT_SCOPE_ALL needs `fault.disarm-scope.v1`.
   rpc DisarmAllFaults(DisarmAllFaultsRequest) returns (Operation);
   // A bounded wait on one rule, replayed from the cursor arming returned, so an event that preceded the call is found. A read.
   rpc WaitFault(WaitFaultRequest) returns (WaitFaultResponse);
@@ -1793,10 +1794,30 @@ message DisarmAllFaultsRequest {
   string idempotency_key = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // Which family of rules this call covers (#525 S8, the Java `FaultLifecycle.disarmAll(Scope)`). Not set is
+  // FAULT_SCOPE_UNSPECIFIED, which is request rules only, exactly as before the field existed, so a retry identity and every
+  // existing caller are unchanged. A caller that sets a scope must list `fault.disarm-scope.v1` in `required_features`: a host
+  // that does not know the field would silently read it as request rules only, and a caller that asked for CONNECTION_RULES or ALL
+  // must be refused rather than told that nothing is armed. An unknown scope value is INVALID_ARGUMENT, never read as another one.
+  FaultScope scope = 5;
 }
 
-// The report of DisarmAllFaults, which covers REQUEST rules only; a connection rule is neither listed in `disarmed` nor in
-// `residual` and stays armed (it is disarmed with DisarmConnectionRule or by the end of the session).
+// The family of rules a DisarmAllFaults covers (feature `fault.disarm-scope.v1`). The two families share one rule-id namespace
+// and have ledgers of their own, so a report speaks only for the family it covered: a clean report of REQUEST_RULES says nothing
+// about a connection rule, and only ALL says that nothing armed through the service is left.
+enum FaultScope {
+  // Request rules only: the behaviour of the call before it had a scope (owner decision of 2026-11-22). Not an error.
+  FAULT_SCOPE_UNSPECIFIED = 0;
+  FAULT_SCOPE_REQUEST_RULES = 1;
+  // Connection rules only (feature `fault.connection.v1` also applies).
+  FAULT_SCOPE_CONNECTION_RULES = 2;
+  // Both families, disarmed in one report.
+  FAULT_SCOPE_ALL = 3;
+}
+
+// The report of DisarmAllFaults, which covers the family its `scope` names (REQUEST rules when none is named); a connection rule
+// is neither listed in `disarmed` nor in `residual` unless the scope covers it, and otherwise stays armed (it is disarmed with
+// DisarmConnectionRule, with a scope that covers it, or by the end of the session).
 // The report: it is the answer, so the operation SUCCEEDED even when some rule could not be disarmed. A reader that wants
 // "nothing armed" checks that `residual` is empty, and never reads the operation state alone (TIER 2: a non-empty residual
 // is never a clean disarm). Requests a rule had already matched are unaffected by a disarm.

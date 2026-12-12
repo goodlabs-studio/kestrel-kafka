@@ -27,6 +27,8 @@ import studio.goodlabs.kafka.kestrel.application.port.in.FaultWait;
 import studio.goodlabs.kafka.kestrel.application.port.in.FinishedTrace;
 import studio.goodlabs.kafka.kestrel.api.ExecutionTarget;
 import studio.goodlabs.kafka.kestrel.api.Kestrel;
+import studio.goodlabs.kafka.kestrel.api.authoring.Faults;
+import studio.goodlabs.kafka.kestrel.api.authoring.Selectors;
 import studio.goodlabs.kafka.kestrel.domain.capability.CapabilityId;
 import studio.goodlabs.kafka.kestrel.domain.capability.CoreCapabilities;
 import studio.goodlabs.kafka.kestrel.domain.capability.ObservationCapabilities;
@@ -35,12 +37,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification;
 import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
-import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
-import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
-import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
-import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
-import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleId;
 import studio.goodlabs.kafka.kestrel.domain.kafka.KnownKafkaIds;
 
@@ -78,10 +75,8 @@ class FirstClusterTest {
     @Test
     void recoversFromOneBeforeApplyError(@TempDir Path cache) throws Exception {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("orders", 1)), KafkaTarget.of(3, 7));
-        var rule = new FaultRule(new RuleId("first-produce"),
-                RequestSelector.of(KnownKafkaIds.PRODUCE, "orders", 0,
-                        new Occurrence(1, OccurrenceScope.TOPIC_PARTITION)),
-                RequestPhase.BEFORE_APPLY, new RuleAction.ReturnError(KnownKafkaIds.NOT_LEADER_OR_FOLLOWER));
+        var rule = Faults.failBeforeApply(new RuleId("first-produce"),
+                Selectors.produce("orders", 0).build(), KnownKafkaIds.NOT_LEADER_OR_FOLLOWER);
         var request = ClusterRequest.of(spec)
                 .requiring(rule.requiredCapabilities().toArray(CapabilityId[]::new))
                 .requiring(CoreCapabilities.OBSERVATION, ObservationCapabilities.FAULT_APPLIED,
@@ -91,7 +86,7 @@ class FirstClusterTest {
                 .defaultTarget(new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())))
                 .build();
              ClusterHandle cluster = kestrel.clusters().open(request)) {
-            try (var fault = cluster.faultLifecycle().arm(rule)) {
+            try (var fault = cluster.faults().arm(rule)) {
                 var config = new Properties();
                 config.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, cluster.bootstrapEndpoints().asBootstrapServers());
                 config.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
@@ -112,7 +107,7 @@ class FirstClusterTest {
                 assertEquals(rule.id(), applied.ruleId());
                 assertEquals(RequestPhase.BEFORE_APPLY, applied.phase());
             }
-            assertTrue(cluster.faultLifecycle().armed().isEmpty(), "tracked rule must be removed");
+            assertTrue(cluster.faults().armed().isEmpty(), "tracked rule must be removed");
             var complete = assertInstanceOf(FinishedTrace.Complete.class, cluster.finish());
             long applications = complete.trace().events().stream()
                     .filter(ScenarioEvent.FaultApplied.class::isInstance)

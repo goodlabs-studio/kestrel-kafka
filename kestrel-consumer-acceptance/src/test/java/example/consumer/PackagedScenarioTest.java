@@ -31,6 +31,8 @@ import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioFailedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.ScenarioNotVerifiedError;
 import studio.goodlabs.kafka.kestrel.adapters.junit5.Scenarios;
 import studio.goodlabs.kafka.kestrel.api.ScenarioBuilder;
+import studio.goodlabs.kafka.kestrel.api.authoring.Faults;
+import studio.goodlabs.kafka.kestrel.api.authoring.Selectors;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ApplicationAssertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
@@ -46,8 +48,6 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget;
 import studio.goodlabs.kafka.kestrel.domain.event.ScenarioEvent;
 import studio.goodlabs.kafka.kestrel.domain.fault.FaultRule;
-import studio.goodlabs.kafka.kestrel.domain.fault.Occurrence;
-import studio.goodlabs.kafka.kestrel.domain.fault.OccurrenceScope;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestPhase;
 import studio.goodlabs.kafka.kestrel.domain.fault.RequestSelector;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
@@ -117,17 +117,13 @@ class PackagedScenarioTest {
 
     // --8<-- [start:scenario-recovers]
     private static RequestSelector produce(int nth) {
-        return RequestSelector.of(
-                KnownKafkaIds.PRODUCE, "orders", 0, new Occurrence(nth, OccurrenceScope.TOPIC_PARTITION));
+        return Selectors.produce("orders", 0).nth(nth).build();
     }
 
     /** A retriable error on the first Produce, then a wait until the client has sent a Produce again. */
     private static Scenario recovers() {
-        FaultRule notLeaderOnTheFirstProduce = new FaultRule(
-                new RuleId("not-leader-once"),
-                produce(1),
-                RequestPhase.BEFORE_APPLY,
-                new RuleAction.ReturnError(KnownKafkaIds.NOT_LEADER_OR_FOLLOWER));
+        FaultRule notLeaderOnTheFirstProduce = Faults.failBeforeApply(
+                new RuleId("not-leader-once"), produce(1), KnownKafkaIds.NOT_LEADER_OR_FOLLOWER);
         return ScenarioBuilder.named("produce-recovers-from-a-retriable-error")
                 .cluster(SPEC)
                 .steps(new Step.Inject(notLeaderOnTheFirstProduce),

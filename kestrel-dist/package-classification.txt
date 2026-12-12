@@ -17,6 +17,7 @@ public studio.goodlabs.kafka.kestrel.domain..
 public studio.goodlabs.kafka.kestrel.application.port..
 public studio.goodlabs.kafka.kestrel.bootstrap
 public studio.goodlabs.kafka.kestrel.api
+public studio.goodlabs.kafka.kestrel.api.authoring
 # The canonical definition codec (#525, O3): only its protobuf-free facade is API; its encoder, decoders and digest are internal.
 public studio.goodlabs.kafka.kestrel.definition
 public studio.goodlabs.kafka.kestrel.adapters.compatibility

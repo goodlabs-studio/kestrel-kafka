@@ -38,13 +38,13 @@ This checks the acknowledged send, the recorded applied phase, one fault applica
 |---|---|---|
 | Open | `kestrel.clusters().open(...)` / `tryOpen(...)` | `Sessions.CreateSession` |
 | Connect workload | `bootstrapEndpoints()` | `Opened.bootstrap_servers` |
-| Install and manage tracked faults | `faultLifecycle()` | `Faults.ArmFault`, `WaitFault`, `DisarmAllFaults` |
+| Install and manage tracked faults | `faults()` (`arm`, `awaitHeld`, `armed(scope)`, `disarmAll(scope)`) | `Faults.ArmFault`, `ArmConnectionRule`, `WaitFault`, `ReleaseHold`, `DisarmAllFaults` (with `scope`) |
 | Apply a cluster change | `mutations()` | `Cluster.ExecuteMutation` |
 | Wait for evidence | `events()` | `Events.Await` / `Subscribe` |
 | Inspect state | `state().snapshot(...)` | `State.ReadState` |
 | Finish evidence and release | `finish()` | `Sessions.FinishSession` |
 | Release without finishing evidence | `close()` | `Sessions.CloseSession` |
 
-Prefer the tracked fault lifecycle to the raw `faults()` port: raw rules are not included in the lifecycle ledger or its disarm-all report. For negative evidence claims, finish instead of just closing, and require a complete trace. Capture state witnesses before ending the session. If an operation has an uncertain effect, resolve or fail the experiment; do not treat a timeout as proof of non-application.
+`cluster.faults()` is the tracked lifecycle and the ordinary path. A connection rule has its own handle (`ConnectionRuleHandle`, whose only evidence is a refusal), a hold rule's hold is a handle of its own (`awaitHeld`, then `release()` with an explicit outcome; disarming the rule never releases it), and `disarmAll(scope)` covers `REQUEST_RULES`, `CONNECTION_RULES` or `ALL`, with residuals reported rather than hidden. The raw port is the explicit `spi().rawFaults()`: raw rules are not included in the lifecycle ledger or its disarm-all report. Build the rule with the factories, which name the phase in the method: `Faults.failBeforeApply(id, Selectors.produce("orders", 0).build(), code)`, `Faults.loseResponseAfterApply`, `Faults.holdRequest`, `Faults.withholdResponse`, `Faults.patchResponse`. For negative evidence claims, finish instead of just closing, and require a complete trace. Capture state witnesses before ending the session. If an operation has an uncertain effect, resolve or fail the experiment; do not treat a timeout as proof of non-application.
 
 For a full fault experiment, see [lost acknowledgements](../recipes/lost-acknowledgement.md). For an external harness, including network reachability, idempotency and cleanup, see [external integration](external-harness.md).

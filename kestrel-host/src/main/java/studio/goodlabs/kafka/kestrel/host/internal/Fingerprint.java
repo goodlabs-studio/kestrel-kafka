@@ -238,8 +238,12 @@ final class Fingerprint {
         return sha256("release-hold/v1\n" + framed(sessionId) + framed(ruleId));
     }
 
-    static String ofDisarmAll(String sessionId) {
-        return sha256("disarm-all/v1\n" + framed(sessionId));
+    /** Request rules only keeps the identity the call had before it had a scope, so a retry across the upgrade is the same request. */
+    static String ofDisarmAll(String sessionId, studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle.Scope scope) {
+        if (scope == studio.goodlabs.kafka.kestrel.application.port.in.FaultLifecycle.Scope.REQUEST_RULES) {
+            return sha256("disarm-all/v1\n" + framed(sessionId));
+        }
+        return sha256("disarm-all/v2\n" + framed(sessionId) + framed(scope.name()));
     }
 
     private static String verifier(RemoteProto.CredentialVerifier verifier) {
