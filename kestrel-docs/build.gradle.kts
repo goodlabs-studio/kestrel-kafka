@@ -74,19 +74,17 @@ dependencies {
 // The classification is the one list of what is public API (ADR-0008, #114). It is read, never copied.
 val classification = repoRoot.file("kestrel-dist/package-classification.txt")
 
-fun parseClassification(): Pair<List<String>, List<String>> {
-    val publicPatterns = mutableListOf<String>()
-    val internalPatterns = mutableListOf<String>()
-    classification.asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach { line ->
+/** One line of the classification: the kind (an API level, or internal) and the package pattern. */
+class ClassificationEntry(val kind: String, val pattern: String)
+
+fun parseClassification(): List<ClassificationEntry> =
+    classification.asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { line ->
         val parts = line.split(Regex("\\s+"), limit = 2)
-        when (parts[0]) {
-            "public" -> publicPatterns += parts[1]
-            "internal" -> internalPatterns += parts[1]
-            else -> throw GradleException("package-classification.txt: unknown kind '${parts[0]}' in: $line")
+        if (parts[0] !in listOf("public-consumer", "public-authoring", "public-spi", "internal")) {
+            throw GradleException("package-classification.txt: unknown kind '${parts[0]}' in: $line")
         }
+        ClassificationEntry(parts[0], parts[1])
     }
-    return publicPatterns to internalPatterns
-}
 
 // The same meaning as the ArchUnit package patterns the architecture tests use: a name is that package,
 // `x..` is x and everything below it, and `..x..` is any package with a segment x.
@@ -97,7 +95,8 @@ fun packageMatches(pkg: String, pattern: String): Boolean = when {
     else -> pkg == pattern
 }
 
-class Surface(val id: String, val title: String, val patterns: List<String>)
+/** A surface documents the packages of the API levels it lists: the consumer API is the consumer and authoring levels, the SPI is the spi level. */
+class Surface(val id: String, val title: String, val levels: Set<String>, val patterns: List<String>)
 
 // Which public package belongs to which surface. The classification says what is public; this says what each
 // public package is FOR. A public package that is in none of the surfaces (or in two) fails the build, so a new
@@ -105,36 +104,40 @@ class Surface(val id: String, val title: String, val patterns: List<String>)
 val rootPackage = "studio.goodlabs.kafka.kestrel"
 val surfaces = listOf(
     Surface(
-        "java-api", "Java consumer API",
+        "java-api", "Java consumer API", setOf("public-consumer", "public-authoring"),
         listOf(
-            "$rootPackage.domain..", "$rootPackage.application.port.in", "$rootPackage.bootstrap",
+            "$rootPackage.domain..", "$rootPackage.application.port", "$rootPackage.application.port.in", "$rootPackage.bootstrap",
             "$rootPackage.adapters.junit5", "$rootPackage.api", "$rootPackage.api.authoring",
             // the canonical definition digest of a run's provenance (#525)
             "$rootPackage.definition",
-            // the optional native Kafka client executor of the managed Java actor API (an OperationBinding)
-            "$rootPackage.adapters.kafkaactors",
         ),
     ),
     Surface(
-        "backend-spi", "Backend SPI and adapters",
+        "backend-spi", "Backend SPI and adapters", setOf("public-spi"),
         listOf(
-            "$rootPackage.application.port.out", "$rootPackage.adapters.compatibility", "$rootPackage.adapters.grpc",
+            "$rootPackage.application.port.out", "$rootPackage.api.spi", "$rootPackage.adapters.compatibility", "$rootPackage.adapters.grpc",
+            // the optional native Kafka client executor of the managed Java actor API (an OperationBinding)
+            "$rootPackage.adapters.kafkaactors",
             // the real Kafka backend (ADR-0021): its provider, the provisioner port, and the managed provisioner
             "$rootPackage.backends.kafka", "$rootPackage.backends.kafka.managed",
         ),
     ),
-    Surface("remote-host", "Remote host (Java)", listOf("$rootPackage.host")),
+    // The host is a runnable composition, not a library surface: it is classified consumer (nothing of it is stable API) and has its own page.
+    Surface("remote-host", "Remote host (Java)", setOf("public-consumer"), listOf("$rootPackage.host")),
 )
 
 fun publicSourcesBySurface(): Map<String, List<File>> {
-    val (publicPatterns, internalPatterns) = parseClassification()
+    val entries = parseClassification()
+    val publicEntries = entries.filter { it.kind != "internal" }
+    val internalPatterns = entries.filter { it.kind == "internal" }.map { it.pattern }
     val result = surfaces.associate { it.id to mutableListOf<File>() }
     for (path in sourceModules) {
         val dir = rootProject.project(path).projectDir.resolve("src/main/java")
         if (!dir.isDirectory) continue
         for (file in dir.walkTopDown().filter { it.isFile && it.extension == "java" }.sortedBy { it.path }) {
             val pkg = file.parentFile.relativeTo(dir).path.replace(File.separatorChar, '.')
-            val isPublic = publicPatterns.any { packageMatches(pkg, it) } && internalPatterns.none { packageMatches(pkg, it) }
+            val levels = publicEntries.filter { packageMatches(pkg, it.pattern) }.map { it.kind }.toSet()
+            val isPublic = levels.isNotEmpty() && internalPatterns.none { packageMatches(pkg, it) }
             if (!isPublic) continue
             val owners = surfaces.filter { s -> s.patterns.any { packageMatches(pkg, it) } }
             if (owners.size != 1) {
@@ -143,7 +146,16 @@ fun publicSourcesBySurface(): Map<String, List<File>> {
                         "(${owners.map { it.id }}); it must belong to exactly one: assign it in kestrel-docs/build.gradle.kts",
                 )
             }
-            result.getValue(owners.single().id) += file
+            // The surface and the level agree: the SPI page documents spi packages and the consumer page consumer and authoring ones, so a
+            // package cannot be reclassified in the one file and keep documenting itself on the other audience's page.
+            val surface = owners.single()
+            if (!surface.levels.containsAll(levels)) {
+                throw GradleException(
+                    "kestrel-docs: public package '$pkg' is classified $levels but belongs to the documentation surface '${surface.id}' " +
+                        "(${surface.levels}); classify it or assign it in kestrel-docs/build.gradle.kts",
+                )
+            }
+            result.getValue(surface.id) += file
         }
     }
     return result

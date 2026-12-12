@@ -15,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ParameterResolutionException;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.testkit.engine.EngineTestKit;
-import org.opentest4j.AssertionFailedError;
 import org.opentest4j.TestAbortedException;
 
 /**
@@ -95,15 +94,15 @@ class KestrelExtensionTest {
         TestExecutionResult result = run(Fixtures.NoAnnotation.class).get("test(Scenarios)");
 
         assertThat(result.getStatus()).isEqualTo(TestExecutionResult.Status.FAILED);
-        assertThat(thrown(result)).isInstanceOf(ParameterResolutionException.class).hasMessageContaining("@Kestrel(backend");
+        assertThat(thrown(result)).isInstanceOf(ParameterResolutionException.class).hasMessageContaining("@KestrelTest(backend");
     }
 
     @Test
-    void anUnknownBackendFailsListingTheOnesThereAre() {
+    void anUnknownBackendIsInvalidNeverSkippableAndListsTheOnesThereAre() {
         TestExecutionResult result = run(Fixtures.UnknownBackend.class).get("test(Scenarios)");
 
         assertThat(result.getStatus()).isEqualTo(TestExecutionResult.Status.FAILED);
-        assertThat(thrown(result)).isNotInstanceOf(TestAbortedException.class).isNotInstanceOf(AssertionFailedError.class)
+        assertThat(thrown(result)).isInstanceOf(ScenarioNotVerifiedError.class).isNotInstanceOf(TestAbortedException.class)
                 .hasMessageContaining("no backend named 'no-such-backend'").hasMessageContaining("inmemory-stub");
     }
 

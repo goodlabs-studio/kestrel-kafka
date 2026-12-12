@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.in;
 
+import studio.goodlabs.kafka.kestrel.application.port.Spi;
 import studio.goodlabs.kafka.kestrel.application.port.out.ClusterSession;
 import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
 
@@ -14,6 +15,7 @@ import studio.goodlabs.kafka.kestrel.application.port.out.FaultInjectionPort;
  * handle: a rule armed through {@link #rawFaults()} is invisible to {@code ClusterHandle.faults()}, and the caller disarms it.
  * The handle still owns the session: it is closed by {@code ClusterHandle.close()} and not by the caller.
  */
+@Spi
 public interface ClusterSpi {
 
     /**

@@ -22,7 +22,7 @@ import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl
 import studio.goodlabs.kafka.kestrel.domain.outcome.StepResult;
 import studio.goodlabs.kafka.kestrel.application.port.out.BackendError;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
-import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
+import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;

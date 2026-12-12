@@ -5,6 +5,7 @@
 
 package studio.goodlabs.kafka.kestrel.application.port.out;
 
+import studio.goodlabs.kafka.kestrel.application.port.Consumer;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.BootstrapEndpoints;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -56,6 +57,7 @@ public interface WorkloadDriver {
     }
 
     /** The selected run's mandatory checkpoints. Only the workload thread may arrive. */
+    @Consumer
     interface Checkpoints {
         java.util.List<String> names();
 

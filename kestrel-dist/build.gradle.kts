@@ -425,9 +425,12 @@ fun packagePatternRegex(pattern: String): Regex {
     return Regex(sb.toString())
 }
 
+/** The kinds of an entry: the three API levels (consumer, authoring, spi; ADR-0008) and internal. Whether a package is public is all this check needs of them. */
+val packageClassificationKinds = listOf("public-consumer", "public-authoring", "public-spi", "internal")
+
 fun parsePackageRules(lines: List<String>): List<PackageRule> = lines.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { line ->
     val parts = line.split(Regex("\\s+"))
-    if (parts.size != 2 || parts[0] !in listOf("public", "internal")) throw GradleException("package-classification.txt: not '<public|internal> <pattern>': $line")
+    if (parts.size != 2 || parts[0] !in packageClassificationKinds) throw GradleException("package-classification.txt: not '<${packageClassificationKinds.joinToString("|")}> <pattern>': $line")
     PackageRule(parts[1], parts[0] == "internal", packagePatternRegex(parts[1]))
 }
 
@@ -488,7 +491,7 @@ val verifyPackageClassificationBites by tasks.registering {
         }
         val clean = jar("clean.jar", k + "domain/event/A.class", k + "application/port/out/B.class", k + "bootstrap/C.class",
             k + "adapters/grpc/D.class", k + "adapters/grpc/internal/launcher/E.class", k + "adapters/grpc/wire/F.class",
-            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/H.class", "META-INF/MANIFEST.MF", "module-info.class")
+            k + "application/service/G.class", "META-INF/versions/21/" + k + "domain/scenario/H.class", "META-INF/MANIFEST.MF", "module-info.class")
         val expectations = mapOf(
             "an unknown package" to (jar("unknown.jar", k + "domain/event/A.class", k + "surprise/Oops.class") to "studio.goodlabs.kafka.kestrel.surprise"),
             "a package below an exactly designated one" to (jar("below.jar", k + "bootstrap/sub/Oops.class") to "studio.goodlabs.kafka.kestrel.bootstrap.sub"),
@@ -503,7 +506,7 @@ val verifyPackageClassificationBites by tasks.registering {
             if (found.size != 1 || !found.single().contains("'${fixture.second}'")) problems += "$what was not reported as exactly '${fixture.second}': $found"
         }
         // The matcher's semantics, which the architecture tests (ArchUnit's matcher) must agree with.
-        val sample = parsePackageRules(listOf("public a.b..", "public a.c", "internal ..internal..", "internal ..x.y.."))
+        val sample = parsePackageRules(listOf("public-consumer a.b..", "public-spi a.c", "internal ..internal..", "internal ..x.y.."))
         for ((pkg, kind) in listOf("a.b" to "public", "a.b.c" to "public", "a.c" to "public", "a.c.d" to "unclassified", "a.b.internal" to "internal",
             "internal" to "internal", "a.internal.z" to "internal", "q.x.y" to "internal", "q.x.y.z" to "internal", "q.x" to "unclassified", "ab" to "unclassified")) {
             if (classifyPackage(sample, pkg) != kind) problems += "classifying '$pkg' gave ${classifyPackage(sample, pkg)}, expected $kind"
