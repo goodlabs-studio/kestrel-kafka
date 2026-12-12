@@ -315,6 +315,25 @@ func (tr *tally) intercept(ctx context.Context, method string, req, reply any, c
 			}
 		}
 		return err
+	case *remotev1.CreateBoundRunRequest:
+		// The third creation rpc, in the same key space and under the same accounting as the other two: a run a test made is a run it ends.
+		tr.takeRunSlot()
+		c := proto.Clone(r).(*remotev1.CreateBoundRunRequest)
+		c.IdempotencyKey = tr.own(c.IdempotencyKey)
+		tr.mu.Lock()
+		tr.pendingRuns[r.IdempotencyKey] = true
+		tr.mu.Unlock()
+		err := invoker(ctx, method, c, reply, cc, opts...)
+		if op, ok := reply.(*remotev1.Operation); ok && err == nil {
+			tr.unown(op)
+			if id := op.GetCreateRun().GetRunId(); id != "" {
+				tr.mu.Lock()
+				tr.runs[id] = false
+				delete(tr.pendingRuns, r.IdempotencyKey)
+				tr.mu.Unlock()
+			}
+		}
+		return err
 	case *remotev1.GetRunRequest, *remotev1.CancelRunRequest:
 		err := invoker(ctx, method, req, reply, cc, opts...)
 		if run, ok := reply.(*remotev1.Run); ok && err == nil && run.GetState() == remotev1.RunState_RUN_STATE_TERMINAL {

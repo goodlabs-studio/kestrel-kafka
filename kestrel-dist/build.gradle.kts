@@ -856,7 +856,7 @@ fun requireSidecarFromPin(tmp: File) {
 // B1 (#54, G4): the Go suite of the shared consumer contract, run against the host from the PINNED artifacts only. The Go toolchain
 // runs the test itself and builds nothing of KESTREL.
 val acceptPinnedRemote by tasks.registering(Exec::class) {
-    description = "Runs the Go consumer-contract suite against the host launched from the verified pin."
+    description = "Runs the Go consumer-contract suite and the consumer workflows against the host launched from the verified pin."
     group = "verification"
     dependsOn(consumePin)
     workingDir = rootProject.file("kestrel-tests/remote-go")
@@ -868,7 +868,8 @@ val acceptPinnedRemote by tasks.registering(Exec::class) {
         // follow the processor count as go test's default does: starved of CPU, a producer's 30 second deadline fails a test that
         // is correct. -Pkestrel.goParallel raises it, as it does for :kestrel-tests:remote-go:goTest.
         val parallel = providers.gradleProperty("kestrel.goParallel").orElse("2").get()
-        commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...")
+        // The workflows run beside the contract rows: W2r and W2x bind a real franz-go product to catalogue experiments through the pin's host (#525, S7b).
+        commandLine("go", "test", "-count=1", "-parallel", parallel, "./conformance/...", "./workflows/...")
     }
     doLast { requireSidecarFromPin(scratch.get().asFile) }
 }

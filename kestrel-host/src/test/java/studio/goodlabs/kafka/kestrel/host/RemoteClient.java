@@ -45,6 +45,7 @@ final class RemoteClient {
     final FaultsGrpc.FaultsBlockingStub faults;
     final ClusterGrpc.ClusterBlockingStub cluster;
     final ScenariosGrpc.ScenariosBlockingStub scenarios;
+    final ScenariosGrpc.ScenariosStub scenariosAsync;
     final CatalogueGrpc.CatalogueBlockingStub catalogue;
 
     RemoteClient(ManagedChannel channel, String secret) {
@@ -62,6 +63,7 @@ final class RemoteClient {
         faults = FaultsGrpc.newBlockingStub(channel).withInterceptors(attach);
         cluster = ClusterGrpc.newBlockingStub(channel).withInterceptors(attach);
         scenarios = ScenariosGrpc.newBlockingStub(channel).withInterceptors(attach);
+        scenariosAsync = ScenariosGrpc.newStub(channel).withInterceptors(attach);
         catalogue = CatalogueGrpc.newBlockingStub(channel).withInterceptors(attach);
     }
 

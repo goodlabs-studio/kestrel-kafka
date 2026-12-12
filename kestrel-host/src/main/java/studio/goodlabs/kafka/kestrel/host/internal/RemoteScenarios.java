@@ -131,10 +131,15 @@ final class RemoteScenarios {
 
     /** A plan bound to a target: the effective scenario (the definition's with the target's cluster settings) and the creation identity. */
     record Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest,
-            Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed) {
+            Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed, Optional<BindingDeclarations.Decoded> bound) {
 
         Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest) {
-            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, Optional.empty());
+            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, Optional.empty(), Optional.empty());
+        }
+
+        Launch(Plan plan, Target target, Scenario scenario, String fingerprint, boolean retainEvidence, RemoteProto.ActorBinding actorBinding, RemoteProto.ActorWorkload actorWorkload, String bindingDigest,
+                Optional<studio.goodlabs.kafka.kestrel.api.ActorExecutorProvider.Descriptor> managed) {
+            this(plan, target, scenario, fingerprint, retainEvidence, actorBinding, actorWorkload, bindingDigest, managed, Optional.empty());
         }
 
         RemoteProto.ExecutionProvenance provenance() {
@@ -142,6 +147,8 @@ final class RemoteScenarios {
             var wire = RemoteProto.ExecutionProvenance.newBuilder().setBackend(target.backend());
             // Fixed at admission and present only on a managed run; the profile is a declaration, not wire evidence.
             managed.ifPresent(descriptor -> wire.setManagedExecutor(managedExecutor(descriptor)));
+            // Fixed at admission and present only on a bound run: what the consumer declared (its name and version are its own words).
+            bound.ifPresent(declaration -> wire.setBinding(declaration.provenance()));
             return wire.build();
         }
     }
@@ -238,6 +245,19 @@ final class RemoteScenarios {
                 + "@" + descriptor.reference().revision();
         return new Launch(plan, target, base.scenario(), fingerprint, base.retainEvidence(), null, request.getDefinition().getWorkload().getActorPlan(), "",
                 Optional.of(descriptor));
+    }
+
+    /**
+     * Binds a plan to a target for a run whose operations a remote consumer performs through a binding session. There is no external actor
+     * binding and no provider: the consumer is the client and the host invokes it. The request identity extends the creation identity with the
+     * lane and the digest of the declaration, so a replay on another lane, or with another declaration, is a conflict and never a second run.
+     */
+    static Launch launchBound(RemoteProto.CreateBoundRunRequest request, Plan plan, Target target, BindingDeclarations.Decoded declaration) {
+        var asRun = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(request.getIdempotencyKey())
+                .setDefinition(request.getDefinition()).setTarget(request.getTarget()).setEvidencePolicy(request.getEvidencePolicy()).build();
+        var base = launchWithoutBinding(asRun, plan, target);
+        return new Launch(plan, target, base.scenario(), base.fingerprint() + ":bound:" + declaration.digest(), base.retainEvidence(), null,
+                request.getDefinition().getWorkload().getActorPlan(), declaration.digest(), Optional.empty(), Optional.of(declaration));
     }
 
     private static Launch launchWithoutBinding(RemoteProto.CreateRunRequest request, Plan plan, Target target) {

@@ -1,0 +1,13 @@
+experiment produce.existing-client-leader-move 2
+digest sha-256:ed9f912b53d8dc91ffa87a91d20d4cc6d05ac0a9b50ba3c40fd4a2a54e3d3b4b
+outcome PASSED
+assertion complete log values at physical true
+assertion required actor reads true
+assertion route changed and recovered for orders-0 true
+lane arrived:moved
+lane resumed:moved
+lane arrived:recovered
+lane resumed:recovered
+lane arrived:final-route
+lane resumed:final-route
+read #9 READBACK READ_UNCOMMITTED [0@0=prime 0@1=after-move]

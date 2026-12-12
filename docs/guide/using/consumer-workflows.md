@@ -47,6 +47,39 @@ The defective publisher is judged `Failed` by the engine's retry-identity and st
 
 A plan that awaits an external barrier is never bindable, whoever the binding is: no action of a plan signals a barrier, so a binding could signal one only by knowing the recipe. Run such a plan on the external lane.
 
+## Test your own implementation from another language
+
+A consumer that is not on the JVM binds its implementation the same way, and the host does the orchestrating (#525 S7b, feature `scenario.binding-session.v1`). You register the operations your implementation can perform, create the run with `CreateBoundRun`, and serve one bidirectional stream, `OpenBindingSession`. The host owns the sequence, the pauses, the faults, the witnesses and the verdict; it invokes you **one operation at a time**, handing you the inputs of that operation (never what the experiment expects to observe, never the recipe, a checkpoint or the next action), and you answer with what you actually observed as a typed receipt. No code is transferred, and you send no completion: the verdict is `Run.outcome`. The consumer below is test code on the generated bindings alone (`kestrel-tests/remote-go/reference-binding`): a small order publisher on an unmodified Kafka client that registers what it can do and holds no catalogue identity, pause name, record value or readback position (a test scans its source for them).
+
+```go
+--8<-- "kestrel-tests/remote-go/reference-binding/orderpublisher.go:binding-registration"
+```
+
+Running an experiment the host selects is a declaration, a preflight, a creation and serving the session; the same registration runs every experiment whose operations it declares:
+
+```go
+--8<-- "kestrel-tests/remote-go/workflows/workflow_bind_test.go:bind-remote"
+```
+
+`PreflightRun` accepts the same declaration (`remote_binding`) and is answered by the same admission as the Java `operations(binding, interventions...)` request: an operation you did not register is `Unsupported` at `PREFLIGHT` naming the actions, a choice that is not one of the definition's checkpoints is `Invalid`, and a recipe with no typed actor plan (a legacy phase recipe or an untyped external workload) has no remote binding at all and is `Unsupported` at `PREFLIGHT` (run it on the external lane until it has a typed successor revision). Nothing is provisioned until your consumer has attached.
+
+**The session is explicit, and it never repeats an effect that may have happened.** You journal each delivery before you acknowledge it and acknowledge it (`DeliveryAck`, which is not a receipt and never evidence) before you act. If the stream drops you reattach at a higher epoch, which fences the session before it, and say from your own journal where you stand. A delivery is redelivered only when the same process, which holds the journal, attests that it never acted on it; in every other case (a fresh process, a lost journal, an acknowledged delivery) the effect is unknown and the run ends `InfrastructureError`, never `Passed`, and the operation is never run again.
+
+| What happens | Outcome | Where |
+|---|---|---|
+| the consumer never attaches within the host's attach bound | `InfrastructureError`, nothing provisioned | `binding never attached` |
+| a receipt is missing where the plan requires one, or answers another action | `Invalid` | the receipt contract, as the Java binding's |
+| a receipt contradicts what the broker recorded | `Failed` on KESTREL's own witnesses | at judgment |
+| the consumer reports a failure of its own (`Failure`) | `InfrastructureError`, the consumer told to stop and release | at the failure |
+| an invocation overruns the bound it was given (`deadline_millis`, relative) | `InfrastructureError`; the consumer is told to stop, and a receipt that arrives afterwards is recorded as late and never admitted | `binding exceeded bound` |
+| the stream is lost and not reattached within the reattach bound | `InfrastructureError` | `binding lost` |
+| the effect of an outstanding invocation cannot be known | `InfrastructureError`, never repeated | `unknown outcome` |
+| `CancelRun` with an invocation outstanding | `Cancelled`; the consumer aborts and releases | |
+
+**What a reusable consumer costs.** The numbers below separate what is written once and reused from what is written per experiment. Per experiment, the consumer writes nothing: it is the six lines of orchestration. The reusable binding infrastructure (the session loop, the journal, reconnect, cancel and cleanup) is hundreds of lines in the reference and is not distributed: an unrelated consumer cannot import it today, and how it is obtained (a generated helper or a published library) is for the distribution and documentation slices (S11, S12); until then the reference is a worked example, not a dependency. The 8 kinds of action a binding can be handed (the inputs-only projection) are a transitional limit that the operation and evidence slices (S13 to S21) broaden.
+
+**Measured, remote (#525 S7b).** The test-side orchestration of an experiment is six lines (select, declare, preflight, create, serve, read the verdict) and none of them is a lane, checkpoint, completion or assertion line; the baseline for the same workflow on the external lane is 44 control lines, 12 definition-load lines and 25 verdict lines, a poll loop and a final signal. The reference consumer is 313 lines of session machinery (`binding.go`), 118 of journal (`journal.go`) and the product's own 342 (`orderpublisher.go`); the target of 30 lines for the session loop is not met and is not a target that may omit the journal, `DeliveryAck`, `Resume`, epoch handling, cancellation and cleanup, which is what the lines are. They are written once and are the same for every experiment (see the design's [measured table](../../design/consumer-api-consolidation.md#144-measured-after-s7b-remote-operation-binding)).
+
 ## Product interventions
 
 An experiment can ask the product to do something at a pause (restart a service, flush a cache). You derive the experiment that declares the pause as an intervention checkpoint, bind the product action your binding performs to it, and KESTREL invokes that action exactly once, at the pause, with the run's stable identity, so the product side can be idempotent. It records the receipt (`RunEvent.InterventionRecorded`), and the receipt must equal the action you bound. KESTREL never retries an intervention and does not claim exactly-once external effects.
@@ -55,7 +88,7 @@ An experiment can ask the product to do something at a pause (restart a service,
 --8<-- "kestrel-consumer-acceptance/src/test/java/example/consumer/workflows/InterveneWorkflowTest.java:intervene"
 ```
 
-The receipt is a claim, never proof of the product's effect. The effect is judged where you declared it: by a KESTREL witness taken at the pause (here, that the record sent before the pause is durable), and by whatever the product verifies about itself inside the intervention. The generic Kafka verdict and the product verdict stay separate: the run must be `Passed`, and your own checks hold as well. An intervention that fails ends the run `InfrastructureError`, one that is not performed is `Invalid`, and neither ever resumes the pause.
+The receipt is a claim, never proof of the product's effect. The effect is judged where you declared it: by a KESTREL witness taken at the pause, of something the intervention did that can be seen beside the product (here, the publisher records how far it had published as the committed offset of its own consumer group, and the witness reads that offset), and by whatever the product verifies about itself inside the intervention. A binding that returns the receipt and omits the effect fails the witness: the example's negative control claims the intervention without performing it, and the verdict is `Failed`. Do not pick a witness of an unrelated property of the experiment (the end offset of the topic, say): it would pass whether or not the product did anything. The generic Kafka verdict and the product verdict stay separate: the run must be `Passed`, and your own checks hold as well. An intervention that fails ends the run `InfrastructureError`, one that is not performed is `Invalid`, and neither ever resumes the pause.
 
 ## Legacy phase recipes
 

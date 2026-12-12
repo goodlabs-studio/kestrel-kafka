@@ -259,6 +259,10 @@ final class HostRuns {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "a managed run is executed by its provider and accepts no external signal, report or receipt");
         }
+        if (run.bound != null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a bound run is executed by its consumer's registered operations over the binding session and accepts no external signal, report or receipt");
+        }
         if (!run.plan.externalWorkload()) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
                     "the run has no external workload, so there is nothing to signal");
@@ -317,6 +321,15 @@ final class HostRuns {
         return find(request.getRunId()).readEvidence(request);
     }
 
+    /** The binding session of a bound run, for the stream a consumer opens: any other run, or one that is not this principal's, is the one NOT_FOUND. */
+    BoundSession boundSession(String runId) {
+        Run run = find(runId);
+        if (run.bound == null) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND, "no such run, or not yours");
+        }
+        return run.bound;
+    }
+
     private Run find(String runId) {
         synchronized (lock) {
             Run run = runs.get(runId);
@@ -335,7 +348,9 @@ final class HostRuns {
         }
         ScenarioResult result;
         try {
-            if (run.launch.managed().isPresent()) {
+            if (run.bound != null) {
+                result = executeBound(run);
+            } else if (run.launch.managed().isPresent()) {
                 result = executeManaged(run);
             } else {
                 ExecuteScenario executing = run.plan.externalWorkload()
@@ -377,6 +392,39 @@ final class HostRuns {
         return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, run::backendIdentified).run(run.launch.scenario(), run.progress);
     }
 
+    /**
+     * The consumer is the client: the one admission and the one driver of the engine invoke its registered operations over the binding session, and the
+     * engine owns order, checkpoints, faults, independent witnesses and the verdict. A definition with no typed plan, or a plan the declaration cannot
+     * perform, ends the run UNSUPPORTED at PREFLIGHT before the consumer is awaited, and nothing is provisioned until the consumer has attached.
+     */
+    private ScenarioResult executeBound(Run run) {
+        var bound = run.bound;
+        var declaration = run.launch.bound().orElseThrow();
+        var target = run.launch.target();
+        var options = new studio.goodlabs.kafka.kestrel.api.ExecutionTarget(
+                target.backend(), target.options(), Optional.of(target.endpoints()), target.security());
+        var refusal = BindingDeclarations.admit(run.plan.definition(), options, declaration);
+        if (refusal.isPresent()) return new ScenarioResult(refusal.get(), Optional.empty());
+        bound.started();
+        try {
+            var attached = bound.lane().command(new BindingMachine.In.AwaitAttach());
+            var resolved = attached.get();
+            if (resolved instanceof BindingMachine.Resolved.Ended ended) return new ScenarioResult(BindingOutcomes.of(ended.ending()), Optional.empty());
+        } catch (java.util.concurrent.ExecutionException failed) {
+            return new ScenarioResult(new ScenarioOutcome.InfrastructureError("the binding session failed before it attached: " + failed.getCause()), Optional.empty());
+        } catch (InterruptedException interrupted) {
+            // Cancelled (or the host shutting down) before the consumer attached: nothing was provisioned and nothing is held.
+            bound.lane().submit(bound.cancelRequested() ? new BindingMachine.In.CancelRequested() : new BindingMachine.In.RunDeadline());
+            Thread.currentThread().interrupt();
+            return new ScenarioResult(new ScenarioOutcome.Cancelled("cancelled before the consumer attached"), Optional.empty());
+        }
+        var plan = run.plan.actorWorkload().orElseThrow();
+        var binding = new RemoteOperationBinding(bound, plan);
+        var driver = studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.consumerDriver(plan, binding, declaration.interventions(), run.id,
+                run.plan.scenario().deadline(), run.lane(), run::managedCompleted);
+        return KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, run::backendIdentified).run(run.launch.scenario(), run.progress);
+    }
+
     private record FinalClaim(RemoteProto.WorkloadReport legacy, RemoteProto.ActorCompletionReport actors) {}
 
     /** Stops admission without affecting reconciliation of already recorded creation keys. */
@@ -395,6 +443,8 @@ final class HostRuns {
         }
         for (Run run : all) {
             run.requestCancel();
+            // a consumer that does not answer must not hold the host's shutdown: it is told to stop and is not waited for
+            if (run.bound != null) run.bound.lane().submit(new BindingMachine.In.HostClosing());
         }
         // requestCancel has already interrupted active runners. shutdownNow would interrupt them a second
         // time, possibly while restoring. Queued runs are terminal and beginRunning will refuse them.
@@ -431,6 +481,8 @@ final class HostRuns {
         private RemoteProto.RunOutcome outcome;
         private boolean cancellationRequested;
         private final ExternalWorkloadControl<FinalClaim> control;
+        /** The binding session of a run whose operations a remote consumer performs; null for every other run. */
+        final BoundSession bound;
         /** Retained wire representations for export only; the shared control owns completion admission. */
         private RemoteProto.WorkloadReport report;
         private RemoteProto.ActorCompletionReport actorReport;
@@ -483,6 +535,8 @@ final class HostRuns {
                     append(RemoteProto.RunEvent.newBuilder().setBarrierSignalled(RemoteProto.BarrierSignalled.newBuilder().setName(barrier.name())));
                 }
             });
+            this.bound = launch.bound().isEmpty() ? null : new BoundSession(id, plan.actorWorkload().orElse(null), launch.actorWorkload(), launch.bound().get(),
+                    limits.binding(), plan.scenario().deadline().toMillis(), this::bindingEvent, this::snapshot);
             progress.onChange(step -> publishStepChanges());
             if (launch.retainEvidence()) progress.onJudgedEvidence(e -> capture(e));
             append(RemoteProto.RunEvent.newBuilder()
@@ -496,6 +550,36 @@ final class HostRuns {
         void managedCompleted(studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract.Completion completion) {
             var wire = ManagedCompletions.encode(plan.actorWorkload().orElseThrow(), completion);
             synchronized (this) { actorReport = wire; }
+        }
+
+        /** What the engine's lane did (a checkpoint reached or resumed, an intervention recorded), as the events an external run records. */
+        studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.Lane lane() {
+            return new studio.goodlabs.kafka.kestrel.api.ManagedActorExecution.Lane() {
+                @Override public void arrived(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint)));
+                }
+                @Override public void resumed(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setWorkloadCheckpointChanged(RemoteProto.WorkloadCheckpointChanged.newBuilder().setName(checkpoint).setResumed(true)));
+                }
+                @Override public void interventionRecorded(String checkpoint) {
+                    append(RemoteProto.RunEvent.newBuilder().setInterventionRecorded(RemoteProto.InterventionRecorded.newBuilder().setCheckpoint(checkpoint)));
+                }
+            };
+        }
+
+        /** What the binding session did, recorded in the order the session's lane decided it. */
+        private void bindingEvent(BindingMachine.Ev event) {
+            var wire = RemoteProto.RunEvent.newBuilder();
+            if (event instanceof BindingMachine.Ev.Attached e) wire.setBindingAttached(RemoteProto.SessionAttached.newBuilder().setEpoch(e.epoch()).setConsumerInstanceId(e.consumer()));
+            else if (event instanceof BindingMachine.Ev.Lost e) wire.setBindingLost(RemoteProto.SessionLost.newBuilder().setEpoch(e.epoch()).setState(e.phase().name()).setCause(e.cause()));
+            else if (event instanceof BindingMachine.Ev.Reattached e) wire.setBindingReattached(RemoteProto.SessionReattached.newBuilder().setEpoch(e.epoch()).setConsumerInstanceId(e.consumer()));
+            else if (event instanceof BindingMachine.Ev.Sent e) wire.setInvocationSent(RemoteProto.InvocationSent.newBuilder().setSubjectId(e.subject()).setDelivery(e.delivery()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Admitted e) wire.setReceiptAdmitted(RemoteProto.ReceiptAdmitted.newBuilder().setSubjectId(e.subject()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Acked e) wire.setDeliveryAcked(RemoteProto.DeliveryAcked.newBuilder().setSubjectId(e.subject()).setDelivery(e.delivery()).setEpoch(e.epoch()));
+            else if (event instanceof BindingMachine.Ev.Late e) wire.setReceiptLate(RemoteProto.ReceiptLate.newBuilder().setSubjectId(e.subject()).setEpoch(e.epoch()).setReason(e.reason()));
+            else if (event instanceof BindingMachine.Ev.Unknown e) wire.setInvocationUnknown(RemoteProto.InvocationUnknown.newBuilder().setSubjectId(e.subject()).setReason(e.reason()));
+            else return;
+            append(wire);
         }
 
         private void capture(studio.goodlabs.kafka.kestrel.domain.assertion.Evidence evidence) {
@@ -776,6 +860,8 @@ final class HostRuns {
                     }
                 }
             }
+            // The session is told after the monitors are released: its lane writes the run's events and must never wait for a monitor held here.
+            if (bound != null) bound.lane().submit(new BindingMachine.In.RunEnded());
         }
 
         private boolean finishLocked(ScenarioResult result) {
@@ -826,6 +912,20 @@ final class HostRuns {
 
         /** Cancels the run if it is not over: before it starts it ends at once, while it runs its thread is interrupted. */
         void requestCancel() {
+            // The session learns of the cancel before the engine's thread is interrupted, so the interrupt is read as the cancel it is.
+            if (bound != null) bound.markCancelled();
+            requestCancelLocked();
+            if (bound != null) {
+                bound.lane().submit(new BindingMachine.In.CancelRequested());
+                if (isTerminal()) bound.lane().submit(new BindingMachine.In.RunEnded());
+            }
+        }
+
+        private synchronized boolean isTerminal() {
+            return state == RemoteProto.RunState.RUN_STATE_TERMINAL;
+        }
+
+        private void requestCancelLocked() {
             // Host lock first, then the run's monitor (see finish): a run cancelled before it started releases its slot as it
             // becomes terminal.
             synchronized (lock) {

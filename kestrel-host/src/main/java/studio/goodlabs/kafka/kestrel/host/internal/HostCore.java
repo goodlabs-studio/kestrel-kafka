@@ -140,6 +140,8 @@ public final class HostCore {
     static final String FEATURE_SIGNALS = "scenario.signals.v1";
     /** PreflightRun, the structured read-only preflight that replaced ValidateManagedRun. */
     static final String FEATURE_PREFLIGHT = "scenario.preflight.v1";
+    /** CreateBoundRun and OpenBindingSession: a run executed by the consumer's own registered operations, invoked by the host (#525, S7b). */
+    static final String FEATURE_BINDING_SESSION = BindingDeclarations.FEATURE;
     /** Variants selected on compatibility, runtime premises and the client profile (D8-15). */
     static final String FEATURE_VARIANTS = "scenario.variants.v1";
     static final String FEATURE_STATED_REQUIREMENTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATED_REQUIREMENTS;
@@ -253,6 +255,7 @@ public final class HostCore {
             all.add(FEATURE_RUN_SYNC);
             all.add(FEATURE_SIGNALS);
             all.add(FEATURE_PREFLIGHT);
+            all.add(FEATURE_BINDING_SESSION);
             all.add(FEATURE_WORKLOAD_CONTRACT);
             all.add(FEATURE_ACTION_IDS);
             all.add(FEATURE_VARIANTS);
@@ -1807,6 +1810,7 @@ public final class HostCore {
                 : studio.goodlabs.kafka.kestrel.api.ExecutionTarget.of("(no target sent)");
         var draft = studio.goodlabs.kafka.kestrel.api.ExecutionRequest.of(definition).on(target);
         final studio.goodlabs.kafka.kestrel.api.ExecutionRequest judged;
+        BindingDeclarations.Decoded declaration = null;
         switch (request.getBindingCase()) {
             case NONE -> judged = draft.unbound();
             case MANAGED_EXECUTOR -> {
@@ -1817,6 +1821,17 @@ public final class HostCore {
             case EXTERNAL -> judged = draft.external(new studio.goodlabs.kafka.kestrel.api.ExternalWorkloadBinding(
                     definition.scenario().compatibility().client(),
                     ActorReports.externalBinding(request.getExternal(), definition.actorPlan().isPresent())));
+            case REMOTE_BINDING -> {
+                // The consumer's registered operations are judged by the one admission of an in-process binding: nothing here is a second judgement.
+                declaration = BindingDeclarations.decode(request.getRemoteBinding());
+                var legacy = BindingDeclarations.legacyRefusal(definition);
+                if (legacy.isPresent()) {
+                    // A recipe with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
+                    return RemotePreflight.toWire(RemotePreflight.legacyBinding(depth, admitted.plan().provenance().getDigest(),
+                            (studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) legacy.get()), inspectionOf(admitted), FEATURE_BINDING_SESSION);
+                }
+                judged = draft.operations(declaration.declared(), declaration.interventions().toArray(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[0]));
+            }
             default -> throw new IllegalStateException("unreachable: the binding is set");
         }
         studio.goodlabs.kafka.kestrel.api.Preflight preflight;
@@ -1834,10 +1849,13 @@ public final class HostCore {
         catch (IllegalStateException mismatch) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INFRASTRUCTURE, mismatch.getMessage());
         }
-        var inspection = RemoteProto.ValidateScenarioResponse.newBuilder()
+        return RemotePreflight.toWire(preflight, inspectionOf(admitted), declaration == null ? null : FEATURE_BINDING_SESSION);
+    }
+
+    private static RemoteProto.ValidateScenarioResponse inspectionOf(AdmittedScenario admitted) {
+        return RemoteProto.ValidateScenarioResponse.newBuilder()
                 .addAllRequiredCapabilityIds(admitted.plan().requiredCapabilityIds()).addAllVariants(admitted.plan().variantCapabilities())
                 .setDefinitionDigest(admitted.plan().provenance().getDigest()).addAllRequiredFeatureIds(admitted.requiredFeatures()).build();
-        return RemotePreflight.toWire(preflight, inspection);
     }
 
     /**
@@ -1864,6 +1882,73 @@ public final class HostCore {
         if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
         return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchManaged(request, admitted.plan(), target, descriptor));
+    }
+
+    /**
+     * Creates a run executed by the consumer's own registered operations, once per key, on the same run lifecycle as CreateRun and CreateManagedRun and
+     * in the same key space. A separate operation, so an older host cannot ignore the lane and start another. The request identity includes the lane and the
+     * digest of the declaration. A declaration that contradicts the definition (intervention choices that are not its checkpoints) or a definition that
+     * cannot be decoded is refused before any record exists; a definition with no typed plan, or a plan the declaration cannot perform, becomes a terminal
+     * UNSUPPORTED run at PREFLIGHT with nothing provisioned. The run waits AWAITING_BINDING until its consumer attaches through OpenBindingSession.
+     */
+    public RemoteProto.Operation createBoundRun(RemoteProto.CreateBoundRunRequest request) {
+        if (request.getIdempotencyKey().isBlank()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "an idempotency key is required");
+        }
+        if (!request.hasBinding()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "a binding declaration is required: name the operations the consumer performs");
+        }
+        var admitted = admitScenario(request.getDefinition(), request.getRequiredFeaturesList());
+        var target = managedTarget(request.hasTarget(), request.getTarget());
+        var declaration = BindingDeclarations.decode(request.getBinding());
+        var refusal = BindingDeclarations.admit(admitted.plan().definition(), managedOptions(target), declaration);
+        if (refusal.isPresent() && refusal.get() instanceof studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Invalid invalid)
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, invalid.detail());
+        return runs.create(request.getIdempotencyKey(), RemoteScenarios.launchBound(request, admitted.plan(), target, declaration));
+    }
+
+    /**
+     * The stream a consumer opens to serve its bound run (rpc OpenBindingSession). The caller is the principal; the first message must be Attach, which is
+     * checked here (the host instance, the features, the run and its owner, the declaration digest) before the run's session lane sees anything, and every
+     * later message is the lane's. Returns the observer of the consumer's messages.
+     */
+    public io.grpc.stub.StreamObserver<RemoteProto.BindingClientMessage> openBindingSession(byte[] secret, io.grpc.stub.StreamObserver<RemoteProto.BindingHostMessage> out) {
+        authenticatePrincipal(secret);
+        if (runs == null) throw RemoteErrors.unsupportedFeatures(List.of(FEATURE_SCENARIO));
+        var stream = "stream-" + UUID.randomUUID();
+        return new io.grpc.stub.StreamObserver<>() {
+            private io.grpc.stub.StreamObserver<RemoteProto.BindingClientMessage> bound;
+
+            @Override public void onNext(RemoteProto.BindingClientMessage message) {
+                try {
+                    if (bound == null) {
+                        if (message.getBodyCase() != RemoteProto.BindingClientMessage.BodyCase.ATTACH) {
+                            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the first message of a binding session is Attach");
+                        }
+                        var attach = message.getAttach();
+                        checkInstance(attach.getHostInstanceId());
+                        var features = new ArrayList<>(attach.getRequiredFeaturesList());
+                        if (!features.contains(FEATURE_BINDING_SESSION)) features.add(FEATURE_BINDING_SESSION);
+                        checkFeatures(features);
+                        var session = runs.boundSession(attach.getRunId());
+                        if (!session.declaration().digest().equals(attach.getDeclarationDigest())) {
+                            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "the declaration digest is not the one the run was admitted with");
+                        }
+                        bound = session.observer(stream, out);
+                        session.attach(stream, message.getEpoch(), attach);
+                    } else {
+                        bound.onNext(message);
+                    }
+                } catch (StatusRuntimeException refused) {
+                    try { out.onError(refused); } catch (RuntimeException ended) { /* the stream is already over */ }
+                    if (bound != null) bound.onError(refused);
+                }
+            }
+
+            @Override public void onError(Throwable lost) { if (bound != null) bound.onError(lost); }
+
+            @Override public void onCompleted() { if (bound != null) bound.onCompleted(); else out.onCompleted(); }
+        };
     }
 
     public RemoteProto.Operation createRun(RemoteProto.CreateRunRequest request) {

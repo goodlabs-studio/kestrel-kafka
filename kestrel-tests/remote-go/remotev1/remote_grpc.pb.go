@@ -1860,6 +1860,8 @@ const (
 	Scenarios_ListManagedExecutors_FullMethodName = "/kestrel.remote.v1.Scenarios/ListManagedExecutors"
 	Scenarios_PreflightRun_FullMethodName         = "/kestrel.remote.v1.Scenarios/PreflightRun"
 	Scenarios_CreateManagedRun_FullMethodName     = "/kestrel.remote.v1.Scenarios/CreateManagedRun"
+	Scenarios_CreateBoundRun_FullMethodName       = "/kestrel.remote.v1.Scenarios/CreateBoundRun"
+	Scenarios_OpenBindingSession_FullMethodName   = "/kestrel.remote.v1.Scenarios/OpenBindingSession"
 	Scenarios_CreateRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/CreateRun"
 	Scenarios_GetRun_FullMethodName               = "/kestrel.remote.v1.Scenarios/GetRun"
 	Scenarios_SignalRun_FullMethodName            = "/kestrel.remote.v1.Scenarios/SignalRun"
@@ -1907,6 +1909,18 @@ type ScenariosClient interface {
 	PreflightRun(ctx context.Context, in *PreflightRunRequest, opts ...grpc.CallOption) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(ctx context.Context, in *CreateManagedRunRequest, opts ...grpc.CallOption) (*Operation, error)
+	// The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+	// which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+	// verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+	// never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+	// on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+	// that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+	// external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+	// the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+	CreateBoundRun(ctx context.Context, in *CreateBoundRunRequest, opts ...grpc.CallOption) (*Operation, error)
+	// The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+	// Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+	OpenBindingSession(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage], error)
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	//
 	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -2048,6 +2062,29 @@ func (c *scenariosClient) CreateManagedRun(ctx context.Context, in *CreateManage
 	return out, nil
 }
 
+func (c *scenariosClient) CreateBoundRun(ctx context.Context, in *CreateBoundRunRequest, opts ...grpc.CallOption) (*Operation, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Operation)
+	err := c.cc.Invoke(ctx, Scenarios_CreateBoundRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *scenariosClient) OpenBindingSession(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[0], Scenarios_OpenBindingSession_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[BindingClientMessage, BindingHostMessage]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_OpenBindingSessionClient = grpc.BidiStreamingClient[BindingClientMessage, BindingHostMessage]
+
 func (c *scenariosClient) CreateRun(ctx context.Context, in *CreateRunRequest, opts ...grpc.CallOption) (*Operation, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Operation)
@@ -2090,7 +2127,7 @@ func (c *scenariosClient) CancelRun(ctx context.Context, in *CancelRunRequest, o
 
 func (c *scenariosClient) StreamRunEvents(ctx context.Context, in *StreamRunEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RunEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[0], Scenarios_StreamRunEvents_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &Scenarios_ServiceDesc.Streams[1], Scenarios_StreamRunEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -2165,6 +2202,18 @@ type ScenariosServer interface {
 	PreflightRun(context.Context, *PreflightRunRequest) (*PreflightRunResponse, error)
 	// Separate RPC deliberately: an old host must not ignore a new managed binding and start a different execution mode.
 	CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error)
+	// The third creation RPC, one per lane (#525, S7b; feature scenario.binding-session.v1): the run is executed by the CONSUMER's own implementation,
+	// which KESTREL invokes operation by operation over OpenBindingSession, so the host engine owns the sequence, the synchronization, the faults and the
+	// verdict and the consumer owns only the operations it registered in `binding`. A separate RPC for the reason CreateManagedRun is: an old host must
+	// never read a new lane as another, so it answers UNIMPLEMENTED. The run-creation key space is the one CreateRun and CreateManagedRun share (a key used
+	// on another lane is KEY_REUSED_WITH_DIFFERENT_REQUEST). The run is admitted AWAITING_BINDING and provisions nothing until the session attaches; a binding
+	// that does not attach within the host's attach bound ends INFRASTRUCTURE_ERROR. A definition with no typed actor plan (legacy phase recipes, untyped
+	// external) or a plan the declaration cannot perform is a terminal UNSUPPORTED run at PREFLIGHT with nothing provisioned; a declaration that contradicts
+	// the definition (intervention choices that are not the definition's checkpoints) is INVALID_ARGUMENT before any record.
+	CreateBoundRun(context.Context, *CreateBoundRunRequest) (*Operation, error)
+	// The one stream by which the host invokes the operations a bound run's consumer registered (feature scenario.binding-session.v1). The consumer opens it, sends
+	// Attach first, and then serves what the host sends; see BindingClientMessage for the whole protocol. It carries no verdict: the outcome is Run.outcome.
+	OpenBindingSession(grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]) error
 	// A mutation: principal-scoped key, retained record, result create_run. Validates fully before anything exists.
 	//
 	// The operation SUCCEEDS as soon as the run exists and stays SUCCEEDED whatever the run later ends as: a run that ends FAILED,
@@ -2270,6 +2319,12 @@ func (UnimplementedScenariosServer) PreflightRun(context.Context, *PreflightRunR
 }
 func (UnimplementedScenariosServer) CreateManagedRun(context.Context, *CreateManagedRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateManagedRun not implemented")
+}
+func (UnimplementedScenariosServer) CreateBoundRun(context.Context, *CreateBoundRunRequest) (*Operation, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method CreateBoundRun not implemented")
+}
+func (UnimplementedScenariosServer) OpenBindingSession(grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]) error {
+	return status.Errorf(codes.Unimplemented, "method OpenBindingSession not implemented")
 }
 func (UnimplementedScenariosServer) CreateRun(context.Context, *CreateRunRequest) (*Operation, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateRun not implemented")
@@ -2402,6 +2457,31 @@ func _Scenarios_CreateManagedRun_Handler(srv interface{}, ctx context.Context, d
 	}
 	return interceptor(ctx, in, info, handler)
 }
+
+func _Scenarios_CreateBoundRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateBoundRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ScenariosServer).CreateBoundRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Scenarios_CreateBoundRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ScenariosServer).CreateBoundRun(ctx, req.(*CreateBoundRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Scenarios_OpenBindingSession_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(ScenariosServer).OpenBindingSession(&grpc.GenericServerStream[BindingClientMessage, BindingHostMessage]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type Scenarios_OpenBindingSessionServer = grpc.BidiStreamingServer[BindingClientMessage, BindingHostMessage]
 
 func _Scenarios_CreateRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateRunRequest)
@@ -2550,6 +2630,10 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Scenarios_CreateManagedRun_Handler,
 		},
 		{
+			MethodName: "CreateBoundRun",
+			Handler:    _Scenarios_CreateBoundRun_Handler,
+		},
+		{
 			MethodName: "CreateRun",
 			Handler:    _Scenarios_CreateRun_Handler,
 		},
@@ -2575,6 +2659,12 @@ var Scenarios_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "OpenBindingSession",
+			Handler:       _Scenarios_OpenBindingSession_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
 		{
 			StreamName:    "StreamRunEvents",
 			Handler:       _Scenarios_StreamRunEvents_Handler,

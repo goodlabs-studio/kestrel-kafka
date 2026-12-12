@@ -28,9 +28,16 @@ final class Sabotaged implements OperationBinding {
     private final boolean failsToSend;
     private final boolean silentIntervention;
     private final boolean failedIntervention;
+    private final boolean claimsWithoutEffect;
 
     private Sabotaged(OperationBinding real, UnaryOperator<Capabilities> declares, UnaryOperator<List<WorkloadObservations>> reports, boolean failsToSend,
             boolean silentIntervention, boolean failedIntervention) {
+        this(real, declares, reports, failsToSend, silentIntervention, failedIntervention, false);
+    }
+
+    private Sabotaged(OperationBinding real, UnaryOperator<Capabilities> declares, UnaryOperator<List<WorkloadObservations>> reports, boolean failsToSend,
+            boolean silentIntervention, boolean failedIntervention, boolean claimsWithoutEffect) {
+        this.claimsWithoutEffect = claimsWithoutEffect;
         this.real = real;
         this.declares = declares;
         this.reports = reports;
@@ -77,6 +84,11 @@ final class Sabotaged implements OperationBinding {
         return new Sabotaged(real, c -> c, r -> r, false, true, false);
     }
 
+    /** The false success: says the intervention was performed, with the receipt that equals the choice, and does nothing at all. */
+    static Sabotaged claimingTheInterventionWithoutItsEffect(OperationBinding real) {
+        return new Sabotaged(real, c -> c, r -> r, false, false, false, true);
+    }
+
     /** Fails when asked to perform its intervention. */
     static Sabotaged failingItsIntervention(OperationBinding real) {
         return new Sabotaged(real, c -> c, r -> r, false, false, true);
@@ -96,6 +108,7 @@ final class Sabotaged implements OperationBinding {
 
             @Override public InterventionReceipt intervene(InterventionContext context) throws Exception {
                 if (failedIntervention) throw new IllegalStateException("the application cache could not be flushed");
+                if (claimsWithoutEffect) return new InterventionReceipt(context.choice());
                 return silentIntervention ? null : session.intervene(context);
             }
 

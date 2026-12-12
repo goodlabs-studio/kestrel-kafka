@@ -57,6 +57,8 @@ tasks.test {
     // The scenario both clients run (CrossClientScenarioTest here, crossclient_test.go in the Go suite).
     inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/cross-client.textproto")).withPathSensitivity(PathSensitivity.NONE).withPropertyName("crossClientScenario")
     inputs.file(rootProject.file("kestrel-tests/remote-go/contracts/portable-record-recovery.textproto")).withPathSensitivity(PathSensitivity.NONE).withPropertyName("portableRecordRecoveryScenario")
+    // The outcomes the Java local binding and the Go remote binding must both produce (RemoteBindingEquivalenceTest here, workflows/equivalence_test.go in the Go suite).
+    inputs.dir(rootProject.file("kestrel-tests/remote-go/contracts/equivalence")).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("bindingEquivalence")
     // Test classes run in parallel JVM forks (#303): the backend contract suite is split into partition classes
     // (KfakeContractPartitions), each starting a sidecar of its own on 127.0.0.1:0, so nothing is shared between forks. A fork's
     // sidecars end with it (--exit-on-stdin-eof), however it ended. -Pkestrel.test.forks=1 runs everything in one JVM, as before.
