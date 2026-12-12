@@ -21,6 +21,8 @@ import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 /** Representation codec for the concrete actor-plan vocabulary (not an execution engine), shared by the host and the Java engine. */
 public final class ActorWorkloadCodec {
     private ActorWorkloadCodec() {}
+    public static RemoteProto.ActorPartitionOffset partitionOffset(studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult r){var b=RemoteProto.ActorPartitionOffset.newBuilder().setPartition(r.partition()).setError(r.error()).setAbsent(r.absent());if(r.offset()>=0)b.setOffset(r.offset());return b.build();}
+    public static studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult partitionOffset(RemoteProto.ActorPartitionOffset r){boolean offered=r.hasOffset();if(r.getAbsent()==offered)throw new IllegalArgumentException("a partition offset is either absent or has an offset");return new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(r.getPartition(),offered?r.getOffset():-1,r.getError(),r.getAbsent());}
     public static RemoteProto.GroupOffsetResult groupOffset(GroupOffsetResult r){var b=RemoteProto.GroupOffsetResult.newBuilder().setGroup(r.group()).setErrorCode(r.error());r.offset().ifPresent(b::setOffset);return b.build();}
     public static GroupOffsetResult groupOffset(RemoteProto.GroupOffsetResult r){if(!r.hasErrorCode())throw new IllegalArgumentException("missing group offset error");return new GroupOffsetResult(r.getGroup(),r.getErrorCode(),r.hasOffset()?java.util.OptionalLong.of(r.getOffset()):java.util.OptionalLong.empty());}
     public static RemoteProto.ActorWorkload encode(ActorWorkload plan) {
@@ -85,6 +87,8 @@ public final class ActorWorkloadCodec {
                 var c=RemoteProto.ActorCreateTopics.newBuilder().setActor(a.actor()).setValidateOnly(a.validateOnly()).setTimeoutMillis(a.timeoutMillis());
                 a.topics().forEach(t->c.addTopics(RemoteProto.ActorTopicCreation.newBuilder().setTopic(t.topic()).setPartitions(t.partitions()).setExpectedError(t.expectedError()))); w.setCreateTopics(c);
             } else if(action instanceof WireInitProducerId a) w.setWireInitProducerId(RemoteProto.ActorWireInitProducerId.newBuilder().setActor(a.actor()).setVersion(a.version()).setTimeoutMillis(a.timeoutMillis()));
+            else if(action instanceof PartitionedOffsetCommit a) w.setPartitionedOffsetCommit(RemoteProto.ActorPartitionedOffsetCommit.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllChecks(a.checks().stream().map(ActorWorkloadCodec::partitionOffset).toList()));
+            else if(action instanceof PartitionedOffsetFetch a) w.setPartitionedOffsetFetch(RemoteProto.ActorPartitionedOffsetFetch.newBuilder().setActor(a.actor()).setTimeoutMillis(a.timeoutMillis()).addAllChecks(a.checks().stream().map(ActorWorkloadCodec::partitionOffset).toList()));
             else if(action instanceof BatchOffsetFetch a) w.setBatchOffsetFetch(RemoteProto.ActorBatchOffsetFetch.newBuilder().setActor(a.actor()).setPartition(a.partition()).setTimeoutMillis(a.timeoutMillis()).addAllGroups(a.groups().stream().map(ActorWorkloadCodec::groupOffset).toList()));
             else if(action instanceof BindGroupCoordinator a) w.setBindGroupCoordinator(RemoteProto.ActorBindGroupCoordinator.newBuilder().setActor(a.actor()).setLookupActor(a.lookupActor()).setLookup(ActionRefs.encode(a.lookup(),form)).setTimeoutMillis(a.timeoutMillis()));
             else if(action instanceof LookupCoordinator a) {
@@ -266,6 +270,8 @@ public final class ActorWorkloadCodec {
                 var a=w.getWireInitProducerId(); if(!a.hasVersion()) throw new IllegalArgumentException("InitProducerId version missing");
                 yield new WireInitProducerId(a.getActor(),a.getVersion(),a.getTimeoutMillis());
             }
+            case PARTITIONED_OFFSET_COMMIT -> {var a=w.getPartitionedOffsetCommit();yield new PartitionedOffsetCommit(a.getActor(),a.getChecksList().stream().map(ActorWorkloadCodec::partitionOffset).toList(),a.getTimeoutMillis());}
+            case PARTITIONED_OFFSET_FETCH -> {var a=w.getPartitionedOffsetFetch();yield new PartitionedOffsetFetch(a.getActor(),a.getChecksList().stream().map(ActorWorkloadCodec::partitionOffset).toList(),a.getTimeoutMillis());}
             case BATCH_OFFSET_FETCH -> {var a=w.getBatchOffsetFetch();yield new BatchOffsetFetch(a.getActor(),a.getPartition(),a.getGroupsList().stream().map(ActorWorkloadCodec::groupOffset).toList(),a.getTimeoutMillis());}
             case BIND_GROUP_COORDINATOR -> {var a=w.getBindGroupCoordinator();yield new BindGroupCoordinator(a.getActor(),a.getLookupActor(),ActionRefs.decode(a.getLookup(),form),a.getTimeoutMillis());}
             case LOOKUP_COORDINATOR -> {var a=w.getLookupCoordinator();yield new LookupCoordinator(a.getActor(),coordinatorKind(a.getKind()),a.getVersion(),coordinatorKeys(a.getKeysList()),a.getRetryRetriable(),a.getTimeoutMillis());}

@@ -320,6 +320,7 @@ public final class HostCore {
             all.add("scenario.coordinator-discovery.v1");
             all.add("scenario.group-coordinator-binding.v1");
             all.add("scenario.batch-offset-fetch.v1");
+            all.add("scenario.partitioned-offsets.v1");
             all.add("scenario.transaction-coordinator-placement.v1");
             all.add("scenario.transaction-coordinator.v1");
             all.add("scenario.multi-topic-readback.v1");

@@ -3093,6 +3093,15 @@ message ActorInitAtCoordinator {
 message GroupOffsetResult { string group = 1; optional int32 error_code = 2; optional int64 offset = 3; }
 message ActorBatchOffsetFetch { string actor = 1; uint32 partition = 2; repeated GroupOffsetResult groups = 3; uint32 timeout_millis = 4; }
 message ActorBatchOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated GroupOffsetResult groups = 2;  reserved 1; reserved "action_ordinal"; }
+// What one partition of a multi-partition group offset request answers: its own Kafka error code and the committed offset. `offset` is unset for a
+// partition that has no commit (a fetch answering no offset, with no error) and for a partition whose answer was an error.
+message ActorPartitionOffset { uint32 partition = 1; optional int64 offset = 2; int32 error = 3; bool absent = 4; }
+// Feature scenario.partitioned-offsets.v1. One memberless OffsetCommit naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetCommit { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// Feature scenario.partitioned-offsets.v1. One OffsetFetch naming several partitions of the plan topic on the bound group coordinator connection.
+message ActorPartitionedOffsetFetch { string actor = 1; repeated ActorPartitionOffset checks = 2; uint32 timeout_millis = 3; }
+// What the client received for the action `action`: each partition's error and offset, in the request's partition order.
+message ActorPartitionedOffsetObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; repeated ActorPartitionOffset results = 2;  reserved 1; reserved "action_ordinal"; }
 enum AcksMode { ACKS_MODE_UNSPECIFIED = 0; ACKS_MODE_ACKED = 1; ACKS_MODE_SEND_ONLY = 2; ACKS_MODE_UNAVAILABLE = 3; ACKS_MODE_RECOVERED = 4; }
 message ActorWireAcksProduce { string actor = 1; uint32 partition = 2; uint32 version = 3; optional int32 acks = 4; string value = 5; AcksMode mode = 6; uint32 timeout_millis = 7; }
 message ActorWireAcksObservation { ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}]; optional bool sent = 2; optional int32 error_code = 3; string transport = 4;  reserved 1; reserved "action_ordinal"; }
@@ -3217,6 +3226,8 @@ message ActorAction {
     ActorOpenDiscovery open_discovery = 53; // scenario.topic-lifecycle.v1
     ActorAwaitDiscovery await_discovery = 54; // scenario.topic-lifecycle.v1
     ActorBatchOffsetFetch batch_offset_fetch = 52; // scenario.batch-offset-fetch.v1
+    ActorPartitionedOffsetCommit partitioned_offset_commit = 109; // scenario.partitioned-offsets.v1
+    ActorPartitionedOffsetFetch partitioned_offset_fetch = 110; // scenario.partitioned-offsets.v1
     ActorBindGroupCoordinator bind_group_coordinator = 51; // scenario.group-coordinator-binding.v1
     ActorInitAtCoordinator init_at_coordinator = 50; // scenario.coordinator-discovery.v1
     ActorReadTopics read_topics = 48; // scenario.multi-topic-readback.v1
@@ -3728,6 +3739,12 @@ message BatchOffsetFetchAssertion {
   optional string fault_rule_id = 8; optional string previous_window = 9;
   reserved 2; reserved "ordinal";
 }
+// Feature scenario.partitioned-offsets.v1. The per-partition answers the client must report for the multi-partition offset request `action`: each partition's
+// own error and offset. A request the client does not report is INVALID; a differing answer FAILS.
+message PartitionedOffsetAssertion {
+  string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; repeated ActorPartitionOffset expected = 3;
+  reserved 2; reserved "ordinal";
+}
 message TransactionPlacementAssertion { string transactional_id = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupPlacementAssertion { string group = 1; optional int32 broker = 2; string before = 3; string after = 4; }
 message GroupBindingAssertion { string actor = 1; ActionRef action = 102 [(legacy_ordinal) = {name: "ordinal" number: 2}]; string lookup_actor = 3; ActionRef lookup = 104 [(legacy_ordinal) = {name: "lookup_ordinal" number: 4}]; string group = 5; optional int32 broker = 6; string before = 7; string after = 8;  reserved 2, 4; reserved "ordinal", "lookup_ordinal"; }
@@ -3904,6 +3921,7 @@ message ScenarioAssertion {
     ReadbackAssertion readback = 102; // scenario.assert.readback.v1
     ActorReadAssertion actor_read = 103; // scenario.actor-read.v1
     ActorWireAssertion actor_wire = 104; // scenario.actor-wire-response.v1
+    PartitionedOffsetAssertion partitioned_offset = 105; // scenario.partitioned-offsets.v1
     NativeProducerIdentityAssertion native_producer_identity = 32; // scenario.native-producer-identity.v1
     FetchSessionWindowsAssertion fetch_session_windows = 31; // scenario.fetch-session-windows.v1
     FetchLeaderTransitionAssertion fetch_leader_transition = 30; // scenario.fetch-leader-transition.v1
@@ -4956,6 +4974,7 @@ message ActorObservation {
   repeated ActorCoordinatorInitObservation coordinator_inits = 23;
   repeated ActorGroupBindingObservation group_bindings = 24;
   repeated ActorBatchOffsetObservation batch_offsets = 25;
+  repeated ActorPartitionedOffsetObservation partitioned_offsets = 111; // scenario.partitioned-offsets.v1
   repeated ActorThrottleObservation throttle_probes = 32;
   repeated ActorExternalObservation external_actions = 91;
   repeated ActorApiVersionsObservation api_versions = 92;

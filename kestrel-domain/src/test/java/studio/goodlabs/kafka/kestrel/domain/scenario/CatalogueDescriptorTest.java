@@ -47,7 +47,7 @@ class CatalogueDescriptorTest {
     }
 
     @Test void anUnknownExactReferenceIsNotFoundAndNeverResolvesToALatestRevision() {
-        for (var revision : List.of("0", "9", "latest", "1.0", "01"))
+        for (var revision : List.of("0", "99", "latest", "1.0", "01"))
             assertThrows(NoSuchElementException.class, () -> Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, revision)), revision);
         assertThrows(NoSuchElementException.class, () -> Catalogue.describe(new Catalogue.Reference("no.such.recipe", "1")));
         assertThrows(IllegalArgumentException.class, () -> new Catalogue.Reference("", "1"));
@@ -71,8 +71,8 @@ class CatalogueDescriptorTest {
 
     @Test void containsIsDerivedFromTheSameRegistrationAsDiscovery() {
         for (var d : Catalogue.descriptors()) assertTrue(Catalogue.contains(d.reference().id(), d.reference().revision()));
-        assertFalse(Catalogue.contains(Catalogue.PRODUCE, "9"));
-        assertFalse(Catalogue.contains(Catalogue.LEADER, "3"));
+        assertFalse(Catalogue.contains(Catalogue.PRODUCE, "99"));
+        assertFalse(Catalogue.contains(Catalogue.LEADER, "99"));
         assertFalse(Catalogue.contains("", "1"));
     }
 

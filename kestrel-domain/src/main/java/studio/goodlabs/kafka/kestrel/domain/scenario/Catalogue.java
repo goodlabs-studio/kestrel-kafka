@@ -243,6 +243,11 @@ public final class Catalogue {
             "produce.replica-shortfall-before-apply", "transaction.overlapping-init-fencing", "transaction.wire-commit-abort-continuity",
             "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort",
             "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
+            + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.";
+    static final String WIRE_INSTRUCTION = "Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
+            + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
+            + "Completing without that report, or with a differing response, is never a pass.";
     private static int enforcements(String id) {
         return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0);
     }
@@ -342,6 +347,7 @@ public final class Catalogue {
         WireIdentityCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         DirectConsumerCatalogue.IDS.forEach(id -> add(refs, id, "1"));
         add(refs, PartitionGrowthCatalogue.ID, "1");
+        refs.addAll(RecipeCatalogue.REFERENCES);
         return List.copyOf(refs);
     }
 
@@ -355,6 +361,35 @@ public final class Catalogue {
                     : entry.phases().isEmpty() ? WorkloadForm.EXTERNAL : WorkloadForm.LEGACY_PHASES;
             return new Descriptor(reference, entry.description(), entry.parameters(), form);
         }
+    }
+
+
+    /**
+     * The typed actor-plan successor of a legacy phase recipe revision (#525, S7c): the revision of the same recipe that carries every obligation of
+     * the phases it replaces. Empty for every revision that is not a legacy phase recipe. A request never resolves to it by itself: the caller names it.
+     */
+    public static Optional<Reference> successorOf(Reference legacy) {
+        Objects.requireNonNull(legacy, "legacy");
+        if (!REGISTERED.contains(legacy)) return Optional.empty();
+        var successor = SUCCESSORS.get(legacy);
+        return Optional.ofNullable(successor);
+    }
+    private static final Map<Reference,Reference> SUCCESSORS = successors();
+    private static Map<Reference,Reference> successors() {
+        var all = new HashMap<Reference,Reference>();
+        for (var revision : List.of("5","6","7","8")) all.put(new Reference(PRODUCE, revision), new Reference(PRODUCE, "9"));
+        for (var revision : List.of("3","4")) all.put(new Reference(TRANSACTION, revision), new Reference(TRANSACTION, "5"));
+        all.put(new Reference(OFFSET, "1"), new Reference(OFFSET, "3"));
+        all.put(new Reference(OFFSET, "2"), new Reference(OFFSET, "4"));
+        all.put(new Reference(LEADER, "2"), new Reference(LEADER, "3"));
+        all.put(new Reference(DURABILITY, "1"), new Reference(DURABILITY, "2"));
+        all.put(new Reference(ROUNDTRIP, "2"), new Reference(ROUNDTRIP, "3"));
+        all.put(new Reference(DISCOVERY, "1"), new Reference(DISCOVERY, "2"));
+        all.put(new Reference(METADATA_ISOLATION, "1"), new Reference(METADATA_ISOLATION, "2"));
+        all.put(new Reference(TRIGGERED_LEADER, "1"), new Reference(TRIGGERED_LEADER, "2"));
+        all.put(new Reference(PARTIAL_COMMIT, "1"), new Reference(PARTIAL_COMMIT, "2"));
+        all.put(new Reference(APPLIED_TIMEOUT, "2"), new Reference(APPLIED_TIMEOUT, "3"));
+        return Map.copyOf(all);
     }
 
     /** Unbound metadata of every registered exact revision, sorted by id then revision. Binds and allocates nothing. */
@@ -421,14 +456,11 @@ public final class Catalogue {
         var instructions = new ArrayList<>(built.instructions());
         if (ACTOR_READ_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(ActorReadAdmission.oracle(plan).orElseThrow());
-            instructions.add("Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
-                    + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.");
+            instructions.add(READ_INSTRUCTION);
         }
         if (ACTOR_WIRE_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
-            instructions.add("Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
-                    + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
-                    + "Completing without that report, or with a differing response, is never a pass.");
+            instructions.add(WIRE_INSTRUCTION);
         }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
@@ -488,6 +520,7 @@ public final class Catalogue {
         if (DirectConsumerCatalogue.IDS.contains(id)) return DirectConsumerCatalogue.instantiate(id,arguments);
         if (PartitionRecoveryCatalogue.IDS.contains(id)) return PartitionRecoveryCatalogue.instantiate(id,arguments);
         if (TransactionProtocolCatalogue.IDS.contains(id)) return TransactionProtocolCatalogue.instantiate(id,arguments);
+        if (RecipeCatalogue.contains(id, revision)) return RecipeCatalogue.instantiate(id, revision, arguments);
         return withRevision(instantiateRecipe(id, recipeRevision(id, revision), arguments), revision);
     }
 

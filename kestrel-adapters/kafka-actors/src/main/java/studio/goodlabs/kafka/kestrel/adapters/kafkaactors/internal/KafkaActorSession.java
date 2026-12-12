@@ -74,6 +74,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     private final List<CoordinatorDiscoveryReport.Lookup> lookups = new ArrayList<>();
     private final List<CoordinatorDiscoveryReport.Init> inits = new ArrayList<>();
     private final List<BatchOffsetFetchReport.Receipt> batchOffsets = new ArrayList<>();
+    private final List<PartitionedOffsetReport.Receipt> partitionedOffsets = new ArrayList<>();
     private final List<NativeProducerIdentityReport.Observation> identities = new ArrayList<>();
     private final List<ShareCoordinatorReport.Receipt> shares = new ArrayList<>();
     private final List<ProtocolProbeReport.Receipt> probePairs = new ArrayList<>();
@@ -578,6 +579,12 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var key = lookedUp(a.lookupActor(), a.lookup().id(), group);
         groupWire(a.actor()).rebind(key.endpoint(), a.timeoutMillis());
         groupBindings.add(new CoordinatorDiscoveryReport.GroupBinding(a.actor(), ordinal, a.lookupActor(), a.lookup().id(), group, key.node(), key.endpoint()));
+    }
+    /** One OffsetCommit or OffsetFetch naming several partitions, on the bound coordinator connection; what each partition answered is the receipt, judged by the plan's oracle. */
+    private void partitionedOffsets(ActionId ordinal, String actor, List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, boolean commit, int timeoutMillis) throws Exception {
+        var member = groupWire(actor);
+        var results = commit ? member.commitPartitions(checks, timeoutMillis) : member.fetchPartitions(checks, timeoutMillis);
+        partitionedOffsets.add(new PartitionedOffsetReport.Receipt(actor, ordinal, results));
     }
     /** An exact batched OffsetFetch on the coordinator connection of a bound group member; the answers are the receipt, in the declared order. */
     private void batchOffsetFetch(ActionId ordinal, BatchOffsetFetch a) throws Exception {
@@ -1511,6 +1518,8 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof CaptureLeaderEpoch a) captureLeaderEpoch(ordinal, a);
         else if (action instanceof InitAtCoordinator a) initAtCoordinator(ordinal, a);
         else if (action instanceof BatchOffsetFetch a) batchOffsetFetch(ordinal, a);
+        else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), a.checks(), true, a.timeoutMillis());
+        else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), a.checks(), false, a.timeoutMillis());
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
         else if (action instanceof SeedRecord a) seedRecord(a);
         else if (action instanceof OpenGroupConsumer a) openGroupConsumer(a);
@@ -1589,6 +1598,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         require(rawStarts.isEmpty(), "a raw Produce was never awaited and checked");
         if (!initReceipts.isEmpty() || !probeReceipts.isEmpty()) result.add(new OverlappingInitReport(initReceipts, probeReceipts));
         if (!batchOffsets.isEmpty()) result.add(new BatchOffsetFetchReport(batchOffsets));
+        if (!partitionedOffsets.isEmpty()) result.add(new PartitionedOffsetReport(partitionedOffsets));
         if (!identities.isEmpty()) result.add(new NativeProducerIdentityReport(identities));
         if (!shares.isEmpty()) result.add(new ShareCoordinatorReport(shares));
         if (!probePairs.isEmpty()) result.add(new ProtocolProbeReport(probePairs));
