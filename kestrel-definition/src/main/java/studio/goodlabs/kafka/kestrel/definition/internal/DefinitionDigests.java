@@ -108,9 +108,6 @@ public final class DefinitionDigests {
                     }
                     assertions.add(log.toString());
                     break;
-                case READBACK:
-                    assertions.add("readback:" + framed(LegacyDigestText.text(assertion.getReadback(),legacy)));
-                    break;
                 case ACTOR_READ:
                     assertions.add("actor-read:" + framed(LegacyDigestText.text(assertion.getActorRead(),legacy)));
                     break;

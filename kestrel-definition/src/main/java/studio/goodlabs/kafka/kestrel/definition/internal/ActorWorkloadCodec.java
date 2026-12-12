@@ -379,7 +379,6 @@ public final class ActorWorkloadCodec {
             }
             case READBACK -> {
                 var r=w.getReadback();
-                if(r.getUseWorkloadClient()) throw new IllegalArgumentException("actor readback requires a fresh client");
                 var isolation=switch(r.getIsolation()) {
                     case READ_ISOLATION_READ_UNCOMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED;
                     case READ_ISOLATION_READ_COMMITTED -> studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED;

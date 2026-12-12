@@ -19,15 +19,15 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 
 /**
  * A catalogue experiment, discovered and bound from a project that sees only the published artifacts. Instantiation is read-only and
- * provisions nothing. Running a revision with your own implementation is the bind workflows ({@code BindOwnImplementationWorkflowTest}): a
- * phase recipe such as this one runs through a {@code PhaseExecutor}, a typed-plan recipe through an {@code OperationBinding}.
+ * provisions nothing. Running a revision with your own implementation is the bind workflows ({@code BindOwnImplementationWorkflowTest}): every
+ * recipe is a typed plan that runs through an {@code OperationBinding}.
  */
 @Timeout(300)
 class PackagedCatalogueTest {
 
     // --8<-- [start:catalogue-bind]
     private static final Catalogue.Reference LOST_ACKNOWLEDGEMENT =
-            new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");
+            new Catalogue.Reference("produce.after-apply-response-loss-retry", "9");
 
     private static Kestrel kestrel(Path sidecarCache) {
         return Kestrel.builder()
@@ -46,9 +46,8 @@ class PackagedCatalogueTest {
             Catalogue.Entry entry =
                     kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", "orders", "prefix", "example-"));
 
-            assertThat(entry.phases())
-                    .extracting(Catalogue.Phase::checkpoint)
-                    .containsExactly("ready", "baseline", "retried", "");
+            assertThat(entry.actorWorkload().orElseThrow().checkpoints())
+                    .containsExactly("ready", "baseline", "retried");
         }
     }
     // --8<-- [end:catalogue-bind]

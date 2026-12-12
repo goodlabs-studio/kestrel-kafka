@@ -73,16 +73,16 @@ final class RemotePreflight {
     }
 
     /**
-     * A recipe with no typed actor plan (a legacy phase recipe or an untyped external workload) judged for a remote binding: its definition and the
+     * A definition with no typed actor plan (an untyped external workload) judged for a remote binding: its definition and the
      * declaration are well formed, and there is no remote binding for it, so the executor part is refused Unsupported at PREFLIGHT and the target is not asked.
      */
-    static Preflight legacyBinding(Preflight.Depth depth, String digest, ScenarioOutcome.Unsupported refusal) {
+    static Preflight untypedBinding(Preflight.Depth depth, String digest, ScenarioOutcome.Unsupported refusal) {
         var notEvaluated = new Preflight.Diagnostic(Preflight.Severity.NOTICE, "not-evaluated", "an earlier part of the request is refused", java.util.Set.of());
         return new Preflight(depth, Preflight.Status.REFUSED,
                 new Preflight.Check(Preflight.Part.DEFINITION, Preflight.Status.ESTABLISHED, java.util.List.of()),
                 new Preflight.Check(Preflight.Part.BINDING, Preflight.Status.ESTABLISHED, java.util.List.of()),
                 new Preflight.Check(Preflight.Part.EXECUTOR, Preflight.Status.REFUSED, java.util.List.of(
-                        new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.legacy-phase-recipe", refusal.detail(), refusal.missing()))),
+                        new Preflight.Diagnostic(Preflight.Severity.ERROR, "executor.no-typed-plan", refusal.detail(), refusal.missing()))),
                 new Preflight.Check(Preflight.Part.TARGET, Preflight.Status.UNDETERMINABLE, java.util.List.of(notEvaluated)),
                 java.util.Optional.empty(), java.util.Set.of(), java.util.Optional.of(digest), java.util.Optional.of(refusal));
     }

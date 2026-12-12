@@ -22,7 +22,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Arguments;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 
 /**
- * Workflow W2 and W2b, bind my implementation, from the published artifacts only: the consumer supplies the operations its own publisher
+ * Workflow W2 and W2b (a recipe that was once a list of phases, now bound like every other), bind my implementation, from the published artifacts only: the consumer supplies the operations its own publisher
  * performs and KESTREL invokes them in the experiment's sequence and judges the Kafka obligations. The binding below the test names no recipe: the
  * experiment is chosen by the request, and the sequence, the pauses and what to read back are KESTREL's.
  */
@@ -30,7 +30,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
 class BindOwnImplementationWorkflowTest {
     private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
     private static final Catalogue.Reference HELD_HEAD = new Catalogue.Reference("produce.held-head-pipeline", "2");
-    private static final Catalogue.Reference LEGACY_PHASES = new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");
+    private static final Catalogue.Reference LOST_ACKNOWLEDGEMENT = new Catalogue.Reference("produce.after-apply-response-loss-retry", "9");
     private static final Duration BOUND = Duration.ofMinutes(5);
 
     private static ExecutionTarget target(Path cache) { return new ExecutionTarget("kfake", Map.of("cache-dir", cache.toString())); }
@@ -64,14 +64,20 @@ class BindOwnImplementationWorkflowTest {
     }
 
     @Test
-    void aPhaseExecutorDrivesAPhaseRecipeWithoutHardCodedPositions(@TempDir Path cache) throws Exception {
+    void theLostAcknowledgementRecipeIsBoundLikeEveryOtherExperimentAndADefectivePublisherFailsIt(@TempDir Path cache) throws Exception {
         try (Kestrel kestrel = Kestrel.builder().defaultTarget(target(cache)).build()) {
-            // --8<-- [start:bind-phases]
-            var entry = kestrel.catalogue().instantiate(LEGACY_PHASES, Arguments.of("topic", "orders", "prefix", "example-"));
-            var result = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(cache)).phases(new OrderPublisherPhases()), BOUND);
+            // --8<-- [start:bind-recipe]
+            var entry = kestrel.catalogue().instantiate(LOST_ACKNOWLEDGEMENT, Arguments.of("topic", "orders", "prefix", "example-"));
+            var result = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(cache)).operations(new OrderPublisherBinding(true)), BOUND);
             Kestrel.assertPassed(result.scenario());
-            // --8<-- [end:bind-phases]
-            assertThat(result.report()).as("the report the engine built from what the executor read back").isPresent();
+            // --8<-- [end:bind-recipe]
+            assertThat(result.report()).as("the reads the binding reported are judged against the readbacks the plan declares").isPresent();
+
+            // The publisher that never retries is judged on KESTREL's witnesses (the retry identity of the lost acknowledgement), not on its own word.
+            var defective = kestrel.scenarios().run(ExecutionRequest.of(entry).on(target(cache)).operations(new OrderPublisherBinding(false)), BOUND);
+            assertThat(defective.scenario().outcome()).isInstanceOfSatisfying(ScenarioOutcome.Failed.class,
+                    failed -> assertThat(failed.assertions()).filteredOn(assertion -> !assertion.passed())
+                            .extracting(AssertionResult::assertion).anyMatch(name -> name.contains("retry identity")));
         }
     }
 }

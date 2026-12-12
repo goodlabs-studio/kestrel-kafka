@@ -60,11 +60,10 @@ class AsyncRunWorkflowTest {
     @Test
     void aRunThatEndsBeforeItsEndpointsReturnsItsResultInsteadOfWaitingOutTheBound(@TempDir Path cache) throws Exception {
         try (var kestrel = RecipeClient.kestrel(cache)) {
-            var entry = kestrel.catalogue().instantiate(RecipeClient.RECIPE, Arguments.of("topic", "orders", "prefix", "example-"));
-            // A typed binding on a recipe with no typed plan is refused as Invalid before any cluster exists.
+            // A typed binding on a definition with no typed plan is refused as Invalid before any cluster exists.
             var binding = ExternalWorkloadBinding.actors(ClientProfile.declared("apache-kafka-java:3.9.2", java.util.Set.of()),
                     new ActorBinding("no-such-adapter", List.of()));
-            try (ExternalRun run = kestrel.scenarios().startExternal(ExecutionRequest.of(entry).on(RecipeClient.target(cache)).external(binding))) {
+            try (ExternalRun run = kestrel.scenarios().startExternal(ExecutionRequest.of(RecipeClient.DEFINITION).on(RecipeClient.target(cache)).external(binding))) {
                 assertThatThrownBy(() -> run.awaitEndpoints(RecipeClient.BOUND)).isInstanceOfSatisfying(RunEndedException.class, ended -> {
                     assertThat(ended.kind()).isEqualTo(AwaitResult.Kind.TERMINAL_FIRST);
                     assertThat(ended.result().orElseThrow().scenario().outcome()).isInstanceOf(ScenarioOutcome.Invalid.class);

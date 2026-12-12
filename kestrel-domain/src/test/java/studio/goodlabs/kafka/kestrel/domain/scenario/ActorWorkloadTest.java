@@ -31,7 +31,6 @@ class ActorWorkloadTest {
         var entries=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).toList();
         assertEquals(Catalogue.descriptors().stream().filter(d->d.workloadForm()==Catalogue.WorkloadForm.ACTOR_PLAN).count(),entries.size());
         for(var e:entries) {
-            assertTrue(e.phases().isEmpty());
             e.actorWorkload().orElseThrow().validateTopics(e.scenario().cluster().topics());
             e.actorWorkload().orElseThrow().validateAgainst(e.scenario().steps(),e.actorWorkload().orElseThrow().partitionCount(e.scenario().cluster().topics()));
         }

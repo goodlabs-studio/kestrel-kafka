@@ -67,7 +67,7 @@ final class BatchOffsetCatalogue {
         actions.add(new Close("first"));actions.add(new Close("third"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="One OffsetFetch v8 names three groups, yielding a success, a scoped loading error and a genuine wrong-coordinator error. A and B retry on their retained connection with no rediscovery, while only C discovers its own endpoint. Ordered response evidence and independent committed offsets prove per-group isolation.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("first",a),Actor.classicGroupWire("second",b),Actor.classicGroupWire("third-seed",c),Actor.classicGroupWire("third",c)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("first",a),Actor.classicGroupWire("second",b),Actor.classicGroupWire("third-seed",c),Actor.classicGroupWire("third",c)),actions)));
     }
     private static GroupOffsetResult ok(String group,long offset){return new GroupOffsetResult(group,0,OptionalLong.of(offset));}
     private static GroupOffsetResult error(String group,int code){return new GroupOffsetResult(group,code,OptionalLong.empty());}

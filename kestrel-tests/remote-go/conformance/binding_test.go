@@ -560,9 +560,9 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 	legacy := preflight(untyped, boundDeclaration(false))
 	if legacy.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED || legacy.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
 		legacy.GetRefusal().GetStage() != remotev1.UnsupportedStage_UNSUPPORTED_STAGE_PREFLIGHT {
-		t.Fatalf("a recipe with no typed plan has no remote binding: %v", legacy)
+		t.Fatalf("a definition with no typed plan has no remote binding: %v", legacy)
 	}
-	if got := checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR).GetDiagnostics(); len(got) != 1 || got[0].GetCode() != "executor.legacy-phase-recipe" {
+	if got := checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_EXECUTOR).GetDiagnostics(); len(got) != 1 || got[0].GetCode() != "executor.no-typed-plan" {
 		t.Fatalf("the executor part says why: %v", got)
 	}
 	if checkOf(t, legacy, remotev1.PreflightPart_PREFLIGHT_PART_TARGET).GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_UNDETERMINABLE {
@@ -571,7 +571,7 @@ func TestC245_aDeclaredRemoteBindingIsJudgedBeforeARunExistsByTheAdmissionOfAnIn
 	// and creating one ends the same way, with nothing provisioned
 	created := f.awaitTerminal(t, f.createBound(t, "legacy-1", untyped, boundDeclaration(false)))
 	hasOutcome(t, created, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED)
-	if !strings.Contains(created.GetOutcome().GetDetail(), "legacy phase recipe") || len(created.GetBootstrapServers()) != 0 {
+	if !strings.Contains(created.GetOutcome().GetDetail(), "no typed actor plan") || len(created.GetBootstrapServers()) != 0 {
 		t.Fatalf("a refused run says why and provisioned nothing: %v", created)
 	}
 	_, err := f.scenarios().PreflightRun(f.h.principal(), &remotev1.PreflightRunRequest{Definition: d, RequiredFeatures: withContract(features),

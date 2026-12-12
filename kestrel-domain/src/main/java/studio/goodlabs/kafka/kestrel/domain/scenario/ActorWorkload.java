@@ -402,17 +402,25 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     public record CheckRevocations(String actor, List<List<Partition>> events) implements Action {
         public CheckRevocations { events=events.stream().map(ActorWorkload::nonempty).toList(); }
     }
+    /** A readback prefix is positional per partition: its offsets strictly increase within each partition. */
+    private static void ascending(List<Catalogue.ExpectedRecord> records) {
+        Map<Integer,Long> last=new HashMap<>();
+        for(var record:records) {
+            if(record.offset()<=last.getOrDefault(record.partition(),-1L)) throw new IllegalArgumentException("readback offsets must increase within a partition");
+            last.put(record.partition(),record.offset());
+        }
+    }
     /** Fresh consumer's expected visible prefix at the declared isolation level. */
     public record Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation isolation, List<Catalogue.ExpectedRecord> records) implements Action {
         /** A plan's readback states its expected prefix ({@link ActorWorkload} refuses one that does not); only {@link ActionInputs} makes one with no expectation, the inputs a performer is given. */
-        public Readback { Objects.requireNonNull(isolation,"isolation"); records=List.copyOf(records); if(!records.isEmpty()) new Catalogue.Readback(isolation,records); }
+        public Readback { Objects.requireNonNull(isolation,"isolation"); records=List.copyOf(records); if(!records.isEmpty()) ascending(records); }
         public Readback(List<Catalogue.ExpectedRecord> records) { this(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records); }
     }
     public record TopicRead(String topic,List<Catalogue.ExpectedRecord> records) {
         public TopicRead {
             if(topic.isBlank())throw new IllegalArgumentException("blank readback topic");
             records=nonempty(records);
-            new Catalogue.Readback(studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_UNCOMMITTED,records);
+            ascending(records);
         }
     }
     /** One native subscriber reads an exact per-partition prefix from every declared topic. */

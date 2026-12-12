@@ -156,7 +156,6 @@ class OperationBindingWorkflowTest {
         var recipe = new HashSet<String>();
         for (var entry : Catalogue.list()) {
             recipe.add(entry.id());
-            entry.phases().forEach(phase -> { if (!phase.checkpoint().isEmpty()) recipe.add(phase.checkpoint()); });
             entry.actorWorkload().ifPresent(plan -> {
                 recipe.addAll(plan.checkpoints());
                 for (var action : plan.operations()) {

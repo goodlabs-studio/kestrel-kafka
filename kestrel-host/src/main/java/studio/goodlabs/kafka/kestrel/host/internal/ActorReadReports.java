@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 import studio.goodlabs.kafka.kestrel.definition.internal.AssertionWireCodec;
@@ -101,7 +100,7 @@ final class ActorReadReports {
                 var topics = new ArrayList<ActorReadOracle.TopicPrefix>();
                 for (var t : e.getTopicsList()) {
                     topics.add(new ActorReadOracle.TopicPrefix(t.getTopic(), t.getRecordsList().stream().map(r ->
-                            new ReadbackOracle.ExpectedRecord(r.getPartition(), r.getOffset(), r.hasKey() ? r.getKey() : null, r.getValue())).toList()));
+                            new ActorReadOracle.ExpectedRecord(r.getPartition(), r.getOffset(), r.hasKey() ? r.getKey() : null, r.getValue())).toList()));
                 }
                 reads.add(new ActorReadOracle.Prefix(new studio.goodlabs.kafka.kestrel.domain.identity.ActionRef(ActionRefs.idOf(e.getAction())), kind, isolation, topics));
             } else {

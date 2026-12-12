@@ -45,6 +45,6 @@ final class TaggedProtocolCatalogue {
         String desc="Compare exact flexible Kafka request outcomes with and without an actual unknown body tag on separately established topic, group and transaction identities. Matrix cells are declared by the consumer; neither transport failure nor missing error evidence is equivalence.";
         var scenario=new Scenario(ID,new ClusterSpecification(2,topics,KafkaTarget.of(4,1)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         var workload=PlanBuilder.legacy(topic,List.of(Actor.wire("probe")),actions);workload.validateTopics(topics);
-        return new Catalogue.Entry(ID,"1",desc,scenario,PARAMS,Map.of("prefix",prefix,"matrix",matrix),topic,"",List.of(),List.of(desc),false,Optional.empty(),Optional.of(workload));
+        return new Catalogue.Entry(ID,"1",desc,scenario,PARAMS,Map.of("prefix",prefix,"matrix",matrix),topic,"",List.of(desc),Optional.of(workload));
     }
 }

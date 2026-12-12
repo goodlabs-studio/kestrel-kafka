@@ -10,7 +10,6 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import java.util.*;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
-import studio.goodlabs.kafka.kestrel.domain.assertion.ReadbackOracle;
 import static studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload.*;
 
 /**
@@ -38,8 +37,8 @@ public final class ActorReadAdmission {
         return null;
     }
 
-    private static ReadbackOracle.ExpectedRecord record(Catalogue.ExpectedRecord r) {
-        return new ReadbackOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
+    private static ActorReadOracle.ExpectedRecord record(Catalogue.ExpectedRecord r) {
+        return new ActorReadOracle.ExpectedRecord(r.partition(), r.offset(), r.key(), r.value());
     }
 
     private static ActorReadOracle.Expected expected(String topic, ActionId id, Action a) {

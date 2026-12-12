@@ -13,7 +13,7 @@ import studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation;
 
 /**
  * The reads a typed actor plan declares, judged from what the client reports it read (#455). A prefix read
- * (Readback, ReadTopics) applies the same positional-prefix rule as {@link ReadbackOracle} to each declared topic. A
+ * (Readback, ReadTopics) applies a positional-prefix rule to each declared topic. A
  * window read (ReadValuesWindow, NoCommittedRecords) is exact: the values read from the one declared partition are the
  * declared values in order and nothing else was read, so an empty window means nothing was visible. An action the
  * client did not report is never judged as read: the evidence is missing, not matching. Receipt shape, attribution and
@@ -29,8 +29,18 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
         ReadIsolation isolation();
     }
 
+    /** One record that must be read at its actual offset, with exactly its key (null is not empty) and value. */
+    public record ExpectedRecord(int partition, long offset, String key, String value) {
+        public ExpectedRecord {
+            if (partition < 0 || offset < 0) {
+                throw new IllegalArgumentException("negative partition or offset");
+            }
+            Objects.requireNonNull(value, "value");
+        }
+    }
+
     /** The records one topic must begin with. */
-    public record TopicPrefix(String topic, List<ReadbackOracle.ExpectedRecord> records) {
+    public record TopicPrefix(String topic, List<ExpectedRecord> records) {
         public TopicPrefix {
             Objects.requireNonNull(topic, "topic");
             records = List.copyOf(records);
@@ -101,8 +111,7 @@ public record ActorReadOracle(List<Expected> reads) implements EvidenceAssertion
             }
             if (expected instanceof Prefix prefix) {
                 for (TopicPrefix topic : prefix.topics()) {
-                    var observed = seen.records().stream().filter(r -> r.topic().equals(topic.topic()))
-                            .map(r -> new ReadbackReport.ObservedRecord(r.partition(), r.offset(), r.key(), r.value())).toList();
+                    var observed = seen.records().stream().filter(r -> r.topic().equals(topic.topic())).toList();
                     var mismatch = ReadbackMatching.prefixMismatch(label + " topic " + topic.topic(), topic.records(), observed);
                     if (mismatch.isPresent()) {
                         return AssertionResult.fail(name(), mismatch.get());

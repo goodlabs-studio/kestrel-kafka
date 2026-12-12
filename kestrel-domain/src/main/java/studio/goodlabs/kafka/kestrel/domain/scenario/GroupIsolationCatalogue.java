@@ -56,7 +56,7 @@ final class GroupIsolationCatalogue {
         actions.add(new Close("member"));actions.add(new Close("writer"));steps.add(new Step.AwaitWorkload());
         steps.add(new Step.Witness("log",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));assertions.add(new LogValuesOracle("log",p,fencing?List.of("before"):List.of("before","after"),Set.of()));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC,GROUP),Map.of("topic",topic,"group",group),topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC,GROUP),Map.of("topic",topic,"group",group),topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private void write(String v){actions.add(new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),v)),45000));}
     private void at(String name,Step... body){actions.add(new Checkpoint(name));steps.add(new Step.AwaitWorkloadCheckpoint(name,Step.CheckpointMode.LIVE_CONTROL_LANE));steps.addAll(List.of(body));steps.add(new Step.ResumeWorkload(name));}

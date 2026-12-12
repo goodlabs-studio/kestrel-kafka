@@ -44,7 +44,7 @@ public final class ActorReceiptFamilies {
         each(actions,BatchOffsetFetch.class,values,BatchOffsetFetchReport.Receipt::action,BatchOffsetFetch::actor,BatchOffsetFetchReport.Receipt::actor,
                 (a,r)->require(a.groups().equals(r.groups()),"ordered batched OffsetFetch receipt differs"));
     }
-    /** One receipt per partitioned offset request, naming the partitions the request named, in order; what the partitions answered is the oracle's verdict. */
+    /** Exactly one receipt per partitioned offset request, naming the partitions the request named, in order; what the partitions answered is the oracle's verdict. */
     public static void partitionedOffsets(Map<ActionId,Action> actions,List<PartitionedOffsetReport.Receipt> values) {
         var requests=new LinkedHashMap<ActionId,Action>();
         actions.forEach((id,a)->{ if(a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch) requests.put(id,a); });
@@ -57,6 +57,7 @@ public final class ActorReceiptFamilies {
             require(actor.equals(receipt.actor()) && receipt.results().stream().map(r->r.partition()).toList().equals(checks.stream().map(r->r.partition()).toList()),
                     "partitioned offset receipt names other partitions than its request");
         }
+        require(seen.equals(requests.keySet()),"a partitioned offset request has no receipt");
     }
     public static void offsetDeparture(Map<ActionId,Action> actions,List<OffsetDepartureReport.Receipt> values) {
         var expected=new LinkedHashMap<>(actions);

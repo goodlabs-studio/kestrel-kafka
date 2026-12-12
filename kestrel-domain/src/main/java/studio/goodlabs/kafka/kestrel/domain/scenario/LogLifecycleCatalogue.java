@@ -53,7 +53,7 @@ final class LogLifecycleCatalogue {
         var spec=new TopicSpec(topic,1,Map.of("cleanup.policy","compact","segment.bytes","100","min.cleanable.dirty.ratio","0.01"));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(spec),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(3));
         String description="Five keyed records are independently witnessed before compaction. The same native reader observes exactly the surviving offsets 2,3,4 and latest offset 5, with no poll error. Independent high watermarks are unchanged.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),Actor.directConsumer("reader")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("writer",1),Actor.directConsumer("reader")),actions)));
     }
     private static Step.Witness offset(String name,TopicPartition p,Step.WitnessTiming timing) {
         return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),timing);

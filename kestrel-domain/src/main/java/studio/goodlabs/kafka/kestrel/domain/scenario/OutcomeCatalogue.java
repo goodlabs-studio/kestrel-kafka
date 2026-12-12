@@ -90,7 +90,7 @@ final class OutcomeCatalogue {
         }
         steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,partitions)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private void begin(String actor) { actions.add(new Open(actor));actions.add(new BeginTransaction(actor)); }
     private void write(String actor,int p,String value) { actions.add(new Produce(actor,List.of(new ActorWorkload.Record(new Fixed(p),value)),60000)); }

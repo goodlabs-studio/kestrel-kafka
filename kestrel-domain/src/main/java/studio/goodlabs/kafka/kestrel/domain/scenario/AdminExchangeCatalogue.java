@@ -71,7 +71,7 @@ final class AdminExchangeCatalogue {
         actions.add(new Close("admin"));steps.add(new Step.AwaitWorkload());
         assertions.add(new StateInvariantOracle("independent topic layouts",states));
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private void scoped(TopicAdminKind kind,int apiNumber,String target,int count,boolean initiallyExists){
         String decoy=target+"-decoy",prefix=kind.name().toLowerCase(Locale.ROOT),before=prefix+"-before",middle=prefix+"-decoy",after=prefix+"-after";

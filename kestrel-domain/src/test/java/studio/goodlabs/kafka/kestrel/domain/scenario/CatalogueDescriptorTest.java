@@ -35,13 +35,12 @@ class CatalogueDescriptorTest {
             var d = Catalogue.describe(new Catalogue.Reference(entry.id(), entry.revision()));
             assertEquals(entry.description(), d.description(), entry.id());
             assertEquals(entry.parameters(), d.parameters(), entry.id());
-            var form = entry.actorWorkload().isPresent() ? Catalogue.WorkloadForm.ACTOR_PLAN
-                    : entry.phases().isEmpty() ? Catalogue.WorkloadForm.EXTERNAL : Catalogue.WorkloadForm.LEGACY_PHASES;
+            var form = entry.actorWorkload().isPresent() ? Catalogue.WorkloadForm.ACTOR_PLAN : Catalogue.WorkloadForm.EXTERNAL;
             assertEquals(form, d.workloadForm(), entry.id());
         }
-        var lost = Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, "7"));
+        var lost = Catalogue.describe(new Catalogue.Reference(Catalogue.PRODUCE, "9"));
         assertEquals(List.of("topic", "prefix"), lost.parameters().stream().map(Fragment.Parameter::name).toList());
-        assertEquals(Catalogue.WorkloadForm.LEGACY_PHASES, lost.workloadForm());
+        assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN, lost.workloadForm());
         assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN,
                 Catalogue.describe(new Catalogue.Reference(ActorCatalogue.UNAPPLIED_IDEMPOTENT, "2")).workloadForm());
     }
