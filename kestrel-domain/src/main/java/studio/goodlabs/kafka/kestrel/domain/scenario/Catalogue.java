@@ -111,6 +111,7 @@ public final class Catalogue {
             var assertions = new ArrayList<>(scenario.assertions());
             if (assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) ActorReadAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) ActorWireAdmission.oracle(plan.get()).ifPresent(assertions::add);
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) ClientOperationAdmission.oracle(plan.get()).ifPresent(assertions::add);
             if (assertions.size() == scenario.assertions().size()) return scenario;
             return new Scenario(scenario.name(), scenario.cluster(), scenario.requirements(), scenario.steps(), assertions, scenario.deadline(),
                     scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom());
@@ -169,13 +170,59 @@ public final class Catalogue {
             "produce.replica-shortfall-before-apply", "transaction.overlapping-init-fencing", "transaction.wire-commit-abort-continuity",
             "transaction.wire-competing-sockets", "transaction.wire-fenced-end-relay", "transaction.wire-repeated-abort",
             "transaction.wire-unknown-producer-reinit", "transaction.wire-wrong-epoch-recovery");
+    /**
+     * Typed plans that send records (Produce, SeedRecord) are registered only as the revision that judges the outcome the client reports for each
+     * send (#525, S13): one revision after the one that judged the reads and the exact-wire responses, or after the recipe's own where the entry
+     * declares neither. The recipe is unchanged; the earlier revision, which did not state what each send must have done, is retired. A test holds this
+     * set equal to the typed entries that send. The recipes of {@link RecipeCatalogue} state their revision themselves.
+     */
+    private static final Set<String> ACTOR_SEND_IDS = Set.of(
+            "admin.not-controller-recovery", "client.broker-incarnation-recovery", "client.broker-retirement-recovery",
+            "client.native-version-broker-roll", "client.new-broker-discovery", "client.throttle-response-and-recovery",
+            "consumer.applied-commit-timeout-retained", "consumer.classic-wire-lifecycle", "consumer.commit-coordinator-loading",
+            "consumer.commit-unavailable-isolation", "consumer.concurrent-produce-poll", "consumer.cooperative-member-churn",
+            "consumer.coordinator-loading-retained", "consumer.coordinator-move-commit", "consumer.coordinator-move-fetch",
+            "consumer.coordinator-move-join", "consumer.coordinator-move-leave", "consumer.coordinator-move-sync",
+            "consumer.coordinator-outage-expiry", "consumer.coordinator-unavailable-rediscovery", "consumer.duplicate-static-fencing",
+            "consumer.explicit-member-leave", "consumer.group-authorization-retained", "consumer.group-retention-disconnected",
+            "consumer.isolated-coordinator-move", "consumer.live-illegal-generation", "consumer.live-rebalance-in-progress",
+            "consumer.live-unknown-member", "consumer.membership-errors-then-move", "consumer.mixed-coordinator-discovery",
+            "consumer.mixed-offset-fetch", "consumer.native-broker-outage", "consumer.native-classic-lifecycle", "consumer.native-coordinator-move",
+            "consumer.static-member-intervention", "consumer.subscription-all-partitions", "fetch.abandoned-native-poll",
+            "fetch.compaction-offset-gaps", "fetch.concurrent-reader-sessions", "fetch.fenced-epoch-relay", "fetch.future-epoch-relay",
+            "fetch.held-response-leader-move", "fetch.latest-offset-election", "fetch.live-fenced-epoch", "fetch.live-inconsistent-topic-id",
+            "fetch.live-unknown-topic-id", "fetch.retention-mid-read", "fetch.retention-reset-policy", "fetch.sequential-reader-sessions",
+            "fetch.session-epoch-recovery", "fetch.session-id-recovery", "fetch.session-partition-move", "fetch.session-pause-resume",
+            "fetch.session-reuse", "fetch.session-topic-id-recovery", "fetch.successor-fresh-session", "fetch.triggered-leader-move",
+            "fetch.truncation-reset-policy", "metadata.absent-leader-recovery", "metadata.auto-create-transient", "metadata.election-window",
+            "metadata.leader-epoch-history", "metadata.leader-unavailable-recovery", "metadata.offline-replica-routing",
+            "metadata.topic-incarnation", "produce.acks-all-idempotent-rolls", "produce.acks-all-plain-rolls",
+            "produce.after-append-replica-shortfall", "produce.before-apply-disconnect-idempotent", "produce.before-apply-disconnect-plain",
+            "produce.compressed-leader-roll-gzip", "produce.compressed-leader-roll-lz4", "produce.compressed-leader-roll-snappy",
+            "produce.compressed-leader-roll-zstd", "produce.crash-after-apply-election", "produce.duplicate-sequence-relay",
+            "produce.existing-client-leader-move", "produce.first-init-loss-unknown-id", "produce.graceful-leader-restart",
+            "produce.held-head-pipeline", "produce.inflight-backend-disconnect", "produce.invalid-epoch-recovery",
+            "produce.leader-outage-bootstrap-up", "produce.leader-recovery-intervention", "produce.native-all-broker-outage",
+            "produce.native-broker-outage", "produce.oversized-terminal", "produce.repeated-leader-flips", "produce.sequence-error-route-stability",
+            "produce.stale-leader-answer", "produce.unknown-producer-recovery", "transaction.abortable-end-recovery",
+            "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality", "transaction.broker-timeout-recovery",
+            "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity", "transaction.classic-protocol-order",
+            "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry", "transaction.coordinator-discovery",
+            "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity", "transaction.end-abort-response-loss",
+            "transaction.end-commit-response-loss", "transaction.group-coordinator-move-atomicity", "transaction.implicit-offset-atomicity",
+            "transaction.implicit-protocol-order", "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol",
+            "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
+            "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.producer-fenced-end",
+            "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse", "transaction.unknown-producer-recovery");
+    static final String SEND_INSTRUCTION = "Sends are judged: for each Produce and SeedRecord action of the plan, report each record as you sent it and either the offset it was acknowledged at or the error you saw. "
+            + "A send that failed is reported as failed, never omitted or retried silently; a run in which a send was required to be acknowledged and was not is Failed, and one with no report is never a pass.";
     static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
             + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.";
     static final String WIRE_INSTRUCTION = "Exact-wire responses are judged: for each exact-wire request of the plan (Produce, ListOffsets, partition read, group, transaction or routing request), "
             + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
             + "Completing without that report, or with a differing response, is never a pass.";
     private static int enforcements(String id) {
-        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0);
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -341,6 +388,10 @@ public final class Catalogue {
         if (ACTOR_WIRE_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(ActorWireAdmission.oracle(plan).orElseThrow());
             instructions.add(WIRE_INSTRUCTION);
+        }
+        if (ACTOR_SEND_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
+            instructions.add(SEND_INSTRUCTION);
         }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());

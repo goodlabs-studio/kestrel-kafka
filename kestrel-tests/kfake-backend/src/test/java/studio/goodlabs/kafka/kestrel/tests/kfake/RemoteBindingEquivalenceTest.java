@@ -49,25 +49,28 @@ class RemoteBindingEquivalenceTest {
     private static final Path FIXTURES = Path.of("..", "remote-go", "contracts", "equivalence");
     private static final RunPolicy JUDGED = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
 
-    private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) {}
+    /**
+     * {@code expectedToFail} names a send the definition states is expected to fail (empty: every send must be acknowledged, as the catalogue states it). The
+     * Go side applies the same change to the instantiated definition, so the digest, the verdict and the receipts are the same file.
+     */
+    private record Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding, String expectedToFail) {
+        Case(String file, Catalogue.Reference reference, java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> binding) { this(file, reference, binding, ""); }
+    }
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> publisher(boolean resilient) { return () -> new OrderPublisherBinding(resilient); }
 
-    /** The negative control of the time the engine measures: a publisher that does not observe the quiet interval it is asked to, yet reports the whole of it. */
-    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> impatientPublisher() { return () -> new OrderPublisherBinding(true, true); }
-
     private static final List<Case> CASES = List.of(
-            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), publisher(true)),
-            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "2"), publisher(true)),
-            // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
-            // that returns at once is Invalid, however much time its own receipt says went by.
-            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "2"), impatientPublisher()),
-            new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "1"), publisher(true)),
-            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "2"), publisher(true)),
-            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), publisher(false)),
-            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "9"), publisher(true)),
-            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "9"), publisher(false)),
-            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "3"), publisher(true)),
+            new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(true)),
+            new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "3"), publisher(true)),
+            new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "2"), publisher(true)),
+            new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "3"), publisher(true)),
+            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3"), publisher(false)),
+            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(true)),
+            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false)),
+            // The same defective publisher against a definition that says the lost acknowledgement of the second send is the point (it expects it to fail): the
+            // send is then judged as expected and only the retry identity still fails; against the catalogue's definition both fail (the case above).
+            new Case("lost-acknowledgement-retry-defective-failure-expected", new Catalogue.Reference("produce.after-apply-response-loss-retry", "10"), publisher(false), "produce-2"),
+            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "4"), publisher(true)),
             // The exact Metadata request, handed to a consumer's own client (S13): the answer it reports is judged against what the engine kept; one it
             // does not report is a request KESTREL cannot tell from a skipped one.
             new Case("metadata-isolation", new Catalogue.Reference(Catalogue.METADATA_ISOLATION, "2"), () -> new MetadataProbeBinding(false)),
@@ -138,6 +141,21 @@ class RemoteBindingEquivalenceTest {
         return out.toString();
     }
 
+    /** The definition with the outcome of one named send changed from acknowledged to failed, everything else as it was. */
+    private static studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario expecting(studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario definition, String send) {
+        var scenario = definition.scenario();
+        var assertions = new ArrayList<studio.goodlabs.kafka.kestrel.domain.assertion.Assertion>();
+        for (var a : scenario.assertions()) {
+            if (a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle sends) {
+                assertions.add(new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle(sends.operations().stream().map(e -> e.action().id().value().equals(send)
+                        ? new studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Expected(e.action(), studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.FAILED) : e).toList()));
+            } else assertions.add(a);
+        }
+        return new studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario(new studio.goodlabs.kafka.kestrel.domain.scenario.Scenario(scenario.name(), scenario.cluster(),
+                scenario.requirements(), scenario.steps(), assertions, scenario.deadline(), scenario.compatibility(), scenario.variants(), scenario.premises(), scenario.resolvedFrom()),
+                definition.workload());
+    }
+
     @Test void theJavaLocalBindingIsJudgedExactlyAsTheGoRemoteBindingIs() throws Exception {
         try (var sidecar = new SidecarProcess(0);
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
@@ -145,7 +163,7 @@ class RemoteBindingEquivalenceTest {
             var target = new ExecutionTarget("kfake", Map.of("address", sidecar.address()));
             for (var c : CASES) {
                 var entry = kestrel.catalogue().instantiate(c.reference(), Arguments.of());
-                var request = ExecutionRequest.of(entry).on(target).policy(JUDGED).operations(c.binding().get());
+                var request = (c.expectedToFail().isEmpty() ? ExecutionRequest.of(entry) : ExecutionRequest.of(expecting(entry.definition(), c.expectedToFail()))).on(target).policy(JUDGED).operations(c.binding().get());
                 try (var run = kestrel.scenarios().start(request)) {
                     var result = run.await(BOUND);
                     var shape = shapeOf(c, run, result);

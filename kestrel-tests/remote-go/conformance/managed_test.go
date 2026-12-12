@@ -69,7 +69,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 		t.Fatalf("the installed provider is listed by exact reference: %v %v", listed, err)
 	}
 
-	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
+	definition := f.catalogueDefinition(t, lostResponseRecipe, "3", features)
 	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
 	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
 		t.Fatalf("the plan is admitted for the provider: %v %v", preflight, err)
@@ -113,7 +113,7 @@ func TestManaged_aGoCallerReusesACatalogueScenarioWithoutImplementingAWorkload(t
 
 func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", "1", features)
+	definition := f.catalogueDefinition(t, "consumer.concurrent-produce-poll", "2", features)
 	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
 	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_REFUSED ||
 		preflight.GetRefusalKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_UNSUPPORTED ||
@@ -135,7 +135,7 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 // and its verdict rests on the host's independent witnesses, not on anything the Go caller or the provider reports.
 func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "2", features)
+	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "3", features)
 	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
 	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
 		t.Fatalf("the transaction plan is admitted for the provider: %v %v", preflight, err)
@@ -159,7 +159,7 @@ func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) 
 // nobody installed is not found, and a managed run is never signalled. The ordinary suite's host installs no provider, so these run here.
 func TestManaged_theLanesNeverShareAKeyAnUnknownExecutorIsNotFoundAndAManagedRunTakesNoSignal(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, lostResponseRecipe, "2", features)
+	definition := f.catalogueDefinition(t, lostResponseRecipe, "3", features)
 	managed := &remotev1.CreateManagedRunRequest{IdempotencyKey: "lane-1", Definition: definition, Target: kfakeTarget(),
 		Executor: managedReference(), RequiredFeatures: withContract(features)}
 	external := func(key string) *remotev1.CreateRunRequest {

@@ -32,7 +32,7 @@ class AdminExchangeCatalogueTest {
         assertThrows(IllegalArgumentException.class,()->new TopicAdmin("a",TopicAdminKind.EXPAND,List.of(resource),20000,false,AdminRoute.CONTROLLER,OptionalInt.of(7)));
     }
     @Test void eachScopedRetryHasASeparateDecoyAndTargetEvidenceWindow() {
-        var entry=Catalogue.instantiate(AdminExchangeCatalogue.RETRY,"1",Map.of());
+        var entry=Catalogue.instantiate(AdminExchangeCatalogue.RETRY,"2",Map.of());
         var windows=entry.scenario().assertions().stream().filter(FaultApplicationWindowOracle.class::isInstance).map(FaultApplicationWindowOracle.class::cast).toList();
         assertEquals(6,windows.size());
         for(int i=0;i<6;i+=2){

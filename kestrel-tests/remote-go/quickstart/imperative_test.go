@@ -130,11 +130,11 @@ func TestQuickstartCatalogue_BindDefinition(t *testing.T) {
 	principal := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+secret)
 	catalogue := remotev1.NewCatalogueClient(conn)
 	entry, err := catalogue.InstantiateScenario(principal, &remotev1.InstantiateScenarioRequest{
-		Id: "produce.after-apply-response-loss-retry", Revision: "9",
+		Id: "produce.after-apply-response-loss-retry", Revision: "10",
 		Arguments:        map[string]string{"topic": "orders", "prefix": "example-"},
 		RequiredFeatures: []string{"scenario.catalogue.instantiate.v1", "scenario.workload-contract.v1", "scenario.action-ids.v1", "scenario.actor-workload.v1", "scenario.actor-read.v1", "scenario.client-operation-receipts.v1", "scenario.protocol-actors.v1"},
 	})
-	if err != nil || entry.GetRevision() != "9" || entry.GetDefinition() == nil || entry.GetDefinitionDigest() == "" || len(entry.GetRequiredCapabilityIds()) == 0 {
+	if err != nil || entry.GetRevision() != "10" || entry.GetDefinition() == nil || entry.GetDefinitionDigest() == "" || len(entry.GetRequiredCapabilityIds()) == 0 {
 		t.Fatalf("bind catalogue definition: %v %v", entry, err)
 	}
 	plan := entry.GetDefinition().GetWorkload().GetActorPlan()

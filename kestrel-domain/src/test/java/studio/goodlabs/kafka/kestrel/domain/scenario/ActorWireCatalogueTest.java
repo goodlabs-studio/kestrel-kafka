@@ -34,21 +34,24 @@ class ActorWireCatalogueTest {
         for (var id : List.of("fetch.fenced-epoch-relay", "fetch.future-epoch-relay")) {
             assertFalse(Catalogue.contains(id, "1"), id);
             assertFalse(Catalogue.contains(id, "2"), id);
-            assertTrue(Catalogue.contains(id, "3"), id);
+            assertFalse(Catalogue.contains(id, "3"), id + ": the revision that judged the reads and the responses but not the sends is retired too");
+            assertTrue(Catalogue.contains(id, "4"), id);
             assertThrows(IllegalArgumentException.class, () -> Catalogue.instantiate(id, "2", Map.of()), id);
         }
         // an entry with no data read follows its recipe revision by one
         for (var id : List.of("consumer.classic-wire-lifecycle", "produce.non-transactional-init")) {
             assertFalse(Catalogue.contains(id, "1"), id);
-            assertTrue(Catalogue.contains(id, "2"), id);
+            // the lifecycle also sends records, so its sends are judged one revision on; the init does not
+            assertTrue(Catalogue.contains(id, id.equals("consumer.classic-wire-lifecycle") ? "3" : "2"), id);
         }
         // an entry with no exact-wire request keeps its revision, and one that only reads keeps the read revision
-        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "1"));
-        assertTrue(Catalogue.contains("produce.held-head-pipeline", "2"));
+        assertTrue(Catalogue.contains("fetch.compaction-offset-gaps", "2"));
+        assertTrue(Catalogue.contains("produce.held-head-pipeline", "3"));
+        assertFalse(Catalogue.contains("produce.held-head-pipeline", "2"));
     }
 
     @Test void aRunCompletedWithoutItsResponsesIsNeverAPassOnBackendEvidenceAlone() {
-        var entry = Catalogue.instantiate("consumer.classic-wire-lifecycle", "2", Map.of());
+        var entry = Catalogue.instantiate("consumer.classic-wire-lifecycle", "3", Map.of());
         Catalogue.verify(entry);
         var oracle = entry.scenario().assertions().stream().filter(ActorWireOracle.class::isInstance).map(ActorWireOracle.class::cast).findFirst().orElseThrow();
         assertThrows(AssertionEvidenceException.class, () -> oracle.evaluate(new Evidence(List.of(), Map.of(), Optional.empty())));
@@ -56,7 +59,7 @@ class ActorWireCatalogueTest {
     }
 
     @Test void theEnforcedRevisionKeepsTheRecipeOfTheRetiredOne() {
-        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "3", Map.of());
+        var entry = Catalogue.instantiate("fetch.fenced-epoch-relay", "4", Map.of());
         var plan = entry.actorWorkload().orElseThrow();
         assertTrue(ActorReadAdmission.oracle(plan).isPresent(), "the read obligation of the earlier revision stays");
         assertTrue(ActorWireAdmission.oracle(plan).isPresent());

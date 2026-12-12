@@ -136,7 +136,7 @@ class KafkaActorExecutorTest {
     }
 
     private static ScenarioOutcome outcomeWith(studio.goodlabs.kafka.kestrel.api.OperationBinding executor) throws Exception {
-        var definition = Catalogue.instantiate("produce.held-head-pipeline", "2", Map.of()).definition();
+        var definition = Catalogue.instantiate("produce.held-head-pipeline", "3", Map.of()).definition();
         try (var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new Installed(executor)).build()) {
             var request = ExecutionRequest.of(definition).on(new ExecutionTarget("kfake", Map.of("address", sidecar.address())))

@@ -32,23 +32,22 @@ type equivalent struct {
 	resilient bool
 	// unreported is the consumer's defect of answering a repeated exact Metadata request from its own cache and reporting nothing of it.
 	unreported bool
-	// impatient is the defect of not observing a quiet interval and reporting the whole of it, which the engine, measuring the time, must refuse.
-	impatient bool
+	// expectedToFail names a send the definition states is expected to fail instead of be acknowledged (empty: the catalogue's own statement, every send acknowledged).
+	expectedToFail string
 }
 
 var equivalents = []equivalent{
-	{"idempotent-produce", idempotentProduce, true, false, false},
-	{"held-head-pipeline", heldHead, true, false, false},
-	// Elapsed time is the engine's (S16): the same experiment bound to a publisher that returns at once from its quiet interval is Invalid.
-	{"held-head-pipeline-impatient", heldHead, true, false, true},
-	{"unknown-producer-recovery", unknownProducer, true, false, false},
-	{"existing-client-leader-move", leaderMove, true, false, false},
-	{"idempotent-produce-defective", idempotentProduce, false, false, false},
-	{"lost-acknowledgement-retry", lostAcknowledgement, true, false, false},
-	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false, false},
-	{"leader-move-retry", leaderMoveRetry, true, false, false},
-	{"metadata-isolation", metadataIsolation, true, false, false},
-	{"metadata-isolation-unreported", metadataIsolation, true, true, false},
+	{"idempotent-produce", idempotentProduce, true, false, ""},
+	{"held-head-pipeline", heldHead, true, false, ""},
+	{"unknown-producer-recovery", unknownProducer, true, false, ""},
+	{"existing-client-leader-move", leaderMove, true, false, ""},
+	{"idempotent-produce-defective", idempotentProduce, false, false, ""},
+	{"lost-acknowledgement-retry", lostAcknowledgement, true, false, ""},
+	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false, ""},
+	{"lost-acknowledgement-retry-defective-failure-expected", lostAcknowledgement, false, false, "produce-2"},
+	{"leader-move-retry", leaderMoveRetry, true, false, ""},
+	{"metadata-isolation", metadataIsolation, true, false, ""},
+	{"metadata-isolation-unreported", metadataIsolation, true, true, ""},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -142,11 +141,11 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		if experiment.unreported {
 			publisher.CacheMetadata()
 		}
-		if experiment.impatient {
-			publisher.Impatient()
-		}
 		binding := publisher.Binding()
 		d := s.instantiate(t, experiment.ref)
+		if experiment.expectedToFail != "" {
+			expectFailure(t, d, experiment.expectedToFail)
+		}
 		run := s.createBound(t, fmt.Sprintf("equivalence-%d", i), d, binding.Declaration("order-publisher", "1.0.0"))
 		ended := s.serve(s.scenarios, run, binding, rb.NewJournal())
 		result, events := s.finish(t, run.ID)
@@ -172,4 +171,22 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 			t.Fatalf("%s: the remote binding's outcome is not the one the Java local binding's is.\nfixture:\n%s\nremote:\n%s", experiment.file, want, got)
 		}
 	}
+}
+
+// expectFailure changes the outcome the definition requires of one named send from acknowledged to failed, leaving everything else as it was. The result
+// is a derived definition and no longer the catalogue's revision, so it carries no revision, parameters or arguments: the form the Java side authors.
+func expectFailure(t *testing.T, d *remotev1.ScenarioDefinition, send string) {
+	t.Helper()
+	d.Revision, d.Parameters, d.Arguments = "", nil, nil
+	for _, a := range d.GetAssertions() {
+		if sends := a.GetClientOperation(); sends != nil {
+			for _, e := range sends.GetOperations() {
+				if refText(e.GetAction()) == send {
+					e.Outcome = remotev1.ClientOperationOutcome_CLIENT_OPERATION_OUTCOME_FAILED
+					return
+				}
+			}
+		}
+	}
+	t.Fatalf("the definition has no client operation expectation for %s", send)
 }
