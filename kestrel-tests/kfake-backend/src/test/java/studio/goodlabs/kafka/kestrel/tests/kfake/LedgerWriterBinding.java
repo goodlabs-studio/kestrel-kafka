@@ -53,17 +53,18 @@ final class LedgerWriterBinding implements OperationBinding {
     @Override public Session open(ActorWorkload plan, BootstrapEndpoints endpoints, BindingContext context) {
         var identities = new HashMap<String, String>();
         for (var actor : plan.actors()) identities.put(actor.id(), actor.transactionalId());
-        return new Run(plan.topic(), endpoints.asBootstrapServers(), identities);
+        return new Run(plan, endpoints.asBootstrapServers(), identities);
     }
 
     private final class Run implements Session {
+        private final ActorWorkload plan;
         private final String topic, bootstrap;
         private final Map<String, String> identities;
         private final Map<String, LedgerWriter> ledgers = new HashMap<>();
         private final List<ClientOperationReport.Receipt> receipts = new ArrayList<>();
         private final List<ActorReadReport.Read> reads = new ArrayList<>();
 
-        Run(String topic, String bootstrap, Map<String, String> identities) { this.topic = topic; this.bootstrap = bootstrap; this.identities = identities; }
+        Run(ActorWorkload plan, String bootstrap, Map<String, String> identities) { this.plan = plan; this.topic = plan.topic(); this.bootstrap = bootstrap; this.identities = identities; }
 
         @Override public void execute(ActionId id, ActorWorkload.Action inputs) throws Exception {
             if (inputs instanceof ActorWorkload.Open open) {
@@ -77,6 +78,7 @@ final class LedgerWriterBinding implements OperationBinding {
                     receipts.add(new ClientOperationReport.Began(id, begin.actor(), Optional.empty(), String.valueOf(refused)));
                 }
             } else if (inputs instanceof ActorWorkload.Produce produce) {
+                var topic = plan.topicOf(produce.topic()); // the topic this send addresses (the primary topic unless the plan names another)
                 var acks = new ArrayList<ClientOperationReport.Ack>();
                 for (var record : produce.records()) {
                     int partition = ((ActorWorkload.Fixed) record.partition()).partition();

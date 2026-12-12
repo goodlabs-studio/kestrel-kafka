@@ -177,8 +177,8 @@ func (p *OrderPublisher) metadata(ctx context.Context, call *Call) (*remotev1.Ac
 	return nil, err
 }
 
-func (p *OrderPublisher) recordOf(call *Call, input *remotev1.ActorRecordInput) *kgo.Record {
-	record := &kgo.Record{Topic: call.Opened.Topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
+func (p *OrderPublisher) recordOf(call *Call, topic string, input *remotev1.ActorRecordInput) *kgo.Record {
+	record := &kgo.Record{Topic: topic, Value: []byte(input.GetValue()), Partition: int32(input.GetPartition().GetFixed())}
 	if input.Key != nil {
 		record.Key = []byte(input.GetKey())
 	}
@@ -186,6 +186,14 @@ func (p *OrderPublisher) recordOf(call *Call, input *remotev1.ActorRecordInput) 
 	p.cache = append(p.cache, input.GetValue())
 	p.mu.Unlock()
 	return record
+}
+
+// topicOf is the topic a send addresses: the one the action names, or the plan's primary topic when it names none (feature scenario.topic-addressing.v1).
+func topicOf(call *Call, named string) string {
+	if named != "" {
+		return named
+	}
+	return call.Opened.Topic
 }
 
 // sentRecord is what became of one record: where the broker acknowledged it, or the error the client saw. It is the consumer's claim, never
@@ -210,14 +218,15 @@ func (p *OrderPublisher) produce(ctx context.Context, call *Call) (*remotev1.Act
 		return nil, err
 	}
 	receipt := &remotev1.ActorProduceReceipt{Actor: action.GetActor()}
+	topic := topicOf(call, action.GetTopic())
 	for _, input := range action.GetRecords() {
 		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
-		results := pub.client.ProduceSync(wait, p.recordOf(call, input))
+		results := pub.client.ProduceSync(wait, p.recordOf(call, topic, input))
 		cancel()
 		if results.FirstErr() != nil && p.resilient {
 			return nil, results.FirstErr()
 		}
-		receipt.Records = append(receipt.Records, sentRecord(call.Opened.Topic, input, results))
+		receipt.Records = append(receipt.Records, sentRecord(topic, input, results))
 	}
 	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: call.Ref,
 		Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}}}}, nil
@@ -309,7 +318,7 @@ func (p *OrderPublisher) queueProduce(ctx context.Context, call *Call) (*remotev
 	}
 	for _, input := range action.GetRecords() {
 		send := &queued{partition: int32(input.GetPartition().GetFixed()), value: input.GetValue(), done: make(chan struct{})}
-		pub.client.Produce(ctx, p.recordOf(call, input), func(record *kgo.Record, err error) {
+		pub.client.Produce(ctx, p.recordOf(call, call.Opened.Topic, input), func(record *kgo.Record, err error) {
 			send.offset, send.err = record.Offset, err
 			close(send.done)
 		})

@@ -52,7 +52,7 @@ public final class ActorReadAdmission {
         }
         if (a instanceof NoCommittedRecords r) {
             return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.NO_COMMITTED_RECORDS,
-                    studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, topic, r.partition(), List.of());
+                    studio.goodlabs.kafka.kestrel.domain.state.ReadIsolation.READ_COMMITTED, r.topic().resolve(topic), r.partition(), List.of());
         }
         var w = (ReadValuesWindow) a;
         return new ActorReadOracle.Window(new ActionRef(id), ActorReadReport.Kind.READ_WINDOW, w.isolation(), w.topic().isEmpty() ? topic : w.topic(), w.partition(), w.values());

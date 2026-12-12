@@ -47,6 +47,8 @@ public final class ScenarioFeatureRequirements {
     public static final String CLIENT_OPERATION_RECEIPTS = "scenario.client-operation-receipts.v1";
     /** What a client actually did for the operations that begin, end or abandon a transaction (BeginTransaction, EndTransaction, AbandonTransaction) a typed plan declares. */
     public static final String TRANSACTION_RECEIPTS = "scenario.transaction-receipts.v1";
+    /** The definition names a topic other than its primary one in an action that addresses data (#525, S17): a host without it would send to the wrong topic. */
+    public static final String TOPIC_ADDRESSING = "scenario.topic-addressing.v1";
     /** The exact-wire responses a typed plan declares. */
     public static final String ACTOR_WIRE_RESPONSE = "scenario.actor-wire-response.v1";
 
@@ -90,6 +92,7 @@ public final class ScenarioFeatureRequirements {
         if (actorWorkload.map(w -> w.operations().stream().anyMatch(x -> x instanceof ActorWorkload.Produce || x instanceof ActorWorkload.SeedRecord)).orElse(false)
                 || scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)) features.add(CLIENT_OPERATION_RECEIPTS);
         if (actorWorkload.map(studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission::movesTransaction).orElse(false)) features.add(TRANSACTION_RECEIPTS);
+        if (actorWorkload.map(ActorWorkload::addressesNamedTopics).orElse(false)) features.add(TOPIC_ADDRESSING);
         if(actorWorkload.map(w->w.operations().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ACTOR_REPORT);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");

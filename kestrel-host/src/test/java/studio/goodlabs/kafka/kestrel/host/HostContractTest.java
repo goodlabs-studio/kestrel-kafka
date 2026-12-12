@@ -10595,4 +10595,94 @@ class HostContractTest {
         var refused = run.apply(invoke -> invoke.getRequest().hasEndTransaction() ? only.apply(endedReceipt(true, "w", true, null, "the transaction coordinator was not available")) : honest.apply(invoke));
         assertThat(refused.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
+
+    // ---- S17: addressing more than one topic ----
+
+    /** A plan whose second send addresses {@code second} (empty is the primary topic), over a cluster that declares {@code t} and {@code audit}. */
+    private RemoteProto.ScenarioDefinition.Builder multiTopicDefinition(String name, String second) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic(second)
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var definition = definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).addAssertions(sendOutcomes(MUST_ACKNOWLEDGE, ordinalRef(2), ordinalRef(3)));
+        definition.getClusterBuilder().addTopics(RemoteProto.TopicSpec.newBuilder().setName("audit").setPartitions(2));
+        return definition;
+    }
+
+    @Test
+    void c261_aDataAddressingActionNamesItsTopicAndTheReceiptOfASendIsAdmittedOnlyForTheTopicItAddressedWhileAnUndeclaredTopicOrAnotherSpellingOfThePrimaryIsRefused() {
+        assertThat(hostFeatures()).contains("scenario.topic-addressing.v1");
+        java.util.function.Function<RemoteProto.ScenarioDefinition, RemoteProto.CreateRunRequest> create = d -> RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(d.getName())
+                .setDefinition(d).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures()).setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        // a topic the cluster does not declare is refused, and so is the primary topic under another spelling: a definition says what it addresses one way
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-undeclared", "ghost").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(multiTopicDefinition("c261-primary", "t").build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // only a Produce names a topic: a queued Produce stays on the primary topic
+        var queued = multiTopicDefinition("c261-queued", "");
+        queued.getWorkloadBuilder().getActorPlanBuilder().getActionsBuilder(2).setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer").setTopic("audit")
+                .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(1))));
+        assertThat(refusedWith(() -> principal.scenarios.createRun(create.apply(queued.build())))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        var definition = multiTopicDefinition("c261", "audit").build();
+        java.util.function.Function<String, String> start = key -> {
+            String id = runIdOf(principal.scenarios.createRun(create.apply(definition.toBuilder().setName(key).build())));
+            awaitPublished(id);
+            backend.last().request();
+            return id;
+        };
+        java.util.function.BiFunction<RemoteProto.ActorSentRecord.Builder, RemoteProto.ActorSentRecord.Builder, RemoteProto.ActorCompletionReport> complete = (first, second) ->
+                RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> ordinalRef(n)).toList())
+                        .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"))
+                        .addOperationReceipts(producedReceipt(2, "writer", first)).addOperationReceipts(producedReceipt(3, "writer", second)).build();
+        String run = start.apply("c261-wrong-topic");
+        // the audit send reported as acknowledged on the primary topic is another topic's evidence: refused, and the run is unchanged
+        assertThat(refusedWith(() -> reportActorCompletion(run, complete.apply(sent("t", 0, 0, null, "a"), sent("t", 1, 0, null, "b"))))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // ... and so is the primary send reported on the audit topic
+        assertThat(refusedWith(() -> reportActorCompletion(run, complete.apply(sent("audit", 0, 0, null, "a"), sent("audit", 1, 0, null, "b"))))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(run).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // each send reported on its own topic is admitted and the run passes
+        reportActorCompletion(run, complete.apply(sent("t", 0, 0, null, "a"), sent("audit", 1, 0, null, "b")));
+        assertThat(RUNS.isRunPass(awaitTerminal(run))).isTrue();
+        // a client that does not list the feature cannot create the run: a host without it would send to the wrong topic
+        var withoutFeature = create.apply(definition.toBuilder().setName("c261-nofeature").build()).toBuilder().clearRequiredFeatures()
+                .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.topic-addressing.v1")).toList()).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    @Test
+    void c262_aRemoteBindingIsHandedTheTopicEachSendAddressesAndAReceiptForAnotherTopicOrNoReceiptOfItsOwnIsInvalidNeverAPass() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("produce").addOperations("close")
+                .setImplementationName("order-publisher").setImplementationVersion("1.0.0");
+        var definition = multiTopicDefinition("c262", "audit").build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("topics-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.BiFunction<RemoteProto.BindingInvoke, String, RemoteProto.ActorCompletionReport> acknowledge = (invoke, topicOfSecond) -> {
+            var produce = invoke.getRequest().getProduce();
+            boolean second = produce.getRecords(0).getValue().equals("b");
+            var record = second ? sent(topicOfSecond, 1, 0, null, "b") : sent("t", 0, 0, null, "a");
+            return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(producedReceipt(0, "writer", record).setAction(invoke.getAction())).build();
+        };
+        // handed what each send addresses, as an input, and the receipts of each topic pass
+        var handed = new java.util.ArrayList<String>();
+        var passed = run.apply(invoke -> {
+            if (!invoke.getRequest().hasProduce()) return null;
+            handed.add(invoke.getRequest().getProduce().getTopic());
+            return acknowledge.apply(invoke, "audit");
+        });
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(handed).containsExactly("", "audit");
+        // the second send acknowledged on the primary topic is another topic's evidence: INVALID, never a pass
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProduce() ? acknowledge.apply(invoke, "t") : null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // no receipt for the second send is a send that was skipped, whatever the first one's receipt says
+        assertThat(run.apply(invoke -> invoke.getRequest().hasProduce() && invoke.getRequest().getProduce().getTopic().isEmpty() ? acknowledge.apply(invoke, "audit") : null).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+    }
 }

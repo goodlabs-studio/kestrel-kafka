@@ -93,11 +93,11 @@ public final class ActionEffects {
             return Footprint.requests(1, 2, 3).onTopics(topics).openingConnection();
         });
         rule(ReadValuesWindow.class, Effect.READ_ONLY, (a, t) -> onPartition(reader(a.topic().isEmpty() ? t : a.topic()), a.partition()).consumingTime());
-        rule(NoCommittedRecords.class, Effect.READ_ONLY, (a, t) -> onPartition(reader(t), a.partition()).consumingTime());
+        rule(NoCommittedRecords.class, Effect.READ_ONLY, (a, t) -> onPartition(reader(a.topic().resolve(t)), a.partition()).consumingTime());
         rule(WireMetadata.class, a -> a.allowAutoCreation() ? Effect.ADMIN : Effect.READ_ONLY,
                 (a, t) -> Footprint.requests(3).onTopics(a.topic().isEmpty() ? t : a.topic()).usingExistingClient());
-        rule(WirePartitionRead.class, Effect.READ_ONLY, (a, t) -> onPartition(Footprint.requests(1, 2, 3).onTopics(t).usingExistingClient(), a.partition()));
-        rule(WireListOffset.class, Effect.READ_ONLY, (a, t) -> onPartition(Footprint.requests(2).onTopics(t).usingExistingClient(), a.partition()));
+        rule(WirePartitionRead.class, Effect.READ_ONLY, (a, t) -> onPartition(Footprint.requests(1, 2, 3).onTopics(a.topic().resolve(t)).usingExistingClient(), a.partition()));
+        rule(WireListOffset.class, Effect.READ_ONLY, (a, t) -> onPartition(Footprint.requests(2).onTopics(a.topic().resolve(t)).usingExistingClient(), a.partition()));
         rule(NativeListOffset.class, Effect.READ_ONLY, (a, t) -> onPartition(Footprint.requests(2).onTopics(t).usingExistingClient(), a.partition()));
         rule(LookupCoordinator.class, Effect.READ_ONLY, (a, t) -> Footprint.requests(10).usingExistingClient());
         rule(ShareCoordinatorLookup.class, Effect.READ_ONLY, (a, t) -> Footprint.requests(10).usingExistingClient());
