@@ -82,6 +82,8 @@ type Binding struct {
 	Product       Product
 	Operations    map[string]Operation
 	Interventions map[string]Intervention
+	// after is a seam of the tests: the bound of a wait, as a channel that fires when it has run out. Unset, it is the clock.
+	after func(time.Duration) <-chan time.Time
 }
 
 // Declaration is what the consumer registers with the host: exactly the operations it can perform, and its own choice for every intervention
@@ -116,14 +118,17 @@ const (
 // Serve serves the run until it is finished or cancelled and the clients are released, reconnecting at a higher epoch when its stream is lost.
 // The journal is this process's: a restarted process passes a new one, which cannot attest to what an earlier process did.
 func (b *Binding) Serve(ctx context.Context, scenarios remotev1.ScenariosClient, run Run, journal *Journal) (served error) {
-	s := &session{binding: b, scenarios: scenarios, run: run, journal: journal}
+	s := &session{binding: b, scenarios: scenarios, run: run, journal: journal, after: b.after}
 	s.operations, s.stopOperations = context.WithCancel(context.Background())
 	// Every way serving ends (finished, cancelled, refused, fenced, the caller's own cancellation) leaves nothing open: what is in flight is
 	// told to stop, waited for within a bound, and the clients are released, once. A release that fails is reported, never swallowed.
 	defer func() {
 		s.stopOperations()
-		s.waitWork()
-		if err := s.release(); err != nil {
+		// What the stream already reported is not reported twice.
+		if err := s.waitWork(); err != nil && !errors.Is(served, errOperationsActive) {
+			served = errors.Join(served, err)
+		}
+		if err := s.release(); err != nil && !errors.Is(served, err) {
 			served = errors.Join(served, err)
 		}
 	}()
@@ -155,9 +160,12 @@ type session struct {
 	operations     context.Context
 	stopOperations context.CancelFunc
 	work           sync.WaitGroup
-	releaseMu      sync.Mutex
-	released       bool
-	mu             sync.Mutex
+	// releasing is the one attempt at releasing the clients: it is made once, and what it came to is kept for every later call.
+	releasing sync.Once
+	released  error
+	// after is the bound of a wait (a seam of the tests); unset it is the clock.
+	after func(time.Duration) <-chan time.Time
+	mu    sync.Mutex
 	// ready says the handshake of the current stream is complete: only then may an application message (a receipt, a failure, an
 	// acknowledgement) be written, because the host refuses them before it has heard where this consumer stands. What is not sent is journaled and
 	// sent when the stream is ready.
@@ -250,39 +258,55 @@ func (s *session) report(subject string, receipt *remotev1.BindingReceipt, inter
 	}
 }
 
-// waitWork waits, within a bound, for the operations in flight to end after they were told to stop.
-func (s *session) waitWork() {
+func (s *session) bound() <-chan time.Time {
+	if s.after != nil {
+		return s.after(releaseBound)
+	}
+	return time.After(releaseBound)
+}
+
+var (
+	// errOperationsActive says an operation did not stop within its bound: whether it still acts on the product is unknown.
+	errOperationsActive = errors.New("an operation did not stop within its bound")
+	// errReleaseUnresolved says the release of the clients did not finish within its bound: whether they are released is unknown.
+	errReleaseUnresolved = errors.New("releasing the product's clients did not finish within its bound")
+)
+
+// waitWork waits, within a bound, for the operations in flight to end after they were told to stop. When one does not, it says so: the
+// termination is unresolved, and nothing may claim the session ended cleanly.
+func (s *session) waitWork() error {
 	done := make(chan struct{})
 	go func() { s.work.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(releaseBound):
+		return nil
+	case <-s.bound():
+		return errOperationsActive
 	}
 }
 
 const releaseBound = 10 * time.Second
 
-// release closes the product's clients, once and within a bound. It reports a failure: a Closed that said released when it was not would be a lie.
+// release closes the product's clients: one attempt, within a bound, whose result is kept. A second call (the deferred cleanup of Serve after a
+// failed or timed-out one) returns that result and never starts another attempt, so two attempts never overlap and a late finish of an attempt
+// that outlived its bound never turns an unresolved release into a success. A failed release is not retried: nothing says a second attempt is safe.
 func (s *session) release() error {
-	s.releaseMu.Lock()
-	defer s.releaseMu.Unlock()
-	if s.released {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), releaseBound)
-	defer cancel()
-	failed := make(chan error, 1)
-	go func() { failed <- s.binding.Product.Release(ctx) }()
-	select {
-	case err := <-failed:
-		if err != nil {
-			return fmt.Errorf("releasing the product's clients: %w", err)
+	s.releasing.Do(func() {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		failed := make(chan error, 1)
+		go func() { failed <- s.binding.Product.Release(ctx) }()
+		select {
+		case err := <-failed:
+			if err != nil {
+				s.released = fmt.Errorf("releasing the product's clients: %w", err)
+			}
+		case <-s.bound():
+			stop() // asks the attempt to give up; it is still not retried
+			s.released = errReleaseUnresolved
 		}
-	case <-ctx.Done():
-		return errors.New("releasing the product's clients did not finish within its bound")
-	}
-	s.released = true
-	return nil
+	})
+	return s.released
 }
 
 // stream serves one stream of the session. It returns the epoch to reattach at and whether serving is over (and why).
@@ -336,11 +360,9 @@ func (s *session) stream(ctx context.Context, epoch uint64) (uint64, bool, error
 			_ = s.say(&remotev1.BindingClientMessage_Pong{Pong: &remotev1.BindingPong{Nonce: body.Ping.GetNonce()}})
 		case *remotev1.BindingHostMessage_Cancel:
 			s.stopOperations() // what is in flight is aborted, and the clients are released
-			s.waitWork()
-			return s.closed(stream)
+			return s.closed(stream, s.waitWork())
 		case *remotev1.BindingHostMessage_Finish:
-			s.waitWork()
-			return s.closed(stream)
+			return s.closed(stream, s.waitWork())
 		}
 	}
 }
@@ -366,9 +388,14 @@ func (s *session) lost(err error, epoch uint64) (uint64, bool, error) {
 }
 
 // closed tells the host the clients are released and waits for it to end the stream, so what was said is not cut off.
-func (s *session) closed(stream remotev1.Scenarios_OpenBindingSessionClient) (uint64, bool, error) {
-	// Closed says the clients are released, so it is sent only when they are; otherwise the failure is, and the host ends the run as an infrastructure error.
-	if err := s.release(); err != nil {
+func (s *session) closed(stream remotev1.Scenarios_OpenBindingSessionClient, stopped error) (uint64, bool, error) {
+	// Closed says the operations ended and the clients are released, so it is sent only when both are resolved; otherwise the failure is, and the
+	// host ends the run as an infrastructure error. The release is still attempted (once) when an operation is unresolved, so the clients are not left open.
+	err := s.release()
+	if stopped != nil {
+		err = errors.Join(stopped, err)
+	}
+	if err != nil {
 		_ = s.say(failure("", remotev1.BindingFailureKind_BINDING_FAILURE_KIND_INTERNAL, err.Error()))
 		_ = stream.CloseSend()
 		return 0, true, err
