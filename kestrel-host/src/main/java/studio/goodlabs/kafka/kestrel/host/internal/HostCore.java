@@ -357,7 +357,6 @@ public final class HostCore {
             all.add("scenario.assert.retry-identity.v1");
             all.add("scenario.assert.retry-identity.v2");
             all.add("scenario.assert.exact-log.v1");
-            all.add("scenario.assert.readback.v1");
             all.add(ActorReadReports.FEATURE);
             all.add(ActorWireReports.FEATURE);
             all.add("scenario.assert.offset-commit-retry.v1");
@@ -1825,10 +1824,10 @@ public final class HostCore {
             case REMOTE_BINDING -> {
                 // The consumer's registered operations are judged by the one admission of an in-process binding: nothing here is a second judgement.
                 declaration = BindingDeclarations.decode(request.getRemoteBinding());
-                var legacy = BindingDeclarations.legacyRefusal(definition);
+                var legacy = BindingDeclarations.untypedRefusal(definition);
                 if (legacy.isPresent()) {
-                    // A recipe with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
-                    return RemotePreflight.toWire(RemotePreflight.legacyBinding(depth, admitted.plan().provenance().getDigest(),
+                    // A definition with no typed actor plan has no remote binding: Unsupported at PREFLIGHT, whatever the consumer declared.
+                    return RemotePreflight.toWire(RemotePreflight.untypedBinding(depth, admitted.plan().provenance().getDigest(),
                             (studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome.Unsupported) legacy.get()), inspectionOf(admitted), FEATURE_BINDING_SESSION);
                 }
                 judged = draft.operations(declaration.declared(), declaration.interventions().toArray(new studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding.Intervention[0]));
@@ -2025,8 +2024,8 @@ public final class HostCore {
                 var legacy = request.getLegacyCompletion();
                 report = legacy.getReport();
                 if (!legacy.hasReport() || report.getSemantics() == RemoteProto.DeliverySemantics.DELIVERY_SEMANTICS_UNSPECIFIED
-                        && report.getRecordsCount() == 0 && report.getReadbacksCount() == 0) {
-                    throw invalidSignal("a legacy completion reports at least one record or readback; a workload that reports nothing signals bare_completion");
+                        && report.getRecordsCount() == 0) {
+                    throw invalidSignal("a legacy completion reports at least one record; a workload that reports nothing signals bare_completion");
                 }
             }
             case ACTOR_COMPLETION -> {

@@ -34,7 +34,7 @@ final class PartitionGrowthCatalogue {
         checks.add(new MetadataTopologyOracle("probe",ActionRef.legacy(metadata),topic,"new-layout"));checks.add(new KeyedLogOracle("writer",List.of(ActionRef.legacy(before),ActionRef.legacy(after)),topic,names));
         for(var p:List.of(p2,p3))checks.add(new PartitionTrafficOracle(KafkaApiKey.of(1),p,"grown-offsets","end-offsets",1,Integer.MAX_VALUE,OptionalInt.empty(),false,Set.of()));
         String description="An existing native keyed producer and group consumer discover partition growth without being recreated; exact Metadata, actual native key routing, exact consumed deliveries and complete independent logs agree.";
-        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,2)),KafkaTarget.of(3,7)),Set.of(),s,checks,Duration.ofMinutes(8)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,a)));
+        return new Catalogue.Entry(id,"1",description,new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,2)),KafkaTarget.of(3,7)),Set.of(),s,checks,Duration.ofMinutes(8)),List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,a)));
     }
     private static List<KeyedRecord> records(String prefix,int n){return IntStream.range(0,n).mapToObj(i->new KeyedRecord(prefix+"-"+i,prefix+"-"+i)).toList();}
     private static void mark(List<Action>a,List<Step>s,String name,Step... body){a.add(new Checkpoint(name));s.add(new Step.AwaitWorkloadCheckpoint(name,Step.CheckpointMode.LIVE_CONTROL_LANE));s.addAll(List.of(body));s.add(new Step.ResumeWorkload(name));}

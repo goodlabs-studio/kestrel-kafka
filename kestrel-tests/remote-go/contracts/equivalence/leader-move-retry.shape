@@ -1,0 +1,16 @@
+experiment produce.leader-move-retry 3
+digest sha-256:3e37b40403c1ebe89c0bc3b6c4276f2d7d52fa6ff07782be4172b464756be31d
+outcome PASSED
+assertion exact-log:records true
+assertion fault-applied:leader-retry=1 true
+assertion leader move preserves isolated partition end offsets true
+assertion required actor reads true
+assertion route changed and recovered for t-0 true
+lane arrived:ready
+lane resumed:ready
+lane arrived:baseline
+lane resumed:baseline
+lane arrived:recovered
+lane resumed:recovered
+read readback-1 READBACK READ_COMMITTED [0@0=before 0@1=moved]
+read readback-2 READBACK READ_COMMITTED [0@0=before 0@1=moved 0@2=after]

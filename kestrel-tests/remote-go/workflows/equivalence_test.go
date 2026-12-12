@@ -38,6 +38,9 @@ var equivalents = []equivalent{
 	{"unknown-producer-recovery", unknownProducer, true},
 	{"existing-client-leader-move", leaderMove, true},
 	{"idempotent-produce-defective", idempotentProduce, false},
+	{"lost-acknowledgement-retry", lostAcknowledgement, true},
+	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false},
+	{"leader-move-retry", leaderMoveRetry, true},
 }
 
 func refText(ref *remotev1.ActionRef) string {

@@ -93,24 +93,23 @@ final class BindingDeclarations {
 
     /**
      * The admission of a declaration against a definition and a target, before anything is provisioned: the same pure judgement the Java API makes of an
-     * {@code operations(binding, interventions...)} request. A definition with no typed actor plan (a legacy phase recipe or an untyped external
+     * {@code operations(binding, interventions...)} request. A definition with no typed actor plan (an untyped external
      * workload) has no remote binding at all and is {@code Unsupported} at {@code PREFLIGHT}: a second invocation vocabulary beside the closed
-     * {@code ActorAction} is not designed (consolidation design 8.4, C2); such a recipe runs on the external lane until it has a typed successor revision.
+     * {@code ActorAction} is not designed (consolidation design 8.4, C2); such a definition runs on the external lane.
      */
     static Optional<ScenarioOutcome> admit(PortableScenario definition, ExecutionTarget target, Decoded declaration) {
-        var legacy = legacyRefusal(definition);
+        var legacy = untypedRefusal(definition);
         if (legacy.isPresent()) return legacy;
         return ManagedActorExecution.validateConsumer(definition, target, declaration.declared(), declaration.interventions());
     }
 
     /** The refusal of a definition that has no typed actor plan: there is no remote binding for it. */
-    static Optional<ScenarioOutcome> legacyRefusal(PortableScenario definition) {
+    static Optional<ScenarioOutcome> untypedRefusal(PortableScenario definition) {
         if (definition.actorPlan().isPresent()) return Optional.empty();
-        return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, LEGACY_DETAIL));
+        return Optional.of(new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, UNTYPED_DETAIL));
     }
 
-    static final String LEGACY_DETAIL = "legacy phase recipe: no remote operation binding; a definition with no typed actor plan is run on the external lane "
-            + "(CreateRun with an actor binding) until a typed successor revision exists";
+    static final String UNTYPED_DETAIL = "no typed actor plan: a definition without one has no remote operation binding; run it on the external lane (CreateRun with an actor binding)";
 
     /** The consumer's registered operations as the contract an engine drives; its session is the host's, never its own. */
     private record Declared(Decoded declaration) implements OperationBinding {

@@ -44,7 +44,7 @@ final class CoordinatorDiscoveryCatalogue {
         actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="Exact FindCoordinator v3 uses the transaction namespace, retains one bootstrap connection, binds the advertised endpoint, and sends InitProducerID v1 to the correct and deliberately wrong brokers. Independent placement and correlated backend answers establish the refusal and a fresh successful route after actual coordinator movement.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe")),actions)));
     }
     private static void init(List<Action> a,List<Step> s,List<Assertion> verdicts,String txn,int lookup,CoordinatorRoute route,int error,String before,String after){
         int ordinal=a.size()+1;a.add(new InitAtCoordinator("probe",ActionRef.legacy(lookup),txn,route,error,20000));

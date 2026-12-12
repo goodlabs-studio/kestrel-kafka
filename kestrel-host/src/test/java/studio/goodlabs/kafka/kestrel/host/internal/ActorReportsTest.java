@@ -378,4 +378,24 @@ class ActorReportsTest {
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setFetchStarts(0,r.clone().setWritten(false))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,report.toBuilder().setActors(0,obs.clone().setFetchStarts(0,r.clone().setPollCalls(0))).build()));
     }
+    @Test void partitionedOffsetReceiptsAreRequiredOnePerRequestAndNameTheRequestsPartitions(){
+        var p0=ActorPartitionOffset.newBuilder().setPartition(0).setOffset(100).setError(0).build();
+        var p1=ActorPartitionOffset.newBuilder().setPartition(1).setOffset(101).setError(-1).build();
+        var action=ActorPartitionedOffsetCommit.newBuilder().setActor("committer").setTimeoutMillis(1000).addChecks(p0).addChecks(p1);
+        var w=ActorWorkload.newBuilder().setTopic("orders").addActions(ActorAction.newBuilder().setPartitionedOffsetCommit(action)).build();
+        var result=ActorPartitionedOffsetObservation.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1)).addResults(p0).addResults(p1).build();
+        var obs=ActorObservation.newBuilder().setActor("committer").addPartitionedOffsets(result).build();
+        assertDoesNotThrow(()->PartitionedOffsetReports.validate(w,obs));
+        // a request with no receipt, a duplicate one and one naming other partitions are refused at admission
+        assertThrows(RuntimeException.class,()->PartitionedOffsetReports.validate(w,obs.toBuilder().clearPartitionedOffsets().build()));
+        assertThrows(RuntimeException.class,()->PartitionedOffsetReports.validate(w,obs.toBuilder().addPartitionedOffsets(result).build()));
+        assertThrows(RuntimeException.class,()->PartitionedOffsetReports.validate(w,obs.toBuilder().setPartitionedOffsets(0,result.toBuilder().clearResults().addResults(p1).addResults(p0)).build()));
+        assertThrows(RuntimeException.class,()->PartitionedOffsetReports.validate(w,obs.toBuilder().setPartitionedOffsets(0,result.toBuilder().clearResults().addResults(p0)).build()));
+        // what the partitions answered is judged, not admitted: a differing answer reaches the oracle as a claim
+        var differing=result.toBuilder().setResults(1,p1.toBuilder().setError(0)).build();
+        assertDoesNotThrow(()->PartitionedOffsetReports.validate(w,obs.toBuilder().setPartitionedOffsets(0,differing).build()));
+        var claim=PartitionedOffsetReports.domain(ActorCompletionReport.newBuilder().addActors(obs.toBuilder().setPartitionedOffsets(0,differing)).build()).orElseThrow();
+        assertEquals(0,claim.receipts().get(0).results().get(1).error());
+        assertTrue(PartitionedOffsetReports.domain(ActorCompletionReport.newBuilder().addActors(obs.toBuilder().clearPartitionedOffsets()).build()).isEmpty());
+    }
 }

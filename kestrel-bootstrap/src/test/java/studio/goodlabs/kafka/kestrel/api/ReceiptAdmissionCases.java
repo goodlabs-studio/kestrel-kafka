@@ -124,7 +124,7 @@ final class ReceiptAdmissionCases {
     }
     static void catalogue(){
         var supported=Catalogue.list().stream().filter(e->e.actorWorkload().map(ActorReportContract::supportsJava).orElse(false)).toList();
-        if(supported.size()!=162)throw new AssertionError("Java catalogue admission changed: "+supported.size());
+        if(supported.size()!=Catalogue.list().stream().filter(e->e.actorWorkload().isPresent()).count())throw new AssertionError("Java catalogue admission changed: "+supported.size());
         for(var e:supported){
             if(e.scenario().assertions().stream().anyMatch(a->a instanceof NoLossOracle || a instanceof NoUnjustifiedDuplicatesOracle || a instanceof FaultEffectivenessOracle))throw new AssertionError("admitted catalogue has an unsupported report oracle: "+e.id());
         }

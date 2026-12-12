@@ -103,14 +103,14 @@ final class RecipeCatalogue {
     }
 
     private static Catalogue.Entry entry(String id, String revision, String description, List<Fragment.Parameter> params, Map<String,String> args, String topic, String group,
-            int brokers, int partitions, Recipe recipe, List<Actor> actors, boolean nonIdempotent, Optional<KafkaTarget> maxClient) {
+            int brokers, int partitions, Recipe recipe, List<Actor> actors) {
         var scenario = new Scenario(id, new ClusterSpecification(brokers, List.of(new TopicSpec(topic, partitions)), KafkaTarget.of(3, 7)), Set.of(),
                 recipe.steps, recipe.assertions, Duration.ofMinutes(3));
         var plan = recipe.plan.build(topic, actors);
         var instructions = new ArrayList<>(List.of(description));
         if (ActorReadAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.READ_INSTRUCTION);
         if (ActorWireAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.WIRE_INSTRUCTION);
-        return new Catalogue.Entry(id, revision, description, scenario, params, args, topic, group, List.of(), instructions, nonIdempotent, maxClient, Optional.of(plan));
+        return new Catalogue.Entry(id, revision, description, scenario, params, args, topic, group, instructions, Optional.of(plan));
     }
 
     private static ActorWorkload.Record record(int partition, String key, String value) { return new ActorWorkload.Record(new Fixed(partition), value, key); }
@@ -177,7 +177,7 @@ final class RecipeCatalogue {
         r.assertions.addAll(List.of(new FaultAppliedAssertion(LOST, 1), new RetryIdentityOracle(LOST, p, "retry"), new StateInvariantOracle("isolated partition end offsets", invariants),
                 exactRecords("records", p, first, second, third), exactRecords("retry-records", p, first, second)));
         return entry(Catalogue.PRODUCE, "9", "Two-broker idempotent Produce recovery with exact null-key records before continuation and at completion, in the read-uncommitted view, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")), false, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")));
     }
 
     // ---- transaction.commit-abort-record-visibility ----
@@ -202,7 +202,7 @@ final class RecipeCatalogue {
             r.assertions.add(exact(c, p, 4, new long[] {0}, committed)); r.assertions.add(exact(u, p, 4, new long[] {0, 2}, committed, aborted));
         }
         return entry(Catalogue.TRANSACTION, "5", "Committed records on both partitions are visible; aborted records are present physically but absent from read_committed, as a typed plan.",
-                params, args, topic, "", 1, 2, r, List.of(Actor.transactionalProducer("writer", topic + "-txn")), false, Optional.empty());
+                params, args, topic, "", 1, 2, r, List.of(Actor.transactionalProducer("writer", topic + "-txn")));
     }
 
     // ---- consumer.offset-commit-after-apply-timeout (r3: the same group retries; r4: the coordinator moves before the retry) ----
@@ -250,7 +250,7 @@ final class RecipeCatalogue {
         if (move) r.assertions.add(new TopologyRecoveryOracle(p, Optional.of(group), "coordinator-before", "coordinator-after", "coordinator-final"));
         return entry(Catalogue.OFFSET, move ? "4" : "3", move ? "After-apply OffsetCommit timeout, coordinator move and explicit rediscovery before retry, as a typed plan"
                         : "After-apply OffsetCommit timeout; same group retries the same next offset, as a typed plan",
-                params, args, topic, group, move ? 2 : 1, 1, r, List.of(Actor.idempotentProducer("writer"), Actor.classicGroupWire("committer", group)), false, Optional.empty());
+                params, args, topic, group, move ? 2 : 1, 1, r, List.of(Actor.idempotentProducer("writer"), Actor.classicGroupWire("committer", group)));
     }
 
     // ---- produce.leader-move-retry ----
@@ -283,7 +283,7 @@ final class RecipeCatalogue {
                         new StateInvariant.EndOffset("retry", p, Comparison.EXACTLY, 2), new StateInvariant.EndOffset("final", p, Comparison.EXACTLY, 3))),
                 exact("records", p, 3, new long[] {0, 1, 2}, prefix + "before", prefix + "moved", prefix + "after")));
         return entry(Catalogue.LEADER, "3", "Quiescent leader movement followed by a one-shot NOT_LEADER_OR_FOLLOWER Produce error; same producer recovers and preserves exact log contents, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")), false, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")));
     }
 
     // ---- produce.acknowledged-durability ----
@@ -302,7 +302,7 @@ final class RecipeCatalogue {
                         new StateInvariant.EndOffset("empty", p, Comparison.EXACTLY, 0), new StateInvariant.EndOffset("final", p, Comparison.EXACTLY, 4))),
                 new RequestObservedAssertion(Optional.of(KafkaApiKey.of(0)), 1), exactRecords("records", p, records.toArray(ActorWorkload.Record[]::new))));
         return entry(Catalogue.DURABILITY, "2", "Four acknowledged idempotent sends correspond to exactly four durable appends, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")), false, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")));
     }
 
     // ---- metadata.produce-fetch-roundtrip ----
@@ -318,7 +318,7 @@ final class RecipeCatalogue {
         r.steps.add(new Step.AwaitWorkload()); r.steps.add(log("records", p, ReadIsolation.READ_UNCOMMITTED, Step.WitnessTiming.AFTER_WORKLOAD));
         r.assertions.addAll(List.of(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(0)), 1), exactRecords("records", p, record)));
         return entry(Catalogue.ROUNDTRIP, "3", "Named-topic Metadata, a non-idempotent Produce and readback of the acknowledged record, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.producer("writer", 1)), true, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.producer("writer", 1)));
     }
 
     // ---- consumer.find-group-coordinator ----
@@ -339,7 +339,7 @@ final class RecipeCatalogue {
         r.assertions.addAll(List.of(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(10)), 1),
                 new CoordinatorLookupOracle("probe", lookup, "before", "lookup", CoordinatorKind.GROUP, 3, keys, Optional.empty())));
         return entry(Catalogue.DISCOVERY, "2", "After named-topic Metadata, group coordinator discovery succeeds; only load-in-progress may be retried, as a typed plan.",
-                params, args, topic, group, 2, 1, r, List.of(Actor.producer("writer", 1), Actor.wire("probe")), true, Optional.empty());
+                params, args, topic, group, 2, 1, r, List.of(Actor.producer("writer", 1), Actor.wire("probe")));
     }
 
     // ---- metadata.late-topic-isolation ----
@@ -359,7 +359,7 @@ final class RecipeCatalogue {
         // The Metadata answers are judged exactly (the topic exists, without error); the trace independently proves traffic reached Kafka.
         r.assertions.add(new RequestObservedAssertion(Optional.of(KafkaApiKey.of(3)), 1));
         return entry(Catalogue.METADATA_ISOLATION, "2", "Discover a topic, create a different topic, discover it, then rediscover the first topic without errors, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.wire("probe")), true, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.wire("probe")));
     }
 
     private static WireMetadata known(String actor, String topic) {
@@ -387,7 +387,7 @@ final class RecipeCatalogue {
         r.steps.add(witness("leader-final", StateQuery.Topology.ofTopics(topic), ConsistencyGuarantee.AT_LEAST_FRONTIER, Step.WitnessTiming.AFTER_WORKLOAD));
         r.assertions.addAll(List.of(new FaultAppliedAssertion(MOVED_LEADER, 1), new TopologyRecoveryOracle(p, Optional.empty(), "leader-before", "leader-after", "leader-final")));
         return entry(Catalogue.TRIGGERED_LEADER, "2", "A native leader move triggered by the next Produce, followed by acknowledged recovery (no injected error), as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.producer("writer", 1)), true, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.producer("writer", 1)));
     }
 
     // ---- consumer.partial-offset-commit ----
@@ -417,7 +417,7 @@ final class RecipeCatalogue {
         r.assertions.addAll(List.of(new FaultAppliedAssertion(PARTIAL, 1), new StateInvariantOracle("only successful partition commit is stored", List.of(
                 new StateInvariant.CommittedOffset("committed-offsets", p, Comparison.EXACTLY, 100), new StateInvariant.CommittedAbsent("committed-offsets", rejected)))));
         return entry(Catalogue.PARTIAL_COMMIT, "2", "One two-partition OffsetCommit accepts partition zero and rejects partition one; only the accepted offset is stored and visible, as a typed plan.",
-                params, args, topic, group, 2, 2, r, List.of(Actor.classicGroupWire("committer", group), Actor.wire("probe")), true, Optional.of(KafkaTarget.of(3, 8)));
+                params, args, topic, group, 2, 2, r, List.of(Actor.classicGroupWire("committer", group), Actor.wire("probe")));
     }
 
     // ---- produce.after-apply-timeout-retry ----
@@ -442,6 +442,6 @@ final class RecipeCatalogue {
                         new StateInvariant.EndOffset("before", p, Comparison.EXACTLY, 1), new StateInvariant.EndOffset("retry", p, Comparison.EXACTLY, 2))),
                 exactRecords("records", p, before, ambiguous)));
         return entry(Catalogue.APPLIED_TIMEOUT, "3", "An idempotent Produce receives REQUEST_TIMED_OUT after apply, retries under the same identity and leaves exactly two records, as a typed plan.",
-                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")), false, Optional.empty());
+                params, args, topic, "", 2, 1, r, List.of(Actor.idempotentProducer("writer")));
     }
 }

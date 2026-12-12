@@ -55,7 +55,10 @@ class RemoteBindingEquivalenceTest {
             new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "2"), true),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "1"), true),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "2"), true),
-            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), false));
+            new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), false),
+            new Case("lost-acknowledgement-retry", new Catalogue.Reference("produce.after-apply-response-loss-retry", "9"), true),
+            new Case("lost-acknowledgement-retry-defective", new Catalogue.Reference("produce.after-apply-response-loss-retry", "9"), false),
+            new Case("leader-move-retry", new Catalogue.Reference("produce.leader-move-retry", "3"), true));
 
     private static String partitionOffsetValue(int partition, long offset, String value) { return partition + "@" + offset + "=" + value; }
 

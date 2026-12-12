@@ -36,7 +36,6 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  */
 class PreflightWorkflowTest {
     private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
-    private static final Catalogue.Reference LEGACY_PHASES = new Catalogue.Reference("produce.after-apply-response-loss-retry", "8");
     private static final Catalogue.Reference UNSUPPORTED_PLAN = new Catalogue.Reference("consumer.concurrent-produce-poll", "1");
 
     /** A backend that exists only to be counted: asking it for a backend is the failure. */
@@ -73,12 +72,17 @@ class PreflightWorkflowTest {
             assertThat(capability.refusal().orElseThrow()).isInstanceOfSatisfying(ScenarioOutcome.Unsupported.class,
                     outcome -> assertThat(outcome.stage()).isEqualTo(UnsupportedStage.PREFLIGHT));
 
-            // A combination that cannot be executed is Invalid in the binding part, not an exception: a legacy phase recipe is not a typed plan.
-            var legacy = kestrel.catalogue().instantiate(LEGACY_PHASES, Arguments.of("topic", "orders", "prefix", "example-"));
-            var incompatible = kestrel.scenarios().preflight(ExecutionRequest.of(legacy).on(target).managed(executor));
+            // A combination that cannot be executed is Invalid in the binding part, not an exception: a definition with no typed plan has no managed executor.
+            var untyped = studio.goodlabs.kafka.kestrel.api.ScenarioBuilder.named("untyped-lane")
+                    .cluster(new studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSpecification(1,
+                            List.of(new studio.goodlabs.kafka.kestrel.domain.cluster.TopicSpec("orders", 1)), studio.goodlabs.kafka.kestrel.domain.compatibility.KafkaTarget.of(3, 7)))
+                    .steps(new studio.goodlabs.kafka.kestrel.domain.scenario.Step.StartWorkload(), new studio.goodlabs.kafka.kestrel.domain.scenario.Step.AwaitWorkload())
+                    .assertions(new studio.goodlabs.kafka.kestrel.domain.assertion.RequestObservedAssertion(Optional.empty(), 1))
+                    .deadline(Duration.ofMinutes(1)).buildExternalPortable();
+            var incompatible = kestrel.scenarios().preflight(ExecutionRequest.of(untyped).on(target).managed(executor));
             assertThat(incompatible.binding().status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(incompatible.refusal().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
-            var unbound = kestrel.scenarios().preflight(ExecutionRequest.of(legacy).on(target).unbound());
+            var unbound = kestrel.scenarios().preflight(ExecutionRequest.of(untyped).on(target).unbound());
             assertThat(unbound.binding().status()).isEqualTo(Preflight.Status.REFUSED);
             assertThat(unbound.refusal().orElseThrow()).isInstanceOf(ScenarioOutcome.Invalid.class);
 
