@@ -15,9 +15,9 @@ In Java, use the public `Kestrel` facade: `kestrel.catalogue()` discovers descri
 
 | Stage | Java | Remote |
 |---|---|---|
-| Discover revisions | `kestrel.catalogue().listDescriptors()` | `Catalogue.ListScenarioDescriptors` |
+| Discover revisions | `kestrel.catalogue().descriptors()` | `Catalogue.ListScenarioDescriptors` |
 | Inspect a revision descriptor | `kestrel.catalogue().describe(reference)` | `Catalogue.DescribeScenarioDescriptor` |
-| Bind inputs | `kestrel.catalogue().instantiate(reference, Arguments.of("topic", "orders"))` | `Catalogue.InstantiateScenario` (or `DescribeScenario` for defaults) |
+| Bind inputs | `kestrel.catalogue().instantiate(reference, Arguments.of("topic", "orders"))` | `Catalogue.InstantiateScenario` (no arguments takes every default) |
 | Inspect | `PortableScenario` and its typed actor plan | Definition, digest, required feature IDs, backend capabilities and workload contract |
 | Execute | `scenarios().start(ExecutionRequest.of(entry).on(target).managed(executorRef))` or `startExternal(ExecutionRequest.of(entry).on(target).external(binding))` | `Scenarios.CreateManagedRun` or `CreateRun` |
 | Verify | Engine verdict and workload obligations | Terminal outcome, typed evidence, provenance and external checks |

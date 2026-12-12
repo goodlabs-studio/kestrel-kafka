@@ -2130,34 +2130,29 @@ message ConnectionWaitTimedOut {}
 
 // ---- Scenario runs (D9) ---------------------------------------------------------------------------------
 
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 service Catalogue {
-  // The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-  // `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-  // the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-  rpc ListScenarios(ListScenariosRequest) returns (ListScenariosResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+  // Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
   // A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
   // capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
   rpc ListScenarioDescriptors(ListScenarioDescriptorsRequest) returns (ListScenarioDescriptorsResponse);
-  // PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+  // Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
   rpc DescribeScenarioDescriptor(DescribeScenarioRequest) returns (CatalogueDescriptor);
-  // The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-  // the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-  rpc DescribeScenario(DescribeScenarioRequest) returns (CatalogueScenario);
-  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+  // Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+  // parameter takes its declared default.
   // An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-  // INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+  // INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+  // entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
   // value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
   rpc InstantiateScenario(InstantiateScenarioRequest) returns (CatalogueScenario);
 }
-// PROPOSED. A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
+// A complete bounded snapshot or a typed refusal, never a silently truncated/filtered list.
 message ListScenarioDescriptorsRequest {
   repeated string required_features = 1;
   string host_instance_id = 2;
@@ -2178,11 +2173,7 @@ enum CatalogueWorkloadForm {
   reserved "CATALOGUE_WORKLOAD_FORM_LEGACY_PHASES";
   CATALOGUE_WORKLOAD_FORM_ACTOR_PLAN = 4;
 }
-message ListScenariosRequest {
-  repeated string required_features = 1;
-  string host_instance_id = 2;
-}
-message ListScenariosResponse { repeated CatalogueScenario scenarios = 1; }
+// The exact reference of DescribeScenarioDescriptor.
 message DescribeScenarioRequest {
   // The exact entry. Both are required and neither is a pattern: an unknown pair, an empty revision and `latest` are NOT_FOUND.
   string id = 1;
@@ -2231,7 +2222,7 @@ message CatalogueScenario {
   reserved 8; // workload: the phase-recipe description, retired with the phase recipes (#525, S7c)
   reserved "workload";
   // Sorted unique remote extensions required by the concrete definition, not backend capability IDs. A request that uses this
-  // definition (ListScenarios, DescribeScenario, InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
+  // definition (InstantiateScenario, ValidateScenario, CreateRun) must list every one in its
   // `required_features`; a missing one is refused UNSUPPORTED before any change.
   repeated string required_feature_ids = 9;
 }

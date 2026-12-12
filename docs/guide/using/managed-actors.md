@@ -80,7 +80,7 @@ fails the gate unless a justification names that revision and says why, so reduc
 passes is reported as an improvement. How to run it, and how to supply a baseline and justifications, is in
 [pinned consumption](../../development/pinned-consumption.md#managed-qualification-report-and-regression-gate).
 
-To see what a given provider admits, ask it: `preflight` a `managed` request for each revision of `kestrel.catalogue().listDescriptors()`.
+To see what a given provider admits, ask it: `preflight` a `managed` request for each revision of `kestrel.catalogue().descriptors()`.
 
 The [native acceptance fixture](../../../kestrel-tests/kfake-backend/src/test/java/studio/goodlabs/kafka/kestrel/tests/kfake/KafkaActorExecutorTest.java)
 shows the managed execution API with real Kafka Java clients against the kfake sidecar, including held Produce

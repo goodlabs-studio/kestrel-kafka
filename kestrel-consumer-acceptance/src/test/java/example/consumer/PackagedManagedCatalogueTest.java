@@ -45,7 +45,7 @@ class PackagedManagedCatalogueTest {
     }
 
     private static Catalogue.Reference latest(Kestrel kestrel, String id) {
-        return kestrel.catalogue().listDescriptors().stream()
+        return kestrel.catalogue().descriptors().stream()
                 .map(Catalogue.Descriptor::reference)
                 .filter(reference -> reference.id().equals(id))
                 .max(Comparator.comparingInt(reference -> Integer.parseInt(reference.revision())))

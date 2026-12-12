@@ -270,7 +270,6 @@ public final class HostCore {
             all.add(FEATURE_ASSERT_GROUP_RECOVERY);
             all.add(FEATURE_ASSERT_TRANSACTION_VISIBILITY);
             all.add(FEATURE_REPORT);
-            all.add("scenario.catalogue.v1");
             all.add("scenario.catalogue.workload.v2");
             all.add("scenario.catalogue.workload.v3");
             all.add("scenario.actor-workload.v1");
@@ -365,11 +364,6 @@ public final class HostCore {
             all.add("scenario.assert.topology-recovery.v1");
         }
         return List.copyOf(all);
-    }
-
-    /** Whether this host serves holds (C2b). A host that does not is the fault surface before them. */
-    public boolean holds() {
-        return holds;
     }
 
     private static io.grpc.StatusRuntimeException noHolds() {
