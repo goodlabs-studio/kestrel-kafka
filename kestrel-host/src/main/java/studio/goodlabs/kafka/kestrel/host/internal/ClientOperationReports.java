@@ -22,11 +22,12 @@ import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
  */
 final class ClientOperationReports {
     static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.CLIENT_OPERATION_RECEIPTS;
+    static final String TRANSACTION_FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.TRANSACTION_RECEIPTS;
 
     private ClientOperationReports() {}
 
-    static boolean isSend(RemoteProto.ActorAction action) {
-        return action.hasProduce() || action.hasSeedRecord();
+    static boolean isClientOperation(RemoteProto.ActorAction action) {
+        return action.hasProduce() || action.hasSeedRecord() || action.hasBeginTransaction() || action.hasEndTransaction() || action.hasAbandonTransaction();
     }
 
     private static ClientOperationReport.Ack ack(RemoteProto.ActorSentRecord r) {
@@ -43,6 +44,9 @@ final class ClientOperationReports {
                 receipts.add(switch (r.getOperationCase()) {
                     case PRODUCE -> new ClientOperationReport.Produced(id, r.getProduce().getActor(), r.getProduce().getRecordsList().stream().map(ClientOperationReports::ack).toList());
                     case SEED -> new ClientOperationReport.Seeded(id, ack(r.getSeed().getRecord()));
+                    case BEGIN -> new ClientOperationReport.Began(id, r.getBegin().getActor(), identity(r.getBegin().hasIdentity(), r.getBegin().getIdentity()), r.getBegin().getError());
+                    case END -> new ClientOperationReport.Ended(id, r.getEnd().getActor(), r.getEnd().getCommit(), identity(r.getEnd().hasIdentity(), r.getEnd().getIdentity()), r.getEnd().getError());
+                    case ABANDON -> new ClientOperationReport.Abandoned(id, r.getAbandon().getActor(), r.getAbandon().getAbortAttempted(), r.getAbandon().getAbortError());
                     default -> throw new IllegalArgumentException("the operation receipt states nothing");
                 });
             }
@@ -56,13 +60,23 @@ final class ClientOperationReports {
     static Optional<ClientOperationReport> domain(RemoteProto.ActorWorkload plan, RemoteProto.ActorCompletionReport report) {
         var decoded = decode(report);
         try {
-            var actions = ReportActions.select(plan, a -> isSend(a) || a.hasBindPartition());
+            var actions = ReportActions.select(plan, a -> isClientOperation(a) || a.hasBindPartition());
             ClientOperationAdmission.validate(plan.getTopic(), actions, ControlLaneReports.domain(report).map(ControlLaneReport::receipts).orElse(List.of()),
                     decoded.map(ClientOperationReport::receipts).orElse(List.of()));
         } catch (IllegalArgumentException | NullPointerException bad) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, "invalid client operation report: " + bad.getMessage());
         }
         return decoded;
+    }
+
+    private static Optional<ClientOperationReport.Identity> identity(boolean present, RemoteProto.ActorHeldIdentity wire) {
+        if (!present) return Optional.empty();
+        if (wire.getEpoch() > Short.MAX_VALUE) throw new IllegalArgumentException("a producer epoch is a 16-bit value");
+        return Optional.of(new ClientOperationReport.Identity(wire.getProducerId(), wire.getEpoch()));
+    }
+
+    private static RemoteProto.ActorHeldIdentity encode(ClientOperationReport.Identity identity) {
+        return RemoteProto.ActorHeldIdentity.newBuilder().setProducerId(identity.producerId()).setEpoch(identity.epoch()).build();
     }
 
     private static RemoteProto.ActorSentRecord.Builder encode(ClientOperationReport.Ack a) {
@@ -78,7 +92,20 @@ final class ClientOperationReports {
             var produce = RemoteProto.ActorProduceReceipt.newBuilder().setActor(p.actor());
             p.acks().forEach(a -> produce.addRecords(encode(a)));
             wire.setProduce(produce);
-        } else wire.setSeed(RemoteProto.ActorSeedReceipt.newBuilder().setRecord(encode(((ClientOperationReport.Seeded) receipt).ack())));
+        } else if (receipt instanceof ClientOperationReport.Seeded s) {
+            wire.setSeed(RemoteProto.ActorSeedReceipt.newBuilder().setRecord(encode(s.ack())));
+        } else if (receipt instanceof ClientOperationReport.Began b) {
+            var begin = RemoteProto.ActorBeginReceipt.newBuilder().setActor(b.actor()).setError(b.error());
+            b.identity().ifPresent(i -> begin.setIdentity(encode(i)));
+            wire.setBegin(begin);
+        } else if (receipt instanceof ClientOperationReport.Ended e) {
+            var end = RemoteProto.ActorEndReceipt.newBuilder().setActor(e.actor()).setCommit(e.commit()).setError(e.error());
+            e.identity().ifPresent(i -> end.setIdentity(encode(i)));
+            wire.setEnd(end);
+        } else {
+            var a = (ClientOperationReport.Abandoned) receipt;
+            wire.setAbandon(RemoteProto.ActorAbandonReceipt.newBuilder().setActor(a.actor()).setAbortAttempted(a.abortAttempted()).setAbortError(a.abortError()));
+        }
         return wire;
     }
 }

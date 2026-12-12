@@ -44,11 +44,21 @@ public final class ClientOperationAdmission {
 
     /** Whether the action is one this family answers. */
     public static boolean supports(Action a) {
-        return a instanceof Produce || a instanceof SeedRecord;
+        return a instanceof Produce || a instanceof SeedRecord || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction;
+    }
+
+    /** Whether the plan sends records (a Produce or a SeedRecord). */
+    public static boolean sends(ActorWorkload plan) {
+        return plan.operations().stream().anyMatch(a -> a instanceof Produce || a instanceof SeedRecord);
+    }
+
+    /** Whether the plan begins, ends or abandons a transaction. */
+    public static boolean movesTransaction(ActorWorkload plan) {
+        return plan.operations().stream().anyMatch(a -> a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction);
     }
 
     /**
-     * The obligation of a plan that sends records, stated as the common case: every send must be acknowledged. A definition that expects a
+     * The obligation of a plan that sends records or moves a transaction, stated as the common case: every send must be acknowledged. A definition that expects a
      * failed send states it by its own assertion; this is what catalogue construction and the composition of an inserted send state.
      */
     public static Optional<ClientOperationOracle> oracle(ActorWorkload plan) {
@@ -68,11 +78,11 @@ public final class ClientOperationAdmission {
         var sends = new ArrayList<ActionRef>();
         for (var planned : plan.actions()) if (supports(planned.action())) sends.add(new ActionRef(planned.id()));
         if (sends.isEmpty()) {
-            if (!judges.isEmpty()) throw new IllegalArgumentException("a client operation assertion needs a Produce or SeedRecord action in the plan");
+            if (!judges.isEmpty()) throw new IllegalArgumentException("a client operation assertion needs a Produce, SeedRecord, BeginTransaction, EndTransaction or AbandonTransaction action in the plan");
             return;
         }
         if (judges.size() != 1 || !new java.util.HashSet<>(judges.get(0).references()).equals(new java.util.HashSet<>(sends)))
-            throw new IllegalArgumentException("the plan sends records but the definition has " + (judges.size() == 1 ? "a client operation assertion that does not judge exactly its sends"
+            throw new IllegalArgumentException("the plan sends records or moves a transaction but the definition has " + (judges.size() == 1 ? "a client operation assertion that does not judge exactly its sends"
                     : judges.size() + " client operation assertions, not one"));
     }
 
@@ -88,9 +98,31 @@ public final class ClientOperationAdmission {
         var named = new HashMap<ActionId, ControlLaneReport.PartitionBinding>();
         for (var c : control) if (c instanceof ControlLaneReport.PartitionBinding b) named.put(b.action(), b);
         var bound = new HashMap<String, Integer>();
+        var open = new java.util.HashSet<String>();
+        var identities = new HashMap<String, ClientOperationReport.Identity>();
         for (var e : new LinkedHashMap<>(actions).entrySet()) {
             var action = e.getValue();
-            if (action instanceof BindPartition b) {
+            if (action instanceof BeginTransaction b) {
+                var r = remaining.remove(e.getKey());
+                require(r instanceof ClientOperationReport.Began x && x.actor().equals(b.actor()), "missing or foreign BeginTransaction receipt " + e.getKey());
+                var began = (ClientOperationReport.Began) r;
+                identity(identities, b.actor(), began.identity(), e.getKey());
+                if (began.completed()) open.add(b.actor());
+            } else if (action instanceof EndTransaction end) {
+                var r = remaining.remove(e.getKey());
+                require(r instanceof ClientOperationReport.Ended x && x.actor().equals(end.actor()) && x.commit() == end.commit(),
+                        "missing or foreign EndTransaction receipt " + e.getKey());
+                var ended = (ClientOperationReport.Ended) r;
+                identity(identities, end.actor(), ended.identity(), e.getKey());
+                if (ended.completed()) {
+                    require(open.remove(end.actor()), "EndTransaction receipt " + e.getKey() + " reports a transaction ended that the client never began");
+                }
+            } else if (action instanceof AbandonTransaction abandon) {
+                var r = remaining.remove(e.getKey());
+                require(r instanceof ClientOperationReport.Abandoned x && x.actor().equals(abandon.actor()) && x.abortAttempted() == abandon.attemptAbort(),
+                        "missing or foreign AbandonTransaction receipt " + e.getKey());
+                open.remove(abandon.actor());
+            } else if (action instanceof BindPartition b) {
                 var p = named.get(e.getKey());
                 if (p != null && p.owned().size() == 1) bound.putIfAbsent(b.name(), p.owned().get(0));
             } else if (action instanceof Produce p) {
@@ -108,6 +140,19 @@ public final class ClientOperationAdmission {
             }
         }
         require(remaining.isEmpty(), "foreign client operation receipt " + remaining.keySet());
+    }
+
+    /**
+     * The identity one client holds is one producer whose epoch only grows: a receipt that names another producer id for the same actor, or an
+     * older epoch than the one it reported before, is not the transition of that client.
+     */
+    private static void identity(Map<String, ClientOperationReport.Identity> seen, String actor, Optional<ClientOperationReport.Identity> reported, ActionId id) {
+        if (reported.isEmpty()) return;
+        var now = reported.get();
+        var before = seen.put(actor, now);
+        require(before == null || before.producerId() == now.producerId() && before.epoch() <= now.epoch(),
+                "the identity reported by " + id + " (producer " + now.producerId() + " epoch " + now.epoch() + ") is not that of its client, which held producer "
+                        + (before == null ? "" : before.producerId() + " epoch " + before.epoch()));
     }
 
     private static void record(String topic, ActorWorkload.Record declared, Ack ack, Map<String, Integer> bound, ActionId id) {

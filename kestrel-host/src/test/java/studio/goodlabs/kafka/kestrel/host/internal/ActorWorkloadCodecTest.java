@@ -193,7 +193,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void transactionCoordinatorAndMultiTopicReadbackRoundTripAndAreDigestBound() {
-        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","3",Map.of());
+        var entry=Catalogue.instantiate("transaction.classic-coordinator-move","4",Map.of());
         var definition=DefinitionEncoder.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(definition.getWorkload().getActorPlan()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(definition,true));
@@ -218,7 +218,7 @@ class ActorWorkloadCodecTest {
     }
 
     @Test void abortableCommitErrorAndCorrelatedResponseErrorAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.abortable-end-recovery","4",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var w=d.getWorkload().getActorPlan().toBuilder();
         boolean found=false;
@@ -236,7 +236,7 @@ class ActorWorkloadCodecTest {
         assertTrue(found); assertNotEquals(Fingerprint.ofDefinition(d),Fingerprint.ofDefinition(b.build()));
     }
     @Test void nativeIdentityAndTransactionalOffsetObligationsAreDigestBound() {
-        var n=DefinitionEncoder.definition(Catalogue.instantiate("transaction.native-produce-identity","3",Map.of()));
+        var n=DefinitionEncoder.definition(Catalogue.instantiate("transaction.native-produce-identity","4",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(n,true));
         var wrong=n.toBuilder();
         for(int i=0;i<wrong.getAssertionsCount();i++) if(wrong.getAssertions(i).hasNativeProducerIdentity()) wrong.getAssertionsBuilder(i).getNativeProducerIdentityBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
@@ -254,7 +254,7 @@ class ActorWorkloadCodecTest {
         fail("missing explicit transaction timeout");
     }
     @Test void transactionExpiryProfileAndWaitAreDigestBound() {
-        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","3",Map.of()));
+        var d=DefinitionEncoder.definition(Catalogue.instantiate("transaction.broker-timeout-recovery","4",Map.of()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var w=d.getWorkload().getActorPlan().toBuilder();
         assertEquals(2000,w.getActors(0).getTransactionTimeoutMillis());
@@ -375,7 +375,7 @@ class ActorWorkloadCodecTest {
         assertNotEquals(Fingerprint.ofDefinition(definition),Fingerprint.ofDefinition(definition.toBuilder().setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(actor)).build()));
     }
     @Test void transactionalEndIntentMustBeExplicitAndDigestBound() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("transaction.end-abort-response-loss","3",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("transaction.end-abort-response-loss","4",Map.of()));
         var actor=definition.getWorkload().getActorPlan().toBuilder();
         for(int i=0;i<actor.getActionsCount();i++) if(actor.getActions(i).hasEndTransaction()) {
             actor.getActionsBuilder(i).getEndTransactionBuilder().setCommit(true);
@@ -387,7 +387,7 @@ class ActorWorkloadCodecTest {
         fail("missing transaction end action");
     }
     @Test void countedFaultLifetimeSurvivesCatalogueEncoding() {
-        var definition=DefinitionEncoder.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","3",Map.of()));
+        var definition=DefinitionEncoder.definition(Catalogue.instantiate("transaction.concurrent-transactions-retry","4",Map.of()));
         int armed=0;
         for(var step:definition.getStepsList()) if(step.hasArm()) {
             armed++;

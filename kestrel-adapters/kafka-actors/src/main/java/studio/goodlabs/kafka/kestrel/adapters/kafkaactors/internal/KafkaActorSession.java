@@ -1273,10 +1273,32 @@ public final class KafkaActorSession implements OperationBinding.Session {
         var w = writer(a.actor());
         require(w.transactional && !w.inTransaction && w.pending == 0, "BeginTransaction needs an idle transactional producer");
         if (!w.identified && deferredBegins.contains(ordinal)) { startIdentity(ordinal, a.actor(), w); return; }
-        if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
-        w.producer.beginTransaction();
+        try {
+            if (!w.identified) { w.producer.initTransactions(); w.identified = true; }
+            w.producer.beginTransaction();
+        } catch (KafkaException refusal) {
+            // what the client saw is the observation; the definition says whether a refused begin satisfies the experiment
+            if (localOutcome(refusal)) throw refusal;
+            sends.add(new ClientOperationReport.Began(ordinal, a.actor(), Optional.empty(), String.valueOf(refusal)));
+            return;
+        }
         w.inTransaction = true;
         w.used = true;
+        sends.add(new ClientOperationReport.Began(ordinal, a.actor(), heldIdentity(w), ""));
+    }
+    /**
+     * The producer identity the native client itself holds, as the client's claim ({@link ProducerIdentityProbe}). It is reported only when the
+     * client can be read: a runtime whose client internals differ from the series the probe is bound to, or a client that has not initialized,
+     * reports none, which is never a made-up identity.
+     */
+    private static Optional<ClientOperationReport.Identity> heldIdentity(Writer w) {
+        try {
+            var identity = ProducerIdentityProbe.read(w.producer);
+            if (identity.producerId() < 0 || identity.epoch() < 0) return Optional.empty();
+            return Optional.of(new ClientOperationReport.Identity(identity.producerId(), identity.epoch()));
+        } catch (IllegalStateException unreadable) {
+            return Optional.empty();
+        }
     }
     /** Initialize and begin on an owned operation, so the actor returns while the identity exchange may still be outstanding. */
     private void startIdentity(ActionId ordinal, String actor, Writer w) {
@@ -1326,27 +1348,43 @@ public final class KafkaActorSession implements OperationBinding.Session {
             w.identified = true;
             w.inTransaction = true;
             w.used = true;
+            // the transition the deferred BeginTransaction made is only now complete: report it, with the identity the client holds
+            sends.add(new ClientOperationReport.Began(w.initOrdinal, id, heldIdentity(w), ""));
         }
         return w;
     }
     /** One native end. A reported retriable error is retried until the separate retry bound; nothing else is. */
-    private void end(EndTransaction a) throws Exception {
+    private void end(ActionId ordinal, EndTransaction a) throws Exception {
         var w = identifiedWriter(a.actor());
         require(w.transactional && (w.inTransaction || w.failed && !a.commit()) && w.drained(),
                 "EndTransaction needs an active transaction with no outstanding callbacks");
         var attempts = new Deadline(Math.max(a.timeoutMillis(), a.retryMillis()));
+        String error = "";
         while (true) {
             try {
                 if (a.commit()) { if (w.input != null) w.input.stage(w.producer); w.producer.commitTransaction(); } else w.producer.abortTransaction();
                 break;
             } catch (RetriableException failure) {
-                if (a.retryMillis() == 0) throw failure;
-                attempts.remaining();
+                if (a.retryMillis() == 0) { error = String.valueOf(failure); break; }
+                try { attempts.remaining(); }
+                catch (TimeoutException spent) { error = String.valueOf(failure); break; } // the application's own retry bound is spent: the last error the client saw
+            } catch (KafkaException refusal) {
+                // the end did not complete: what the client saw is the observation, not an executor failure
+                if (localOutcome(refusal)) throw refusal;
+                error = String.valueOf(refusal);
+                break;
             }
+        }
+        if (!error.isEmpty()) {
+            w.inTransaction = false; // unresolved until an explicit abort or abandonment
+            w.failed = true;
+            sends.add(new ClientOperationReport.Ended(ordinal, a.actor(), a.commit(), Optional.empty(), error));
+            return;
         }
         w.inTransaction = false;
         w.failed = false;
         if (w.input != null) w.input.ended(a.commit());
+        sends.add(new ClientOperationReport.Ended(ordinal, a.actor(), a.commit(), heldIdentity(w), ""));
     }
     /** The commit must be refused by the client before its deadline; success or a local timeout is not a refusal. */
     private void failedCommit(ActionId ordinal, FailedCommit a) throws Exception {
@@ -1367,15 +1405,18 @@ public final class KafkaActorSession implements OperationBinding.Session {
         throw new IllegalStateException("commit succeeded where a refusal was required");
     }
     /** Dispose of the producer. An optional abort is an attempt only; it is never reported as an outcome. */
-    private void abandon(AbandonTransaction a) throws Exception {
+    private void abandon(ActionId ordinal, AbandonTransaction a) throws Exception {
         var w = identifiedWriter(a.actor());
         require(w.transactional && (w.inTransaction || w.failed), "AbandonTransaction needs an active or failed transaction");
+        String abortError = "";
         if (a.attemptAbort()) {
-            try { w.producer.abortTransaction(); } catch (KafkaException ignored) { /* an attempt: the independent evidence decides */ }
+            // an attempt: the error the client saw is observed here, and the independent evidence decides what became of the transaction
+            try { w.producer.abortTransaction(); } catch (KafkaException refused) { abortError = String.valueOf(refused); }
         }
         closeProducer(w.producer, Duration.ZERO);
         writers.remove(a.actor());
         require(closed.add(a.actor()), "actor closed twice");
+        sends.add(new ClientOperationReport.Abandoned(ordinal, a.actor(), a.attemptAbort(), abortError));
     }
 
     private List<NativeConsumerReport.Record> poll(KafkaConsumer<byte[],byte[]> reader, String actor, Deadline deadline,
@@ -1587,9 +1628,9 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof CheckRevocations a) checkRevocations(ordinal, a);
         else if (action instanceof Metadata a) metadata(a);
         else if (action instanceof BeginTransaction a) begin(ordinal, a);
-        else if (action instanceof EndTransaction a) end(a);
+        else if (action instanceof EndTransaction a) end(ordinal, a);
         else if (action instanceof FailedCommit a) failedCommit(ordinal, a);
-        else if (action instanceof AbandonTransaction a) abandon(a);
+        else if (action instanceof AbandonTransaction a) abandon(ordinal, a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             var acks = new ArrayList<ClientOperationReport.Ack>();

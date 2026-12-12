@@ -135,7 +135,7 @@ func TestManaged_aPlanTheProviderCannotExecuteIsUnsupportedNeverAPass(t *testing
 // and its verdict rests on the host's independent witnesses, not on anything the Go caller or the provider reports.
 func TestManaged_aNativeTransactionPlanPassesThroughTheRemoteHost(t *testing.T) {
 	f, features := managedHost(t)
-	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "3", features)
+	definition := f.catalogueDefinition(t, "transaction.end-commit-response-loss", "4", features)
 	preflight, err := f.scenarios().PreflightRun(f.h.principal(), managedPreflight(definition, features))
 	if err != nil || preflight.GetStatus() != remotev1.PreflightStatus_PREFLIGHT_STATUS_ESTABLISHED {
 		t.Fatalf("the transaction plan is admitted for the provider: %v %v", preflight, err)

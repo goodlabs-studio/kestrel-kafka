@@ -395,6 +395,11 @@ func controlReceipt(call *Call, observation any) *remotev1.ActorCompletionReport
 // readback reads what the application's own consumer receives from the start of every partition of the topic, up to where the log ended when it
 // looked, under the isolation it was asked to read at; it is told what to read and never what to expect to find.
 func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
+	return readTopic(ctx, call)
+}
+
+// readTopic reads what the product's own consumer receives from the start of every partition, under the isolation the action names, for any product that registers a readback.
+func readTopic(ctx context.Context, call *Call) (*remotev1.ActorCompletionReport, error) {
 	committed := call.Action.GetReadback().GetIsolation() == remotev1.ReadIsolation_READ_ISOLATION_READ_COMMITTED
 	isolation := kgo.ReadUncommitted()
 	level := int8(0)
@@ -458,8 +463,10 @@ func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.Ac
 		assignments[topic][partition] = kgo.NewOffset().AtStart()
 		remaining[partition] = end[partition] > 0
 	}
+	// A transaction leaves control records (its commit or abort marker) at the end of what it wrote, and a consumer that never sees them cannot tell that
+	// it has reached the end of the log it was asked to read: it keeps them, for that purpose only, and does not report them as records.
 	consumer, err := kgo.NewClient(kgo.SeedBrokers(call.Opened.BootstrapServers...), kgo.ClientID(call.Opened.ClientIDPrefix+".readback"), kgo.FetchIsolationLevel(isolation),
-		kgo.ConsumePartitions(assignments))
+		kgo.KeepControlRecords(), kgo.ConsumePartitions(assignments))
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +477,13 @@ func (p *OrderPublisher) readback(ctx context.Context, call *Call) (*remotev1.Ac
 			if r.Offset >= end[r.Partition] {
 				return
 			}
-			observed := &remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
+			if r.Attrs.IsControl() {
+				if r.Offset+1 >= end[r.Partition] {
+					remaining[r.Partition] = false
+				}
+				return
+			}
+			observed :=&remotev1.ActorObservedRecord{Topic: r.Topic, Partition: uint32(r.Partition), Offset: uint64(r.Offset)}
 			if r.Key != nil {
 				key := string(r.Key)
 				observed.Key = &key

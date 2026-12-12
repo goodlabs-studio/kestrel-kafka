@@ -69,6 +69,35 @@ class ClientOperationOracleTest {
                 "a receipt for another action does not answer this one");
     }
 
+    private static final ActionId BEGIN = ActionId.named("begin"), COMMIT = ActionId.named("commit"), ABANDON = ActionId.named("abandon");
+
+    private static ClientOperationOracle transactionOracle(Outcome outcome, ActionId action) {
+        return new ClientOperationOracle(List.of(new ClientOperationOracle.Expected(new ActionRef(action), outcome)));
+    }
+
+    @Test void aTransactionTransitionIsJudgedFromWhatTheClientReportedLikeASend() {
+        var began = new ClientOperationReport.Began(BEGIN, "w", Optional.of(new ClientOperationReport.Identity(7, 0)), "");
+        var refused = new ClientOperationReport.Ended(COMMIT, "w", true, Optional.empty(), "the producer was fenced");
+        assertTrue(transactionOracle(Outcome.ACKNOWLEDGED, BEGIN).evaluate(evidence(began)).passed());
+        var violated = transactionOracle(Outcome.ACKNOWLEDGED, COMMIT).evaluate(evidence(refused));
+        assertFalse(violated.passed());
+        assertTrue(violated.detail().contains("the producer was fenced") && violated.detail().contains("commit"), violated.detail());
+        assertTrue(transactionOracle(Outcome.FAILED, COMMIT).evaluate(evidence(refused)).passed(), "an experiment whose point is a refused commit");
+        var completed = new ClientOperationReport.Ended(COMMIT, "w", true, Optional.empty(), "");
+        var unexpected = transactionOracle(Outcome.FAILED, COMMIT).evaluate(evidence(completed));
+        assertFalse(unexpected.passed());
+        assertTrue(unexpected.detail().contains("completed"), unexpected.detail());
+    }
+
+    @Test void anAbortThatTheClientAttemptedWhileAbandoningAndSawRefusedDoesNotViolateTheDisposal() {
+        var abandoned = new ClientOperationReport.Abandoned(ABANDON, "w", true, "the coordinator was unavailable");
+        assertTrue(transactionOracle(Outcome.ACKNOWLEDGED, ABANDON).evaluate(evidence(abandoned)).passed(), "the abort is an attempt; the independent evidence decides");
+    }
+
+    @Test void aTransitionThatWasNeverReportedIsMissingEvidenceNotAPassAndNotAFailure() {
+        assertThrows(AssertionEvidenceException.class, () -> transactionOracle(Outcome.ACKNOWLEDGED, BEGIN).evaluate(evidence(new ClientOperationReport.Seeded(SEED, OK))));
+    }
+
     @Test void theOracleNamesTheActionsItJudgesAndRefusesToBeEmptyOrAmbiguous() {
         assertEquals(List.of(new ActionRef(PRODUCE)), oracle(Outcome.FAILED).references());
         assertThrows(IllegalArgumentException.class, () -> new ClientOperationOracle(List.of()));

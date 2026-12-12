@@ -28,7 +28,8 @@ public final class ActionInputs {
         return action instanceof ActorWorkload.Open || action instanceof ActorWorkload.Close || action instanceof ActorWorkload.Metadata
                 || action instanceof ActorWorkload.Produce || action instanceof ActorWorkload.QueueProduce
                 || action instanceof ActorWorkload.AwaitAcks || action instanceof ActorWorkload.NoAcks
-                || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.SeedRecord || action instanceof ActorWorkload.WireMetadata;
+                || action instanceof ActorWorkload.Readback || action instanceof ActorWorkload.SeedRecord || action instanceof ActorWorkload.WireMetadata
+                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction || action instanceof ActorWorkload.AbandonTransaction;
     }
 
     /**
