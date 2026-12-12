@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import studio.goodlabs.kafka.kestrel.definition.internal.ActionRefs;
@@ -41,6 +42,8 @@ final class BoundSession {
     private final Streams streams;
     private final BindingLane lane;
     private final Supplier<RemoteProto.Run> snapshot;
+    /** Whether the run's outcome is already recorded, read when an Attach arrives: see {@link #attach}. */
+    private final BooleanSupplier runEnded;
     /** Receipts admitted so far, in the order the plan's actions were performed. Written on the lane, read after the last action. */
     private final Object receiptsLock = new Object();
     private final List<ControlLaneReport.Receipt> control = new ArrayList<>();
@@ -49,7 +52,7 @@ final class BoundSession {
     private volatile long startedMillis;
 
     BoundSession(String runId, ActorWorkload plan, RemoteProto.ActorWorkload wirePlan, BindingDeclarations.Decoded declaration, BindingLimits limits,
-            long deadlineMillis, Consumer<BindingMachine.Ev> events, Supplier<RemoteProto.Run> snapshot) {
+            long deadlineMillis, Consumer<BindingMachine.Ev> events, Supplier<RemoteProto.Run> snapshot, BooleanSupplier runEnded) {
         this.runId = runId;
         this.plan = plan;
         this.wirePlan = wirePlan;
@@ -57,6 +60,7 @@ final class BoundSession {
         this.limits = limits;
         this.deadlineMillis = deadlineMillis;
         this.snapshot = snapshot;
+        this.runEnded = runEnded;
         this.streams = new Streams();
         var bounds = new BindingMachine.Bounds(limits.attachMillis(), limits.reattachMillis(), limits.heartbeatMillis(), limits.missBudget(),
                 limits.openMillis(), limits.cleanupMillis());
@@ -167,8 +171,14 @@ final class BoundSession {
         };
     }
 
-    /** Hands the lane the first message of a stream, which is its Attach. */
+    /**
+     * Hands the lane the first message of a stream, which is its Attach. A run's outcome becomes visible (to {@code GetRun}, {@code CancelRun}, the
+     * event stream) before the engine's thread has handed {@code RunEnded} to the lane, so an Attach by a consumer that has already seen the run end
+     * could otherwise be decided by a session that does not yet know it. The end is therefore handed over first, here, whenever the outcome is recorded:
+     * an attach made after the run was seen to end is always answered with the terminal run (the lane ignores a second {@code RunEnded}).
+     */
     void attach(String stream, long epoch, RemoteProto.BindingAttach attach) {
+        if (runEnded.getAsBoolean()) lane.submit(new BindingMachine.In.RunEnded());
         lane.submit(new BindingMachine.In.Attach(stream, epoch, attach.getConsumerInstanceId(), attach.getDeclarationDigest()));
     }
 

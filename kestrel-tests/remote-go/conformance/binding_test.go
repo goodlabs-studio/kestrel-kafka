@@ -749,6 +749,9 @@ func TestC248_aLostSessionResumesWithoutASecondEffectOrEndsAsAnUnknownOutcomeAnd
 	a.openAndServe(t, true)
 	invoke := a.nextExceptPing().GetInvoke()
 	a.drop()
+	// the stranger comes after the host has recorded the loss: two streams of two channels are not ordered, and a stranger the host meets while the
+	// session still looks attached is refused and the session is left alone, which ends at the reattach bound as a plain loss and names nothing
+	f.awaitEvent(t, unknown, func(e *remotev1.RunEvent) bool { return e.GetBindingLost().GetEpoch() == 1 })
 	b := f.attachBound(t, unknown, 2, "process-B")
 	// the clients and the producer identity were opened by process A: a different process is refused, and nothing is performed again
 	b.expectRefusal(remotev1.ErrorKind_ERROR_KIND_UNRESOLVED_CONFLICT)
