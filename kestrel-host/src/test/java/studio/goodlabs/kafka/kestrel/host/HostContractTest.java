@@ -10143,4 +10143,145 @@ class HostContractTest {
         assertThat(told.getRun().getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
         assertThat(late.nextOrEnd()).isInstanceOf(BoundConsumer.Ended.class);
     }
+
+    // ---- S13: the receipts of the operations that send records, and the exact Metadata request handed to a binding ----
+
+    private static RemoteProto.ActionRef ordinalRef(int n) { return studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(n).build(); }
+
+    private static RemoteProto.ActorSentRecord.Builder sent(String topic, int partition, long offset, String key, String value) {
+        var record = RemoteProto.ActorSentRecord.newBuilder().setTopic(topic).setPartition(partition).setOffset(offset).setValue(value);
+        if (key != null) record.setKey(key);
+        return record;
+    }
+
+    private static RemoteProto.ActorClientOperationReceipt.Builder producedReceipt(int ordinal, String actor, RemoteProto.ActorSentRecord.Builder... records) {
+        var produce = RemoteProto.ActorProduceReceipt.newBuilder().setActor(actor);
+        for (var r : records) produce.addRecords(r);
+        return RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(ordinalRef(ordinal)).setProduce(produce);
+    }
+
+    private static RemoteProto.ActorClientOperationReceipt.Builder seededReceipt(int ordinal, RemoteProto.ActorSentRecord.Builder record) {
+        return RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(ordinalRef(ordinal)).setSeed(RemoteProto.ActorSeedReceipt.newBuilder().setRecord(record));
+    }
+
+    @Test
+    void c253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWithNoReceiptIsSkippedAndNeverAPass() {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(RemoteProto.ActorAction.newBuilder().setOpen(RemoteProto.ActorRef.newBuilder().setActor("writer")))
+                .addActions(RemoteProto.ActorAction.newBuilder().setProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setKey("k").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("b").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(RemoteProto.ActorAction.newBuilder().setSeedRecord(RemoteProto.ActorSeedRecord.newBuilder().setTopic("t").setPartition(0).setValue("seed").setTimeoutMillis(5000)))
+                .addActions(RemoteProto.ActorAction.newBuilder().setClose(RemoteProto.ActorRef.newBuilder().setActor("writer")));
+        var definition = definition("c253").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan));
+        java.util.function.Function<String, String> start = key -> {
+            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures())
+                    .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native"));
+            String id = runIdOf(principal.scenarios.createRun(request.build()));
+            awaitPublished(id);
+            backend.last().request();
+            return id;
+        };
+        java.util.function.Function<RemoteProto.ActorClientOperationReceipt.Builder[], RemoteProto.ActorCompletionReport> complete = receipts -> {
+            var report = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4).map(n -> ordinalRef(n)).toList())
+                    .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer"));
+            for (var r : receipts) report.addOperationReceipts(r);
+            return report.build();
+        };
+        var produced = producedReceipt(2, "writer", sent("t", 0, 0, "k", "a"), sent("t", 0, 1, null, "b"));
+        var seeded = seededReceipt(3, sent("t", 0, 2, null, "seed"));
+
+        // a completion that says only that the operations were performed is a skipped operation: INVALID, never a pass
+        String bare = start.apply("c253-bare");
+        assertThat(refusedWith(() -> reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[0])))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(bare).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // a receipt for the Produce and none for the seed is the same
+        assertThat(refusedWith(() -> reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {produced})))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // a receipt that is not for exactly the records the action sent (a value, a key, a partition, a topic, a missing record, another actor, an action that sends nothing,
+        // an acknowledgement that is neither an offset nor an error) is refused
+        for (var bad : java.util.List.of(
+                producedReceipt(2, "writer", sent("t", 0, 0, "k", "x"), sent("t", 0, 1, null, "b")),
+                producedReceipt(2, "writer", sent("t", 0, 0, null, "a"), sent("t", 0, 1, null, "b")),
+                producedReceipt(2, "writer", sent("t", 1, 0, "k", "a"), sent("t", 0, 1, null, "b")),
+                producedReceipt(2, "writer", sent("other", 0, 0, "k", "a"), sent("t", 0, 1, null, "b")),
+                producedReceipt(2, "writer", sent("t", 0, 0, "k", "a")),
+                producedReceipt(2, "intruder", sent("t", 0, 0, "k", "a"), sent("t", 0, 1, null, "b")),
+                producedReceipt(2, "writer", sent("t", 0, 0, "k", "a"), sent("t", 0, 1, null, "b").setError("and yet failed")),
+                producedReceipt(2, "writer", sent("t", 0, 0, "k", "a"), sent("t", 0, 1, null, "b").clearOffset()))) {
+            assertThat(refusedWith(() -> reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {bad, seeded}))))
+                    .as(bad.toString()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        assertThat(refusedWith(() -> reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {produced, seededReceipt(3, sent("t", 1, 2, null, "seed"))}))))
+                .as("the seed on another partition").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {produced, seeded, seededReceipt(1, sent("t", 0, 2, null, "seed"))}))))
+                .as("a receipt for an action that sends nothing").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        // the exact receipts are admitted, and the run, which has no other obligation, passes
+        reportActorCompletion(bare, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {produced, seeded}));
+        assertThat(RUNS.isRunPass(awaitTerminal(bare))).isTrue();
+
+        // a failed acknowledgement is the client's honest observation, not a malformed report: it is admitted, and what it means is judged by the evidence the definition states
+        String failedAck = start.apply("c253-failed");
+        var failed = producedReceipt(2, "writer", sent("t", 0, 0, "k", "a"), sent("t", 0, 1, null, "b").clearOffset().setError("the broker did not answer"));
+        reportActorCompletion(failedAck, complete.apply(new RemoteProto.ActorClientOperationReceipt.Builder[] {failed, seeded}));
+        assertThat(awaitTerminal(failedAck).getState()).isEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+
+        // a client that does not list the feature cannot create the run: the receipts are part of what it must be able to send
+        var withoutFeature = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("c253-nofeature").setDefinition(definition).setTarget(target("scripted"))
+                .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.client-operation-receipts.v1")).toList())
+                .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    /** A plan with one exact Metadata request, to a wire actor, expecting the topic to exist with its one partition. */
+    private static RemoteProto.ScenarioDefinition metadataDefinition(String name) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("probe").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_WIRE))
+                .addActions(boundAction("open-probe").setOpen(RemoteProto.ActorRef.newBuilder().setActor("probe")))
+                .addActions(boundAction("ask").setWireMetadata(RemoteProto.ActorWireMetadata.newBuilder().setActor("probe").setTopic("t").setVersion(12).setExpectedTopicError(0)
+                        .addPartitions(RemoteProto.MetadataPartitionExpectation.newBuilder().setPartition(0).setErrorCode(0)).setTimeoutMillis(5000)))
+                .addActions(boundAction("close-probe").setClose(RemoteProto.ActorRef.newBuilder().setActor("probe")));
+        return definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+    }
+
+    private static RemoteProto.ActorCompletionReport metadataAnswer(int topicError, int... partitions) {
+        var answer = RemoteProto.ActorWireMetadataObservation.newBuilder().setAction(idRef("ask")).setTopic("t").setTopicError(topicError).addBrokers(0);
+        for (int p : partitions) answer.addPartitions(RemoteProto.MetadataPartitionObservation.newBuilder().setPartition(p).setErrorCode(0).setLeader(0).addReplicas(0));
+        return RemoteProto.ActorCompletionReport.newBuilder().addActors(RemoteProto.ActorObservation.newBuilder().setActor("probe").addWireMetadata(answer)).build();
+    }
+
+    @Test
+    void c254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerItReportsIsJudgedAgainstWhatTheEngineKeptAndAnOmittedAnswerIsNeverAPass() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("wire_metadata").addOperations("close")
+                .setImplementationName("metadata-probe").setImplementationVersion("1.0.0");
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("meta-" + java.util.UUID.randomUUID(), metadataDefinition("c254"), declaration);
+            var consumer = attach(id, 1, "process-1");
+            serve(consumer, new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        // told what to ask and never what to expect: the expectation is not on the wire at all, not even that no error is expected
+        var handed = new java.util.ArrayList<RemoteProto.ActorWireMetadata>();
+        var matching = run.apply(invoke -> {
+            if (!invoke.getRequest().hasWireMetadata()) return null;
+            handed.add(invoke.getRequest().getWireMetadata());
+            return metadataAnswer(0, 0);
+        });
+        assertThat(RUNS.isRunPass(matching)).as(matching.toString()).isTrue();
+        assertThat(handed).hasSize(1);
+        assertThat(handed.get(0).getTopic()).isEqualTo("t");
+        assertThat(handed.get(0).getVersion()).isEqualTo(12);
+        assertThat(handed.get(0).hasExpectedTopicError()).isFalse();
+        assertThat(handed.get(0).getPartitionsCount()).isZero();
+        assertThat(handed.get(0).getAbsentBrokersCount()).isZero();
+        // the answer is required: a request the engine cannot tell from a skipped one is INVALID
+        assertThat(run.apply(invoke -> null).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // an answer that differs from what the plan expects (another error for the topic, a partition the plan names that is missing, an extra one) is not admitted
+        for (var wrong : java.util.List.of(metadataAnswer(3), metadataAnswer(0), metadataAnswer(0, 0, 1))) {
+            assertThat(run.apply(invoke -> invoke.getRequest().hasWireMetadata() ? wrong : null).getOutcome().getKind()).as(wrong.toString())
+                    .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        }
+    }
 }
