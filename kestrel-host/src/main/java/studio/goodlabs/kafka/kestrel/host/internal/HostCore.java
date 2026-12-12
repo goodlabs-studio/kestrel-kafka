@@ -362,6 +362,7 @@ public final class HostCore {
             all.add(ClientOperationReports.FEATURE);
             all.add(ClientOperationReports.TRANSACTION_FEATURE);
             all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.TOPIC_ADDRESSING);
+            all.add(studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.STATE_INVARIANTS);
             all.add(ActorWireReports.FEATURE);
             all.add("scenario.assert.offset-commit-retry.v1");
             all.add("scenario.assert.topology-recovery.v1");

@@ -47,6 +47,8 @@ public final class ScenarioFeatureRequirements {
     public static final String CLIENT_OPERATION_RECEIPTS = "scenario.client-operation-receipts.v1";
     /** What a client actually did for the operations that begin, end or abandon a transaction (BeginTransaction, EndTransaction, AbandonTransaction) a typed plan declares. */
     public static final String TRANSACTION_RECEIPTS = "scenario.transaction-receipts.v1";
+    /** The definition judges a coordinator placement or movement, a closed transaction or the members of a group as a generic state invariant (#525, S18): a host without it cannot read the invariant. */
+    public static final String STATE_INVARIANTS = "scenario.state-invariants.v1";
     /** The definition names a topic other than its primary one in an action that addresses data (#525, S17): a host without it would send to the wrong topic. */
     public static final String TOPIC_ADDRESSING = "scenario.topic-addressing.v1";
     /** The exact-wire responses a typed plan declares. */
@@ -93,6 +95,7 @@ public final class ScenarioFeatureRequirements {
                 || scenario.assertions().stream().anyMatch(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)) features.add(CLIENT_OPERATION_RECEIPTS);
         if (actorWorkload.map(studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission::movesTransaction).orElse(false)) features.add(TRANSACTION_RECEIPTS);
         if (actorWorkload.map(ActorWorkload::addressesNamedTopics).orElse(false)) features.add(TOPIC_ADDRESSING);
+        if (scenario.assertions().stream().anyMatch(a -> a instanceof StateInvariantOracle state && state.invariants().stream().anyMatch(ScenarioFeatureRequirements::isStateInvariantKind))) features.add(STATE_INVARIANTS);
         if(actorWorkload.map(w->w.operations().stream().anyMatch(a->studio.goodlabs.kafka.kestrel.domain.scenario.ControlLaneAdmission.supports(a) || a instanceof ActorWorkload.ProduceAttempt || a instanceof ActorWorkload.ReadValuesWindow r && !r.logWitness().isEmpty() || a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false))features.add(ACTOR_REPORT);
         if (requiresProtocolProbe(d)) features.add("scenario.protocol-probe-pair.v1");
         if (requiresScopedTopic(d)) features.add("scenario.scoped-topic-exchange.v1");
@@ -211,6 +214,12 @@ public final class ScenarioFeatureRequirements {
     private static boolean requiresWireMetadata(Definition e) {return e.actorWorkload().map(p->p.operations().stream().anyMatch(ActorWorkload.WireMetadata.class::isInstance)).orElse(false);}
     private static boolean requiresAnswerHold(Definition e) {return e.steps().stream().anyMatch(s->s instanceof Step.Inject i && i.rule().action() instanceof RuleAction.HoldRequest h && h.answerOnRelease().isPresent());}
     private static boolean requiresDisarm(Definition e) {return e.steps().stream().anyMatch(Step.DisarmFault.class::isInstance);}
+    /** The invariant kinds that state a coordinator, a closed transaction or group members (#525, S18). */
+    private static boolean isStateInvariantKind(StateInvariant invariant) {
+        return invariant instanceof StateInvariant.CoordinatorIs || invariant instanceof StateInvariant.CoordinatorChanged
+                || invariant instanceof StateInvariant.TransactionClosed || invariant instanceof StateInvariant.GroupMembers;
+    }
+
     private static boolean requiresTopicIdFetch(Definition e) {return e.actorWorkload().map(w->w.operations().stream().anyMatch(a->a instanceof ActorWorkload.WirePartitionRead r && (r.version()==13 || r.version()==16))).orElse(false) || e.scenario().assertions().stream().anyMatch(a->a instanceof StateInvariantOracle s && s.invariants().stream().anyMatch(i->i instanceof StateInvariant.LeaderIs));}
     private static boolean requiresGroupResponseWindow(Definition e) {return e.scenario().assertions().stream().anyMatch(a->a instanceof PartitionResponseWindowOracle w && w.group().isPresent());}
     private static boolean requiresGroupRecovery(Definition e) {return e.scenario().assertions().stream().anyMatch(GroupRecoveryOracle.class::isInstance);}

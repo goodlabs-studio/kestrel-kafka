@@ -6469,6 +6469,177 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(ghost)).isFalse();
     }
 
+    // ---- S18: generic coordinator, transaction-state and group-state invariants ----
+
+    /** What the scripted backend shows: the placement of the group and the transaction at each topology read, the transaction's state and the group's members. */
+    private static final class ScriptedStateWorld {
+        final java.util.concurrent.atomic.AtomicInteger topologyReads = new java.util.concurrent.atomic.AtomicInteger();
+        volatile int[][] placements = {{1, 0}, {1, 1}};
+        volatile boolean transactionOpen;
+        volatile List<String> members = List.of("m1");
+    }
+
+    private void scriptStateWorld(ScriptedStateWorld world) {
+        backend.statesAdvertised = true;
+        backend.stateScript = request -> {
+            if (request.query() instanceof StateQuery.Topology query) {
+                int read = world.topologyReads.incrementAndGet();
+                int[] shown = world.placements[Math.min(read, world.placements.length) - 1];
+                return snapshot(query, new StateValue.TopologyValue(List.of(0, 1), List.of(), List.of(new StateValue.GroupCoordinator("g", shown[0])),
+                        List.of(new StateValue.TransactionCoordinator("txn", shown[1]))), OptionalLong.of(read), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+            }
+            if (request.query() instanceof StateQuery.TransactionState query) {
+                var value = world.transactionOpen
+                        ? new StateValue.TransactionStateValue("txn", true, "Ongoing", 7, 0, 60_000, OptionalLong.of(5), List.of(T0))
+                        : new StateValue.TransactionStateValue("txn", true, "CompleteAbort", 7, 1, 60_000, OptionalLong.empty(), List.of());
+                return snapshot(query, value, OptionalLong.empty(), ConsistencyGuarantee.UNORDERED);
+            }
+            StateQuery.GroupState query = (StateQuery.GroupState) request.query();
+            return snapshot(query, new StateValue.GroupStateValue("g", true, "Stable", 1,
+                    world.members.stream().map(m -> new StateValue.GroupMemberState(m, java.util.Optional.empty(), Map.of())).toList(), java.util.Optional.empty()),
+                    OptionalLong.of(10), ConsistencyGuarantee.AT_LEAST_FRONTIER);
+        };
+    }
+
+    private static RemoteProto.ScenarioStep topologyWitness(String name) {
+        return witnessQuery(name, RemoteProto.StateQuery.newBuilder().setTopology(RemoteProto.TopologyQuery.newBuilder().addGroups("g").addTransactionalIds("txn")).build(),
+                RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER);
+    }
+
+    /** The witnesses the facts are read from: the topology at three frontiers, the transaction's state and the group's members. */
+    private RemoteProto.ScenarioDefinition.Builder stateWorldDefinition(String name) {
+        return definition(name).clearAssertions().addSteps(topologyWitness("before")).addSteps(topologyWitness("after")).addSteps(topologyWitness("after2"))
+                .addSteps(witnessQuery("closed", RemoteProto.StateQuery.newBuilder().setTransactionState(RemoteProto.TransactionStateQuery.newBuilder().setTransactionalId("txn")).build(),
+                        RemoteProto.StateGuarantee.STATE_GUARANTEE_UNORDERED))
+                .addSteps(witnessQuery("now", RemoteProto.StateQuery.newBuilder().setGroupState(RemoteProto.GroupStateQuery.newBuilder().setGroup("g")).build(),
+                        RemoteProto.StateGuarantee.STATE_GUARANTEE_AT_LEAST_FRONTIER))
+                .addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep());
+    }
+
+    private static RemoteProto.ScenarioAssertion genericInvariant(String name, RemoteProto.StateInvariantSpec.Builder spec) {
+        return stateInvariant(name, spec.build());
+    }
+
+    private static RemoteProto.StateInvariantSpec.Builder coordinatorIs(RemoteProto.CoordinatorKind kind, String key, int broker, String... witnesses) {
+        return RemoteProto.StateInvariantSpec.newBuilder().setCoordinatorIs(RemoteProto.CoordinatorIsInvariant.newBuilder().setKind(kind).setKey(key).setBroker(broker).addAllWitnesses(List.of(witnesses)));
+    }
+
+    /** One assertion for each fact, in the generic form. */
+    private static List<RemoteProto.ScenarioAssertion> genericFacts() {
+        return List.of(
+                genericInvariant("group placement", coordinatorIs(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP, "g", 1, "before", "after")),
+                genericInvariant("transaction placement", coordinatorIs(RemoteProto.CoordinatorKind.COORDINATOR_KIND_TRANSACTION, "txn", 1, "after", "after2")),
+                genericInvariant("coordinator moved", RemoteProto.StateInvariantSpec.newBuilder().setCoordinatorChanged(RemoteProto.CoordinatorChangedInvariant.newBuilder()
+                        .setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_TRANSACTION).setKey("txn").setBefore("before").setAfter("after"))),
+                genericInvariant("transaction closed", RemoteProto.StateInvariantSpec.newBuilder().setTransactionClosed(RemoteProto.TransactionClosedInvariant.newBuilder()
+                        .setWitness("closed").setTransactionalId("txn"))),
+                genericInvariant("members", RemoteProto.StateInvariantSpec.newBuilder().setGroupMembers(RemoteProto.GroupMembersInvariant.newBuilder().setGroup("g").setWitness("now")
+                        .setCount(1).setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY))));
+    }
+
+    /** The same five facts, each by the specialised oracle that carries it. */
+    private static List<RemoteProto.ScenarioAssertion> specialisedFacts() {
+        return List.of(
+                RemoteProto.ScenarioAssertion.newBuilder().setGroupPlacement(RemoteProto.GroupPlacementAssertion.newBuilder().setGroup("g").setBroker(1).setBefore("before").setAfter("after")).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setTransactionPlacement(RemoteProto.TransactionPlacementAssertion.newBuilder().setTransactionalId("txn").setBroker(1).setBefore("after").setAfter("after2")).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setCoordinatorMoved(RemoteProto.CoordinatorMovedAssertion.newBuilder().setTransactionalId("txn").setBefore("before").setAfter("after")).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setTransactionClosed(RemoteProto.TransactionClosedAssertion.newBuilder().setWitness("closed").setTransactionalId("txn")).build(),
+                RemoteProto.ScenarioAssertion.newBuilder().setGroupMembership(RemoteProto.GroupMembershipAssertion.newBuilder().setGroup("g").setWitness("now").setCount(1)
+                        .setRelation(RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_ANY)).build());
+    }
+
+    private RemoteProto.CreateRunRequest.Builder stateWorldRun(String key, RemoteProto.ScenarioDefinition definition) {
+        return RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).addAllRequiredFeatures(hostFeatures()).setTarget(target("scripted").build());
+    }
+
+    private RemoteProto.Run runStateWorld(String key, RemoteProto.ScenarioDefinition definition) {
+        String runId = runIdOf(principal.scenarios.createRun(stateWorldRun(key, definition).build()));
+        awaitPublished(runId);
+        backend.last().request();
+        signal(runId);
+        return awaitTerminal(runId);
+    }
+
+    private static final Map<String, java.util.function.Consumer<ScriptedStateWorld>> FALSIFIED_STATES = new java.util.LinkedHashMap<>();
+    static {
+        FALSIFIED_STATES.put("group placement", w -> w.placements = new int[][] {{1, 0}, {0, 1}});
+        FALSIFIED_STATES.put("coordinator moved", w -> w.placements = new int[][] {{1, 1}, {1, 1}});
+        FALSIFIED_STATES.put("transaction closed", w -> w.transactionOpen = true);
+        FALSIFIED_STATES.put("members", w -> w.members = List.of("m1", "m2"));
+    }
+
+    @Test
+    void c263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPassedFailedOrInvalidFromTheWitnessesAndTheFeatureIsNegotiated() {
+        assertThat(hostFeatures()).contains("scenario.state-invariants.v1");
+        scriptStateWorld(new ScriptedStateWorld());
+        // the facts hold: the group stays on broker 1, the transaction coordinator moved from 0 to 1, the transaction is closed, one member is stable
+        var base = stateWorldDefinition("c263");
+        genericFacts().forEach(base::addAssertions);
+        var passed = runStateWorld("k1", base.build());
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(passed.getOutcome().getAssertionsList()).hasSize(5).allMatch(RemoteProto.AssertionOutcome::getPassed);
+
+        // each fact is falsified by the state, and each falsification is a failure of that assertion alone
+        int key = 2;
+        for (var entry : FALSIFIED_STATES.entrySet()) {
+            var changed = new ScriptedStateWorld();
+            entry.getValue().accept(changed);
+            scriptStateWorld(changed);
+            var failed = runStateWorld("k" + key++, base.build().toBuilder().setName("c263-" + entry.getKey().replace(' ', '-')).build());
+            assertThat(failed.getOutcome().getKind()).as(entry.getKey() + ": " + failed).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+            assertThat(RUNS.isRunPass(failed)).isFalse();
+            assertThat(failed.getOutcome().getAssertionsList()).filteredOn(a -> !a.getPassed()).extracting(RemoteProto.AssertionOutcome::getName).contains(entry.getKey());
+        }
+
+        // a witness no step took is evidence that is not there: INVALID, never a pass
+        scriptStateWorld(new ScriptedStateWorld());
+        var ghost = runStateWorld("k9", stateWorldDefinition("c263-ghost")
+                .addAssertions(genericInvariant("ghost", coordinatorIs(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP, "g", 1, "ghost"))).build());
+        assertThat(ghost.getOutcome().getKind()).as(ghost.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // witnesses read the wrong way round are no placement across a window: INVALID
+        scriptStateWorld(new ScriptedStateWorld());
+        var reversed = runStateWorld("k10", stateWorldDefinition("c263-reversed")
+                .addAssertions(genericInvariant("reversed", coordinatorIs(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP, "g", 1, "after", "before"))).build());
+        assertThat(reversed.getOutcome().getKind()).as(reversed.toString()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+
+        // a client that does not list the feature cannot create the run: a host without it could not read the invariant
+        var without = stateWorldRun("k11", base.build().toBuilder().setName("c263-nofeature").build()).clearRequiredFeatures()
+                .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.state-invariants.v1")).toList()).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(without))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        // a claim that leaves out what it states is refused, never read as zero
+        var noBroker = stateWorldDefinition("c263-nobroker").addAssertions(genericInvariant("no broker", RemoteProto.StateInvariantSpec.newBuilder()
+                .setCoordinatorIs(RemoteProto.CoordinatorIsInvariant.newBuilder().setKind(RemoteProto.CoordinatorKind.COORDINATOR_KIND_GROUP).setKey("g").addWitnesses("before")))).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(stateWorldRun("k12", noBroker).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+    }
+
+    @Test
+    void c264_aGenericInvariantAndTheSpecialisedOracleItGeneralisesJudgeTheSameStateTheSameWayOverTheWire() {
+        // the generic form and the specialised oracle are two definitions of one fact: for each state they must end the run the same way and agree
+        // assertion by assertion, so a consumer that states a fact either way gets the same verdict (the oracles stay; S19 consolidates against this row)
+        java.util.Map<String, java.util.function.Consumer<ScriptedStateWorld>> states = new java.util.LinkedHashMap<>();
+        states.put("holds", w -> { });
+        states.putAll(FALSIFIED_STATES);
+        int key = 1;
+        for (var state : states.entrySet()) {
+            java.util.List<RemoteProto.RunOutcomeKind> kinds = new java.util.ArrayList<>();
+            java.util.List<List<Boolean>> verdicts = new java.util.ArrayList<>();
+            for (boolean generic : new boolean[] {true, false}) {
+                var world = new ScriptedStateWorld();
+                state.getValue().accept(world);
+                scriptStateWorld(world);
+                var definition = stateWorldDefinition("c264-" + key);
+                (generic ? genericFacts() : specialisedFacts()).forEach(definition::addAssertions);
+                var run = runStateWorld("c264-" + key++, definition.build());
+                kinds.add(run.getOutcome().getKind());
+                verdicts.add(run.getOutcome().getAssertionsList().stream().map(RemoteProto.AssertionOutcome::getPassed).toList());
+            }
+            assertThat(kinds.get(0)).as(state.getKey()).isEqualTo(kinds.get(1));
+            assertThat(verdicts.get(0)).as(state.getKey()).isEqualTo(verdicts.get(1));
+            assertThat(kinds.get(0)).as(state.getKey()).isEqualTo(state.getKey().equals("holds")
+                    ? RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED : RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        }
+    }
+
     @Test
     void c101_aMutationOrWitnessKindTheBackendDoesNotAdvertiseIsARunThatEndsUnsupportedNamingTheCapabilityIdsAndIsNeverAppliedOrSubstituted() {
         backend.mutationsAdvertised = true;
