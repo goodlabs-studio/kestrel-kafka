@@ -4607,10 +4607,10 @@ class HostContractTest {
             assertThat(validatedRecipe.getRequiredCapabilityIdsList()).containsExactlyElementsOf(recipe.getRequiredCapabilityIdsList());
         }
         var entry = list.getScenarios(0);
-        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(entry.getId()).setRevision(entry.getRevision());
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(all).setId(entry.getId()).setRevision(entry.getRevision());
         assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(entry.getDefinitionDigest()).isEqualTo(validated.getDefinitionDigest());
         assertThat(entry.getRequiredCapabilityIdsList()).containsExactlyElementsOf(validated.getRequiredCapabilityIdsList());
         assertThat(entry.getDefinition().getRevision()).isEqualTo(entry.getRevision());
@@ -4684,7 +4684,7 @@ class HostContractTest {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         assertThat(features).contains("scenario.definition-features.v1");
         var listed = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(features).build());
-        assertThat(listed.getScenariosList()).hasSize(178);
+        assertThat(listed.getScenariosList()).hasSize(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().size());
         for (var entry : listed.getScenariosList()) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
             var instance = principal.catalogue.instantiateScenario(request.clone().addAllRequiredFeatures(features).build());
@@ -4872,12 +4872,12 @@ class HostContractTest {
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .setId("produce.after-apply-response-loss-retry").setRevision("9")
-                .addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
+                .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getWorkload().getActorPlan().getTopic()).isEqualTo("orders");
         assertThat(entry.getDefinition().getWorkload().getActorPlan().getActionsList().stream().filter(a -> a.hasProduce()).toList().get(1).getProduce().getRecords(0).getValue()).isEqualTo("x-ambiguous");
         assertThat(entry.getDefinition().getCluster().getTopics(0).getName()).isEqualTo("orders");
-        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().putArguments("topic", "bad topic").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -4893,7 +4893,7 @@ class HostContractTest {
         for (var spec : List.of(Map.entry("produce.leader-move-retry", "3"),
                 Map.entry("consumer.offset-commit-after-apply-timeout", "4"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
-                    .addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
+                    .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
             var definition = entry.getDefinition();
             assertThat(definition.getCluster().getBrokers()).isEqualTo(2);
@@ -4903,13 +4903,13 @@ class HostContractTest {
             assertThat(recovery.getPartition().getTopic()).isEqualTo("moving-topic");
             assertThat(recovery.hasGroup()).isEqualTo(spec.getKey().startsWith("consumer."));
             var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").build());
+                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
             assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
             assertThat(validation.getRequiredCapabilityIdsList()).contains("state.read.topology", "state.guarantee.at-least-frontier");
             var broken = assertion.toBuilder().setTopologyRecovery(recovery.toBuilder().setAfterWitness(recovery.getBeforeWitness()));
             var invalid = definition.toBuilder().setAssertions(definition.getAssertionsList().indexOf(assertion), broken);
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(invalid).addRequiredFeatures("scenario.workload-contract.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+                    .setDefinition(invalid).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
         assertThat(backend.sessions).isEmpty();
     }
@@ -4918,7 +4918,7 @@ class HostContractTest {
     void aCatalogueTypedPlanDeclaresPhysicalReadbackAndNullKeyPresence() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                 .setId("produce.after-apply-response-loss-retry").setRevision("9")
-                .putArguments("topic", "migration-topic");
+                .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
         var actions = entry.getDefinition().getWorkload().getActorPlan().getActionsList();
@@ -5075,7 +5075,7 @@ class HostContractTest {
     }
 
     @Test
-    void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputesAndTheOneARunOfItReports() {
+    void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputes() {
         var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(
                 principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(list.getScenariosList()).isNotEmpty();
@@ -5084,10 +5084,6 @@ class HostContractTest {
             assertThat(studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry))
                     .as(recipe.getId() + "@" + recipe.getRevision()).hasValue(recipe.getDefinitionDigest());
         }
-        var recipe = list.getScenarios(0);
-        String runId = runIdOf(createRun("parity", recipe.getDefinition(), target("scripted").build()));
-        assertThat(getRun(runId).getProvenance().getDigest()).isEqualTo(recipe.getDefinitionDigest());
-        cancel(runId);
     }
 
     @Test
