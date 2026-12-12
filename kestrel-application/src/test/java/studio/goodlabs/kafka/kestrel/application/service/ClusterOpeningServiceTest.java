@@ -294,6 +294,19 @@ class ClusterOpeningServiceTest {
             assertThat(handle.compatibility()).isEmpty();
             handle.faults().arm(firstRule());
             assertThat(backend.armCalls).hasValue(1);
+            assertThat(handle.faults().armed()).as("the ordinary path is tracked").containsExactly(firstRule().id());
+        }
+    }
+
+    @Test
+    void theRawFaultPortIsTheExplicitSpiAndWhatIsArmedThroughItIsNotTracked() {
+        try (ClusterHandle handle = opened()) {
+            handle.spi().rawFaults().arm(firstRule());
+
+            assertThat(backend.armCalls).hasValue(1);
+            assertThat(handle.faults().armed()).as("a raw rule is invisible to the ledger").isEmpty();
+            assertThat(handle.faults().disarmAll().clean()).isTrue();
+            assertThat(handle.spi().session()).isNotNull();
         }
     }
 
@@ -321,9 +334,9 @@ class ClusterOpeningServiceTest {
         handle.close();
 
         assertThatThrownBy(handle::faults).isInstanceOf(BackendError.Closed.class);
+        assertThatThrownBy(handle::spi).isInstanceOf(BackendError.Closed.class);
         assertThatThrownBy(handle::mutations).isInstanceOf(BackendError.Closed.class);
         assertThatThrownBy(handle::observations).isInstanceOf(BackendError.Closed.class);
-        assertThatThrownBy(handle::faultLifecycle).isInstanceOf(BackendError.Closed.class);
         assertThat(handle.id().value()).isEqualTo("recording-session");
         assertThat(handle.bootstrapEndpoints().addresses()).containsExactly("localhost:0");
     }
