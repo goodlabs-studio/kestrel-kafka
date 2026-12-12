@@ -119,6 +119,7 @@ func TestServeNeverOverlapsACleanupThatTimedOut(t *testing.T) {
 	if !errors.Is(err, errReleaseUnresolved) {
 		t.Fatalf("serving reports the unresolved cleanup: %v", err)
 	}
+	<-product.entered // the one attempt, running beside the report of its bound
 	close(product.let)
 	if calls, overlaps := product.attempts(); calls != 1 || overlaps != 0 {
 		t.Fatalf("one attempt, never overlapped: calls %d, overlaps %d", calls, overlaps)
