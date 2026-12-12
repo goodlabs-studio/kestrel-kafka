@@ -59,8 +59,9 @@ class LegacyPhaseRetirementTest {
     }
 
     /**
-     * Consumer-bound qualification is outstanding for the successors whose actions have no inputs-only form yet (S7c, until the operation and evidence algebra
-     * S13 and S14 covers them): a consumer's own binding, Java or remote, can be handed only the successors below. This states the boundary; when the projection grows,
+     * Consumer-bound qualification is outstanding for the successors whose actions have no inputs-only form yet (S7c; S13 gave the exact Metadata request and the
+     * seeded record theirs, which brings metadata isolation in; the transaction, the two offset commits, discovery and the partial commit wait for S14 and S21):
+     * a consumer's own binding, Java or remote, can be handed only the successors below. This states the boundary; when the projection grows,
      * this test changes with it, and the claim that a successor is consumer-bindable never outruns it.
      */
     @Test void theSuccessorsAConsumerBindingCanBeHandedTodayAreThoseWhoseActionsAreAllInputsOnly() {
@@ -70,6 +71,6 @@ class LegacyPhaseRetirementTest {
             if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
         }
         assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@3", Catalogue.DURABILITY + "@2", Catalogue.LEADER + "@3", Catalogue.PRODUCE + "@9",
-                Catalogue.TRIGGERED_LEADER + "@2", Catalogue.ROUNDTRIP + "@3").stream().sorted().toList(), List.copyOf(bindable));
+                Catalogue.TRIGGERED_LEADER + "@2", Catalogue.ROUNDTRIP + "@3", Catalogue.METADATA_ISOLATION + "@2").stream().sorted().toList(), List.copyOf(bindable));
     }
 }
