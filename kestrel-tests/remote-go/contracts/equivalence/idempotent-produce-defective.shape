@@ -10,3 +10,5 @@ lane resumed:baseline
 lane arrived:retried
 lane resumed:retried
 read #6 READBACK READ_UNCOMMITTED [0@0=before]
+sent #2 [0@0=before]
+sent #4 [0@failed=retried]

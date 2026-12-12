@@ -88,13 +88,24 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 		t.Fatal(err)
 	}
 	defer cl.Close()
+	// What became of each send, as the application saw it: where the broker acknowledged it, or the error (the defective one swallows it).
+	type sent struct {
+		offset int64
+		err    string
+	}
+	var sends []sent
 	send := func(value string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		result := cl.ProduceSync(ctx, &kgo.Record{Value: []byte(value), Partition: 0})
-		if err := result.FirstErr(); err != nil && resilient {
-			t.Fatalf("the resilient application delivers %s: %v", value, err)
+		if err := result.FirstErr(); err != nil {
+			if resilient {
+				t.Fatalf("the resilient application delivers %s: %v", value, err)
+			}
+			sends = append(sends, sent{offset: -1, err: err.Error()})
+			return
 		}
+		sends = append(sends, sent{offset: result[0].Record.Offset})
 	}
 	send("before")
 	var receipt *remotev1.InterventionBinding
@@ -109,19 +120,37 @@ func (f *fixture) runAgainstOwnClient(t *testing.T, key string, definition *remo
 	// application's own consumer actually read (#455), never the expectation. The defective application read back one record.
 	var completed []*remotev1.ActionRef
 	var reads []*remotev1.ActorReadObservation
+	var receipts []*remotev1.ActorClientOperationReceipt
+	next := 0 // the next send the application made, in the order the plan's Produce actions are
 	for i, action := range definition.GetWorkload().GetActorPlan().GetActions() {
 		ref := ord(uint32(i + 1))
 		if action.GetId() != "" {
 			ref = named(action.GetId())
 		}
 		completed = append(completed, ref)
+		if produce := action.GetProduce(); produce != nil {
+			receipt := &remotev1.ActorProduceReceipt{Actor: produce.GetActor()}
+			for _, record := range produce.GetRecords() {
+				if next >= len(sends) {
+					t.Fatalf("the plan produces more records than the application sent")
+				}
+				result := &remotev1.ActorSentRecord{Topic: definition.GetWorkload().GetActorPlan().GetTopic(), Partition: uint32(record.GetPartition().GetFixed()), Value: record.GetValue(), Key: record.Key, Error: sends[next].err}
+				if sends[next].err == "" {
+					offset := sends[next].offset
+					result.Offset = &offset
+				}
+				receipt.Records = append(receipt.Records, result)
+				next++
+			}
+			receipts = append(receipts, &remotev1.ActorClientOperationReceipt{Action: ref, Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: receipt}})
+		}
 		if readback := action.GetReadback(); readback != nil {
 			reads = append(reads, &remotev1.ActorReadObservation{Action: ref, Kind: remotev1.ActorReadKind_ACTOR_READ_KIND_READBACK, Isolation: readback.GetIsolation(),
 				Records: readPartition(t, published.GetBootstrapServers()[0], "orders", 0, len(readback.GetRecords()))})
 		}
 	}
 	if _, err := f.signal(actorSignal(id, &remotev1.ActorCompletionReport{Completed: completed, Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
-		Reads: reads}, features...)); err != nil {
+		Reads: reads, OperationReceipts: receipts}, features...)); err != nil {
 		t.Fatalf("reporting completion: %v", err)
 	}
 	return f.awaitTerminal(t, id)

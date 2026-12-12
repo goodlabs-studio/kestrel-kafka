@@ -288,6 +288,14 @@ func readReceipt(action, value string) *remotev1.ActorCompletionReport {
 		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: []*remotev1.ActorObservedRecord{{Topic: "t", Partition: 0, Offset: 0, Value: &v}}}}}
 }
 
+// produceReceipt is what the product observed when it produced: the record the plan sends, acknowledged at the first offset of its partition.
+func produceReceipt(action string) *remotev1.ActorCompletionReport {
+	offset := int64(0)
+	return &remotev1.ActorCompletionReport{OperationReceipts: []*remotev1.ActorClientOperationReceipt{{Action: named(action),
+		Operation: &remotev1.ActorClientOperationReceipt_Produce{Produce: &remotev1.ActorProduceReceipt{Actor: "writer",
+			Records: []*remotev1.ActorSentRecord{{Topic: "t", Partition: 0, Offset: &offset, Value: "a"}}}}}}}
+}
+
 // produceTo is the consumer's own Kafka client producing to the cluster the host provisioned for it.
 func produceTo(t *testing.T, bootstrap, value string) {
 	t.Helper()
@@ -355,6 +363,9 @@ func (b *boundStream) serve(t *testing.T, product map[string]int, observe func(*
 }
 
 func honestly(invoke *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+	if invoke.GetRequest().GetProduce() != nil {
+		return produceReceipt(invoke.GetAction().GetId())
+	}
 	if invoke.GetRequest().GetReadback() != nil {
 		return readReceipt(invoke.GetAction().GetId(), "a")
 	}
@@ -657,6 +668,9 @@ func TestC247_aReceiptIsAClaimTheEngineAdmitsByTheOneReceiptContractAMissingOrMi
 	hasOutcome(t, run("rcpt-1", func(*remotev1.BindingInvoke) *remotev1.ActorCompletionReport { return nil }), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	// a receipt for another action's read is misattributed: refused by admission, Invalid
 	hasOutcome(t, run("rcpt-2", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() != nil {
+			return produceReceipt("produce-a")
+		}
 		if i.GetRequest().GetReadback() != nil {
 			return readReceipt("close-writer", "a")
 		}
@@ -664,6 +678,9 @@ func TestC247_aReceiptIsAClaimTheEngineAdmitsByTheOneReceiptContractAMissingOrMi
 	}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 	// what the product reports it read contradicts what the experiment wrote: the engine's own obligation fails on the backend's evidence
 	contradicted := run("rcpt-3", func(i *remotev1.BindingInvoke) *remotev1.ActorCompletionReport {
+		if i.GetRequest().GetProduce() != nil {
+			return produceReceipt("produce-a")
+		}
 		if i.GetRequest().GetReadback() != nil {
 			return readReceipt("readback", "something-else")
 		}
@@ -720,7 +737,7 @@ func TestC248_aLostSessionResumesWithoutASecondEffectOrEndsAsAnUnknownOutcomeAnd
 		t.Fatalf("a reattach is told it must say where it stands: %v", m)
 	}
 	second.resume(id+"/produce-a", remotev1.BindingResumeState_BINDING_RESUME_STATE_STARTED)
-	second.done(id + "/produce-a")
+	second.receipt(id+"/produce-a", produceReceipt("produce-a"))
 	// the session before it is fenced: it is told so, and nothing it says is admitted
 	stale := f.attachBound(t, id, 1, "process-1")
 	if m := stale.next(); m.GetFence() == nil || m.GetFence().GetCurrentEpoch() != 2 {

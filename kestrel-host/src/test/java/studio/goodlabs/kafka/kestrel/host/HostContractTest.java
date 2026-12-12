@@ -4753,11 +4753,11 @@ class HostContractTest {
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
         var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("2")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.transaction-actors.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.actor-read.v1");
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.transaction-actors.v1").build());
@@ -4768,12 +4768,12 @@ class HostContractTest {
     @Test
     void nativeSubscriptionDefinitionsRequireExplicitFeatureNegotiation() {
         var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("consumer.subscription-all-partitions").setRevision("1")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1")
                 .addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.native-consumer.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE)
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1")
                 .addRequiredFeatures("scenario.direct-consumer.v1").addRequiredFeatures("scenario.protocol-actors.v1").addRequiredFeatures("scenario.assert.count-window.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
@@ -9708,6 +9708,13 @@ class HostContractTest {
                 .addAllRequiredFeatures(hostFeatures());
     }
 
+    /** What the product observed when it produced: the record the plan sends, acknowledged at the first offset of the partition. */
+    private static RemoteProto.ActorCompletionReport produceReceipt(String action) {
+        return RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(idRef(action))
+                .setProduce(RemoteProto.ActorProduceReceipt.newBuilder().setActor("writer").addRecords(RemoteProto.ActorSentRecord.newBuilder()
+                        .setTopic("t").setPartition(0).setOffset(0).setValue("a")))).build();
+    }
+
     /** What the product observed when it read back: the record the plan wrote, at the offset it landed on. */
     private static RemoteProto.ActorCompletionReport readReceipt(String action, String value) {
         return RemoteProto.ActorCompletionReport.newBuilder().addReads(RemoteProto.ActorReadObservation.newBuilder().setAction(idRef(action))
@@ -9784,7 +9791,8 @@ class HostContractTest {
     }
 
     private java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport> honestly() {
-        return invoke -> invoke.getRequest().hasReadback() ? readReceipt(invoke.getAction().getId(), "a") : null;
+        return invoke -> invoke.getRequest().hasProduce() ? produceReceipt(invoke.getAction().getId())
+                : invoke.getRequest().hasReadback() ? readReceipt(invoke.getAction().getId(), "a") : null;
     }
 
     private static List<String> bindingStory(List<RemoteProto.RunEvent> events) {
@@ -9948,12 +9956,14 @@ class HostContractTest {
 
         // a receipt for another action's read is misattributed: refused by admission, Invalid
         var foreign = createBound("rcpt-2", boundDefinition("c247-foreign", false), boundDeclaration(false));
-        serve(attach(foreign, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasReadback() ? readReceipt("close-writer", "a") : null);
+        serve(attach(foreign, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasProduce() ? produceReceipt("produce-a")
+                : invoke.getRequest().hasReadback() ? readReceipt("close-writer", "a") : null);
         assertThat(awaitTerminal(foreign).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
 
         // what the product reports it read contradicts what the experiment wrote: the engine's own obligation fails, and it is never a pass
         var contradicted = createBound("rcpt-3", boundDefinition("c247-contradicted", false), boundDeclaration(false));
-        serve(attach(contradicted, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasReadback() ? readReceipt("readback", "something-else") : null);
+        serve(attach(contradicted, 1, "process-1"), new java.util.HashMap<>(), invoke -> invoke.getRequest().hasProduce() ? produceReceipt("produce-a")
+                : invoke.getRequest().hasReadback() ? readReceipt("readback", "something-else") : null);
         var failed = awaitTerminal(contradicted);
         assertThat(failed.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
         assertThat(failed.getOutcome().getAssertionsList()).anyMatch(a -> !a.getPassed());
@@ -10001,7 +10011,7 @@ class HostContractTest {
         var second = attach(id, 2, "process-1");
         second.next(RemoteProto.BindingHostMessage.BodyCase.ATTACHED);
         second.resume(id + "/produce-a", RemoteProto.BindingResumeState.BINDING_RESUME_STATE_STARTED);
-        second.done(id + "/produce-a");
+        second.receipt(id + "/produce-a", produceReceipt("produce-a"));
         // the session before it is fenced: it is told, and what it says is refused and never admitted
         var stale = attach(id, 1, "process-1");
         assertThat(stale.next(RemoteProto.BindingHostMessage.BodyCase.FENCE).getFence().getCurrentEpoch()).isEqualTo(2);

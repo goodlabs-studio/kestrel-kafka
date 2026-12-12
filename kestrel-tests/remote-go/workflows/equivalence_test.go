@@ -82,6 +82,18 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		fmt.Fprintf(&out, "read %s %s %s [%s]\n", refText(read.GetAction()), strings.TrimPrefix(read.GetKind().String(), "ACTOR_READ_KIND_"),
 			strings.TrimPrefix(read.GetIsolation().String(), "READ_ISOLATION_"), strings.Join(records, " "))
 	}
+	// What the client reports it sent, record by record: where each was acknowledged, or that it failed (the text of an error is the client's own).
+	for _, receipt := range report.GetOperationReceipts() {
+		var sent []string
+		if produced := receipt.GetProduce(); produced != nil {
+			for _, r := range produced.GetRecords() {
+				sent = append(sent, sentText(r))
+			}
+		} else if seeded := receipt.GetSeed(); seeded != nil {
+			sent = append(sent, sentText(seeded.GetRecord()))
+		}
+		fmt.Fprintf(&out, "sent %s [%s]\n", refText(receipt.GetAction()), strings.Join(sent, " "))
+	}
 	for _, receipt := range report.GetControlReceipts() {
 		switch o := receipt.GetObservation().(type) {
 		case *remotev1.ActorControlReceipt_Acknowledged:
@@ -95,6 +107,14 @@ func shapeOf(experiment reference, run *remotev1.Run, events []*remotev1.RunEven
 		}
 	}
 	return out.String()
+}
+
+// sentText is one sent record: partition@offset=value, or partition@failed=value when the client saw an error.
+func sentText(r *remotev1.ActorSentRecord) string {
+	if r.Offset == nil {
+		return fmt.Sprintf("%d@failed=%s", r.GetPartition(), r.GetValue())
+	}
+	return fmt.Sprintf("%d@%d=%s", r.GetPartition(), r.GetOffset(), r.GetValue())
 }
 
 func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testing.T) {

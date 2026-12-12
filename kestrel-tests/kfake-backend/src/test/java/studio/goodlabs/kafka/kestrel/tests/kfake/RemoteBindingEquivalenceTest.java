@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.api.RunPolicy;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.AssertionResult;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ControlLaneReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
@@ -87,6 +88,16 @@ class RemoteBindingEquivalenceTest {
                     var records = read.records().stream().map(r -> partitionOffsetValue(r.partition(), r.offset(), r.value())).toList();
                     out.append("read ").append(read.action().value()).append(' ').append(read.kind().name()).append(' ').append(read.isolation().name())
                             .append(" [").append(String.join(" ", records)).append("]\n");
+                }
+            }
+        }
+        for (var report : reports) {
+            if (report instanceof ClientOperationReport operations) {
+                for (var receipt : operations.receipts()) {
+                    var acks = receipt instanceof ClientOperationReport.Produced produced ? produced.acks() : List.of(((ClientOperationReport.Seeded) receipt).ack());
+                    out.append("sent ").append(receipt.action().value()).append(" [")
+                            .append(String.join(" ", acks.stream().map(a -> a.acknowledged() ? partitionOffsetValue(a.partition(), a.offset(), a.value()) : a.partition() + "@failed=" + a.value()).toList()))
+                            .append("]\n");
                 }
             }
         }

@@ -11,3 +11,5 @@ lane resumed:recovered
 lane arrived:final-route
 lane resumed:final-route
 read #9 READBACK READ_UNCOMMITTED [0@0=prime 0@1=after-move]
+sent #3 [0@0=prime]
+sent #8 [0@1=after-move]

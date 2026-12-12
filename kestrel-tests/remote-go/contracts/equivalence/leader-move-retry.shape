@@ -14,3 +14,6 @@ lane arrived:recovered
 lane resumed:recovered
 read readback-1 READBACK READ_COMMITTED [0@0=before 0@1=moved]
 read readback-2 READBACK READ_COMMITTED [0@0=before 0@1=moved 0@2=after]
+sent produce-1 [0@0=before]
+sent produce-2 [0@1=moved]
+sent produce-3 [0@2=after]

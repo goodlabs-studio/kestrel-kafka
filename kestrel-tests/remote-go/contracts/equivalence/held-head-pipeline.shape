@@ -15,5 +15,6 @@ lane resumed:queued
 lane arrived:acked
 lane resumed:acked
 read #10 READBACK READ_UNCOMMITTED [0@0=warm 0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]
+sent #2 [0@0=warm]
 quiet #7 completions=0
 acknowledged #9 [0@1=b0 0@2=b1 0@3=b2 0@4=b3 0@5=b4]

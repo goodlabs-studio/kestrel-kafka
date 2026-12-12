@@ -216,10 +216,12 @@ class ActorReportsTest {
     }
     @Test void anAcknowledgementWithoutAnOffsetIsCompletionButNotBelowUnknown() {
         // A relayed DUPLICATE_SEQUENCE_NUMBER completes the batch with Kafka's unknown offset -1; anything lower is malformed.
-        var produce=ActorAction.newBuilder().setProduce(ActorProduce.newBuilder().setActor("wire")).build();
+        var produce=ActorAction.newBuilder().setProduce(ActorProduce.newBuilder().setActor("wire").addRecords(ActorRecordInput.newBuilder().setValue("v").setPartition(WorkloadPartition.newBuilder().setFixed(0)))).build();
         var w=workload().toBuilder().clearActions().addActions(produce).build();
         var ack=ActorAckObservation.newBuilder().setPartition(0).setValue("v");
-        var base=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1));
+        var base=ActorCompletionReport.newBuilder().addCompleted(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1))
+                .addOperationReceipts(ActorClientOperationReceipt.newBuilder().setAction(studio.goodlabs.kafka.kestrel.host.wire.RemoteProto.ActionRef.newBuilder().setOrdinal(1))
+                        .setProduce(ActorProduceReceipt.newBuilder().setActor("wire").addRecords(ActorSentRecord.newBuilder().setTopic("orders").setPartition(0).setOffset(0).setValue("v"))));
         assertDoesNotThrow(()->ActorReports.report(w,base.clone().addActors(ActorObservation.newBuilder().setActor("wire").addAcknowledgements(ack.clone().setOffset(-1))).build()));
         assertThrows(RuntimeException.class,()->ActorReports.report(w,base.clone().addActors(ActorObservation.newBuilder().setActor("wire").addAcknowledgements(ack.clone().setOffset(-2))).build()));
     }
