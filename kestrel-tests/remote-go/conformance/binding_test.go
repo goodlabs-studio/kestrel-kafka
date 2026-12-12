@@ -865,8 +865,15 @@ func TestC250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCall
 		t.Fatalf("an attached consumer is asked to open: %v", m)
 	}
 	// after the run ended an attach is answered with the run itself, nothing is redelivered and the stream ends
-	result := make(chan *remotev1.Run, 1)
-	go func() { result <- f.cancelRunAsync(id) }()
+	type cancelled struct {
+		run *remotev1.Run
+		err error
+	}
+	result := make(chan cancelled, 1)
+	go func() {
+		run, err := f.scenarios().CancelRun(f.h.principal(), &remotev1.CancelRunRequest{RunId: id})
+		result <- cancelled{run, err}
+	}()
 	for {
 		m := live.nextExceptPing()
 		if m.GetCancel() != nil {
@@ -874,11 +881,16 @@ func TestC250_aBindingSessionStartsWithAnAttachThatNamesThisHostAndARunOfTheCall
 		}
 	}
 	live.closed()
-	<-result
+	// The attach below is only a question about an ended run once the cancel has answered that the run ended: a cancel that failed in
+	// transport says nothing about the run, so it is reported as that and never as a wrong answer of the host.
+	if ended := <-result; ended.err != nil || ended.run.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
+		t.Fatalf("the cancel did not answer that the run ended: %v %v", ended.run, ended.err)
+	}
 	late := f.attachBound(t, id, 2, "process-1")
-	told := late.next().GetAttached()
+	first := late.next()
+	told := first.GetAttached()
 	if told.GetRun().GetState() != remotev1.RunState_RUN_STATE_TERMINAL || told.GetRun().GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_CANCELLED || told.GetResumeExpected() {
-		t.Fatalf("an attach after the end is told the terminal run: %v", told)
+		t.Fatalf("an attach after the end is told the terminal run: %v (first message %v)", told, first)
 	}
 	if m := late.nextOrEnd(); m.err == nil {
 		t.Fatalf("the stream ends after it: %v", m.host)

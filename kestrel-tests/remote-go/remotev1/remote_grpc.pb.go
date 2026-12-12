@@ -1561,10 +1561,8 @@ var Cluster_ServiceDesc = grpc.ServiceDesc{
 }
 
 const (
-	Catalogue_ListScenarios_FullMethodName              = "/kestrel.remote.v1.Catalogue/ListScenarios"
 	Catalogue_ListScenarioDescriptors_FullMethodName    = "/kestrel.remote.v1.Catalogue/ListScenarioDescriptors"
 	Catalogue_DescribeScenarioDescriptor_FullMethodName = "/kestrel.remote.v1.Catalogue/DescribeScenarioDescriptor"
-	Catalogue_DescribeScenario_FullMethodName           = "/kestrel.remote.v1.Catalogue/DescribeScenario"
 	Catalogue_InstantiateScenario_FullMethodName        = "/kestrel.remote.v1.Catalogue/InstantiateScenario"
 )
 
@@ -1572,30 +1570,25 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 type CatalogueClient interface {
-	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-	ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
 	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
 	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+	// Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueDescriptor, error)
-	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-	DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
-	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+	// parameter takes its declared default.
 	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+	// entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
 	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error)
 }
@@ -1606,16 +1599,6 @@ type catalogueClient struct {
 
 func NewCatalogueClient(cc grpc.ClientConnInterface) CatalogueClient {
 	return &catalogueClient{cc}
-}
-
-func (c *catalogueClient) ListScenarios(ctx context.Context, in *ListScenariosRequest, opts ...grpc.CallOption) (*ListScenariosResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListScenariosResponse)
-	err := c.cc.Invoke(ctx, Catalogue_ListScenarios_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (c *catalogueClient) ListScenarioDescriptors(ctx context.Context, in *ListScenarioDescriptorsRequest, opts ...grpc.CallOption) (*ListScenarioDescriptorsResponse, error) {
@@ -1638,16 +1621,6 @@ func (c *catalogueClient) DescribeScenarioDescriptor(ctx context.Context, in *De
 	return out, nil
 }
 
-func (c *catalogueClient) DescribeScenario(ctx context.Context, in *DescribeScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CatalogueScenario)
-	err := c.cc.Invoke(ctx, Catalogue_DescribeScenario_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *InstantiateScenarioRequest, opts ...grpc.CallOption) (*CatalogueScenario, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CatalogueScenario)
@@ -1662,30 +1635,25 @@ func (c *catalogueClient) InstantiateScenario(ctx context.Context, in *Instantia
 // All implementations must embed UnimplementedCatalogueServer
 // for forward compatibility.
 //
-// Read-only, host-owned portable recipes. No resource is allocated by these calls.
-// Feature scenario.catalogue.v1. Exact revisions only; definitions use the ordinary run API.
-// The built-in scenario catalogue (docs/design/remote-catalogue.md; feature scenario.catalogue.v1, advertised only when the
-// Scenarios service is served). Every call is an authenticated read by the principal: it takes no idempotency key, keeps no
-// record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the set is bounded and static,
-// with no runtime registration, and a revision is a label, never an order or a range (`latest` and an empty revision are not
-// revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals apply.
+// Read-only, host-owned portable recipes, in one vocabulary: unbound descriptors, and instantiation of an exact revision. No resource
+// is allocated by these calls (docs/design/remote-catalogue.md). Every call is an authenticated read by the principal: it takes no
+// idempotency key, keeps no record, provisions nothing and is safe to repeat. An entry is an exact, immutable (id, revision); the
+// set is bounded and static, with no runtime registration, and a revision is a label, never an order or a range (`latest` and an
+// empty revision are not revisions). Unknown id or revision is NOT_FOUND. Normal host-instance, feature and credential refusals
+// apply. ListScenarios and DescribeScenario, which bound every entry with its defaults (unbounded) and left out, rather than
+// refused, an entry whose features the request did not list, were removed with their feature scenario.catalogue.v1 (#525, S10).
 type CatalogueServer interface {
-	// The entries this request declares features for: an entry whose `required_feature_ids` are not all listed in this request's
-	// `required_features` is left out, not refused, so a client that lists none sees only the entries that need none. Listing
-	// the host's `supported_features` (GetCapabilities) shows every entry the host serves.
-	ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
+	// Feature scenario.catalogue.descriptors.v1. Metadata for exact revisions, not bound defaults or support claims.
 	// A complete, deterministic snapshot of every registered revision, sorted by id then revision, with no filtering by
 	// capability, hold or feature. A snapshot over 2 MiB is RESOURCE_EXHAUSTED, never truncated.
 	ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error)
-	// PROPOSED, feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
+	// Feature scenario.catalogue.descriptors.v1. One exact reference; a blank id or revision is NOT_FOUND.
 	DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error)
-	// The entry with its parameters bound to their defaults. The same declaration of required features as ValidateScenario:
-	// the request must list every one of the entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones.
-	DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error)
-	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning.
+	// Validate recipe arguments and return a concrete definition and matching workload, without provisioning. With no arguments every
+	// parameter takes its declared default.
 	// An argument that is missing and has no default, one that is not a declared parameter and one that breaks its constraint are
-	// INVALID_ARGUMENT. The same declaration of required features as DescribeScenario applies. Nothing is created: the result is a
+	// INVALID_ARGUMENT. The same declaration of required features as ValidateScenario applies: the request must list every one of the
+	// entry's `required_feature_ids`, or it is refused UNSUPPORTED naming the missing ones. Nothing is created: the result is a
 	// value to keep or to pass unchanged to Scenarios.CreateRun with an execution target.
 	InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error)
 	mustEmbedUnimplementedCatalogueServer()
@@ -1698,17 +1666,11 @@ type CatalogueServer interface {
 // pointer dereference when methods are called.
 type UnimplementedCatalogueServer struct{}
 
-func (UnimplementedCatalogueServer) ListScenarios(context.Context, *ListScenariosRequest) (*ListScenariosResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method ListScenarios not implemented")
-}
 func (UnimplementedCatalogueServer) ListScenarioDescriptors(context.Context, *ListScenarioDescriptorsRequest) (*ListScenarioDescriptorsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListScenarioDescriptors not implemented")
 }
 func (UnimplementedCatalogueServer) DescribeScenarioDescriptor(context.Context, *DescribeScenarioRequest) (*CatalogueDescriptor, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenarioDescriptor not implemented")
-}
-func (UnimplementedCatalogueServer) DescribeScenario(context.Context, *DescribeScenarioRequest) (*CatalogueScenario, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method DescribeScenario not implemented")
 }
 func (UnimplementedCatalogueServer) InstantiateScenario(context.Context, *InstantiateScenarioRequest) (*CatalogueScenario, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method InstantiateScenario not implemented")
@@ -1732,24 +1694,6 @@ func RegisterCatalogueServer(s grpc.ServiceRegistrar, srv CatalogueServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&Catalogue_ServiceDesc, srv)
-}
-
-func _Catalogue_ListScenarios_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListScenariosRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CatalogueServer).ListScenarios(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Catalogue_ListScenarios_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CatalogueServer).ListScenarios(ctx, req.(*ListScenariosRequest))
-	}
-	return interceptor(ctx, in, info, handler)
 }
 
 func _Catalogue_ListScenarioDescriptors_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -1788,24 +1732,6 @@ func _Catalogue_DescribeScenarioDescriptor_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Catalogue_DescribeScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DescribeScenarioRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(CatalogueServer).DescribeScenario(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: Catalogue_DescribeScenario_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(CatalogueServer).DescribeScenario(ctx, req.(*DescribeScenarioRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _Catalogue_InstantiateScenario_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(InstantiateScenarioRequest)
 	if err := dec(in); err != nil {
@@ -1832,20 +1758,12 @@ var Catalogue_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*CatalogueServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "ListScenarios",
-			Handler:    _Catalogue_ListScenarios_Handler,
-		},
-		{
 			MethodName: "ListScenarioDescriptors",
 			Handler:    _Catalogue_ListScenarioDescriptors_Handler,
 		},
 		{
 			MethodName: "DescribeScenarioDescriptor",
 			Handler:    _Catalogue_DescribeScenarioDescriptor_Handler,
-		},
-		{
-			MethodName: "DescribeScenario",
-			Handler:    _Catalogue_DescribeScenario_Handler,
 		},
 		{
 			MethodName: "InstantiateScenario",

@@ -38,7 +38,7 @@ class PackagedCatalogueTest {
     @Test
     void aCatalogueRevisionIsDiscoveredAndBoundWithoutProvisioningAnything(@TempDir Path cache) {
         try (Kestrel kestrel = kestrel(cache)) {
-            assertThat(kestrel.catalogue().listDescriptors())
+            assertThat(kestrel.catalogue().descriptors())
                     .extracting(Catalogue.Descriptor::reference)
                     .contains(LOST_ACKNOWLEDGEMENT);
 

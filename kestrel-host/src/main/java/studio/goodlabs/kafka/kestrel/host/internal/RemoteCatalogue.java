@@ -24,17 +24,6 @@ import com.google.protobuf.ByteString;
 /** Representation adapter for built-in catalogue recipes. The domain owns every step and assertion. */
 final class RemoteCatalogue {
     private RemoteCatalogue() {}
-    static List<CatalogueScenario> list(HostCore core, List<String> features) {
-        return Catalogue.list().stream()
-                .filter(entry -> core.holds() || (entry.actorWorkload().isEmpty() && !ScenarioFeatureRequirements.needsHolds(entry.scenario())))
-                .filter(entry -> features.containsAll(ScenarioFeatureRequirements.of(entry.definition())))
-                .map(entry -> encode(core, entry, features)).toList();
-    }
-
-    static CatalogueScenario describe(HostCore core, String id, String revision, List<String> features) {
-        return instantiate(core, id, revision, Map.of(), features);
-    }
-
     static CatalogueScenario instantiate(HostCore core, String id, String revision, Map<String,String> args, List<String> features) {
         if (!Catalogue.contains(id, revision)) throw RemoteErrors.refusal(ErrorKind.ERROR_KIND_NOT_FOUND, "unknown catalogue id or revision");
         try {

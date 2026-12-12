@@ -288,9 +288,9 @@ class ManagedHostWorkflowTest {
     @Test void aPlanWhoseCompletionTheHostCannotExportIsRefusedBeforeProvisioningAndTheCanonicalAdmissionIsNotNarrowed() throws Exception {
         withHost(List.of(permissive()), wire -> {
             var executor = RemoteProto.ManagedExecutorReference.newBuilder().setId("permissive-test").setRevision("1").build();
-            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build());
+            var listed = wire.catalogue().listScenarioDescriptors(RemoteProto.ListScenarioDescriptorsRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build());
             int refused = 0, admitted = 0;
-            for (var entry : listed.getScenariosList()) {
+            for (var entry : listed.getDescriptorsList()) {
                 var known = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().stream()
                         .filter(e -> e.id().equals(entry.getId()) && e.revision().equals(entry.getRevision())).findFirst().orElseThrow();
                 if (known.actorWorkload().isEmpty()) continue;
@@ -352,15 +352,17 @@ class ManagedHostWorkflowTest {
             var revisions = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.descriptors().stream()
                     .filter(d -> d.reference().id().equals(id)).map(d -> d.reference().revision()).toList();
             assertThat(revisions).as("an id with several registered revisions").hasSizeGreaterThan(1);
-            var listed = wire.catalogue().listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(wire.features()).build())
-                    .getScenariosList().stream().filter(s -> s.getId().equals(id))
-                    .collect(java.util.stream.Collectors.toMap(RemoteProto.CatalogueScenario::getRevision, RemoteProto.CatalogueScenario::getDefinitionDigest));
+            var listed = new java.util.HashMap<String, String>();
+            for (var revision : revisions) {
+                listed.put(revision, studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(
+                        studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(id, revision, java.util.Map.of())).orElseThrow());
+            }
             var definitions = new java.util.ArrayList<RemoteProto.ScenarioDefinition>();
             for (var revision : revisions) {
                 var scenario = instantiate(wire, id, revision);
                 assertThat(scenario.getId()).isEqualTo(id);
                 assertThat(scenario.getRevision()).as("the instantiated revision is the requested one").isEqualTo(revision);
-                assertThat(scenario.getDefinitionDigest()).as("the digest the catalogue lists for " + id + "@" + revision)
+                assertThat(scenario.getDefinitionDigest()).as("the digest the Java engine computes for " + id + "@" + revision)
                         .isNotEmpty().isEqualTo(listed.get(revision));
                 definitions.add(scenario.getDefinition());
             }

@@ -146,10 +146,10 @@ public final class Kestrel implements AutoCloseable {
     public static final class CatalogueAccess {
         /** Unbound metadata for every registered exact revision, sorted by id then revision; nothing is bound or allocated.
          * The descriptor declares the recipe and its parameters, not whether any backend or client can run it. */
-        public List<Catalogue.Descriptor> listDescriptors() { return Catalogue.descriptors(); }
+        public List<Catalogue.Descriptor> descriptors() { return Catalogue.descriptors(); }
         /** Exact reference only. An unknown reference is {@link java.util.NoSuchElementException}, never a latest revision. */
         public Catalogue.Descriptor describe(Catalogue.Reference reference) { return Catalogue.describe(reference); }
-        /** Bind all arguments through the same domain factory as {@link #bind} and the remote InstantiateScenario. An unknown
+        /** Bind all arguments through the domain factory the remote InstantiateScenario also uses. An unknown
          * reference is {@link java.util.NoSuchElementException}; a missing, unknown or invalid argument is
          * {@link IllegalArgumentException}. The entry retains every canonical bound argument, defaults included. */
         public Catalogue.Entry instantiate(Catalogue.Reference reference, Arguments arguments) {
@@ -157,16 +157,6 @@ public final class Kestrel implements AutoCloseable {
             Catalogue.describe(reference);
             return Catalogue.instantiate(reference.id(), reference.revision(), arguments.asMap());
         }
-        /** Every registered revision bound with its default arguments, as complete executable instances. */
-        public List<Catalogue.Entry> list() { return Catalogue.list(); }
-        /** The exact revision bound with no arguments, so every parameter takes its default. An unknown id or revision, or a
-         * parameter with no default, is {@link IllegalArgumentException}. */
-        public Catalogue.Entry get(String id, String revision) { return bind(id, revision, Map.of()); }
-        /** Binds the arguments to the exact revision and validates them before any topology, step or assertion is built.
-         * An unknown id or revision, or a missing, unknown or invalid argument, is {@link IllegalArgumentException}; note
-         * that, unlike {@link #instantiate}, an unknown reference is not {@link java.util.NoSuchElementException}. Nothing
-         * is provisioned. */
-        public Catalogue.Entry bind(String id, String revision, Map<String, String> args) { return Catalogue.instantiate(id, revision, args); }
     }
     /** Wires the backend of the target and runs the scenario on it. A registry that refuses the name or the options of the target is
      * refused the way a preflight at target depth reports it: {@code Invalid}, nothing ran. */

@@ -120,7 +120,7 @@ class PackagedManagedQualificationTest {
                 .build();
         var target = ExecutionTarget.of("kfake");
         var policy = RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
-        List<Catalogue.Reference> candidates = kestrel.catalogue().listDescriptors().stream()
+        List<Catalogue.Reference> candidates = kestrel.catalogue().descriptors().stream()
                 .filter(d -> d.workloadForm() == Catalogue.WorkloadForm.ACTOR_PLAN)
                 .map(Catalogue.Descriptor::reference)
                 .toList();

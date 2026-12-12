@@ -143,6 +143,8 @@ Cross-cutting rules that stay unchanged and are not repeated per row: every requ
 
 After the change: 9 services, **37** RPCs (-`ListScenarios`, -`DescribeScenario`, -`ValidateManagedRun`, -`SignalWorkload`, +`PreflightRun`, +`SignalRun`). The count is a consequence, not a target.
 
+**Implemented (#525, S10), with the choices the design left open.** `ListScenarios` and `DescribeScenario` are removed from the `Catalogue` service together with `ListScenariosRequest`, `ListScenariosResponse` and the feature `scenario.catalogue.v1` that named them; the Java `Kestrel.catalogue().list()`, `get` and `bind` are removed with them, and `listDescriptors()` is renamed `descriptors()` as section 2.1 states. Two reviewer-visible interpretations. First, the feature `scenario.catalogue.v1` is retired with the calls: it gated nothing that remained (the descriptor and instantiate calls have their own features) and a feature that no rpc requires is a claim with no contract. Second, `DescribeScenarioRequest` is kept under its name because `DescribeScenarioDescriptor` takes it; renaming it would be a wire-visible message deletion for no semantic gain. The one behaviour that disappears is `ListScenarios` leaving out an entry whose features the request did not list: instantiation refuses `UNSUPPORTED` instead, so nothing is silently absent, and the host's now-unused hold filter (`HostCore.holds()`, `ScenarioFeatureRequirements.needsHolds`) is removed. Row C252 asserts the removed names answer `UNIMPLEMENTED`, the feature is not offered and every descriptor instantiates with its defaults, in both suites; the existing catalogue rows are re-expressed over descriptors plus instantiate.
+
 ---
 
 ## 3. The execution request model

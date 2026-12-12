@@ -66,9 +66,15 @@ class CatalogueAndAuthoringTest {
                 .deadline(BOUND);
     }
 
+    @Test void theCatalogueIsOneVocabularyAndTheSecondOneThatBoundEveryEntryWithDefaultsIsGone() {
+        var methods = java.util.Arrays.stream(Kestrel.CatalogueAccess.class.getDeclaredMethods())
+                .filter(m -> java.lang.reflect.Modifier.isPublic(m.getModifiers())).map(java.lang.reflect.Method::getName).sorted().toList();
+        assertEquals(List.of("describe", "descriptors", "instantiate"), methods);
+    }
+
     @Test void discoveryListsEveryExactRevisionAndDescribeNeverBindsDefaults() throws Exception {
         try (var k = kestrel()) {
-            var descriptors = k.catalogue().listDescriptors();
+            var descriptors = k.catalogue().descriptors();
             assertEquals(Catalogue.list().size(), descriptors.size());
             var lost = k.catalogue().describe(new Catalogue.Reference(Catalogue.PRODUCE, "9"));
             assertEquals(Catalogue.WorkloadForm.ACTOR_PLAN, lost.workloadForm());
