@@ -113,9 +113,8 @@ func TestC263_theCoordinatorTransactionAndGroupFactsAreGenericInvariantsJudgedPa
 	// a transactional id nothing used has no transaction state, which says nothing about whether it is closed: INVALID, never a pass
 	unused := f.runStateWorld(t, "k8", stateWorld("c263-closed", stateInvariantAssertion("transaction closed", transactionClosedInvariant())))
 	hasOutcome(t, unused, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
-	// a witness no step took, and witnesses read the wrong way round, are evidence that is not there
+	// a witness no step took is evidence that is not there (witnesses read the wrong way round are judged by the Java row, whose scripted backend states the frontiers)
 	hasOutcome(t, f.runStateWorld(t, "k9", stateWorld("c263-ghost", stateInvariantAssertion("ghost", coordinatorIs(group, "g", 0, "ghost")))), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
-	hasOutcome(t, f.runStateWorld(t, "k10", stateWorld("c263-reversed", stateInvariantAssertion("reversed", coordinatorIs(group, "g", 0, "after", "before")))), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
 
 	// a client that does not list the feature cannot create the run: a host without it could not read the invariant
 	var without []string
