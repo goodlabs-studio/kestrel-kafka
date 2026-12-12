@@ -1,0 +1,369 @@
+// -- LICENSE HEADER ------------------------------------------
+// SPDX-FileCopyrightText: 2026 GoodLabs Studio
+// SPDX-License-Identifier: Apache-2.0
+// -- END LICENSE HEADER --------------------------------------
+
+package conformance
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/goodlabs-studio/kestrel-kafka/kestrel-tests/remote-go/remotev1"
+)
+
+// Workflow W5 (compose) from a non-JVM consumer, over the versioned remote API alone (consolidation design 5.5, #525 S6): an additive
+// extension keeps the base's obligations and its execution contract, so what it inserts must be neutral under an insertion slot the
+// base declares (a contract its author states and fixtures exercise, never a proof of noninterference), and a change that cannot be
+// shown neutral is a derived definition with recorded lineage and nothing inherited. The Java suite makes the same compositions through
+// ScenarioAccess.compose and derive (ComposeWorkflowTest) and requires the same canonical definition and digest.
+
+const (
+	slotsFeature      = "scenario.insertion-slots.v1"
+	derivationFeature = "scenario.derivation.v1"
+	notNeutral        = "cannot be established as experiment-neutral for this definition; use a derived definition"
+	readerFixture     = "neutrality/lost-response-reader"
+)
+
+// readerFootprint is what an independent reader of "orders" does: it asks for metadata, offsets and records from a connection of its own.
+func readerFootprint() *remotev1.InterferenceFootprint {
+	return &remotev1.InterferenceFootprint{ApiKeys: []uint32{1, 2, 3}, Topics: []string{"orders"}, OpensConnection: true}
+}
+
+func slotBefore(anchor string, covers *remotev1.InterferenceFootprint) *remotev1.InsertionSlot {
+	return &remotev1.InsertionSlot{Anchor: &remotev1.InsertionSlot_Action{Action: &remotev1.ActionSlotAnchor{Action: named(anchor),
+		Position: remotev1.InsertionPosition_INSERTION_POSITION_BEFORE}}, Covers: covers, Fixture: readerFixture}
+}
+
+func readbackAction(id string) *remotev1.ActorAction {
+	record := func(offset uint64, value string) *remotev1.CatalogueExpectedRecord {
+		return &remotev1.CatalogueExpectedRecord{Partition: 0, Offset: offset, Value: value}
+	}
+	return &remotev1.ActorAction{Id: id, Kind: &remotev1.ActorAction_Readback{Readback: &remotev1.CatalogueReadback{
+		Isolation: remotev1.ReadIsolation_READ_ISOLATION_READ_UNCOMMITTED, Records: []*remotev1.CatalogueExpectedRecord{record(0, "before"), record(1, "retried")}}}}
+}
+
+func produceAction(id string) *remotev1.ActorAction {
+	return &remotev1.ActorAction{Id: id, Kind: &remotev1.ActorAction_Produce{Produce: &remotev1.ActorProduce{Actor: "writer", TimeoutMillis: 5000,
+		Records: []*remotev1.ActorRecordInput{{Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}, Value: "extra"}}}}}
+}
+
+func insertBefore(anchor string, actions ...*remotev1.ActorAction) *remotev1.ActionInsertion {
+	return &remotev1.ActionInsertion{Anchor: named(anchor), Position: remotev1.InsertionPosition_INSERTION_POSITION_BEFORE, Actions: actions}
+}
+
+// workflowBase instantiates the lost-response experiment the way a remote consumer reads it from the catalogue.
+func (f *fixture) workflowBase(t *testing.T, features []string) *remotev1.CatalogueScenario {
+	t.Helper()
+	base, err := remotev1.NewCatalogueClient(f.h.conn).InstantiateScenario(f.h.principal(), &remotev1.InstantiateScenarioRequest{
+		Id: lostResponseDefinition, Revision: "2", Arguments: map[string]string{"topic": "orders"}, RequiredFeatures: features})
+	if err != nil {
+		t.Fatalf("instantiating the base: %v", err)
+	}
+	return base
+}
+
+func (f *fixture) extend(base *remotev1.ScenarioDefinition, extension *remotev1.ScenarioExtension, features []string) (*remotev1.ComposeScenarioResponse, error) {
+	return f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: base, Extension: extension, RequiredFeatures: withContract(features)})
+}
+
+func (f *fixture) derive(base *remotev1.ScenarioDefinition, derive *remotev1.DeriveScenario, features []string) (*remotev1.ComposeScenarioResponse, error) {
+	return f.scenarios().ComposeScenario(f.h.principal(), &remotev1.ComposeScenarioRequest{Base: base, Derive: derive, RequiredFeatures: withContract(features)})
+}
+
+// slotted is the experiment revised by its author to declare the places an independent read may be added: a derived revision of the
+// catalogue entry that restates every obligation of the original and declares the slot with the footprint it covers.
+func (f *fixture) slotted(t *testing.T, base *remotev1.CatalogueScenario, covers *remotev1.InterferenceFootprint, features []string) *remotev1.ComposeScenarioResponse {
+	t.Helper()
+	revised, err := f.derive(base.GetDefinition(), &remotev1.DeriveScenario{Name: "lost-response-with-reader-slot", RestateAllAssertions: true,
+		InsertionSlots: []*remotev1.InsertionSlot{slotBefore("#7", covers)}}, features)
+	if err != nil {
+		t.Fatalf("declaring the slot in an authored revision: %v", err)
+	}
+	return revised
+}
+
+func mustBeRefusedBecause(t *testing.T, err error, phrase string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected a refusal containing %q", phrase)
+	}
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	if !strings.Contains(err.Error(), phrase) {
+		t.Fatalf("the refusal says why (%q): %v", phrase, err)
+	}
+}
+
+func ids(definition *remotev1.ScenarioDefinition) []string {
+	var all []string
+	for _, action := range definition.GetWorkload().GetActorPlan().GetActions() {
+		all = append(all, action.GetId())
+	}
+	return all
+}
+
+func TestWorkflowCompose_anExtensionAddsObligationsWithoutWeakeningTheBase(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features)
+	// An obligation about evidence the experiment already collects adds no step and no action, so it needs no slot.
+	extension := func(expected uint64) *remotev1.ScenarioExtension {
+		return &remotev1.ScenarioExtension{Name: "go-order-publisher-recovery", Assertions: []*remotev1.ScenarioAssertion{stateInvariantAssertion(
+			"the application has sent exactly the record before the pause", endOffsetInvariant("before", "orders", 0, stateEq, u64(expected)))}}
+	}
+	composed, err := f.extend(base.GetDefinition(), extension(1), features)
+	if err != nil {
+		t.Fatalf("composing: %v", err)
+	}
+	out := composed.GetDefinition()
+	if out.GetRevision() != "" || composed.GetBaseDefinitionDigest() != base.GetDefinitionDigest() || composed.GetInspection().GetDefinitionDigest() == base.GetDefinitionDigest() {
+		t.Fatalf("the output is a new concrete definition made from the base: %v", composed)
+	}
+	if out.GetLineage().GetKind() != remotev1.LineageKind_LINEAGE_KIND_EXTENSION || out.GetLineage().GetBaseDigest() != base.GetDefinitionDigest() {
+		t.Fatalf("the lineage records the original digest and that obligations were preserved: %v", out.GetLineage())
+	}
+	// Every base obligation is carried, first and unchanged; the consumer's is added after them.
+	for i, want := range base.GetDefinition().GetAssertions() {
+		if !proto.Equal(out.GetAssertions()[i], want) {
+			t.Fatalf("base assertion %d is unchanged: %v", i, out.GetAssertions()[i])
+		}
+	}
+	if got, want := len(out.GetAssertions()), len(base.GetDefinition().GetAssertions())+1; got != want {
+		t.Fatalf("the consumer's obligation is added to, never replaces, the base's: %d assertions, wanted %d", got, want)
+	}
+	if !proto.Equal(out.GetWorkload(), base.GetDefinition().GetWorkload()) || !proto.Equal(&remotev1.ScenarioDefinition{Steps: out.GetSteps()}, &remotev1.ScenarioDefinition{Steps: base.GetDefinition().GetSteps()}) {
+		t.Fatalf("the plan and the steps, and so the execution contract, are untouched")
+	}
+
+	// The correct application satisfies the generic and the consumer's obligations, each judged by the host.
+	run := f.runAgainstOwnClient(t, "compose-pass", out, features, true, false)
+	if !isRunPass(run) {
+		t.Fatalf("the generic and the consumer-specific obligations both pass: %v", run.GetOutcome())
+	}
+	if got, want := len(run.GetOutcome().GetAssertions()), len(out.GetAssertions()); got != want {
+		t.Fatalf("every obligation was judged: %d of %d", got, want)
+	}
+	// An obligation of the consumer's that is wrong fails the composition on its own: an added failure is a failure.
+	wrong, err := f.extend(base.GetDefinition(), extension(5), features)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome := f.runAgainstOwnClient(t, "compose-wrong-expectation", wrong.GetDefinition(), features, true, false).GetOutcome(); outcome.GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED {
+		t.Fatalf("the consumer's own failing obligation fails the run: %v", outcome)
+	}
+	// A defective application fails the base's own obligations inside the composition, whatever the caller reports.
+	failed := f.runAgainstOwnClient(t, "compose-defective", out, features, false, false)
+	if isRunPass(failed) || failed.GetOutcome().GetKind() != remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED {
+		t.Fatalf("a client that does not retry is detected by the host's independent evidence: %v", failed.GetOutcome())
+	}
+	// An absent anchor is refused atomically.
+	bad := extension(1)
+	bad.Checkpoints = []*remotev1.CheckpointExtension{{Checkpoint: "no-such-checkpoint"}}
+	_, err = f.extend(base.GetDefinition(), bad, features)
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+}
+
+func TestWorkflowCompose_anInsertionAtADeclaredSlotKeepsEveryReferenceValid(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features)
+	slotted := f.slotted(t, base, readerFootprint(), features)
+	if slotted.GetDefinition().GetLineage().GetKind() != remotev1.LineageKind_LINEAGE_KIND_DERIVATION ||
+		slotted.GetDefinition().GetLineage().GetBaseDigest() != base.GetDefinitionDigest() || len(slotted.GetDefinition().GetInsertionSlots()) != 1 {
+		t.Fatalf("the authored revision records where it came from and declares its own slot: %v", slotted.GetDefinition())
+	}
+
+	composed, err := f.extend(slotted.GetDefinition(), &remotev1.ScenarioExtension{Name: "with-visible-check",
+		Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}, features)
+	if err != nil {
+		t.Fatalf("an independent read at the declared slot is neutral by the base's own contract: %v", err)
+	}
+	out := composed.GetDefinition()
+	if got, want := ids(out), []string{"#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "#7"}; !slices.Equal(got, want) {
+		t.Fatalf("the new action sits before #7 and nothing is renumbered: %v", got)
+	}
+	// The original obligations are all still judged: the plan-derived read obligation grows to judge the new read; every other is as it was.
+	baseAssertions := slotted.GetDefinition().GetAssertions()
+	if len(out.GetAssertions()) != len(baseAssertions) {
+		t.Fatalf("no obligation was added or dropped: %d, wanted %d", len(out.GetAssertions()), len(baseAssertions))
+	}
+	grown := 0
+	for i, want := range baseAssertions {
+		if want.GetActorRead() != nil {
+			if len(out.GetAssertions()[i].GetActorRead().GetReads()) != len(want.GetActorRead().GetReads())+1 {
+				t.Fatalf("the read obligation now judges the inserted read too: %v", out.GetAssertions()[i])
+			}
+			grown++
+		}
+	}
+	// A frozen legacy action keeps its literal id, and the assertions that name one are in the id form as well.
+	if grown != 1 {
+		t.Fatalf("one plan-derived read obligation: %d", grown)
+	}
+	if out.GetLineage().GetKind() != remotev1.LineageKind_LINEAGE_KIND_EXTENSION || out.GetLineage().GetBaseDigest() != composed.GetBaseDefinitionDigest() ||
+		composed.GetBaseDefinitionDigest() != slotted.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("the lineage names the base this extension was made from: %v", out.GetLineage())
+	}
+	if len(out.GetInsertionSlots()) != 1 {
+		t.Fatalf("the base's declared contract is carried: %v", out.GetInsertionSlots())
+	}
+
+	// It runs: the application's own consumer is asked for the inserted read as well, and every obligation is judged.
+	run := f.runAgainstOwnClient(t, "compose-slot", out, features, true, false)
+	if !isRunPass(run) {
+		t.Fatalf("the original and the inserted read both pass: %v", run.GetOutcome())
+	}
+	if got, want := len(run.GetOutcome().GetAssertions()), len(out.GetAssertions()); got != want {
+		t.Fatalf("every obligation was judged: %d of %d", got, want)
+	}
+}
+
+func TestWorkflowCompose_aReadInsertionWithoutASlotIsRefusedEvenThoughItIsReadOnly(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features)
+	read := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}
+
+	// The negative control: a read does not change the log, offsets, membership or topology, and it is refused all the same.
+	_, err := f.extend(base.GetDefinition(), read, features)
+	mustBeRefusedBecause(t, err, "action 'visible-read' "+notNeutral)
+
+	// Each kind of interference a read can cause is a dimension a slot must state; a slot that leaves one out does not cover it.
+	for name, covers := range map[string]*remotev1.InterferenceFootprint{
+		"an API key the slot does not state (it could consume a one-shot fault or change request counts)": {ApiKeys: []uint32{1, 3}, Topics: []string{"orders"}, OpensConnection: true},
+		"a topic the slot does not state":                               {ApiKeys: []uint32{1, 2, 3}, Topics: []string{"payments"}, OpensConnection: true},
+		"a connection the slot does not state (it would be attributed)": {ApiKeys: []uint32{1, 2, 3}, Topics: []string{"orders"}},
+	} {
+		slotted := f.slotted(t, base, covers, features)
+		_, err = f.extend(slotted.GetDefinition(), read, features)
+		if err == nil {
+			t.Fatalf("%s: refused", name)
+		}
+		mustBeRefusedBecause(t, err, notNeutral)
+	}
+
+	// An effectful action is refused even under a slot that covers everything it could say, and so is time (WaitInterval is NONE).
+	slotted := f.slotted(t, base, &remotev1.InterferenceFootprint{ApiKeys: []uint32{0, 1, 2, 3}, Topics: []string{"payments"}, OpensConnection: true}, features)
+	_, err = f.extend(slotted.GetDefinition(), &remotev1.ScenarioExtension{Name: "extra-write", Actions: []*remotev1.ActionInsertion{insertBefore("#7", produceAction("extra-write"))}}, features)
+	mustBeRefusedBecause(t, err, "WRITES_LOG")
+	wait := &remotev1.ActorAction{Id: "settle", Kind: &remotev1.ActorAction_WaitInterval{WaitInterval: &remotev1.ActorWaitInterval{DurationMillis: 200}}}
+	good := f.slotted(t, base, readerFootprint(), features)
+	_, err = f.extend(good.GetDefinition(), &remotev1.ScenarioExtension{Name: "settled", Actions: []*remotev1.ActionInsertion{insertBefore("#7", wait)}}, features)
+	mustBeRefusedBecause(t, err, notNeutral)
+
+	// A step is held to the same rule: an independent witness needs a slot at its pause, and a product intervention is never neutral.
+	witness := &remotev1.ScenarioExtension{Name: "with-witness", Checkpoints: []*remotev1.CheckpointExtension{{Checkpoint: "baseline",
+		BeforeResume: []*remotev1.ScenarioStep{witnessStep("consumer-check", "orders", 0)}}}}
+	_, err = f.extend(base.GetDefinition(), witness, features)
+	mustBeRefusedBecause(t, err, "step Witness at checkpoint 'baseline' "+notNeutral)
+	_, err = f.extend(good.GetDefinition(), &remotev1.ScenarioExtension{Name: "with-intervention", Checkpoints: []*remotev1.CheckpointExtension{{Checkpoint: "baseline", DeclareIntervention: true}}}, features)
+	mustBeRefusedBecause(t, err, "product intervention")
+}
+
+func TestWorkflowCompose_aNonNeutralOrEffectfulChangeIsADerivedDefinitionWithLineage(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features)
+	slotted := f.slotted(t, base, readerFootprint(), features)
+
+	// The same effectful insertion is refused as an extension and accepted as a derivation.
+	_, err := f.extend(slotted.GetDefinition(), &remotev1.ScenarioExtension{Name: "with-extra-write",
+		Actions: []*remotev1.ActionInsertion{insertBefore("#7", produceAction("extra-write"))}}, features)
+	mustBeRefusedBecause(t, err, notNeutral)
+
+	derived, err := f.derive(slotted.GetDefinition(), &remotev1.DeriveScenario{Name: "lost-response-with-extra-write",
+		Actions:            []*remotev1.ActionInsertion{insertBefore("#7", produceAction("extra-write"))},
+		Assertions:         []*remotev1.ScenarioAssertion{stateInvariantAssertion("the application wrote at least two records", endOffsetInvariant("retry", "orders", 0, stateEq, u64(2)))},
+		RestatedAssertions: []string{"idempotent retry identity for retry-fault"}}, features)
+	if err != nil {
+		t.Fatalf("a deliberate change is a derived definition: %v", err)
+	}
+	out := derived.GetDefinition()
+	if out.GetLineage().GetKind() != remotev1.LineageKind_LINEAGE_KIND_DERIVATION || out.GetLineage().GetBaseDigest() != slotted.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("the lineage records the base it was derived from: %v", out.GetLineage())
+	}
+	if out.GetRevision() != "" || out.GetName() != "lost-response-with-extra-write" || derived.GetInspection().GetDefinitionDigest() == slotted.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("a derived definition is never presented as the original or as its base: %v", out)
+	}
+	if len(out.GetInsertionSlots()) != 0 {
+		t.Fatalf("a slot is a contract about the experiment it was declared for and is not inherited: %v", out.GetInsertionSlots())
+	}
+	if len(out.GetAssertions()) >= len(slotted.GetDefinition().GetAssertions())+1 {
+		t.Fatalf("base assertions are not inherited unless restated: %d of the base's %d", len(out.GetAssertions()), len(slotted.GetDefinition().GetAssertions()))
+	}
+	// A deliberate change that names an assertion the base does not have is refused, never silently dropped.
+	_, err = f.derive(base.GetDefinition(), &remotev1.DeriveScenario{Name: "mistaken", RestatedAssertions: []string{"no such assertion"}}, features)
+	mustBeRefusedBecause(t, err, "cannot be restated")
+	_, err = f.derive(base.GetDefinition(), &remotev1.DeriveScenario{Name: base.GetDefinition().GetName(), RestateAllAssertions: true}, features)
+	mustBeRefusedBecause(t, err, "name of its own")
+	// A derivation may declare a product intervention at an existing pause: an extension never may.
+	withIntervention, err := f.derive(base.GetDefinition(), &remotev1.DeriveScenario{Name: "with-intervention", RestateAllAssertions: true,
+		Checkpoints: []*remotev1.CheckpointExtension{{Checkpoint: "baseline", DeclareIntervention: true}}}, features)
+	if err != nil || !slices.Equal(withIntervention.GetDefinition().GetWorkload().GetActorPlan().GetInterventionCheckpoints(), []string{"baseline"}) {
+		t.Fatalf("a derivation declares the intervention: %v %v", withIntervention, err)
+	}
+}
+
+func TestWorkflowCompose_aFrozenLegacyCompositeRoundTripsInIdForm(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	base := f.workflowBase(t, features)
+	slotted := f.slotted(t, base, readerFootprint(), features)
+	extension := &remotev1.ScenarioExtension{Name: "with-visible-check", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}
+
+	first, err := f.extend(slotted.GetDefinition(), extension, features)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The base is in the legacy-ordinal form (no action has an id); the composite is in the id form, every action with an id and the
+	// base's own keeping its literal #n, and every reference an id reference.
+	for _, action := range slotted.GetDefinition().GetWorkload().GetActorPlan().GetActions() {
+		if action.GetId() != "" {
+			t.Fatalf("the slotted revision of a legacy base stays in the legacy-ordinal form: %v", action)
+		}
+	}
+	out := first.GetDefinition()
+	if got, want := ids(out), []string{"#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "#7"}; !slices.Equal(got, want) {
+		t.Fatalf("a legacy base with an inserted named action encodes in id form: %v", got)
+	}
+	for _, slot := range out.GetInsertionSlots() {
+		if slot.GetAction() != nil && slot.GetAction().GetAction().GetId() == "" {
+			t.Fatalf("the slot follows the plan into the id form: %v", slot)
+		}
+	}
+
+	// A stable digest: composing again gives the identical definition, and validating it gives the digest the composition reported.
+	again, err := f.extend(slotted.GetDefinition(), extension, features)
+	if err != nil || !proto.Equal(first.GetDefinition(), again.GetDefinition()) || first.GetInspection().GetDefinitionDigest() != again.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("composing is deterministic: %v %v", again, err)
+	}
+	validated, err := f.scenarios().ValidateScenario(f.h.principal(), &remotev1.ValidateScenarioRequest{Definition: out, RequiredFeatures: withContract(features)})
+	if err != nil {
+		t.Fatalf("the composite is an ordinary definition: %v", err)
+	}
+	if validated.GetDefinitionDigest() != first.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("one definition, one digest: %q vs %q", validated.GetDefinitionDigest(), first.GetInspection().GetDefinitionDigest())
+	}
+	for _, feature := range []string{actionIDsFeature, slotsFeature, derivationFeature} {
+		if !slices.Contains(validated.GetRequiredFeatureIds(), feature) {
+			t.Fatalf("the host derives %s from the composite: %v", feature, validated.GetRequiredFeatureIds())
+		}
+	}
+	// The slot it carries is still the base's, so the composite can be extended again with a second use of the same fragment under another name.
+	second, err := f.extend(out, &remotev1.ScenarioExtension{Name: "with-two-checks", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("second-read"))}}, features)
+	if err != nil {
+		t.Fatalf("extending the composite at the slot it carries: %v", err)
+	}
+	if got, want := ids(second.GetDefinition()), []string{"#1", "#2", "#3", "#4", "#5", "#6", "visible-read", "second-read", "#7"}; !slices.Equal(got, want) {
+		t.Fatalf("the later use sits before #7 too, after the earlier one: %v", got)
+	}
+	if second.GetDefinition().GetLineage().GetBaseDigest() != first.GetInspection().GetDefinitionDigest() {
+		t.Fatalf("each composition names the definition it was made from: %v", second.GetDefinition().GetLineage())
+	}
+	// The same read twice under one id would be two actions with one name: refused.
+	_, err = f.extend(out, &remotev1.ScenarioExtension{Name: "same-name", Actions: []*remotev1.ActionInsertion{insertBefore("#7", readbackAction("visible-read"))}}, features)
+	mustBeRefusedBecause(t, err, "already an action of the plan")
+}

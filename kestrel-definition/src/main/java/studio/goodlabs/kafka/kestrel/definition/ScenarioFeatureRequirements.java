@@ -14,6 +14,7 @@ import studio.goodlabs.kafka.kestrel.domain.assertion.*;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterMutation;
 import studio.goodlabs.kafka.kestrel.domain.fault.RuleAction;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Step;
 import studio.goodlabs.kafka.kestrel.domain.scenario.WorkloadContract;
@@ -55,7 +56,20 @@ public final class ScenarioFeatureRequirements {
         }
     }
 
-    /** The remote features a definition needs, sorted. */
+    /** A definition that declares insertion slots, and a composition that inserts actions under them (#525 S6). */
+    public static final String INSERTION_SLOTS = "scenario.insertion-slots.v1";
+    /** A definition that records the lineage it was composed or derived with, and a request to derive one (#525 S6). */
+    public static final String DERIVATION = "scenario.derivation.v1";
+
+    /** The remote features a portable definition needs, sorted: those of its scenario and workload, and of its composition data. */
+    public static List<String> of(PortableScenario definition) {
+        var features = new TreeSet<>(of(definition.scenario(), definition.workload()));
+        if (!definition.slots().isEmpty()) features.add(INSERTION_SLOTS);
+        if (definition.lineage().isPresent()) features.add(DERIVATION);
+        return List.copyOf(features);
+    }
+
+    /** The remote features a scenario and its declared workload need, sorted. */
     public static List<String> of(Scenario scenario, WorkloadContract workload) {
         var actorWorkload = workload.actorPlan();
         var d = new Definition(scenario, actorWorkload);

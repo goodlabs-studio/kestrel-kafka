@@ -29,6 +29,8 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.bootstrap.BackendRegistry;
 import studio.goodlabs.kafka.kestrel.bootstrap.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
+import studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition;
+import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterRequest;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
@@ -67,6 +69,16 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ScenarioRequirements;
  * synchronise on it. Each started run executes on its own daemon thread, so runs are not serialised by the facade.
  */
 public final class Kestrel implements AutoCloseable {
+    static String digestOf(PortableScenario definition) {
+        return DefinitionDigest.of(definition).orElseThrow(() -> new IllegalArgumentException(
+                "the definition uses something the canonical vocabulary does not carry, so it has no digest to record as lineage"));
+    }
+
+    static String digestOf(Catalogue.Entry entry) {
+        return DefinitionDigest.of(entry).orElseThrow(() -> new IllegalArgumentException(
+                "the catalogue entry uses something the canonical vocabulary does not carry, so it has no digest to record as lineage"));
+    }
+
     private final BackendRegistry registry;
     private final ExecutionTarget defaultTarget;
     private final boolean ownsRegistry;
@@ -260,10 +272,36 @@ public final class Kestrel implements AutoCloseable {
         /** Pure definition admission and requirement inspection. Invalid definitions throw {@link IllegalArgumentException};
          * this neither establishes backend support nor asserts that a workload can execute. */
         public ScenarioRequirements inspect(PortableScenario definition) { return ScenarioValidation.inspect(definition); }
-        /** Add generic steps/assertions at explicit checkpoints without editing or weakening the base.
-         * No target, workload implementation, provisioning or side effects; validates the complete result. */
+        /**
+         * An additive extension (consolidation design 5.5, #525 S6): add steps at named pauses, actions at named anchors and assertions
+         * without editing or weakening the base. The original obligations and the original execution contract are preserved, so an
+         * inserted step or action must be classified {@code NONE} or {@code READ_ONLY} and have an empty interference footprint or one
+         * covered by an {@link studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot} the base declares at that anchor; a slot is a
+         * contract its author declares, backed by fixtures, not a proof of noninterference. Otherwise the refusal says to
+         * {@linkplain #derive derive} a definition. The output has its own name and digest and records the base's digest as lineage.
+         * No target, workload implementation, provisioning or side effects; validates the complete result.
+         *
+         * <p>A base without a catalogue origin is identified by the digest of its label-free authored form; use
+         * {@link #compose(Catalogue.Entry, ScenarioExtension)} for an instantiated catalogue entry, which is what a remote client composes.
+         *
+         * @throws IllegalArgumentException atomically, when the extension is refused or the result is invalid
+         */
         public PortableScenario compose(PortableScenario base, ScenarioExtension extension) {
-            return ScenarioValidation.compose(base, extension);
+            return ScenarioComposition.extend(base, extension, digestOf(base));
+        }
+
+        /** As {@link #compose(PortableScenario, ScenarioExtension)} for an instantiated catalogue entry: the lineage names the entry's own digest. */
+        public PortableScenario compose(Catalogue.Entry base, ScenarioExtension extension) {
+            return ScenarioComposition.extend(base.definition(), extension, digestOf(base));
+        }
+
+        /**
+         * A derived definition: any deliberate behavioural change, with recorded lineage and no inherited promise. It is renamed, it
+         * judges only the base assertions its author restates, it inherits no insertion slot and it is never presented as the
+         * original exact definition. Build the request with {@link Derivation#from}.
+         */
+        public PortableScenario derive(Derivation derivation) {
+            return ScenarioComposition.derive(derivation, derivation.origin().map(Kestrel::digestOf).orElseGet(() -> digestOf(derivation.base())));
         }
         /** Snapshot of locally registered providers sorted by reference: not an assertion of per-plan support. */
         public List<ActorExecutorProvider.Descriptor> executors() { return managed.descriptors(); }
@@ -400,13 +438,13 @@ public final class Kestrel implements AutoCloseable {
     private static RunProvenance provenanceOf(ExecutionRequest request, Optional<ActorExecutorProvider.Descriptor> executor) {
         var backend = request.target().backend();
         if (request.definition() instanceof DefinitionSource.Native<?> source)
-            return new RunProvenance(source.definition().scenario().name(), Optional.empty(), Map.of(), Optional.empty(), backend, Optional.empty(), executor);
+            return new RunProvenance(source.definition().scenario().name(), Optional.empty(), Map.of(), Optional.empty(), backend, Optional.empty(), executor, Optional.empty());
         var source = (DefinitionSource.Portable) request.definition();
         var name = source.definition().scenario().name();
         if (source.origin().isEmpty())
-            return new RunProvenance(name, Optional.empty(), Map.of(), DefinitionDigest.of(source.definition()), backend, Optional.empty(), executor);
+            return new RunProvenance(name, Optional.empty(), Map.of(), DefinitionDigest.of(source.definition()), backend, Optional.empty(), executor, source.definition().lineage());
         var entry = source.origin().orElseThrow();
-        return new RunProvenance(name, Optional.of(entry.revision()), entry.arguments(), DefinitionDigest.of(entry), backend, Optional.empty(), executor);
+        return new RunProvenance(name, Optional.of(entry.revision()), entry.arguments(), DefinitionDigest.of(entry), backend, Optional.empty(), executor, entry.definition().lineage());
     }
     static <R extends WorkloadObservations> WorkloadDriver.Cooperative driver(NativeDefinition<R> def, Workload<R> workload, AtomicReference<R> report) {
         Objects.requireNonNull(workload);

@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -160,6 +161,10 @@ public final class HostCore {
     static final String FEATURE_WORKLOAD_CONTRACT = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.WORKLOAD_CONTRACT;
     /** A typed plan's actions have stable ids and every reference to one is an ActionRef (#525, S5; the ordinal fields are reserved). */
     static final String FEATURE_ACTION_IDS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.ACTION_IDS;
+    /** A definition declares insertion slots, and a composition inserts actions under them (#525, S6). */
+    static final String FEATURE_INSERTION_SLOTS = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.INSERTION_SLOTS;
+    /** A definition records its lineage, and a request derives a definition (#525, S6). */
+    static final String FEATURE_DERIVATION = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.DERIVATION;
     static final int PROTOCOL_MINOR = 2;
 
     private final String instanceId = UUID.randomUUID().toString();
@@ -339,6 +344,8 @@ public final class HostCore {
             all.add("scenario.catalogue.instantiate.v1");
             all.add(FEATURE_CATALOGUE_DESCRIPTORS);
             all.add(FEATURE_COMPOSE);
+            all.add(FEATURE_INSERTION_SLOTS);
+            all.add(FEATURE_DERIVATION);
             // Advertised only when this host actually has a locally installed provider to run on.
             if (!managed.descriptors().isEmpty()) all.add(FEATURE_MANAGED);
             all.add("scenario.definition-features.v1");
@@ -1668,7 +1675,7 @@ public final class HostCore {
 
     private AdmittedScenario admitScenario(RemoteProto.ScenarioDefinition definition, List<String> declared) {
         RemoteScenarios.Plan plan = plan(definition);
-        List<String> required = ScenarioFeatureRequirements.of(plan.scenario(), plan.definition().workload());
+        List<String> required = ScenarioFeatureRequirements.of(plan.definition());
         List<String> missing = ScenarioFeatureRequirements.missing(required, declared);
         if (!missing.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(missing);
         return new AdmittedScenario(plan, required);
@@ -1693,11 +1700,28 @@ public final class HostCore {
      * and the response says which base digest it was made from. The output has a new name and inherits no catalogue revision.
      */
     public RemoteProto.ComposeScenarioResponse composeScenario(RemoteProto.ComposeScenarioRequest request) {
+        // Exactly one kind of composition per request, and a request that needs a feature must list it: a host never reads a request
+        // for less than it states.
+        if (request.hasExtension() == request.hasDerive()) {
+            throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT,
+                    "a composition request states exactly one of an additive extension and a derivation");
+        }
+        var needed = new java.util.TreeSet<String>();
+        if (request.hasDerive()) needed.add(FEATURE_DERIVATION);
+        if (request.hasExtension() && request.getExtension().getActionsCount() > 0) needed.add(FEATURE_INSERTION_SLOTS);
+        var undeclared = ScenarioFeatureRequirements.missing(List.copyOf(needed), request.getRequiredFeaturesList());
+        if (!undeclared.isEmpty()) throw RemoteErrors.undeclaredScenarioFeatures(undeclared);
         var base = admitScenario(request.getBase(), request.getRequiredFeaturesList());
-        var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
         final studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario composed;
         try {
-            composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation.compose(base.plan().definition(), extension);
+            if (request.hasDerive()) {
+                var derivation = RemoteScenarios.toDerivation(base.plan().definition(), Optional.empty(), request.getDerive(), holds);
+                composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.derive(derivation, base.plan().provenance().getDigest());
+            } else {
+                var extension = RemoteScenarios.toExtension(request.getExtension(), holds);
+                composed = studio.goodlabs.kafka.kestrel.application.service.ScenarioComposition.extend(base.plan().definition(), extension,
+                        base.plan().provenance().getDigest());
+            }
         } catch (IllegalArgumentException refused) {
             throw RemoteErrors.refusal(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT, refused.getMessage());
         }

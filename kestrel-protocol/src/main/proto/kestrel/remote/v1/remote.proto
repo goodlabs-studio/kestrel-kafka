@@ -2272,7 +2272,8 @@ service Scenarios {
   // extension the definition needs, which the response names in `required_feature_ids`; one that is not listed is refused
   // UNSUPPORTED naming it, so list them from a first answer or from the catalogue entry. The same check applies to CreateRun.
   rpc ValidateScenario(ValidateScenarioRequest) returns (ValidateScenarioResponse);
-  // PROPOSED, feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition.
+  // Feature scenario.additive-composition.v1. Pure composition and validation of a new authored definition: an additive extension
+  // (neutral insertions under declared slots) or, with scenario.derivation.v1, a derived definition with recorded lineage.
   rpc ComposeScenario(ComposeScenarioRequest) returns (ComposeScenarioResponse);
   // PROPOSED, feature scenario.managed-execution.v1. Registration is local to the host; these are consumer operations only.
   rpc ListManagedExecutors(ListManagedExecutorsRequest) returns (ListManagedExecutorsResponse);
@@ -2487,6 +2488,11 @@ message DefinitionProvenance {
   // What the definition requires of a backend; for a definition with variants the union over all of them (the selected
   // variant's own is in the run's `selection`).
   repeated string required_capability_ids = 6;
+  // The digest of the definition this one was composed or derived from (its `lineage.base_digest`), when it was. Absent for an
+  // authored or catalogue definition. A claim about where the definition came from, never that it inherits the base's guarantees.
+  optional string derived_from_digest = 7;
+  // How it was composed: EXTENSION or DERIVATION. Set exactly when `derived_from_digest` is.
+  optional LineageKind lineage_kind = 8;
 }
 
 // What a run's evidence was (D9-08, D7-18): a reference, never the evidence (no event bodies, no witness values).
@@ -2573,6 +2579,69 @@ message ScenarioDefinition {
   // capability the target does not advertise ends the run UNSUPPORTED before anything is provisioned. A host that does not
   // negotiate the feature refuses a definition that sets this (feature-gated, so it is never silently dropped).
   repeated string stated_capability_ids = 18;
+  // Insertion slots (feature scenario.insertion-slots.v1, #525 S6): the places the AUTHOR of this definition declares an additive
+  // extension may add something, each with the interference footprint it covers and the neutrality fixture that supports it. A slot
+  // is data in the definition and part of its digest. It is a contract the author declares and executable fixtures exercise, NOT a
+  // proof of noninterference for an arbitrary consumer implementation. Absent when empty, so a definition that declares none keeps its digest.
+  repeated InsertionSlot insertion_slots = 20;
+  // Lineage (feature scenario.derivation.v1, #525 S6): the digest of the definition this one was composed or derived from, and how.
+  // Part of the definition and of its digest, so a composed definition is never the base's own identity. Unset for an authored
+  // or catalogue definition.
+  DefinitionLineage lineage = 21;
+}
+
+// What a composed definition came from (consolidation design 5.5). An EXTENSION preserved the base's obligations and execution
+// contract under a declared slot; a DERIVATION promises nothing inherited.
+message DefinitionLineage {
+  LineageKind kind = 1;
+  // `sha-256:<hex>` of the base definition as it was composed.
+  string base_digest = 2;
+}
+
+enum LineageKind {
+  LINEAGE_KIND_UNSPECIFIED = 0;  // never valid
+  LINEAGE_KIND_EXTENSION = 1;
+  LINEAGE_KIND_DERIVATION = 2;
+}
+
+// What an action or step may do to the experiment (operation and evidence algebra 3.7): declared, never inferred. Compared by set
+// inclusion with the footprint of an insertion.
+message InterferenceFootprint {
+  // Kafka API keys it may send.
+  repeated uint32 api_keys = 1;
+  // Topics it touches; "*" is every topic.
+  repeated string topics = 2;
+  // Partitions of those topics; empty is every partition.
+  repeated uint32 partitions = 3;
+  // It uses an existing actor's client.
+  bool uses_existing_client = 4;
+  // It opens a connection (so adds one to attribute).
+  bool opens_connection = 5;
+  // It consumes time (a wait, a window, a pause).
+  bool consumes_time = 6;
+}
+
+enum InsertionPosition {
+  INSERTION_POSITION_UNSPECIFIED = 0;  // never valid
+  INSERTION_POSITION_BEFORE = 1;
+  INSERTION_POSITION_AFTER = 2;
+}
+
+message InsertionSlot {
+  oneof anchor {
+    // Actions inserted immediately before or after the named action (a reference in either wire form).
+    ActionSlotAnchor action = 1;
+    // Steps inserted immediately before the resume of the named top-level pause.
+    string checkpoint = 2;
+  }
+  InterferenceFootprint covers = 3;
+  // The committed neutrality fixture that supports the slot (a positive case and a deliberate negative one).
+  string fixture = 4;
+}
+
+message ActionSlotAnchor {
+  ActionRef action = 1;
+  InsertionPosition position = 2;
 }
 
 // The workload a definition declares (operation and evidence algebra, section 8). It replaces a flag and an optional plan whose
@@ -4253,17 +4322,45 @@ message VariantCapabilities {
   repeated string required_capability_ids = 2;
 }
 
-// PROPOSED. Base is decoded and bound using the existing definition decoder. The result is concrete, not a recipe alias.
+// Base is decoded and bound using the existing definition decoder. The result is concrete, not a recipe alias.
 message ComposeScenarioRequest {
   ScenarioDefinition base = 1;
+  // Exactly one of `extension` and `derive` is set (neither or both is INVALID_ARGUMENT). An additive extension keeps the base's
+  // obligations and execution contract and is refused, with the message "... cannot be established as experiment-neutral for this
+  // definition; use a derived definition", when an inserted step or action is not covered by a slot the base declares.
   ScenarioExtension extension = 2;
   repeated string required_features = 3;
   string host_instance_id = 4;
+  // A derived definition (feature scenario.derivation.v1): a deliberate behavioural change with recorded lineage and no inherited promise.
+  DeriveScenario derive = 5;
 }
 message ScenarioExtension {
   string name = 1;
   repeated CheckpointExtension checkpoints = 2;
   repeated ScenarioAssertion assertions = 3;
+  // Actions inserted before or after existing ones (feature scenario.insertion-slots.v1, which the client lists: a host without it
+  // refuses the request before composing, never ignoring the field).
+  repeated ActionInsertion actions = 4;
+}
+// Planned actions to insert before or after an existing action. Each has an id (the id form), whatever form the base is in.
+message ActionInsertion {
+  ActionRef anchor = 1;
+  InsertionPosition position = 2;
+  repeated ActorAction actions = 3;
+}
+// A derived definition. It must be renamed; the base's assertions are not inherited unless restated; the base's slots are not inherited.
+message DeriveScenario {
+  string name = 1;
+  repeated CheckpointExtension checkpoints = 2;
+  repeated ActionInsertion actions = 3;
+  // Obligations of the derived experiment itself.
+  repeated ScenarioAssertion assertions = 4;
+  // Names of base assertions the derived experiment restates, as its own.
+  repeated string restated_assertions = 5;
+  // Restate every base assertion, deliberately.
+  bool restate_all_assertions = 6;
+  // Slots the derived experiment declares.
+  repeated InsertionSlot insertion_slots = 7;
 }
 message CheckpointExtension {
   string checkpoint = 1;
