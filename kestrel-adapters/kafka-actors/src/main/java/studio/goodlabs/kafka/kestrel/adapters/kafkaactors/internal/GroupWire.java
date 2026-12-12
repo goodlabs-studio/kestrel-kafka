@@ -227,6 +227,50 @@ final class GroupWire {
         return WireResponses.offsetCommit(response.data(), topic, 0);
     }
 
+
+    /**
+     * One memberless OffsetCommit (v7) naming several partitions of the topic: each partition's own error, with the offset the request carried for it.
+     * The answers are returned in the request's partition order, whatever order the response lists them in.
+     */
+    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> commitPartitions(List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
+        var parts = new java.util.ArrayList<OffsetCommitRequestData.OffsetCommitRequestPartition>();
+        for (var c : checks) parts.add(new OffsetCommitRequestData.OffsetCommitRequestPartition().setPartitionIndex(c.partition()).setCommittedOffset(c.offset())
+                .setCommittedLeaderEpoch(-1).setCommittedMetadata(""));
+        var data = new OffsetCommitRequestData().setGroupId(group).setGenerationIdOrMemberEpoch(-1).setMemberId("")
+                .setTopics(List.of(new OffsetCommitRequestData.OffsetCommitRequestTopic().setName(topic).setPartitions(parts)));
+        var response = connection.call(OffsetCommitResponse.class, ApiKeys.OFFSET_COMMIT, (short) 7, new OffsetCommitRequest.Builder(data), CLIENT, timeoutMillis);
+        var topics = response.data().topics().stream().filter(t -> topic.equals(t.name())).toList();
+        if (topics.size() != 1 || response.data().topics().size() != 1) throw new IllegalStateException("OffsetCommit response does not name exactly topic " + topic);
+        var answered = new java.util.HashMap<Integer, Integer>();
+        for (var p : topics.get(0).partitions()) if (answered.put(p.partitionIndex(), (int) p.errorCode()) != null) throw new IllegalStateException("OffsetCommit response repeats partition " + p.partitionIndex());
+        var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult>();
+        for (var c : checks) {
+            var error = answered.remove(c.partition());
+            if (error == null) throw new IllegalStateException("OffsetCommit response does not name partition " + c.partition());
+            results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(c.partition(), c.offset(), error, false));
+        }
+        if (!answered.isEmpty()) throw new IllegalStateException("OffsetCommit response names partitions the request did not: " + answered.keySet());
+        return results;
+    }
+
+    /** One OffsetFetch (v7) naming several partitions of the topic: each partition's error and committed offset (absent when it has none), in the request's order. */
+    List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> fetchPartitions(List<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult> checks, int timeoutMillis) throws IOException {
+        var asked = checks.stream().map(c -> new TopicPartition(topic, c.partition())).toList();
+        var response = connection.call(OffsetFetchResponse.class, ApiKeys.OFFSET_FETCH, (short) 7, new OffsetFetchRequest.Builder(group, false, asked, false), CLIENT, timeoutMillis);
+        var results = new java.util.ArrayList<studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult>();
+        for (int i = 0; i < asked.size(); i++) {
+            int partition = checks.get(i).partition();
+            if (response.error().code() != 0) { results.add(new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, response.error().code(), false)); continue; }
+            var data = response.partitionDataMap(group).get(asked.get(i));
+            if (data == null) throw new IllegalStateException("OffsetFetch response does not name partition " + partition);
+            int error = data.error.code();
+            results.add(error != 0 ? new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, error, false)
+                    : data.offset < 0 ? new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, -1, 0, true)
+                    : new studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult(partition, data.offset, 0, false));
+        }
+        return results;
+    }
+
     /**
      * One exact batched OffsetFetch (v8) naming several groups for one partition on this member's coordinator connection. Each group's
      * answer is its own: the group-level error when there is one, otherwise the partition's error and committed offset.

@@ -9,6 +9,7 @@ import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKind;
 import studio.goodlabs.kafka.kestrel.domain.kafka.GroupOffsetResult;
+import studio.goodlabs.kafka.kestrel.domain.kafka.PartitionOffsetResult;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorKey;
 import studio.goodlabs.kafka.kestrel.domain.kafka.CoordinatorRoute;
 
@@ -96,7 +97,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
     }
     /** An earlier action of the same plan that an action refers to, and the kind it must be (resolved when the plan is built). */
     public record Reference(ActionRef ref,Class<? extends Action> kind){public Reference{Objects.requireNonNull(ref);Objects.requireNonNull(kind);}}
-    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair { default List<Reference> references(){return List.of();} }
+    public sealed interface Action permits Open, Close, Metadata, Produce, QueueProduce, AwaitAcks, NoAcks, AwaitAssignment, BindPartition, AwaitValues, CheckRevocations, Readback, Checkpoint, BeginTransaction, EndTransaction, NoCommittedRecords, WireConnect, WireProduce, GroupExchange, ProduceAttempt, FailedCommit, AbandonTransaction, ReadValuesWindow, TransactionExchange, SeedRecord, ProcessOne, FinalizedFeature, WirePartitionRead, OpenDirectConsumer, PollRecords, WireListOffset, WireInitProducerId, EstablishRouting, CreateTopics, TopicAdmin, CommitConsumed, StartPollWindow, JoinPollWindow, PollNative, OpenGroupConsumer, CommitRecord, NativeListOffset, WireMetadata, AwaitDirectFetch, ObserveProducerIdentity, StageTransactionalOffset, StableOffsetFetch, ReadTopics, LookupCoordinator, InitAtCoordinator, BindGroupCoordinator, BatchOffsetFetch, OpenDiscovery, AwaitDiscovery, WaitInterval, SetFetchPaused, OpenSubscription, PollTopicRecords, CaptureLeaderEpoch, EpochEndOffset, CheckConsumerErrors, WireBatchProduce, WireThrottleProbe, NativeTimedProduce, OpenAbandonablePoll, ResetAbandonablePoll, ResolveTransaction, SettleTransaction, RecoverTransaction, WireAcksProduce, OpenKeyedProducer, ProduceKeyed, PollProduced, MetadataPipeline, ExternalOpen, ExternalSend, ExternalFinish, ProbeApiVersions, ControllerExchange, MemberRequest, AwaitMemberRequest, OpenRawProducer, StartRawProduce, AwaitRawProduce, CheckRawConnection, OffsetRequest, StartTransactionInit, AwaitTransactionInit, ProbeSupersededTransaction, ShareCoordinatorLookup, ScopedTopicExchange, ProtocolProbePair, PartitionedOffsetCommit, PartitionedOffsetFetch { default List<Reference> references(){return List.of();} }
     /** A retained all-topics Metadata v12 probe, or a native controller-routed CreateTopics operation.
      * Create retries use distinct topic names, never replay an uncertain creation. */
     public record ControllerExchange(String actor,boolean create,int broker,String topicPrefix,int attempts,boolean refresh,int timeoutMillis) implements Action {
@@ -166,6 +167,19 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             name(actor);Objects.requireNonNull(kind);timeout(timeoutMillis);keys=nonempty(keys);
             if(version!=3 && version!=4 || version==3 && keys.size()!=1 || keys.size()>64 || keys.stream().map(CoordinatorKey::key).distinct().count()!=keys.size() || retryRetriable && (version!=3 || keys.get(0).expectedError()!=0))throw new IllegalArgumentException("invalid coordinator lookup");
         }
+    }
+    private static List<PartitionOffsetResult> distinct(List<PartitionOffsetResult> checks) {
+        checks=List.copyOf(checks);
+        if(checks.isEmpty() || checks.size()>64 || checks.stream().map(PartitionOffsetResult::partition).distinct().count()!=checks.size()) throw new IllegalArgumentException("partition offsets must be nonempty and distinct");
+        return checks;
+    }
+    /** One memberless OffsetCommit naming several partitions of the plan topic, on an already-bound classic group connection; each partition's answer is its own. */
+    public record PartitionedOffsetCommit(String actor,List<PartitionOffsetResult> checks,int timeoutMillis) implements Action {
+        public PartitionedOffsetCommit { name(actor); timeout(timeoutMillis); checks=distinct(checks); if(checks.stream().anyMatch(PartitionOffsetResult::absent)) throw new IllegalArgumentException("cannot commit an absent offset"); }
+    }
+    /** One OffsetFetch naming several partitions of the plan topic, on an already-bound classic group connection; a partition with no commit answers absent. */
+    public record PartitionedOffsetFetch(String actor,List<PartitionOffsetResult> checks,int timeoutMillis) implements Action {
+        public PartitionedOffsetFetch { name(actor); timeout(timeoutMillis); checks=distinct(checks); }
     }
     /** Bind a classic group actor to a prior successful lookup for its own group. */
     /** Ordered result of an OffsetFetch v8 group; a successful group has one successful partition offset. */
@@ -943,6 +957,11 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
                         default -> throw new IllegalArgumentException("unknown group operation");
                     }
                 }
+            } else if(action instanceof PartitionedOffsetCommit || action instanceof PartitionedOffsetFetch) {
+                var actor=action instanceof PartitionedOffsetCommit c?c.actor():((PartitionedOffsetFetch) action).actor();
+                if((memberPending.containsKey(actor) || offsetPending.containsKey(actor)))throw new IllegalArgumentException("group connection has outstanding member request");
+                active(declarations,opened,closed,actor,Role.CLASSIC_GROUP_WIRE);
+                if(!groupConnections.contains(actor)) throw new IllegalArgumentException("partitioned offset request before discovery");
             } else if(action instanceof SeedRecord || action instanceof FinalizedFeature) {
                 // independent bounded native client operation
             } else if(action instanceof ProcessOne a) {
@@ -1044,6 +1063,7 @@ public record ActorWorkload(String topic, List<Actor> actors, List<PlannedAction
             if(action instanceof OpenDirectConsumer a && a.partitions().stream().anyMatch(p->p.partition()>=partitionCount)) throw new IllegalArgumentException("direct consumer partition outside topic");
             if(action instanceof NativeListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof BatchOffsetFetch a && a.partition()>=partitionCount) throw new IllegalArgumentException("batch offset partition outside topic");
+            if(action instanceof PartitionedOffsetCommit a && a.checks().stream().anyMatch(c->c.partition()>=partitionCount) || action instanceof PartitionedOffsetFetch f && f.checks().stream().anyMatch(c->c.partition()>=partitionCount)) throw new IllegalArgumentException("partitioned offset partition outside topic");
             if(action instanceof CaptureLeaderEpoch a && a.partition()>=partitionCount || action instanceof EpochEndOffset x && x.partition()>=partitionCount)throw new IllegalArgumentException("epoch partition outside topic");
             if(action instanceof WireListOffset a && a.partition()>=partitionCount) throw new IllegalArgumentException("ListOffsets partition outside topic");
             if(action instanceof ProduceAttempt a && a.topic().isEmpty()) checkPartition(a.record().partition(),partitionCount);

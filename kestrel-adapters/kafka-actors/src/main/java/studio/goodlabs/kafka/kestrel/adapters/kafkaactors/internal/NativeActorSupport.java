@@ -341,7 +341,7 @@ public final class NativeActorSupport {
         // Exact classic group requests; the bounded client recovery algorithms are not executed.
         // Exact classic transaction requests (identity, enrolment, transactional Produce, EndTxn).
         if (a instanceof TransactionExchange) return true;
-        if (a instanceof GroupExchange) return true;
+        if (a instanceof GroupExchange || a instanceof PartitionedOffsetCommit || a instanceof PartitionedOffsetFetch) return true;
         if (a instanceof MetadataPipeline || a instanceof CaptureLeaderEpoch || a instanceof EpochEndOffset) return true;
         if (a instanceof ReadTopics || a instanceof MemberRequest || a instanceof AwaitMemberRequest) return true;
         if (a instanceof AwaitAssignment || a instanceof BindPartition || a instanceof CheckRevocations) return true;

@@ -842,6 +842,7 @@ final class HostRuns {
                 OverlappingInitReports.domain(actorReport).ifPresent(claims::add);
                 OffsetDepartureReports.domain(actorReport).ifPresent(claims::add);
                 BatchOffsetReports.domain(actorReport).ifPresent(claims::add);
+                PartitionedOffsetReports.domain(actorReport).ifPresent(claims::add);
                 if(claims.size()==1)return claims.get(0);
                 if(!claims.isEmpty())return new studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle(claims);
             }
