@@ -56,7 +56,7 @@ final class FetchLifetimeCatalogue {
         steps.add(new Step.Witness("durable",new StateRequest(new StateQuery.LogRead(p,16,ReadIsolation.READ_UNCOMMITTED),ConsistencyGuarantee.UNORDERED),Step.WitnessTiming.AFTER_WORKLOAD));
         var assertions=List.<Assertion>of(new LogValuesOracle("durable",p,values,Set.of()),new FetchSessionWindowsOracle(p,0,windows));
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("first"),Actor.subscribedConsumer("second")),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.idempotentProducer("writer"),Actor.subscribedConsumer("first"),Actor.subscribedConsumer("second")),actions)));
     }
     private static List<OffsetValue> records(List<String> values,int offset){return java.util.stream.IntStream.range(0,values.size()).mapToObj(i->new OffsetValue(0,offset+i,values.get(i))).toList();}
     private static Produce write(String value){return new Produce("writer",List.of(new ActorWorkload.Record(new Fixed(0),value)));}

@@ -4589,26 +4589,28 @@ class HostContractTest {
 
     @Test
     void catalogueDiscoveryReturnsAValidatedImmutableDefinitionWithoutProvisioning() {
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.catalogue.v1").build());
-        assertThat(list.getScenariosList()).hasSize(16);
-        // Revisions whose Passed did not establish a declared client readback are retired (#455): not listed, and refused by exact request.
+        var all = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(all).build());
+        assertThat(list.getScenariosList()).isNotEmpty().allSatisfy(s -> assertThat(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.contains(s.getId(), s.getRevision())).isTrue());
+        // Revisions that are retired are not listed, and refused by exact request: the phase recipes of the first catalogue (#525, S7c) and the revisions whose Passed did not establish a declared client readback (#455).
         for (var retired : List.of(Map.entry("produce.after-apply-response-loss-retry", "1"), Map.entry("produce.after-apply-response-loss-retry", "2"),
-                Map.entry("transaction.commit-abort-record-visibility", "1"))) {
+                Map.entry("transaction.commit-abort-record-visibility", "1"), Map.entry("produce.after-apply-response-loss-retry", "7"),
+                Map.entry("produce.after-apply-response-loss-retry", "8"), Map.entry("transaction.commit-abort-record-visibility", "4"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "2"), Map.entry("consumer.partial-offset-commit", "1"))) {
             assertThat(list.getScenariosList()).noneMatch(s -> s.getId().equals(retired.getKey()) && s.getRevision().equals(retired.getValue()));
             assertThat(refusedWith(() -> principal.catalogue.describeScenario(RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(retired.getKey()).setRevision(retired.getValue()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_NOT_FOUND);
         }
         for (var recipe : list.getScenariosList()) {
-            var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+            var validatedRecipe = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(recipe.getDefinition()).addAllRequiredFeatures(all).build());
             assertThat(validatedRecipe.getDefinitionDigest()).isEqualTo(recipe.getDefinitionDigest());
             assertThat(validatedRecipe.getRequiredCapabilityIdsList()).containsExactlyElementsOf(recipe.getRequiredCapabilityIdsList());
         }
         var entry = list.getScenarios(0);
-        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(entry.getId()).setRevision(entry.getRevision());
+        var request = RemoteProto.DescribeScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(all).setId(entry.getId()).setRevision(entry.getRevision());
         assertThat(principal.catalogue.describeScenario(request.build())).isEqualTo(entry);
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(entry.getDefinitionDigest()).isEqualTo(validated.getDefinitionDigest());
         assertThat(entry.getRequiredCapabilityIdsList()).containsExactlyElementsOf(validated.getRequiredCapabilityIdsList());
         assertThat(entry.getDefinition().getRevision()).isEqualTo(entry.getRevision());
@@ -4682,7 +4684,7 @@ class HostContractTest {
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         assertThat(features).contains("scenario.definition-features.v1");
         var listed = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(features).build());
-        assertThat(listed.getScenariosList()).hasSize(178);
+        assertThat(listed.getScenariosList()).hasSize(studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.list().size());
         for (var entry : listed.getScenariosList()) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().setId(entry.getId()).setRevision(entry.getRevision());
             var instance = principal.catalogue.instantiateScenario(request.clone().addAllRequiredFeatures(features).build());
@@ -4869,13 +4871,13 @@ class HostContractTest {
     @Test
     void catalogueInstantiationBindsTopologyAndWorkloadAndRejectsBadArguments() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("7")
-                .addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
+                .setId("produce.after-apply-response-loss-retry").setRevision("9")
+                .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.catalogue.instantiate.v1").putArguments("topic", "orders").putArguments("prefix", "x-");
         var entry = principal.catalogue.instantiateScenario(request.build());
-        assertThat(entry.getWorkload().getTopic()).isEqualTo("orders");
-        assertThat(entry.getWorkload().getPhases(2).getRecords(0).getValue()).isEqualTo("x-ambiguous");
+        assertThat(entry.getDefinition().getWorkload().getActorPlan().getTopic()).isEqualTo("orders");
+        assertThat(entry.getDefinition().getWorkload().getActorPlan().getActionsList().stream().filter(a -> a.hasProduce()).toList().get(1).getProduce().getRecords(0).getValue()).isEqualTo("x-ambiguous");
         assertThat(entry.getDefinition().getCluster().getTopics(0).getName()).isEqualTo("orders");
-        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+        var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
         assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().putArguments("topic", "bad topic").build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
@@ -4888,10 +4890,10 @@ class HostContractTest {
 
     @Test
     void topologyCatalogueMapsMutationsAndTheScopedOracleWithoutProvisioning() {
-        for (var spec : List.of(Map.entry("produce.leader-move-retry", "2"),
-                Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
+        for (var spec : List.of(Map.entry("produce.leader-move-retry", "3"),
+                Map.entry("consumer.offset-commit-after-apply-timeout", "4"))) {
             var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId(spec.getKey()).setRevision(spec.getValue())
-                    .addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
+                    .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).addRequiredFeatures("scenario.assert.topology-recovery.v1").putArguments("topic", "moving-topic");
             var entry = principal.catalogue.instantiateScenario(request.build());
             var definition = entry.getDefinition();
             assertThat(definition.getCluster().getBrokers()).isEqualTo(2);
@@ -4901,38 +4903,75 @@ class HostContractTest {
             assertThat(recovery.getPartition().getTopic()).isEqualTo("moving-topic");
             assertThat(recovery.hasGroup()).isEqualTo(spec.getKey().startsWith("consumer."));
             var validation = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").build());
+                    .setDefinition(definition).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
             assertThat(validation.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
             assertThat(validation.getRequiredCapabilityIdsList()).contains("state.read.topology", "state.guarantee.at-least-frontier");
             var broken = assertion.toBuilder().setTopologyRecovery(recovery.toBuilder().setAfterWitness(recovery.getBeforeWitness()));
             var invalid = definition.toBuilder().setAssertions(definition.getAssertionsList().indexOf(assertion), broken);
             assertThat(refusedWith(() -> principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                    .setDefinition(invalid).addRequiredFeatures("scenario.workload-contract.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+                    .setDefinition(invalid).addRequiredFeatures("scenario.workload-contract.v1").addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         }
         assertThat(backend.sessions).isEmpty();
     }
 
     @Test
-    void catalogueWorkloadV2DeclaresPhysicalReadbackAndNullKeyPresence() {
+    void aCatalogueTypedPlanDeclaresPhysicalReadbackAndNullKeyPresence() {
         var request = RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .setId("produce.after-apply-response-loss-retry").setRevision("8")
-                .addRequiredFeatures("scenario.catalogue.workload.v2").putArguments("topic", "migration-topic");
+                .setId("produce.after-apply-response-loss-retry").setRevision("9")
+                .addAllRequiredFeatures(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).putArguments("topic", "migration-topic");
         var entry = principal.catalogue.instantiateScenario(request.build());
         assertThat(entry.getDefinition().getCluster().getBrokers()).isEqualTo(2);
-        var phase = entry.getWorkload().getPhases(2);
-        assertThat(phase.getCheckpoint()).isEqualTo("retried");
-        assertThat(phase.getRecords(0).hasKey()).isFalse();
-        assertThat(phase.hasReadback()).isTrue();
-        assertThat(phase.getReadback().getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
-        assertThat(phase.getReadback().getRecordsCount()).isEqualTo(2);
-        assertThat(phase.getReadback().getRecords(1).getOffset()).isEqualTo(1L);
-        assertThat(phase.getReadback().getRecords(1).hasKey()).isFalse();
-        assertThat(phase.getReadback().getRecords(1).getValue()).isEqualTo("ambiguous");
+        var actions = entry.getDefinition().getWorkload().getActorPlan().getActionsList();
+        var produce = actions.stream().filter(a -> a.hasProduce()).toList().get(1).getProduce();
+        assertThat(produce.getRecords(0).hasKey()).isFalse();
+        var readback = actions.stream().filter(a -> a.hasReadback()).toList().get(0).getReadback();
+        assertThat(readback.getIsolation()).isEqualTo(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED);
+        assertThat(readback.getRecordsCount()).isEqualTo(2);
+        assertThat(readback.getRecords(1).getOffset()).isEqualTo(1L);
+        assertThat(readback.getRecords(1).hasKey()).isFalse();
+        assertThat(readback.getRecords(1).getValue()).isEqualTo("ambiguous");
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
         var validated = principal.scenarios.validateScenario(RemoteProto.ValidateScenarioRequest.newBuilder()
-                .setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").build());
+                .setDefinition(entry.getDefinition()).addAllRequiredFeatures(features).build());
         assertThat(validated.getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
-        assertThat(refusedWith(() -> principal.catalogue.instantiateScenario(request.clone().clearRequiredFeatures()
-                .addRequiredFeatures("scenario.catalogue.workload.v1").build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertThat(backend.sessions).isEmpty();
+    }
+
+    /** A declared multi-partition offset request is a verdict-bearing obligation: any authored definition that declares it must carry the assertion that judges it. */
+    @Test
+    void aDefinitionThatDeclaresAPartitionedOffsetRequestMustJudgeItAndStateItsAnswers() {
+        var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
+        var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
+                .setId("consumer.partial-offset-commit").setRevision("2").addAllRequiredFeatures(features).build());
+        var definition = entry.getDefinition();
+        assertThat(validate(definition, features).getDefinitionDigest()).isEqualTo(entry.getDefinitionDigest());
+        assertThat(entry.getRequiredFeatureIdsList()).contains("scenario.partitioned-offsets.v1");
+
+        // omitted: no assertion judges the request
+        var omitted = definition.toBuilder().clearAssertions();
+        definition.getAssertionsList().stream().filter(a -> !a.hasPartitionedOffset()).forEach(omitted::addAssertions);
+        assertThat(refusedWith(() -> validate(omitted.build(), features))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        // one of the two requests judged
+        var half = definition.toBuilder().clearAssertions();
+        boolean skipped = false;
+        for (var a : definition.getAssertionsList()) {
+            if (a.hasPartitionedOffset() && !skipped) { skipped = true; continue; }
+            half.addAssertions(a);
+        }
+        assertThat(refusedWith(() -> validate(half.build(), features))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+
+        // an assertion that states other answers than the request declares
+        var mismatched = definition.toBuilder();
+        for (int i = 0; i < mismatched.getAssertionsCount(); i++) {
+            var a = mismatched.getAssertions(i);
+            if (!a.hasPartitionedOffset()) continue;
+            var changed = a.getPartitionedOffset().toBuilder();
+            changed.setExpected(0, changed.getExpected(0).toBuilder().setError(5));
+            mismatched.setAssertions(i, a.toBuilder().setPartitionedOffset(changed));
+            break;
+        }
+        assertThat(refusedWith(() -> validate(mismatched.build(), features))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
         assertThat(backend.sessions).isEmpty();
     }
 
@@ -5036,19 +5075,15 @@ class HostContractTest {
     }
 
     @Test
-    void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputesAndTheOneARunOfItReports() {
-        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
-                .addRequiredFeatures("scenario.catalogue.v1").build());
+    void theDigestOfEveryListedCatalogueRecipeIsTheOneTheJavaEngineComputes() {
+        var list = principal.catalogue.listScenarios(RemoteProto.ListScenariosRequest.newBuilder().addAllRequiredFeatures(
+                principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList()).build());
         assertThat(list.getScenariosList()).isNotEmpty();
         for (var recipe : list.getScenariosList()) {
             var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate(recipe.getId(), recipe.getRevision(), Map.of());
             assertThat(studio.goodlabs.kafka.kestrel.definition.DefinitionDigest.of(entry))
                     .as(recipe.getId() + "@" + recipe.getRevision()).hasValue(recipe.getDefinitionDigest());
         }
-        var recipe = list.getScenarios(0);
-        String runId = runIdOf(createRun("parity", recipe.getDefinition(), target("scripted").build()));
-        assertThat(getRun(runId).getProvenance().getDigest()).isEqualTo(recipe.getDefinitionDigest());
-        cancel(runId);
     }
 
     @Test
@@ -6413,69 +6448,6 @@ class HostContractTest {
         assertThat(RUNS.isRunPass(log)).isFalse();
         assertThat(backend.sessions).as("preflight refused both before a cluster existed").isEmpty();
         assertThat(backend.mutationsApplied).isEmpty();
-    }
-
-    private static RemoteProto.WorkloadReport readbackReport(RemoteProto.ReadIsolation isolation, String... values) {
-        var observation = RemoteProto.ReadbackObservation.newBuilder().setPhase(0).setIsolation(isolation);
-        for (int i = 0; i < values.length; i++) {
-            observation.addRecords(RemoteProto.ObservedRecord.newBuilder().setPartition(0).setOffset(i).setValue(values[i]));
-        }
-        return RemoteProto.WorkloadReport.newBuilder().addReadbacks(observation).build();
-    }
-
-    /**
-     * #455: a definition that declares a client readback judges what the workload reports it read. The same run passes with a
-     * matching readback, fails with a differing one, and is never a pass when no readback is reported.
-     */
-    @Test
-    void c219_aDeclaredReadbackIsJudgedFromTheReportAndAnOmittedOneIsNeverAPass() {
-        backend.faultsAdvertised = true;
-        var expected = RemoteProto.ReadbackExpectation.newBuilder().setPhase(0)
-                .setIsolation(RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED)
-                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(0).setValue("a"))
-                .addRecords(RemoteProto.CatalogueExpectedRecord.newBuilder().setPartition(0).setOffset(1).setValue("b"));
-        RemoteProto.ScenarioDefinition declared = definition("c455").clearAssertions().addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
-                .addAssertions(RemoteProto.ScenarioAssertion.newBuilder().setReadback(RemoteProto.ReadbackAssertion.newBuilder().addPhases(expected)))
-                .build();
-        var uncommitted = RemoteProto.ReadIsolation.READ_ISOLATION_READ_UNCOMMITTED;
-
-        String omitted = runIdOf(createRun("c455-omitted", declared));
-        awaitPublished(omitted);
-        backend.last().request();
-        signal(omitted);
-        var invalid = awaitTerminal(omitted);
-        assertThat(invalid.getOutcome().getKind()).as("a bare completion cannot establish the readback").isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
-        assertThat(RUNS.isRunPass(invalid)).isFalse();
-
-        String matching = runIdOf(createRun("c455-matching", declared));
-        awaitPublished(matching);
-        backend.last().request();
-        signalWith(matching, readbackReport(uncommitted, "a", "b", "later"));
-        assertThat(RUNS.isRunPass(awaitTerminal(matching))).as("a matching readback, with a record beyond the prefix, passes").isTrue();
-
-        String differing = runIdOf(createRun("c455-differing", declared));
-        awaitPublished(differing);
-        backend.last().request();
-        signalWith(differing, readbackReport(uncommitted, "a", "x"));
-        assertThat(awaitTerminal(differing).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
-
-        String wrongIsolation = runIdOf(createRun("c455-isolation", declared));
-        awaitPublished(wrongIsolation);
-        backend.last().request();
-        signalWith(wrongIsolation, readbackReport(RemoteProto.ReadIsolation.READ_ISOLATION_READ_COMMITTED, "a", "b"));
-        assertThat(awaitTerminal(wrongIsolation).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
-
-        // A readback that states no isolation, or a report that claims nothing, is refused and changes nothing.
-        String refused = runIdOf(createRun("c455-refused", declared));
-        awaitPublished(refused);
-        backend.last().request();
-        assertThat(refusedWith(() -> signalWith(refused, readbackReport(RemoteProto.ReadIsolation.READ_ISOLATION_UNSPECIFIED, "a", "b"))))
-                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(refusedWith(() -> signalWith(refused, RemoteProto.WorkloadReport.getDefaultInstance())))
-                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
-        assertThat(getRun(refused).getState()).isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
-        signalWith(refused, readbackReport(uncommitted, "a", "b"));
-        assertThat(RUNS.isRunPass(awaitTerminal(refused))).isTrue();
     }
 
     private static RemoteProto.ActorObservedRecord.Builder observed(int partition, long offset, String key, String value) {
@@ -9424,8 +9396,8 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.after-apply-response-loss-retry", "7"), java.util.Map.entry("transaction.commit-abort-record-visibility", "4"),
-                java.util.Map.entry("consumer.offset-commit-after-apply-timeout", "2"))) {
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "2"), java.util.Map.entry("transaction.end-commit-response-loss", "2"),
+                java.util.Map.entry("consumer.cooperative-member-churn", "1"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
             var golden = baseline.get("catalogue " + recipe.getKey() + " " + recipe.getValue());
@@ -9809,18 +9781,18 @@ class HostContractTest {
         var directControl = principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(direct).build());
         assertThat(check(directControl, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.interventions-unsupported");
         assertThat(principal.scenarios.preflightRun(preflightOf(paused).setRemoteBinding(boundDeclaration(true)).build()).getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_ESTABLISHED);
-        // a recipe with no typed actor plan (a legacy phase recipe, an untyped external workload) has no remote binding: the executor part is refused whatever is declared
+        // a definition with no typed actor plan (an untyped external workload) has no remote binding: the executor part is refused whatever is declared
         var untyped = definition("c245-untyped").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep()).build();
         var legacy = principal.scenarios.preflightRun(preflightOf(untyped).setRemoteBinding(boundDeclaration(false)).build());
         assertThat(legacy.getStatus()).isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_REFUSED);
         assertThat(legacy.getRefusalKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
         assertThat(legacy.getRefusal().getStage()).isEqualTo(RemoteProto.UnsupportedStage.UNSUPPORTED_STAGE_PREFLIGHT);
-        assertThat(check(legacy, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.legacy-phase-recipe");
+        assertThat(check(legacy, RemoteProto.PreflightPart.PREFLIGHT_PART_EXECUTOR).getDiagnosticsList()).extracting(RemoteProto.PreflightDiagnostic::getCode).containsExactly("executor.no-typed-plan");
         assertThat(check(legacy, RemoteProto.PreflightPart.PREFLIGHT_PART_TARGET).getStatus()).as("not asked after a refusal").isEqualTo(RemoteProto.PreflightStatus.PREFLIGHT_STATUS_UNDETERMINABLE);
         // and creating one ends it the same way, with nothing provisioned
         var created = awaitTerminal(createBound("legacy-1", untyped, boundDeclaration(false)));
         assertThat(created.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_UNSUPPORTED);
-        assertThat(created.getOutcome().getDetail()).contains("legacy phase recipe");
+        assertThat(created.getOutcome().getDetail()).contains("no typed actor plan");
         assertThat(backend.sessions).as("a preflight and a refused run provision nothing").isEmpty();
         // the lane is asked for by name: a preflight that does not list the feature of a remote binding is still judged, which lists it for the caller, and a host that lacks the feature refuses before any answer
         assertThat(refusedWith(() -> principal.scenarios.preflightRun(preflightOf(d).setRemoteBinding(boundDeclaration(false).addOperations("teleport")).build()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);

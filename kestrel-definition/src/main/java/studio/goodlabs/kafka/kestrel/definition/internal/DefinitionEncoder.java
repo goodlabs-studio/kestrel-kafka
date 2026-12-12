@@ -322,6 +322,7 @@ public final class DefinitionEncoder {
         else if(a instanceof CompressionRetryOracle x) b.setCompressionRetry(CompressionRetryAssertion.newBuilder().setPartition(partition(x.partition())).setBefore(x.before()).setAfter(x.after()).setCodec(x.codec()).setOldBroker(x.oldBroker()));
         else if(a instanceof TransactionPlacementOracle x)b.setTransactionPlacement(TransactionPlacementAssertion.newBuilder().setTransactionalId(x.transactionalId()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
         else if(a instanceof CoordinatorPlacementOracle x)b.setGroupPlacement(GroupPlacementAssertion.newBuilder().setGroup(x.group()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
+        else if(a instanceof PartitionedOffsetOracle x)b.setPartitionedOffset(PartitionedOffsetAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).addAllExpected(x.expected().stream().map(ActorWorkloadCodec::partitionOffset).toList()));
         else if(a instanceof BatchOffsetFetchOracle x){var c=BatchOffsetFetchAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setPartition(partition(x.partition())).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()).addAllGroups(x.expected().stream().map(ActorWorkloadCodec::groupOffset).toList());x.fault().ifPresent(f->c.setFaultRuleId(f.value()));x.previousWindow().ifPresent(c::setPreviousWindow);b.setBatchOffsetFetch(c);}
         else if(a instanceof GroupBindingOracle x)b.setGroupBinding(GroupBindingAssertion.newBuilder().setActor(x.actor()).setAction(ActionRefs.encode(x.action(),form)).setLookupActor(x.lookupActor()).setLookup(ActionRefs.encode(x.lookup(),form)).setGroup(x.group()).setBroker(x.broker()).setBefore(x.before()).setAfter(x.after()));
         else if(a instanceof CoordinatorLookupOracle x) {
@@ -410,14 +411,6 @@ public final class DefinitionEncoder {
             var x=ExactLogAssertion.newBuilder().setWitness(log.witness().name()).setPartition(partition(log.partition())).setExpectedStart(log.expectedStart()).setExpectedEnd(log.expectedEnd());
             for(var record:log.records()) { var r=ExpectedLogRecord.newBuilder().setOffset(record.offset()); if(record.key()!=null) r.setKey(ByteString.copyFrom(record.key())); if(record.value()!=null) r.setValue(ByteString.copyFrom(record.value())); x.addRecords(r); }
             b.setExactLog(x);
-        } else if(a instanceof ReadbackOracle readback) {
-            var x=ReadbackAssertion.newBuilder();
-            for(var phase:readback.phases()) {
-                var e=ReadbackExpectation.newBuilder().setPhase(phase.phase()).setIsolation(ReadIsolation.valueOf("READ_ISOLATION_"+phase.isolation().name()));
-                for(var r:phase.records()) { var record=CatalogueExpectedRecord.newBuilder().setPartition(r.partition()).setOffset(r.offset()).setValue(r.value()); if(r.key()!=null) record.setKey(r.key()); e.addRecords(record); }
-                x.addPhases(e);
-            }
-            b.setReadback(x);
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle reads) {
             b.setActorRead(AssertionWireCodec.actorReadAssertion(reads, form));
         } else if(a instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle wire) {

@@ -54,7 +54,7 @@ final class GroupCapacityCatalogue {
         var target=new KafkaTarget(new KafkaRelease(3,7),Map.of("group.max.size","1"));
         var scenario=new Scenario(ID,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),target),Set.of(),steps,assertions,Duration.ofMinutes(4));
         String description="A genuine group.max.size=1 broker configuration refuses the second classic member with GROUP_MAX_SIZE_REACHED, without rediscovery or displacement; after the first leaves the same second connection joins and heartbeats.";
-        return new Catalogue.Entry(ID,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,group,List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("lookup"),Actor.classicGroupWire("first",group),Actor.classicGroupWire("second",group)),actions)));
+        return new Catalogue.Entry(ID,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,group,List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.wire("lookup"),Actor.classicGroupWire("first",group),Actor.classicGroupWire("second",group)),actions)));
     }
     private void join(String actor){op(actor,JOIN_PHASE_ONE,79);op(actor,JOIN,0);op(actor,SYNC,0);}
     private void op(String actor,GroupOperation op,int code){actions.add(new GroupExchange(actor,op,code,OptionalLong.empty(),false,20000,""));}

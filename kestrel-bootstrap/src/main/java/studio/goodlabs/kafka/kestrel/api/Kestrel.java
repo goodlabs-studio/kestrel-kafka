@@ -370,8 +370,6 @@ public final class Kestrel implements AutoCloseable {
             if ((binding instanceof HostedBinding.Managed || binding instanceof HostedBinding.Operations)
                     && request.definition() instanceof DefinitionSource.Portable source)
                 return (RunHandle<R>) startActors(request, source.definition(), executor.orElseThrow(), provenance, version);
-            if (binding instanceof HostedBinding.Phases phases && request.definition() instanceof DefinitionSource.Portable source)
-                return (RunHandle<R>) startPhases(request, source, phases.executor(), provenance, version);
             // A combination with no execution (a native definition with a portable binding, or the reverse): the run is refused, never executed.
             var refusal = RequestAdmission.refusal(request, executor).orElseThrow();
             return submit(new RunHandle<R>(provenance, version, progress -> new ScenarioResult(refusal, Optional.empty()), () -> null, policy));
@@ -397,20 +395,6 @@ public final class Kestrel implements AutoCloseable {
                 return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
             }, report::get, request.policy(), () -> {}, () -> {}, log));
         }
-        private RunHandle<WorkloadObservations> startPhases(ExecutionRequest.Hosted<?> request, DefinitionSource.Portable source,
-                PhaseExecutor executor, RunProvenance provenance, BackendVersionObserver version) {
-            var report = new AtomicReference<WorkloadObservations>();
-            var target = request.target();
-            return submit(new RunHandle<>(provenance, version, progress -> {
-                var refusal = RequestAdmission.refusal(request, Optional.empty());
-                if (refusal.isPresent()) return new ScenarioResult(refusal.orElseThrow(), Optional.empty());
-                var definition = source.definition();
-                var bound = definition.bindTarget(target.bind(definition.scenario().cluster()));
-                var driver = PhaseExecution.driver(source.origin().orElseThrow(), executor, report::set);
-                return onBackend(target, () -> KestrelBootstrap.executeScenarioOn(registry, target.backend(), target.options(), driver, version), bound, progress);
-            }, report::get, request.policy()));
-        }
-
         /**
          * The Java caller drives the declared operations through native clients, using the same control lane as remote
          * execution. Returns once the run is submitted; the run then waits for the caller's checkpoint arrivals, barrier

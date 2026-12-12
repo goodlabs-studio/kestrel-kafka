@@ -33,7 +33,7 @@ class CatalogueVerifyTest {
         var s = e.scenario();
         var changed = change.apply(s);
         return new Catalogue.Entry(e.id(), e.revision(), e.description(), new PortableScenario(changed, e.definition().workload()),
-                e.parameters(), e.arguments(), e.topic(), e.group(), e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
+                e.parameters(), e.arguments(), e.topic(), e.group(), e.instructions());
     }
 
     private static Scenario rebuilt(Scenario s, List<Step> steps, List<Assertion> assertions) {
@@ -52,10 +52,8 @@ class CatalogueVerifyTest {
 
     @Test void aFabricatedRevisionOrUnknownIdIsRefused() {
         var e = genuine();
-        var revision = new Catalogue.Entry(e.id(), "99", e.description(), e.definition(), e.parameters(), e.arguments(), e.topic(), e.group(),
-                e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
-        var id = new Catalogue.Entry("no.such.recipe", e.revision(), e.description(), e.definition(), e.parameters(), e.arguments(), e.topic(), e.group(),
-                e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
+        var revision = new Catalogue.Entry(e.id(), "99", e.description(), e.definition(), e.parameters(), e.arguments(), e.topic(), e.group(), e.instructions());
+        var id = new Catalogue.Entry("no.such.recipe", e.revision(), e.description(), e.definition(), e.parameters(), e.arguments(), e.topic(), e.group(), e.instructions());
         assertThrows(IllegalArgumentException.class, () -> Catalogue.verify(revision));
         assertThrows(IllegalArgumentException.class, () -> Catalogue.verify(id));
     }
@@ -100,8 +98,8 @@ class CatalogueVerifyTest {
         var reordered = PlanBuilder.legacy(plan.topic(), actors, plan.operations(), plan.interventionCheckpoints(), plan.initiallyAbsentPartitions());
         assertNotEquals(plan, reordered, "a plan with one actor's metadata age changed is a different plan");
         var altered = new Catalogue.Entry(e.id(), e.revision(), e.description(),
-                new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(reordered)), e.parameters(), e.arguments(), e.topic(), e.group(), e.phases(),
-                e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
+                new PortableScenario(e.scenario(), new WorkloadContract.ActorPlan(reordered)), e.parameters(), e.arguments(), e.topic(), e.group(),
+                e.instructions());
         assertThrows(IllegalArgumentException.class, () -> Catalogue.verify(altered));
     }
 
@@ -109,8 +107,7 @@ class CatalogueVerifyTest {
         var e = genuine();
         var wrong = new java.util.LinkedHashMap<>(e.arguments());
         wrong.put("topic", "another-topic");
-        var altered = new Catalogue.Entry(e.id(), e.revision(), e.description(), e.definition(), e.parameters(), Map.copyOf(wrong), e.topic(), e.group(),
-                e.phases(), e.instructions(), e.nonIdempotentProducer(), e.maxClientTarget());
+        var altered = new Catalogue.Entry(e.id(), e.revision(), e.description(), e.definition(), e.parameters(), Map.copyOf(wrong), e.topic(), e.group(), e.instructions());
         assertThrows(IllegalArgumentException.class, () -> Catalogue.verify(altered));
     }
 }

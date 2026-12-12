@@ -46,7 +46,7 @@ final class MixedCoordinatorCatalogue {
         actions.add(new Close("member-a"));actions.add(new Close("member-c"));actions.add(new Close("probe"));steps.add(new Step.AwaitWorkload());
         var scenario=new Scenario(id,new ClusterSpecification(2,List.of(new TopicSpec(topic,1)),KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(5));
         String description="An exact FindCoordinator v4 batch spans two independently established group coordinators and one per-key failure. Both successful entries bind classic group actors directly, and exact JoinGroup/SyncGroup and membership evidence prove they work there. A later lookup for the failed group succeeds on its own coordinator.";
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("member-a",a),Actor.classicGroupWire("member-c",c)),actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,List.of(Actor.producer("seed",1),Actor.wire("probe"),Actor.classicGroupWire("member-a",a),Actor.classicGroupWire("member-c",c)),actions)));
     }
     private static void join(List<Action> a,List<Step> s,List<Assertion> verdicts,String actor,String group,int broker,int lookup,String before,String after,Set<String> groups){
         a.add(new Open(actor));int ordinal=a.size()+1;a.add(new BindGroupCoordinator(actor,"probe",ActionRef.legacy(lookup),20000));

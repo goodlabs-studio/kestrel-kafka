@@ -112,6 +112,7 @@ public final class ScenarioFeatureRequirements {
         if (requiresFaultWindow(d)) features.add("scenario.assert.fault-window.v1");
         if (requiresTransactionPlacement(d)) features.add("scenario.transaction-coordinator-placement.v1");
         if (requiresBatchOffsetFetch(d)) features.add("scenario.batch-offset-fetch.v1");
+        if (requiresPartitionedOffsets(d)) features.add("scenario.partitioned-offsets.v1");
         if (requiresGroupBinding(d)) features.add("scenario.group-coordinator-binding.v1");
         if (requiresCoordinatorDiscovery(d)) features.add("scenario.coordinator-discovery.v1");
         if (requiresTransactionCoordinator(d)) features.add("scenario.transaction-coordinator.v1");
@@ -229,6 +230,7 @@ public final class ScenarioFeatureRequirements {
     private static boolean requiresPartitionRecovery(Definition entry) {return entry.actorWorkload().map(p->p.requiresPartitionRecovery()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof PartitionTrafficOracle || a instanceof ProducerReinitializationOracle || a instanceof CoordinatorRouteOracle || a instanceof CompressionRetryOracle);}
     private static boolean requiresTransactionProtocol(Definition entry) { return entry.actorWorkload().map(p->p.requiresTransactionProtocol()).orElse(false) || entry.scenario().assertions().stream().anyMatch(a->a instanceof TransactionProtocolOracle); }
     private static boolean requiresTransactionPlacement(Definition e){return e.steps().stream().anyMatch(Step.PlaceTransactionCoordinator.class::isInstance) || e.scenario().assertions().stream().anyMatch(TransactionPlacementOracle.class::isInstance);}
+    private static boolean requiresPartitionedOffsets(Definition e){return e.scenario().assertions().stream().anyMatch(PartitionedOffsetOracle.class::isInstance) || e.actorWorkload().map(w->w.operations().stream().anyMatch(a->a instanceof ActorWorkload.PartitionedOffsetCommit || a instanceof ActorWorkload.PartitionedOffsetFetch)).orElse(false);}
     private static boolean requiresBatchOffsetFetch(Definition e){return e.scenario().assertions().stream().anyMatch(BatchOffsetFetchOracle.class::isInstance) || e.actorWorkload().map(w->w.operations().stream().anyMatch(ActorWorkload.BatchOffsetFetch.class::isInstance)).orElse(false);}
     private static boolean requiresGroupBinding(Definition e){return e.steps().stream().anyMatch(Step.PlaceGroupCoordinator.class::isInstance) || e.scenario().assertions().stream().anyMatch(a->a instanceof GroupBindingOracle || a instanceof CoordinatorPlacementOracle) || e.actorWorkload().map(w->w.operations().stream().anyMatch(ActorWorkload.BindGroupCoordinator.class::isInstance)).orElse(false);}
     private static boolean requiresCoordinatorDiscovery(Definition e){return e.scenario().assertions().stream().anyMatch(a->a instanceof CoordinatorLookupOracle || a instanceof CoordinatorInitOracle || a instanceof CoordinatorMovedOracle) || e.actorWorkload().map(w->w.operations().stream().anyMatch(a->a instanceof ActorWorkload.LookupCoordinator || a instanceof ActorWorkload.InitAtCoordinator)).orElse(false);}

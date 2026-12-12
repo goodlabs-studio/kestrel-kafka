@@ -72,7 +72,7 @@ final class TransactionProtocolCatalogue {
         actions.add(new Close("writer"));actions.add(new ReadValuesWindow(0,READ_COMMITTED,List.of(kept),4000)); steps.add(new Step.AwaitWorkload());
         String description=classicEos?"Classic consume-process-produce routes group, transaction and partition requests to their respective brokers; output and consumed offset commit together.":eos?"KIP-890 native consume-process-produce commits output and input offset atomically; abort changes neither.":"Native transaction commit and abort follow the declared protocol order and only committed records are visible.";
         var scenario=new Scenario(id,new ClusterSpecification(2,topics,implicit?KafkaTarget.of(4,1):KafkaTarget.of(3,7)),Set.of(),steps,assertions,Duration.ofMinutes(6));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions)));
     }
     private static void at(List<Action> actions,List<Step> steps,String name,Step... witnesses) { actions.add(new Checkpoint(name)); steps.add(new Step.AwaitWorkloadCheckpoint(name)); steps.addAll(List.of(witnesses));steps.add(new Step.ResumeWorkload(name)); }
     private static Step.Witness offset(String name,TopicPartition p) { return new Step.Witness(name,new StateRequest(new StateQuery.PartitionOffsets(Set.of(p)),ConsistencyGuarantee.AT_LEAST_FRONTIER),Step.WitnessTiming.WHEN_REACHED); }

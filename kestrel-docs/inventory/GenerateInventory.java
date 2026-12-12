@@ -109,7 +109,7 @@ public final class GenerateInventory {
                 |---|---|
                 | **Availability** | The definition is present in the runtime catalogue, as listed on this page. |
                 | **Backend eligibility** | The backend satisfies the definition's required capabilities (see the required capabilities of each entry and the [backend capability matrix](capabilities.md)). |
-                | **Workload executor eligibility** | The workload executor supports the operations the definition requires (see its actor plan or phases and the [managed actors guide](../../guide/using/managed-actors.md)). |
+                | **Workload executor eligibility** | The workload executor supports the operations the definition requires (see its actor plan and the [managed actors guide](../../guide/using/managed-actors.md)). |
                 | **Behavioral qualification** | Recorded execution evidence for the relevant configuration. |
                 | **Real-Kafka conformance** | Separately recorded comparisons against Apache Kafka, kept in the [fidelity catalogue](../../conformance/fidelity-catalogue.tsv). |
 
@@ -172,13 +172,6 @@ public final class GenerateInventory {
                             .collect(Collectors.joining(", ")));
                 }
                 catalogue.append(".\n");
-            } else {
-                catalogue.append("### Default workload phases\n\n| Operation | Checkpoint | Readback |\n|---|---|---|\n");
-                for (var phase : entry.phases()) {
-                    catalogue.append("| ").append(phase.operation()).append(" | ").append(cell(phase.checkpoint()))
-                            .append(" | ").append(phase.readback().map(r -> r.isolation() + ": " + r.records().size() + " record(s)").orElse("—"))
-                            .append(" |\n");
-                }
             }
             catalogue.append("\n### Workload instructions\n\n");
             for (String instruction : entry.instructions()) {

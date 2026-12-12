@@ -43,11 +43,6 @@ public sealed interface HostedBinding<R extends WorkloadObservations> {
         }
     }
 
-    /** A retained legacy phase recipe runs through the caller's {@link PhaseExecutor}, a Java-only bridge. */
-    record Phases(PhaseExecutor executor) implements HostedBinding<WorkloadObservations> {
-        public Phases { Objects.requireNonNull(executor, "executor"); }
-    }
-
     /** A Java-only native definition runs the caller's {@link Workload}. */
     record NativeWorkload<R extends WorkloadObservations>(Workload<R> workload) implements HostedBinding<R> {
         public NativeWorkload { Objects.requireNonNull(workload, "workload"); }

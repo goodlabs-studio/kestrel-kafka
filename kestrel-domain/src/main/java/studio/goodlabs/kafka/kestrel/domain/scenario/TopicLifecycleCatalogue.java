@@ -98,7 +98,7 @@ final class TopicLifecycleCatalogue {
         }else throw new IllegalArgumentException("unknown lifecycle scenario");
         steps.add(new Step.AwaitWorkload());assertions.add(new StateInvariantOracle("independent topic lifecycle",states));
         var scenario=new Scenario(id,cluster,Set.of(),steps,assertions,Duration.ofMinutes(5));
-        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(),List.of(description),false,Optional.empty(),Optional.of(PlanBuilder.legacy(topic,actors,actions,id.equals(MISSING)?List.of("resource-baseline","resource-released"):List.of(),1)));
+        return new Catalogue.Entry(id,"1",description,scenario,List.of(TOPIC),Map.of("topic",topic),topic,"",List.of(description),Optional.of(PlanBuilder.legacy(topic,actors,actions,id.equals(MISSING)?List.of("resource-baseline","resource-released"):List.of(),1)));
     }
     private ActorWorkload.Record record(String value){return new ActorWorkload.Record(new Fixed(0),value);}
     private WireMetadata metadata(String name,int error){return new WireMetadata("wire",name,12,error,error==0?List.of(new MetadataPartition(0,0,OptionalInt.empty(),List.of(),List.of())):List.of(),List.of(),10000,true);}
