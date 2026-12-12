@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActionReferences;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.assertion.DepartedCommitOracle;
@@ -34,7 +35,7 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * valid only if the definition states the assertion that judges it ({@link ActorReadAdmission#oracle}, {@link ActorWireAdmission#oracle}),
  * exactly as the plan derives it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
  * always names the assertions that judge the run, and no derived-versus-explicit pair of definitions can differ in identity.
- * Catalogue construction states the assertions explicitly. Actions that remain completion ordinals (a native Produce, SeedRecord,
+ * Catalogue construction states the assertions explicitly. Every Produce and SeedRecord is judged by a client operation assertion that states the outcome it requires (acknowledged or failed). Actions that remain completion ordinals (
  * Begin/End/AbandonTransaction, Metadata, WaitInterval) claim no response and are scheduled to #526.
  */
 public record PortableScenario(Scenario scenario, WorkloadContract workload, List<InsertionSlot> slots, Optional<Lineage> lineage) {
@@ -128,7 +129,7 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
                 || assertion instanceof ShareCoordinatorOracle || assertion instanceof OverlappingInitOracle
                 || assertion instanceof DepartedCommitOracle || assertion instanceof TopicIdFetchOracle
                 || assertion instanceof KeyedLogOracle || assertion instanceof MetadataTopologyOracle
-                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof PartitionedOffsetOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle
+                || assertion instanceof NativeProducerIdentityOracle || assertion instanceof PartitionedOffsetOracle || assertion instanceof ActorReadOracle || assertion instanceof ActorWireOracle || assertion instanceof ClientOperationOracle
                 || assertion instanceof ActionReferences;
     }
 
@@ -163,6 +164,8 @@ public record PortableScenario(Scenario scenario, WorkloadContract workload, Lis
             throw new IllegalArgumentException("the plan declares exact-wire responses but the definition has no actor wire assertion judging them");
         if (ActorReadAdmission.oracle(actorWorkload).isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance))
             throw new IllegalArgumentException("the plan declares data reads but the definition has no actor read assertion judging them");
+        // Admission checks what a client reported is attributable; the outcome each send must have had is a judgment the definition states (#455).
+        ClientOperationAdmission.requireJudged(actorWorkload, assertions.stream().filter(ClientOperationOracle.class::isInstance).map(ClientOperationOracle.class::cast).toList());
         // A multi-partition offset request carries the per-partition answers it expects: it is judged by exactly one assertion that states them, and an
         // assertion that states others is refused. A definition that declares the request without judging it would let the run pass without the observation.
         for (var planned : actorWorkload.actions()) {

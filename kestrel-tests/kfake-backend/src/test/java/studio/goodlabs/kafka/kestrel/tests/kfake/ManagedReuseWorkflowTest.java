@@ -32,7 +32,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue;
  * the independent evidence and the provenance. No scenario interpreter, oracle or client is written by the consumer.
  */
 class ManagedReuseWorkflowTest {
-    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2");
+    private static final Catalogue.Reference LOST_RESPONSE = new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "3");
 
     @Test void reuseACatalogueScenarioThroughTheManagedProvider() throws Exception {
         var provider = new KafkaActorExecutorProvider();
@@ -74,7 +74,7 @@ class ManagedReuseWorkflowTest {
                 var kestrel = Kestrel.builder().sharedRegistry(registry).actorExecutor(new KafkaActorExecutorProvider()).build()) {
             // No sidecar is started and the address is unreachable: a refused plan must not try to connect.
             var target = new ExecutionTarget("kfake", Map.of("address", "127.0.0.1:1"));
-            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "1"), Arguments.none());
+            var unsupported = kestrel.catalogue().instantiate(new Catalogue.Reference("consumer.concurrent-produce-poll", "2"), Arguments.none());
             var request = ExecutionRequest.of(unsupported).on(target).managed(KafkaActorExecutorProvider.REFERENCE);
             var refusal = kestrel.scenarios().preflight(request).refusal().orElseThrow();
             assertThat(refusal).isInstanceOf(ScenarioOutcome.Unsupported.class);

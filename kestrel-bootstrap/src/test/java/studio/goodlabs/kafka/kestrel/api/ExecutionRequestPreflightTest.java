@@ -207,7 +207,7 @@ class ExecutionRequestPreflightTest {
     }
 
     @Test void anEntryDraftNamesItsVerifiedCatalogueOriginAndADefinitionBuiltByHandNamesNone() {
-        var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders"));
+        var entry = studio.goodlabs.kafka.kestrel.domain.scenario.Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders"));
         var fromEntry = ExecutionRequest.of(entry).on(ExecutionTarget.of("x")).external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT));
         assertEquals(Optional.of(entry), fromEntry.definition().origin());
         var byHand = ExecutionRequest.of(entry.definition()).on(ExecutionTarget.of("x")).external(ExternalWorkloadBinding.untyped(ExternalRunCases.CLIENT));

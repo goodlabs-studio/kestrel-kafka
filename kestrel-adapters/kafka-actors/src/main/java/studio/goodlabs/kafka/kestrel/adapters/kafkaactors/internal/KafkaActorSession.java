@@ -1125,6 +1125,30 @@ public final class KafkaActorSession implements OperationBinding.Session {
     }
     private static TopicPartition tp(String topic,int partition) { return new TopicPartition(topic,partition); }
 
+    /**
+     * What became of one record, as the client saw it: acknowledged (at the offset the broker named, or none when it names none), or failed with the
+     * error the client saw. A failed send is an honest observation and is reported, exactly as a consumer's binding reports it; the definition says
+     * whether the experiment required the acknowledgement. An interruption, or an acknowledgement that is for another record, is not an outcome of the
+     * send and stays a failure of the executor.
+     */
+    private ClientOperationReport.Ack acknowledgement(Writer writer, String topic, ActorWorkload.Record record, Deadline deadline) throws Exception {
+        try {
+            var meta = send(writer, topic, record, deadline);
+            return new ClientOperationReport.Ack(meta.topic(), meta.partition(), meta.offset(), record.key(), record.value(), "");
+        } catch (ExecutionException failure) {
+            if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException) throw failure;
+            return failed(topic, record, nativeError);
+        } catch (TimeoutException expired) {
+            return failed(topic, record, expired);
+        } catch (KafkaException nativeError) {
+            if (nativeError instanceof InterruptException) throw nativeError;
+            return failed(topic, record, nativeError);
+        }
+    }
+    private ClientOperationReport.Ack failed(String topic, ActorWorkload.Record record, Exception error) {
+        return new ClientOperationReport.Ack(topic, fixed(record), -1, record.key(), record.value(), String.valueOf(error));
+    }
+
     private RecordMetadata send(Writer writer, String topic, ActorWorkload.Record record, Deadline deadline) throws Exception {
         deadline.remaining();
         var future = writer.producer.send(new ProducerRecord<>(topic, fixed(record), bytes(record.key()), bytes(record.value())));
@@ -1220,9 +1244,18 @@ public final class KafkaActorSession implements OperationBinding.Session {
         config.put("acks", "all");
         config.put("max.block.ms", a.timeoutMillis());
         try (var seed = new KafkaProducer<byte[],byte[]>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
-            var metadata = seed.send(new ProducerRecord<>(a.topic(), a.partition(), null, bytes(a.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
-            require(metadata.partition() == a.partition() && metadata.offset() >= 0, "the seed was acknowledged at another position");
-            sends.add(new ClientOperationReport.Seeded(ordinal, new ClientOperationReport.Ack(a.topic(), metadata.partition(), metadata.offset(), null, a.value(), "")));
+            ClientOperationReport.Ack ack;
+            try {
+                var metadata = seed.send(new ProducerRecord<>(a.topic(), a.partition(), null, bytes(a.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
+                require(metadata.partition() == a.partition() && metadata.offset() >= 0, "the seed was acknowledged at another position");
+                ack = new ClientOperationReport.Ack(a.topic(), metadata.partition(), metadata.offset(), null, a.value(), "");
+            } catch (ExecutionException failure) {
+                if (!(failure.getCause() instanceof KafkaException nativeError) || nativeError instanceof InterruptException) throw failure;
+                ack = new ClientOperationReport.Ack(a.topic(), a.partition(), -1, null, a.value(), String.valueOf(nativeError));
+            } catch (TimeoutException expired) {
+                ack = new ClientOperationReport.Ack(a.topic(), a.partition(), -1, null, a.value(), String.valueOf(expired));
+            }
+            sends.add(new ClientOperationReport.Seeded(ordinal, ack));
         }
     }
     /** Consume the declared input and send its declared result inside the open transaction; the offset is staged at the end. */
@@ -1565,10 +1598,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
             var acks = new ArrayList<ClientOperationReport.Ack>();
-            for (var r : a.records()) {
-                var meta = send(writer(a.actor()),plan.topic(),r,deadline);
-                acks.add(new ClientOperationReport.Ack(meta.topic(), meta.partition(), meta.offset(), r.key(), r.value(), ""));
-            }
+            for (var r : a.records()) acks.add(acknowledgement(writer(a.actor()), plan.topic(), r, deadline));
             sends.add(new ClientOperationReport.Produced(ordinal, a.actor(), acks));
         } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
         else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));

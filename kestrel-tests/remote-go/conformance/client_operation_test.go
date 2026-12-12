@@ -29,6 +29,20 @@ func seededReceipt(ref *remotev1.ActionRef, record *remotev1.ActorSentRecord) *r
 	return &remotev1.ActorClientOperationReceipt{Action: ref, Operation: &remotev1.ActorClientOperationReceipt_Seed{Seed: &remotev1.ActorSeedReceipt{Record: record}}}
 }
 
+// sendOutcomes is the assertion that states what each send of the plan must have done: acknowledged by the broker, or failed with an error the client saw.
+func sendOutcomes(outcome remotev1.ClientOperationOutcome, refs ...*remotev1.ActionRef) *remotev1.ScenarioAssertion {
+	expectations := make([]*remotev1.ClientOperationExpectation, 0, len(refs))
+	for _, ref := range refs {
+		expectations = append(expectations, &remotev1.ClientOperationExpectation{Action: ref, Outcome: outcome})
+	}
+	return &remotev1.ScenarioAssertion{Kind: &remotev1.ScenarioAssertion_ClientOperation{ClientOperation: &remotev1.ClientOperationAssertion{Operations: expectations}}}
+}
+
+const (
+	mustAcknowledge = remotev1.ClientOperationOutcome_CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED
+	mustFail        = remotev1.ClientOperationOutcome_CLIENT_OPERATION_OUTCOME_FAILED
+)
+
 // S13: the operations that send records report what the client did, and an operation with no receipt is skipped, never a pass.
 func TestC253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWithNoReceiptIsSkippedAndNeverAPass(t *testing.T) {
 	f := newFixture(t)
@@ -48,6 +62,7 @@ func TestC253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWi
 			{Kind: &remotev1.ActorAction_SeedRecord{SeedRecord: &remotev1.ActorSeedRecord{Topic: "t", Partition: 0, Value: "seed", TimeoutMillis: 5000}}},
 			{Kind: &remotev1.ActorAction_Close{Close: writer}},
 		}})
+	d.Assertions = []*remotev1.ScenarioAssertion{sendOutcomes(mustAcknowledge, ord(2), ord(3))}
 	start := func(name string, declared []string) (string, error) {
 		op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: name, Definition: d, Target: kfakeTarget(),
 			RequiredFeatures: withContract(declared), ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-writer"}})
@@ -117,9 +132,8 @@ func TestC253_theOperationsThatSendRecordsReportWhatTheClientDidAndAnOperationWi
 	if err := report(failedRun, producedReceipt(ord(2), "writer", a, sentRecord(0, 1, nil, "b", "the broker did not answer")), seeded); err != nil {
 		t.Fatalf("a failed acknowledgement is an observation, not a malformed report: %v", err)
 	}
-	if got := f.awaitTerminal(t, failedRun); got.GetState() != remotev1.RunState_RUN_STATE_TERMINAL {
-		t.Fatalf("the run ended: %v", got)
-	}
+	// ... and, because this definition requires each send to be acknowledged, that observation is the run's FAILED, never an INVALID and never a pass
+	hasOutcome(t, f.awaitTerminal(t, failedRun), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED)
 
 	// a client that does not list the feature cannot create the run
 	var without []string
@@ -192,5 +206,74 @@ func TestC254_anExactMetadataRequestIsHandedToABindingAsInputsOnlyAndTheAnswerIt
 			}
 			return nil
 		}), remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_INVALID)
+	}
+}
+
+// S13: admission (what a receipt is) is distinct from judgment (whether what it shows satisfies the experiment): the definition states what each send must have done,
+// the engine judges the receipt against it, and a definition that sends records without stating it is refused.
+func TestC255_aDefinitionStatesWhatEachSendMustHaveDoneAndTheEngineJudgesTheReceiptAgainstItAndADefinitionThatDoesNotIsRefused(t *testing.T) {
+	f := newFixture(t)
+	features := f.hostFeatures(t)
+	writer := &remotev1.ActorRef{Actor: "writer"}
+	definition := func(name string, assertions ...*remotev1.ScenarioAssertion) *remotev1.ScenarioDefinition {
+		d := scenarioDefinition(name)
+		d.Workload = actorPlan(&remotev1.ActorWorkload{Topic: "t",
+			Actors: []*remotev1.WorkloadActor{{Id: "writer", Role: remotev1.WorkloadActorRole_WORKLOAD_ACTOR_ROLE_PRODUCER, MaxInflight: 1}},
+			Actions: []*remotev1.ActorAction{
+				{Kind: &remotev1.ActorAction_Open{Open: writer}},
+				{Kind: &remotev1.ActorAction_Produce{Produce: &remotev1.ActorProduce{Actor: "writer", TimeoutMillis: 5000, Records: []*remotev1.ActorRecordInput{
+					{Partition: &remotev1.WorkloadPartition{Selector: &remotev1.WorkloadPartition_Fixed{Fixed: 0}}, Value: "a"}}}}},
+				{Kind: &remotev1.ActorAction_Close{Close: writer}},
+			}})
+		d.Assertions = assertions
+		return d
+	}
+	create := func(key string, d *remotev1.ScenarioDefinition) (string, error) {
+		op, err := f.scenarios().CreateRun(f.h.principal(), &remotev1.CreateRunRequest{IdempotencyKey: key, Definition: d, Target: kfakeTarget(),
+			RequiredFeatures: withContract(features), ActorBinding: &remotev1.ActorBinding{ClientProfile: "go-writer"}})
+		if err != nil {
+			return "", err
+		}
+		id := runIDOf(t, op)
+		produce(t, f.awaitPublished(t, id).GetBootstrapServers()[0])
+		return id, nil
+	}
+	report := func(id string, record *remotev1.ActorSentRecord) {
+		complete := &remotev1.ActorCompletionReport{Completed: ords(1, 2, 3), Actors: []*remotev1.ActorObservation{{Actor: "writer"}},
+			OperationReceipts: []*remotev1.ActorClientOperationReceipt{producedReceipt(ord(2), "writer", record)}}
+		if _, err := f.signal(actorSignal(id, complete, features...)); err != nil {
+			t.Fatalf("a receipt that is the record the action sent is admitted whatever became of it: %v", err)
+		}
+	}
+	acknowledged, lost := sentRecord(0, 0, nil, "a", ""), sentRecord(0, 0, nil, "a", "the broker did not answer")
+
+	// a definition that sends records but does not say what each send must have done, or says it for another action, is refused before anything is provisioned
+	_, err := create("c255-unstated", definition("c255-unstated"))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	_, err = create("c255-misplaced", definition("c255-misplaced", sendOutcomes(mustAcknowledge, ord(1))))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+	// an assertion that leaves the outcome unspecified is malformed, never a default
+	_, err = create("c255-unspecified", definition("c255-unspecified", sendOutcomes(remotev1.ClientOperationOutcome_CLIENT_OPERATION_OUTCOME_UNSPECIFIED, ord(2))))
+	mustBeRefusedWith(t, err, remotev1.ErrorKind_ERROR_KIND_INVALID_ARGUMENT)
+
+	cases := []struct {
+		name    string
+		outcome remotev1.ClientOperationOutcome
+		record  *remotev1.ActorSentRecord
+		want    remotev1.RunOutcomeKind
+	}{
+		{"acknowledged-as-required", mustAcknowledge, acknowledged, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED},
+		{"failed-where-acknowledgement-was-required", mustAcknowledge, lost, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED},
+		{"failed-as-expected", mustFail, lost, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_PASSED},
+		{"acknowledged-where-failure-was-expected", mustFail, acknowledged, remotev1.RunOutcomeKind_RUN_OUTCOME_KIND_FAILED},
+	}
+	for _, c := range cases {
+		id, err := create("c255-"+c.name, definition("c255-"+c.name, sendOutcomes(c.outcome, ord(2))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		report(id, c.record)
+		hasOutcome(t, f.awaitTerminal(t, id), c.want)
+		t.Logf("%s", c.name)
 	}
 }

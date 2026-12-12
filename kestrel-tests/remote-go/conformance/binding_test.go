@@ -66,7 +66,8 @@ func boundDefinition(name string, intervene bool) *remotev1.ScenarioDefinition {
 		Workload: &remotev1.WorkloadContract{Kind: &remotev1.WorkloadContract_ActorPlan{ActorPlan: plan}},
 		Assertions: []*remotev1.ScenarioAssertion{
 			{Kind: &remotev1.ScenarioAssertion_RequestObserved{RequestObserved: &remotev1.RequestObservedAssertion{ApiKey: &api, AtLeast: &atLeast}}},
-			{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: judged}}}}
+			{Kind: &remotev1.ScenarioAssertion_ActorRead{ActorRead: judged}},
+			sendOutcomes(mustAcknowledge, named("produce-a"))}}
 }
 
 func flushChoice() *remotev1.InterventionBinding {

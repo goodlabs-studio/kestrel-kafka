@@ -1,10 +1,11 @@
-experiment produce.before-apply-disconnect-idempotent 2
-digest sha-256:5171aa961b5179533cc1cba98096f39bee7a9a758cd06854363a2566a9aabf8f
+experiment produce.before-apply-disconnect-idempotent 3
+digest sha-256:6eaaba89eeafecb44d45f86c141442a2fa20d78305da0964eab7b71afaef5313
 outcome PASSED
 assertion exact-log:records true
 assertion idempotent retry identity for retry-fault true
 assertion one append per acknowledged operation true
 assertion required actor reads true
+assertion required client operation outcomes true
 lane arrived:baseline
 lane resumed:baseline
 lane arrived:retried

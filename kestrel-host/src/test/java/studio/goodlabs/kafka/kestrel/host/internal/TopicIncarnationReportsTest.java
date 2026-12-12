@@ -33,7 +33,7 @@ class TopicIncarnationReportsTest {
         assertThrows(RuntimeException.class,()->TopicIncarnationReports.validate(plan,report.toBuilder().removeActors(0).build()));
     }
     @Test void definitionRoundTripsAndFingerprintBindsExtentAndIdentity(){
-        var entry=Catalogue.instantiate("metadata.topic-incarnation","1",Map.of());var d=DefinitionEncoder.definition(entry);
+        var entry=Catalogue.instantiate("metadata.topic-incarnation","2",Map.of());var d=DefinitionEncoder.definition(entry);
         assertEquals(entry.actorWorkload().orElseThrow(),ActorWorkloadCodec.decode(d.getWorkload().getActorPlan()));
         assertDoesNotThrow(()->RemoteScenarios.toPlan(d,true));
         var changed=d.toBuilder();boolean found=false;

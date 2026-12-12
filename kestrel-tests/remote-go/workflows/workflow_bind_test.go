@@ -28,16 +28,16 @@ import (
 
 var (
 	// What the order publisher can perform and passes: experiments the host selects, none of which the binding knows by name.
-	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "2"}
-	heldHead          = reference{"produce.held-head-pipeline", "2"}
+	idempotentProduce = reference{"produce.before-apply-disconnect-idempotent", "3"}
+	heldHead          = reference{"produce.held-head-pipeline", "3"}
 	// The typed successors of the first catalogue's phase recipes (#525, S7c): the recipe a consumer once drove phase by phase is bound like any other.
-	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "9"}
-	leaderMoveRetry     = reference{"produce.leader-move-retry", "3"}
+	lostAcknowledgement = reference{"produce.after-apply-response-loss-retry", "10"}
+	leaderMoveRetry     = reference{"produce.leader-move-retry", "4"}
 	metadataIsolation   = reference{"metadata.late-topic-isolation", "2"}
-	unknownProducer     = reference{"produce.unknown-producer-recovery", "1"}
-	leaderMove          = reference{"produce.existing-client-leader-move", "2"}
+	unknownProducer     = reference{"produce.unknown-producer-recovery", "2"}
+	leaderMove          = reference{"produce.existing-client-leader-move", "3"}
 	// An experiment that demands what the product does not do: it is idempotent, and this one asks for a producer that is not.
-	plainProduce = reference{"produce.before-apply-disconnect-plain", "2"}
+	plainProduce = reference{"produce.before-apply-disconnect-plain", "3"}
 )
 
 func TestWorkflowBind_HostDrivenSession(t *testing.T) {

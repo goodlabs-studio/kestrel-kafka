@@ -11,13 +11,16 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorReadOracle;
+import studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.ActorWireOracle;
 import studio.goodlabs.kafka.kestrel.domain.assertion.Assertion;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
+import studio.goodlabs.kafka.kestrel.domain.identity.ActionRef;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActionEffects;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWireAdmission;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Derivation;
 import studio.goodlabs.kafka.kestrel.domain.scenario.InsertionSlot;
@@ -197,6 +200,19 @@ public final class ScenarioComposition {
             else if (a instanceof ActorWireOracle && wire.isPresent() && priorWire.map(a::equals).orElse(false)) assertions.set(i, wire.get());
         }
         if (read.isPresent() && assertions.stream().noneMatch(ActorReadOracle.class::isInstance)) assertions.add(read.get());
+        // An inserted send must be judged too: the outcomes the definition already states stay as they are, in their order, and each new send is
+        // required to be acknowledged (the common case), so the obligation only ever grows.
+        var sends = ClientOperationAdmission.oracle(after);
+        if (sends.isPresent()) {
+            var kept = new ArrayList<ClientOperationOracle.Expected>();
+            int at = -1;
+            for (int i = 0; i < assertions.size(); i++) if (assertions.get(i) instanceof ClientOperationOracle stated) { at = i; kept.addAll(stated.operations()); }
+            var judged = new HashSet<ActionRef>();
+            kept.forEach(e -> judged.add(e.action()));
+            for (var expected : sends.get().operations()) if (judged.add(expected.action())) kept.add(expected);
+            var merged = new ClientOperationOracle(kept);
+            if (at >= 0) assertions.set(at, merged); else assertions.add(merged);
+        }
         if (wire.isPresent() && assertions.stream().noneMatch(ActorWireOracle.class::isInstance)) assertions.add(wire.get());
     }
 

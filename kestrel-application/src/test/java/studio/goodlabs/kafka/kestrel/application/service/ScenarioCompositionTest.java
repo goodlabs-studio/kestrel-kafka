@@ -50,7 +50,7 @@ class ScenarioCompositionTest {
     private static final String REFUSED = "cannot be established as experiment-neutral for this definition; use a derived definition";
 
     private static PortableScenario catalogue() {
-        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "2", Map.of("topic", "orders")).definition();
+        return Catalogue.instantiate("produce.before-apply-disconnect-idempotent", "3", Map.of("topic", "orders")).definition();
     }
 
     private static final Footprint READER = Footprint.requests(1, 2, 3).onTopics("orders").openingConnection();
@@ -336,6 +336,26 @@ class ScenarioCompositionTest {
         assertTrue(names.contains(restated.name()), "restated by name, so judged as its own");
         assertFalse(names.contains(dropped.name()), "a base assertion not restated is not inherited: " + names);
         assertTrue(out.actorPlan().orElseThrow().ids().contains(ActionId.named("extra-write")));
+    }
+
+    @Test void anInsertedSendIsJudgedToo_andTheOutcomesTheBaseStatesAreKeptInTheirOrder() {
+        var base = slotted();
+        var extra = new PlannedAction(ActionId.named("extra-write"), new ActorWorkload.Produce("writer",
+                List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "extra")), 1000));
+        var judged = base.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)
+                .map(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::cast).findFirst().orElseThrow();
+        var mine = new StateInvariantOracle("two records or more", List.of(new StateInvariant.EndOffset("retry", PARTITION, Comparison.EXACTLY, 2)));
+        var derivation = Derivation.from(base).renamed("with-extra-write").insertActions(ActionRef.legacy(7), ScenarioExtension.Position.BEFORE, extra)
+                .assertThat(mine).restate(judged.name()).build();
+        var out = ScenarioComposition.derive(derivation, DIGEST);
+        var composed = out.scenario().assertions().stream().filter(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::isInstance)
+                .map(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.class::cast).toList();
+        assertEquals(1, composed.size());
+        var operations = composed.get(0).operations();
+        assertEquals(judged.operations(), operations.subList(0, judged.operations().size()), "what the base states stays, in its order");
+        assertEquals(List.of(new ActionRef(ActionId.named("extra-write"))), operations.subList(judged.operations().size(), operations.size()).stream().map(e -> e.action()).toList(),
+                "the inserted send is judged");
+        assertEquals(studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED, operations.get(operations.size() - 1).outcome());
     }
 
     @Test void aDerivationMustBeRenamedAndOnlyRestatesAssertionsTheBaseHas() {
