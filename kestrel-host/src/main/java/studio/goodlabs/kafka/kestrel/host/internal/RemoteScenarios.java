@@ -1201,6 +1201,28 @@ final class RemoteScenarios {
                 return new StateInvariant.OffsetsNeverRegressed(binding.apply(regressed.getBefore()), binding.apply(regressed.getAfter()),
                         partitionOf(regressed.hasPartition(), regressed.getPartition(), binding));
             }
+            case COORDINATOR_IS: {
+                var x = spec.getCoordinatorIs();
+                if (!x.hasBroker()) throw new IllegalArgumentException("a coordinator invariant states its broker (0 is a real claim, so not set is not 0)");
+                return new StateInvariant.CoordinatorIs(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()), x.getBroker(),
+                        x.getWitnessesList().stream().map(binding).toList());
+            }
+            case COORDINATOR_CHANGED: {
+                var x = spec.getCoordinatorChanged();
+                return new StateInvariant.CoordinatorChanged(studio.goodlabs.kafka.kestrel.definition.internal.ActorWorkloadCodec.coordinatorKind(x.getKind()), binding.apply(x.getKey()),
+                        binding.apply(x.getBefore()), binding.apply(x.getAfter()));
+            }
+            case TRANSACTION_CLOSED: {
+                var x = spec.getTransactionClosed();
+                return new StateInvariant.TransactionClosed(binding.apply(x.getWitness()), binding.apply(x.getTransactionalId()));
+            }
+            case GROUP_MEMBERS: {
+                var x = spec.getGroupMembers();
+                if (!x.hasCount() || x.getRelation() == RemoteProto.MembershipRelation.MEMBERSHIP_RELATION_UNSPECIFIED || x.getRelation() == RemoteProto.MembershipRelation.UNRECOGNIZED)
+                    throw new IllegalArgumentException("missing membership expectation");
+                return new StateInvariant.GroupMembers(binding.apply(x.getGroup()), binding.apply(x.getWitness()), x.getCount(), binding.apply(x.getPrevious()),
+                        StateInvariant.MembershipRelation.valueOf(x.getRelation().name().substring("MEMBERSHIP_RELATION_".length())), binding.apply(x.getHeartbeatAfter()));
+            }
             default:
                 throw new IllegalArgumentException("an invariant states no kind");
         }

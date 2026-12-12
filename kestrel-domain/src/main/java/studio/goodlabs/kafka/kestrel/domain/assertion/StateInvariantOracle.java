@@ -61,6 +61,14 @@ public final class StateInvariantOracle implements EvidenceAssertion {
         return witnesses;
     }
 
+    /** What every assertion over witnesses needs, and what each invariant needs of the backend beyond reading its witnesses. */
+    @Override
+    public java.util.Set<studio.goodlabs.kafka.kestrel.domain.capability.CapabilityRequirement> requires() {
+        var required = new java.util.LinkedHashSet<>(EvidenceAssertion.super.requires());
+        invariants.forEach(invariant -> required.addAll(invariant.capabilities()));
+        return java.util.Set.copyOf(required);
+    }
+
     @Override
     public AssertionResult evaluate(Evidence evidence) {
         List<String> violations = new ArrayList<>();

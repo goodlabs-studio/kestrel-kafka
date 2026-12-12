@@ -4202,7 +4202,31 @@ message StateInvariantSpec {
     OpenConnectionsInvariant open_connections = 9; // scenario.assert.connection-count.v1
     TopicIdentityUnchangedInvariant topic_identity_unchanged = 7; // scenario.native-producer.v1
     TopicLayoutInvariant topic_layout = 6; // scenario.native-admin.v1
+    // The four kinds below carry the facts of the coordinator, transaction-state and group-state oracles as generic invariants (#525, S18); a
+    // definition that uses one requires scenario.state-invariants.v1.
+    CoordinatorIsInvariant coordinator_is = 10;
+    CoordinatorChangedInvariant coordinator_changed = 11;
+    TransactionClosedInvariant transaction_closed = 12;
+    GroupMembersInvariant group_members = 13;
   }
+}
+
+// The coordinator of key (a group or a transactional id, by kind) is broker at every named topology witness. With more than one witness they are
+// placed against each other by their frontiers, in the order named, so "at both frontiers" names both.
+message CoordinatorIsInvariant { CoordinatorKind kind = 1; string key = 2; optional int32 broker = 3; repeated string witnesses = 4; }
+// The coordinator of key is not the same broker at before as at after (read later, by frontier).
+message CoordinatorChangedInvariant { CoordinatorKind kind = 1; string key = 2; string before = 3; string after = 4; }
+// The transactional id has no open transaction at the witness: empty or a completed abort, with no start time and no partition.
+message TransactionClosedInvariant { string witness = 1; string transactional_id = 2; }
+// The group has exactly count members at witness (stable when it has any), related as stated to the members at previous (empty exactly for ANY),
+// and, when heartbeat_after names a witness, its sole member is the member identity of the group's last SyncGroup or Heartbeat after that witness.
+message GroupMembersInvariant {
+  string group = 1;
+  string witness = 2;
+  optional uint32 count = 3;
+  string previous = 4;
+  MembershipRelation relation = 5;
+  string heartbeat_after = 6;
 }
 
 message LeaderIsInvariant { string witness = 1; TopicPartitionRef partition = 2; optional int32 broker = 3; }
