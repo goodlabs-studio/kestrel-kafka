@@ -26,6 +26,7 @@ import studio.goodlabs.kafka.kestrel.api.spi.KestrelBootstrap;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.EvidenceExport;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioResult;
 import studio.goodlabs.kafka.kestrel.host.RunLimits;
 import studio.goodlabs.kafka.kestrel.host.wire.RemoteProto;
@@ -522,7 +523,7 @@ final class HostRuns {
             this.id = id;
             this.launch = launch;
             this.plan = launch.plan();
-            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), change -> {
+            control = new ExternalWorkloadControl<>(this, plan.scenario().compatibility().client(), plan.barriers(), ElapsedIntervals.totalMillis(plan.actorWorkload()), change -> {
                 if (change instanceof ExternalWorkloadControl.EndpointsPublished published) {
                     append(RemoteProto.RunEvent.newBuilder().setEndpointsPublished(
                             RemoteProto.EndpointsPublished.newBuilder().addAllBootstrapServers(published.addresses())));

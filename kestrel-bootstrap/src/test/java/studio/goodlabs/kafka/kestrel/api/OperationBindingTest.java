@@ -54,14 +54,20 @@ class OperationBindingTest {
     private static final ActorReadReport.ObservedRecord SENT = new ActorReadReport.ObservedRecord("plain", 0, 0, null, "v");
 
     /** open, send, pause at "cut", read back, close: the operations of a recipe the binding below knows nothing about. */
-    private static PortableScenario definition(Duration deadline, List<String> interventions) {
+    private static PortableScenario definition(Duration deadline, List<String> interventions) { return definition(deadline, interventions, List.of()); }
+
+    /** The same recipe with {@code between} performed after the send and before the checkpoint. */
+    private static PortableScenario definition(Duration deadline, List<String> interventions, List<ActorWorkload.Action> between) {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1));
-        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), List.of(
+        var actions = new java.util.ArrayList<ActorWorkload.Action>(List.of(
                 new ActorWorkload.Open("writer"),
-                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v"))),
+                new ActorWorkload.Produce("writer", List.of(new ActorWorkload.Record(new ActorWorkload.Fixed(0), "v")))));
+        actions.addAll(between);
+        actions.addAll(List.of(
                 new ActorWorkload.Checkpoint("cut"),
                 new ActorWorkload.Readback(ReadIsolation.READ_UNCOMMITTED, List.of(new Catalogue.ExpectedRecord(0, 0, null, "v"))),
-                new ActorWorkload.Close("writer")), interventions);
+                new ActorWorkload.Close("writer")));
+        var plan = PlanBuilder.legacy("plain", List.of(ActorWorkload.Actor.producer("writer", 1)), actions, interventions);
         var steps = List.<Step>of(new Step.StartWorkload(), new Step.AwaitWorkloadCheckpoint("cut"), new Step.ResumeWorkload("cut"), new Step.AwaitWorkload());
         var scenario = new Scenario("operation-binding", spec, Set.of(), steps, List.of(ActorReadAdmission.oracle(plan).orElseThrow()), deadline);
         return new PortableScenario(scenario, new WorkloadContract.ActorPlan(plan));
@@ -158,6 +164,24 @@ class OperationBindingTest {
             assertEquals(1, binding.opened.get());
             assertEquals(1, binding.closed.get());
             assertTrue(result.report().isPresent() && result.judgedEvidence().isPresent());
+        });
+    }
+
+    /** A bare wait is the engine's: it is admitted without any capability of the binding, never invoked on it, and its measured time is in the evidence. */
+    @Test void aBareWaitIsPerformedByTheEngineSoTheBindingNeedsNoCapabilityForItAndIsNeverInvokedForIt() throws Exception {
+        withKestrel((kestrel, backend, target) -> {
+            var binding = new Script();
+            var definition = definition(Duration.ofSeconds(20), List.of(), List.of(new ActorWorkload.WaitInterval(200)));
+            assertTrue(binding.unsupported(definition, target).isEmpty(), "a binding is asked to perform operations, and a wait is not one");
+            var result = kestrel.scenarios().run(ExecutionRequest.of(definition).on(target).operations(binding), BOUND);
+            assertInstanceOf(ScenarioOutcome.Passed.class, result.scenario().outcome());
+            assertEquals(4, binding.calls.size(), "open, send, read back, close: the wait is not among them: " + binding.calls);
+            assertTrue(binding.calls.stream().noneMatch(call -> call.contains("WaitInterval")), binding.calls.toString());
+            var report = (studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservationBundle) result.report().orElseThrow();
+            var intervals = report.find(studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport.class).orElseThrow().intervals();
+            assertEquals(1, intervals.size());
+            assertEquals(200, intervals.get(0).requestedMillis());
+            assertTrue(intervals.get(0).elapsedMillis() >= 200, "the engine measured the wait on the run's own (here real) clock: " + intervals);
         });
     }
 

@@ -71,7 +71,7 @@ public final class ActorReportContract {
                 || a instanceof ResolveTransaction || a instanceof SettleTransaction || a instanceof RecoverTransaction
                 || a instanceof WirePartitionRead || ActorReadAdmission.supports(a) || ActorWireAdmission.supports(a) || ControlLaneAdmission.supports(a) || NativeConsumerAdmission.supports(a) || ProtocolExchangeAdmission.supports(a) || ProducerOutcomeAdmission.supports(a) || ClientOperationAdmission.supports(a) || ordinalOnly(a);
     }
-    /** Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
+    /** {@code WaitInterval} needs no receipt of a performer: the engine performs it and measures its time ({@link ElapsedIntervals}). Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
      * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
     private static boolean ordinalOnly(Action a) {
         return ordinalOnlyByDesign(a) || a instanceof BeginTransaction

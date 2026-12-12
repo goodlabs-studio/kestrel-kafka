@@ -35,7 +35,8 @@ import studio.goodlabs.kafka.kestrel.domain.cluster.ClusterSecurity;
  * exactly as the plan derives it. The contract rejects a definition that omits one rather than deriving it: the definition digest then
  * always names the assertions that judge the run, and no derived-versus-explicit pair of definitions can differ in identity.
  * Catalogue construction states the assertions explicitly. Actions that remain completion ordinals (a native Produce, SeedRecord,
- * Begin/End/AbandonTransaction, Metadata, WaitInterval) claim no response and are scheduled to #526.
+ * Begin/End/AbandonTransaction, Metadata) claim no response and are scheduled to #526. The elapsed-time obligations (WaitInterval and the observation
+ * intervals) are judged by the engine for every definition, because the engine measures them ({@link ElapsedIntervals}), so no definition can declare one that is not judged.
  */
 public record PortableScenario(Scenario scenario, WorkloadContract workload, List<InsertionSlot> slots, Optional<Lineage> lineage) {
     /** A definition that declares no insertion slot and was not composed from another. */

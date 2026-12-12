@@ -1,0 +1,7 @@
+experiment produce.held-head-pipeline 2
+digest sha-256:823144875b8278834ffe2c5487547bcbf39da5e98a28105b22a96077760ddc68
+outcome INVALID
+lane arrived:warm
+lane resumed:warm
+lane arrived:head
+lane resumed:head

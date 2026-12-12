@@ -15,11 +15,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import studio.goodlabs.kafka.kestrel.application.port.out.WorkloadDriver;
 import studio.goodlabs.kafka.kestrel.application.service.ExternalWorkloadControl;
 import studio.goodlabs.kafka.kestrel.application.service.ScenarioValidation;
 import studio.goodlabs.kafka.kestrel.application.service.StepScenarioRunner;
+import studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.compatibility.ClientProfile;
 import studio.goodlabs.kafka.kestrel.domain.identity.ActionId;
@@ -29,6 +31,7 @@ import studio.goodlabs.kafka.kestrel.domain.scenario.ActionInputs;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorBinding;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorWorkload;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
 
@@ -159,7 +162,7 @@ public final class ManagedActorExecution {
         if (refusal.isPresent()) return unsupported("executor.unsupported", refusal.orElseThrow(), before);
         if (hosting.inputsOnly()) {
             var unprojectable = plan.actions().stream()
-                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ActionInputs.projectable(p.action()))
+                    .filter(p -> !(p.action() instanceof ActorWorkload.Checkpoint) && !ElapsedIntervals.enginePerformed(p.action()) && !ActionInputs.projectable(p.action()))
                     .map(p -> p.id().value() + " (" + p.action().getClass().getSimpleName() + ")").toList();
             if (!unprojectable.isEmpty())
                 return unsupported("executor.no-inputs-only-form", "actions " + unprojectable
@@ -210,6 +213,8 @@ public final class ManagedActorExecution {
                 long started = System.nanoTime();
                 final ActorReportContract.Completion completion;
                 var done = new ArrayList<ActionId>();
+                var time = checkpoints.time();
+                var intervals = new ArrayList<IntervalReport.Interval>();
                 try (var session = binding.open(plan, endpoints, context)) {
                     for (var planned : plan.actions()) {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted");
@@ -220,11 +225,24 @@ public final class ManagedActorExecution {
                             run.lane().arrived(checkpoint.name());
                             checkpoints.checkpoint(checkpoint.name());
                             run.lane().resumed(checkpoint.name());
-                        } else session.execute(planned.id(), hosting.inputsOnly() ? ActionInputs.of(action) : action);
+                        } else if (ElapsedIntervals.enginePerformed(action)) {
+                            // The engine performs the bare interval itself, on the run's own clock; no binding is handed it and none can report it.
+                            long requested = ElapsedIntervals.requestedMillis(action).orElseThrow();
+                            long begin = time.nanoTime();
+                            time.sleepUntil(begin + TimeUnit.MILLISECONDS.toNanos(requested));
+                            intervals.add(measured(planned.id(), requested, time.nanoTime() - begin));
+                        } else {
+                            long begin = time.nanoTime();
+                            session.execute(planned.id(), hosting.inputsOnly() ? ActionInputs.of(action) : action);
+                            // An observation interval is performed by the binding and measured by the engine around the call: a binding that
+                            // returns early cannot make the time pass by reporting that it did.
+                            var requested = ElapsedIntervals.requestedMillis(action);
+                            if (requested.isPresent()) intervals.add(measured(planned.id(), requested.getAsInt(), time.nanoTime() - begin));
+                        }
                         done.add(planned.id());
                     }
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted before completion");
-                    completion = admitted(plan, done, session.reports(), hosting);
+                    completion = admitted(plan, done, session.reports(), intervals, hosting);
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException("actor execution interrupted during cleanup");
                 // The projection and the full typed completion are one admitted claim.
@@ -258,13 +276,32 @@ public final class ManagedActorExecution {
         run.lane().interventionRecorded(checkpoint);
     }
 
-    /** Admits what the binding reported against the plan. A consumer's binding that omits or misattributes a receipt makes the run {@code Invalid}. */
-    private static ActorReportContract.Completion admitted(ActorWorkload plan, List<ActionId> done, List<WorkloadObservations> reports, Hosting hosting) {
+    /**
+     * The engine's measurement of one interval action. An interval that ended before the time the plan declared is an obligation the performer did
+     * not meet, however it reports itself: the run is {@code Invalid}, never a pass. The measurement is the engine's own, so a binding cannot supply it.
+     */
+    private static IntervalReport.Interval measured(ActionId action, long requestedMillis, long elapsedNanos) {
+        long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+        if (elapsedNanos < TimeUnit.MILLISECONDS.toNanos(requestedMillis))
+            throw new WorkloadDriver.Rejected("action '" + action + "' declares an interval of " + requestedMillis + " ms and the engine measured " + elapsedMillis
+                    + " ms between invoking it and its completion: an elapsed-time obligation is measured by the engine and cannot be met by reporting it");
+        return new IntervalReport.Interval(action, requestedMillis, elapsedMillis);
+    }
+
+    /**
+     * Admits what the binding reported against the plan, then adds the engine's own interval measurements to the completion. A consumer's binding
+     * that omits or misattributes a receipt makes the run {@code Invalid}; an interval report is never part of what a binding may report.
+     */
+    private static ActorReportContract.Completion admitted(ActorWorkload plan, List<ActionId> done, List<WorkloadObservations> reports,
+            List<IntervalReport.Interval> intervals, Hosting hosting) {
         try {
             var completion = new ActorReportContract.Completion(done, plan.actors().stream().map(ActorWorkload.Actor::id).toList(),
                     Objects.requireNonNull(reports, "the binding returned no report list"));
             ActorReportContract.validateJava(plan, completion);
-            return completion;
+            if (intervals.isEmpty()) return completion;
+            var all = new ArrayList<>(completion.reports());
+            all.add(new IntervalReport(intervals));
+            return new ActorReportContract.Completion(done, completion.actors(), all);
         } catch (IllegalArgumentException | NullPointerException inadmissible) {
             if (hosting.inputsOnly()) throw new WorkloadDriver.Rejected(inadmissible.getMessage(), inadmissible);
             throw inadmissible;

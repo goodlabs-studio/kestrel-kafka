@@ -32,19 +32,23 @@ type equivalent struct {
 	resilient bool
 	// unreported is the consumer's defect of answering a repeated exact Metadata request from its own cache and reporting nothing of it.
 	unreported bool
+	// impatient is the defect of not observing a quiet interval and reporting the whole of it, which the engine, measuring the time, must refuse.
+	impatient bool
 }
 
 var equivalents = []equivalent{
-	{"idempotent-produce", idempotentProduce, true, false},
-	{"held-head-pipeline", heldHead, true, false},
-	{"unknown-producer-recovery", unknownProducer, true, false},
-	{"existing-client-leader-move", leaderMove, true, false},
-	{"idempotent-produce-defective", idempotentProduce, false, false},
-	{"lost-acknowledgement-retry", lostAcknowledgement, true, false},
-	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false},
-	{"leader-move-retry", leaderMoveRetry, true, false},
-	{"metadata-isolation", metadataIsolation, true, false},
-	{"metadata-isolation-unreported", metadataIsolation, true, true},
+	{"idempotent-produce", idempotentProduce, true, false, false},
+	{"held-head-pipeline", heldHead, true, false, false},
+	// Elapsed time is the engine's (S16): the same experiment bound to a publisher that returns at once from its quiet interval is Invalid.
+	{"held-head-pipeline-impatient", heldHead, true, false, true},
+	{"unknown-producer-recovery", unknownProducer, true, false, false},
+	{"existing-client-leader-move", leaderMove, true, false, false},
+	{"idempotent-produce-defective", idempotentProduce, false, false, false},
+	{"lost-acknowledgement-retry", lostAcknowledgement, true, false, false},
+	{"lost-acknowledgement-retry-defective", lostAcknowledgement, false, false, false},
+	{"leader-move-retry", leaderMoveRetry, true, false, false},
+	{"metadata-isolation", metadataIsolation, true, false, false},
+	{"metadata-isolation-unreported", metadataIsolation, true, true, false},
 }
 
 func refText(ref *remotev1.ActionRef) string {
@@ -137,6 +141,9 @@ func TestEquivalence_TheGoRemoteBindingIsJudgedLikeTheJavaLocalBinding(t *testin
 		publisher := rb.NewOrderPublisher(experiment.resilient)
 		if experiment.unreported {
 			publisher.CacheMetadata()
+		}
+		if experiment.impatient {
+			publisher.Impatient()
 		}
 		binding := publisher.Binding()
 		d := s.instantiate(t, experiment.ref)

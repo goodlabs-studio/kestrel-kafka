@@ -53,9 +53,15 @@ class RemoteBindingEquivalenceTest {
 
     private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> publisher(boolean resilient) { return () -> new OrderPublisherBinding(resilient); }
 
+    /** The negative control of the time the engine measures: a publisher that does not observe the quiet interval it is asked to, yet reports the whole of it. */
+    private static java.util.function.Supplier<studio.goodlabs.kafka.kestrel.api.OperationBinding> impatientPublisher() { return () -> new OrderPublisherBinding(true, true); }
+
     private static final List<Case> CASES = List.of(
             new Case("idempotent-produce", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), publisher(true)),
             new Case("held-head-pipeline", new Catalogue.Reference("produce.held-head-pipeline", "2"), publisher(true)),
+            // Elapsed time is the engine's (S16): the quiet interval of this experiment is measured around the invocation, so the same experiment bound to a publisher
+            // that returns at once is Invalid, however much time its own receipt says went by.
+            new Case("held-head-pipeline-impatient", new Catalogue.Reference("produce.held-head-pipeline", "2"), impatientPublisher()),
             new Case("unknown-producer-recovery", new Catalogue.Reference("produce.unknown-producer-recovery", "1"), publisher(true)),
             new Case("existing-client-leader-move", new Catalogue.Reference("produce.existing-client-leader-move", "2"), publisher(true)),
             new Case("idempotent-produce-defective", new Catalogue.Reference("produce.before-apply-disconnect-idempotent", "2"), publisher(false)),

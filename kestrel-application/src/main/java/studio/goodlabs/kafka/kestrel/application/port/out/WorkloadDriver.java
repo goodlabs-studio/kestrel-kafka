@@ -63,6 +63,32 @@ public interface WorkloadDriver {
 
         /** Declare all workload traffic quiescent and wait for explicit permission to resume. */
         void checkpoint(String name) throws InterruptedException;
+
+        /**
+         * The run's own time, the one its deadlines are measured against: what an engine uses to perform and to measure an elapsed-time
+         * obligation (operation and evidence algebra F7). It is the engine's, never the workload's claim; a run under test is given a
+         * clock the test controls, so an interval passes by advancing it and not by waiting.
+         */
+        default RunTime time() { return RunTime.SYSTEM; }
+    }
+
+    /** The monotonic time of one run and the one wait an engine performs on it. */
+    interface RunTime {
+        /** The system clock, for a run that was not given another. */
+        RunTime SYSTEM = new RunTime() {
+            @Override public long nanoTime() { return System.nanoTime(); }
+
+            @Override public void sleepUntil(long deadlineNanos) throws InterruptedException {
+                long left;
+                while ((left = deadlineNanos - System.nanoTime()) > 0) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(left);
+            }
+        };
+
+        /** A monotonic reading; only differences between two readings of one run mean anything. */
+        long nanoTime();
+
+        /** Returns once {@link #nanoTime()} has reached {@code deadlineNanos} (an absolute reading of this run's time); an interrupt ends the wait. */
+        void sleepUntil(long deadlineNanos) throws InterruptedException;
     }
 
     /** A workload that participates in the same execution lifecycle, with intermediate checkpoints. */
