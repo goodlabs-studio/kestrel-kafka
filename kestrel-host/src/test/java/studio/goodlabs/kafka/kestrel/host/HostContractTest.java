@@ -10346,4 +10346,77 @@ class HostContractTest {
                     .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         }
     }
+    /** A plan whose one interval is {@code millis} of the host's clock: open, a bare wait, close. */
+    private static RemoteProto.ScenarioDefinition intervalDefinition(String name, int millis) {
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(boundAction("open-writer").setOpen(writer()))
+                .addActions(boundAction("settle").setWaitInterval(RemoteProto.ActorWaitInterval.newBuilder().setDurationMillis(millis)))
+                .addActions(boundAction("close-writer").setClose(writer()));
+        return definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+    }
+
+    @Test
+    void c256_aCompletionOfAWorkloadTheConsumerRanItselfIsRefusedUntilTheIntervalsOfItsPlanHavePassedOnTheHostsClockWhateverItReports() {
+        java.util.function.BiFunction<String, RemoteProto.ScenarioDefinition, String> start = (key, definition) -> {
+            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures())
+                    .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native"));
+            String id = runIdOf(principal.scenarios.createRun(request.build()));
+            awaitPublished(id);
+            backend.last().request();
+            return id;
+        };
+        var completion = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of("open-writer", "settle", "close-writer").map(n -> idRef(n)).toList())
+                .addActors(RemoteProto.ActorObservation.newBuilder().setActor("writer")).build();
+
+        // a plan that declares a minute: the consumer says it is done at once, which no clock can make true. Refused, the run unchanged and still waiting.
+        String early = start.apply("c255-early", intervalDefinition("c255-early", 60_000));
+        assertThat(refusedWith(() -> reportActorCompletion(early, completion))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(early).getState()).as("a refused completion changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        assertThat(refusedWith(() -> reportActorCompletion(early, completion))).as("and the same claim is refused again").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        cancel(early);
+        assertThat(awaitTerminal(early).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_CANCELLED);
+
+        // the same claim, once the declared time has really passed since the workload was activated, is admitted: the obligation is time, not the report
+        String later = start.apply("c255-later", intervalDefinition("c255-later", 100));
+        outwait(110);
+        reportActorCompletion(later, completion);
+        assertThat(RUNS.isRunPass(awaitTerminal(later))).isTrue();
+    }
+
+    @Test
+    void c257_aBareWaitIsPerformedByTheHostAndNeverHandedToTheConsumerAndAnObservationIntervalThatTheConsumerReturnsFromEarlyIsInvalidHoweverItReportsItsElapsedTime() {
+        // a wait is the engine's: the consumer declares only the operations of the plan it performs, is invoked for them alone, and the run passes
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
+        String waiting = createBound("c256-wait", intervalDefinition("c256-wait", 150), declaration);
+        var handed = serve(attach(waiting, 1, "process-1"), new java.util.HashMap<>(), invoke -> null);
+        assertThat(handed.stream().map(RemoteProto.BindingInvoke::getInvocationId).map(id -> id.replaceAll("^[^/]*/", "")).toList()).containsExactly("open-writer", "close-writer");
+        assertThat(RUNS.isRunPass(awaitTerminal(waiting))).isTrue();
+
+        // an observation interval is the consumer's to perform and the host's to measure: a consumer that says it observed for a minute and returned at once is INVALID
+        var plan = RemoteProto.ActorWorkload.newBuilder().setTopic("t")
+                .addActors(RemoteProto.WorkloadActor.newBuilder().setId("writer").setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_PRODUCER).setMaxInflight(1))
+                .addActions(boundAction("open-writer").setOpen(writer()))
+                .addActions(boundAction("queue").setQueueProduce(RemoteProto.ActorProduce.newBuilder().setActor("writer")
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(boundAction("quiet").setNoAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(60_000)))
+                .addActions(boundAction("acks").setAwaitAcks(RemoteProto.ActorWait.newBuilder().setActor("writer").setTimeoutMillis(5_000)))
+                .addActions(boundAction("close-writer").setClose(writer()));
+        var definition = definition("c256-quiet").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(plan)).build();
+        var quietDeclaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("queue_produce").addOperations("no_acks").addOperations("await_acks")
+                .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
+        String impatient = createBound("c256-impatient", definition, quietDeclaration);
+        serve(attach(impatient, 1, "process-1"), new java.util.HashMap<>(), invoke -> {
+            if (!invoke.getRequest().hasNoAcks()) return null;
+            // the receipt of the quiet interval, with the full minute claimed: the claim is not the obligation
+            return RemoteProto.ActorCompletionReport.newBuilder().addControlReceipts(RemoteProto.ActorControlReceipt.newBuilder().setAction(idRef("quiet"))
+                    .setQuiet(RemoteProto.ActorQuietCallbacks.newBuilder().setActor("writer").setElapsedNanos(60_000_000_000L).setCompletions(0))).build();
+        });
+        var invalid = awaitTerminal(impatient);
+        assertThat(invalid.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(RUNS.isRunPass(invalid)).isFalse();
+        assertThat(invalid.getOutcome().getDetail()).contains("an elapsed-time obligation is measured by the engine");
+    }
 }

@@ -60,6 +60,16 @@ class OperationBindingTest {
 
     /** The same experiment, stating what the send is required to have done: acknowledged, or failed. */
     private static PortableScenario definition(Duration deadline, List<String> interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome sendOutcome) {
+        return definition(deadline, interventions, sendOutcome, List.of());
+    }
+
+    /** The same recipe with {@code between} performed after the send and before the checkpoint. */
+    private static PortableScenario definition(Duration deadline, List<String> interventions, List<ActorWorkload.Action> between) {
+        return definition(deadline, interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome.ACKNOWLEDGED, between);
+    }
+
+    private static PortableScenario definition(Duration deadline, List<String> interventions, studio.goodlabs.kafka.kestrel.domain.assertion.ClientOperationOracle.Outcome sendOutcome,
+            List<ActorWorkload.Action> between) {
         var spec = new ClusterSpecification(1, List.of(new TopicSpec("plain", 1)), KafkaTarget.of(4, 1));
         var actions = new java.util.ArrayList<ActorWorkload.Action>(List.of(
                 new ActorWorkload.Open("writer"),

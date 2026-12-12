@@ -29,7 +29,7 @@ func intervalDefinition(name string, millis uint32) *remotev1.ScenarioDefinition
 
 // S16: elapsed time is the engine's, never a consumer's claim. A workload the consumer ran itself cannot complete before the intervals of its plan have
 // passed on the host's clock, whatever the completion says.
-func TestC255_aCompletionOfAWorkloadTheConsumerRanItselfIsRefusedUntilTheIntervalsOfItsPlanHavePassedOnTheHostsClockWhateverItReports(t *testing.T) {
+func TestC256_aCompletionOfAWorkloadTheConsumerRanItselfIsRefusedUntilTheIntervalsOfItsPlanHavePassedOnTheHostsClockWhateverItReports(t *testing.T) {
 	f := newFixture(t)
 	features := f.hostFeatures(t)
 	start := func(key string, d *remotev1.ScenarioDefinition) string {
@@ -72,7 +72,7 @@ func TestC255_aCompletionOfAWorkloadTheConsumerRanItselfIsRefusedUntilTheInterva
 }
 
 // S16: the host performs a bare wait itself, and measures the intervals a binding performs.
-func TestC256_aBareWaitIsPerformedByTheHostAndNeverHandedToTheConsumerAndAnObservationIntervalThatTheConsumerReturnsFromEarlyIsInvalidHoweverItReportsItsElapsedTime(t *testing.T) {
+func TestC257_aBareWaitIsPerformedByTheHostAndNeverHandedToTheConsumerAndAnObservationIntervalThatTheConsumerReturnsFromEarlyIsInvalidHoweverItReportsItsElapsedTime(t *testing.T) {
 	f := newFixture(t)
 	// a wait is the engine's: the consumer declares only the operations of the plan it performs, is invoked for them alone, and the run passes
 	waiting := f.createBound(t, "c256-wait", intervalDefinition("c256-wait", 150), boundDeclaration(false, "open", "close"))

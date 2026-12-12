@@ -50,7 +50,7 @@ func readWindow(t *testing.T, bootstrap string, d time.Duration) ([]*remotev1.Ac
 	return seen, uint64(time.Since(started).Milliseconds())
 }
 
-// outwait lets d of the real clock pass. The host measures the elapsed-time obligations of a plan on its own clock (slice S16, row C255) and no test
+// outwait lets d of the real clock pass. The host measures the elapsed-time obligations of a plan on its own clock (slice S16, row C256) and no test
 // controls a real host's clock, so a test whose subject is not time but whose plan declares an interval waits it out from the point at which it saw the
 // workload activated: the intrinsic real-time behaviour under test, never a guess about another goroutine.
 func outwait(d time.Duration) {
