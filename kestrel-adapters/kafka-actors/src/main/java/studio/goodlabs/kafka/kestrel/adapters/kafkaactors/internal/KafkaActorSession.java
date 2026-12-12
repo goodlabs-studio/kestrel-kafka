@@ -64,6 +64,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     private final Map<String, KafkaConsumer<byte[],byte[]>> readers = new LinkedHashMap<>();
     private final Set<String> closed = new HashSet<>();
     private final List<ControlLaneReport.Receipt> controls = new ArrayList<>();
+    private final List<ClientOperationReport.Receipt> sends = new ArrayList<>();
     private final List<ProducerOutcomeReport.Receipt> outcomes = new ArrayList<>();
     private final List<NativeConsumerReport.Receipt> polls = new ArrayList<>();
     private final List<NamedLogReadReport.Read> reads = new ArrayList<>();
@@ -1214,13 +1215,14 @@ public final class KafkaActorSession implements OperationBinding.Session {
         return new GroupInput(consumer);
     }
     /** An independent native producer places one input record where the plan says; its acknowledgement is the only claim. */
-    private void seedRecord(SeedRecord a) throws Exception {
+    private void seedRecord(ActionId ordinal, SeedRecord a) throws Exception {
         var config = common("seed-" + a.topic());
         config.put("acks", "all");
         config.put("max.block.ms", a.timeoutMillis());
         try (var seed = new KafkaProducer<byte[],byte[]>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
             var metadata = seed.send(new ProducerRecord<>(a.topic(), a.partition(), null, bytes(a.value()))).get(a.timeoutMillis(), TimeUnit.MILLISECONDS);
             require(metadata.partition() == a.partition() && metadata.offset() >= 0, "the seed was acknowledged at another position");
+            sends.add(new ClientOperationReport.Seeded(ordinal, new ClientOperationReport.Ack(a.topic(), metadata.partition(), metadata.offset(), null, a.value(), "")));
         }
     }
     /** Consume the declared input and send its declared result inside the open transaction; the offset is staged at the end. */
@@ -1521,7 +1523,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof PartitionedOffsetCommit a) partitionedOffsets(ordinal, a.actor(), a.checks(), true, a.timeoutMillis());
         else if (action instanceof PartitionedOffsetFetch a) partitionedOffsets(ordinal, a.actor(), a.checks(), false, a.timeoutMillis());
         else if (action instanceof ResolveTransaction a) resolveTransaction(ordinal, a);
-        else if (action instanceof SeedRecord a) seedRecord(a);
+        else if (action instanceof SeedRecord a) seedRecord(ordinal, a);
         else if (action instanceof OpenGroupConsumer a) openGroupConsumer(a);
         else if (action instanceof CommitRecord a) commitRecord(ordinal, a);
         else if (action instanceof OpenRawProducer a) openRawProducer(a);
@@ -1562,7 +1564,12 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof AbandonTransaction a) abandon(a);
         else if (action instanceof Produce a) {
             var deadline = new Deadline(a.timeoutMillis() == 0 ? DEFAULT_SEND_MILLIS : a.timeoutMillis());
-            for (var r : a.records()) send(writer(a.actor()),plan.topic(),r,deadline);
+            var acks = new ArrayList<ClientOperationReport.Ack>();
+            for (var r : a.records()) {
+                var meta = send(writer(a.actor()),plan.topic(),r,deadline);
+                acks.add(new ClientOperationReport.Ack(meta.topic(), meta.partition(), meta.offset(), r.key(), r.value(), ""));
+            }
+            sends.add(new ClientOperationReport.Produced(ordinal, a.actor(), acks));
         } else if (action instanceof QueueProduce a) { for (var r : a.records()) writer(a.actor()).queue(plan.topic(),r); }
         else if (action instanceof AwaitAcks a) controls.add(new ControlLaneReport.Acknowledged(ordinal,a.actor(),identifiedWriter(a.actor()).await(a.timeoutMillis())));
         else if (action instanceof NoAcks a) controls.add(writer(a.actor()).quiet(ordinal,a.actor(),a.durationMillis()));
@@ -1586,6 +1593,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
     @Override public List<WorkloadObservations> reports() {
         require(writers.isEmpty() && readers.isEmpty() && wires.isEmpty() && admins.isEmpty() && members.isEmpty() && groupWires.isEmpty() && txnWires.isEmpty() && closed.equals(declarations.keySet()), "not all declared actors were closed");
         var result = new ArrayList<WorkloadObservations>();
+        if (!sends.isEmpty()) result.add(new ClientOperationReport(sends));
         if (!controls.isEmpty()) result.add(new ControlLaneReport(controls));
         if (!outcomes.isEmpty()) result.add(new ProducerOutcomeReport(outcomes));
         if (!polls.isEmpty()) result.add(new NativeConsumerReport(polls, Map.copyOf(terminalErrors)));

@@ -4970,7 +4970,36 @@ message ActorCompletionReport {
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
   // lookups). Omitting one is never a pass: the run is INVALID.
   repeated ActorWireObservation wire_responses = 7;
+  // Feature scenario.client-operation-receipts.v1: what the client actually did for each Produce and SeedRecord action the plan declares: the record
+  // it sent and the offset it was acknowledged at, or the error it saw. Omitting one is never a pass: the run is INVALID (a skipped operation).
+  repeated ActorClientOperationReceipt operation_receipts = 8;
   reserved 1; reserved "completed_actions";
+}
+
+// Feature scenario.client-operation-receipts.v1. The receipt of the Produce or SeedRecord action `action`. The client reports what it did, never a
+// belief that an expectation held: a Produce reports one record per record of the action, in order; a SeedRecord reports its one record.
+message ActorClientOperationReceipt {
+  ActionRef action = 101 [(legacy_ordinal) = {name: "action_ordinal" number: 1}];
+  oneof operation {
+    ActorProduceReceipt produce = 2;
+    ActorSeedReceipt seed = 3;
+  }
+  reserved 1; reserved "action_ordinal";
+}
+
+message ActorProduceReceipt { string actor = 1; repeated ActorSentRecord records = 2; }
+
+message ActorSeedReceipt { ActorSentRecord record = 1; }
+
+// One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
+// key is a null key, which is distinct from an empty key.
+message ActorSentRecord {
+  string topic = 1;
+  uint32 partition = 2;
+  optional int64 offset = 3;
+  optional string key = 4;
+  string value = 5;
+  string error = 6;
 }
 
 enum ActorWireKind {
