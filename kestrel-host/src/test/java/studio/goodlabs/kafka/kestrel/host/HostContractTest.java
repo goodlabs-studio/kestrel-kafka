@@ -7689,6 +7689,57 @@ class HostContractTest {
         assertThat(backend.last().connectionRuleOf("c1")).as("disarm-all did not touch it").isNotNull();
     }
 
+    private RemoteProto.Operation disarmAllScoped(String sessionId, String key, RemoteProto.FaultScope scope, boolean requireFeature) {
+        var request = RemoteProto.DisarmAllFaultsRequest.newBuilder().setSessionId(sessionId).setIdempotencyKey(key).setScope(scope);
+        if (requireFeature) {
+            request.addRequiredFeatures("fault.disarm-scope.v1");
+        }
+        return session.faults.disarmAllFaults(request.build());
+    }
+
+    @Test
+    void c251_aDisarmAllNamesTheFamilyItCoversAndOnlyAllSaysThatNothingArmedThroughTheServiceIsLeft() {
+        String id = openWithConnectionFaults("k1");
+        assertThat(principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList())
+                .contains("fault.disarm-scope.v1");
+        armConnection(id, "a1", refusing("c1", 1));
+        arm(id, "a2", returnsError("r1"));
+
+        assertThat(refusedWith(() -> disarmAllScoped(id, "s0", RemoteProto.FaultScope.FAULT_SCOPE_CONNECTION_RULES, false)))
+                .as("a scope the caller did not require would be read as request rules by an older host: refused, naming the feature")
+                .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+        assertNoRecord(id, "s0");
+        assertThat(refusedWith(() -> session.faults.disarmAllFaults(RemoteProto.DisarmAllFaultsRequest.newBuilder()
+                .setSessionId(id).setIdempotencyKey("s00").addRequiredFeatures("fault.disarm-scope.v1").setScopeValue(99).build())))
+                .as("an unknown scope is never read as another one").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertNoRecord(id, "s00");
+        assertThat(armedIn(id)).containsExactly("r1");
+        assertThat(connectionRulesIn(id)).containsExactly("c1");
+
+        RemoteProto.Operation connectionOnly = disarmAllScoped(id, "s1", RemoteProto.FaultScope.FAULT_SCOPE_CONNECTION_RULES, true);
+        assertThat(connectionOnly.getDisarmAllFaults().getDisarmedList()).containsExactly("c1");
+        assertThat(connectionOnly.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(connectionRulesIn(id)).isEmpty();
+        assertThat(connectionStatus(id, "c1").getState()).isEqualTo(RemoteProto.ConnectionRuleState.CONNECTION_RULE_STATE_DISARMED);
+        assertThat(backend.last().connectionRuleOf("c1")).isNull();
+        assertThat(armedIn(id)).as("the request rule stays armed").containsExactly("r1");
+        assertThat(disarmAllScoped(id, "s1", RemoteProto.FaultScope.FAULT_SCOPE_CONNECTION_RULES, true))
+                .as("a retry returns the record and executes nothing again").isEqualTo(connectionOnly);
+
+        armConnection(id, "a3", refusing("c2", 1));
+        RemoteProto.Operation all = disarmAllScoped(id, "s2", RemoteProto.FaultScope.FAULT_SCOPE_ALL, true);
+        assertThat(all.getDisarmAllFaults().getDisarmedList()).containsExactlyInAnyOrder("r1", "c2");
+        assertThat(all.getDisarmAllFaults().getResidualList()).isEmpty();
+        assertThat(armedIn(id)).isEmpty();
+        assertThat(connectionRulesIn(id)).isEmpty();
+
+        armConnection(id, "a4", refusing("c3", 1));
+        arm(id, "a5", returnsError("r3"));
+        assertThat(disarmAll(id, "s3").getDisarmAllFaults().getDisarmedList()).as("not set is request rules only, as before").containsExactly("r3");
+        assertThat(disarmAllScoped(id, "s4", RemoteProto.FaultScope.FAULT_SCOPE_REQUEST_RULES, true).getDisarmAllFaults().getDisarmedList()).isEmpty();
+        assertThat(connectionRulesIn(id)).containsExactly("c3");
+    }
+
     @Test
     void c117_aConnectionRuleIsDisarmedOnceReadsBackAsDisarmedAnUnknownOneIsNotFoundAndAnUnknownEffectKeepsItsBoundaryUntilTheSessionEnds() {
         String id = openWithConnectionFaults("k1");
