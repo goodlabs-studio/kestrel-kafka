@@ -194,6 +194,10 @@ final class BoundSession {
 
     /** Hands the lane the first message of a stream, which is its Attach. */
     void attach(String stream, long epoch, RemoteProto.BindingAttach attach) {
+        // A run is terminal for every reader before the run tells its session (the session is told after the run's monitors are released), so an
+        // attach that follows what a caller already saw, the run ended, must find the session ended too: told first, on the same ordered lane, never answered
+        // as a stale epoch of a session that had merely released.
+        if (snapshot.get().getState() == RemoteProto.RunState.RUN_STATE_TERMINAL) lane.submit(new BindingMachine.In.RunEnded());
         lane.submit(new BindingMachine.In.Attach(stream, epoch, attach.getConsumerInstanceId(), attach.getDeclarationDigest()));
     }
 

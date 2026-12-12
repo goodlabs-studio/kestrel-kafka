@@ -295,6 +295,8 @@ final class ManagedCompletions {
                         .setShare(coordinatorKey(r.share())).setGroup(coordinatorKey(r.group())));
             } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.ProtocolProbeReport probes) {
                 for (var r : probes.receipts()) actor(actors, r.actor()).addProtocolProbeReceipts(ProtocolProbeReports.encodeReceipt(r, form));
+            } else if (claim instanceof studio.goodlabs.kafka.kestrel.domain.assertion.IntervalReport) {
+                // The engine's own measurement of the plan's intervals: it is evidence the engine holds, not a receipt a consumer reports, so it has no wire form.
             } else throw unsupported(claim);
         }
         actors.values().forEach(report::addActors);

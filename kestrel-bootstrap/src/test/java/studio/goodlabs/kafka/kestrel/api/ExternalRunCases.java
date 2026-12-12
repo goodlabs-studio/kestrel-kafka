@@ -239,7 +239,7 @@ final class ExternalRunCases {
         var target=ExecutionTarget.of(provider.name());
         var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
-        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build()){
+        try(var registry=BackendRegistry.of(List.of(provider));var time=new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();var kestrel=Kestrel.builder().sharedRegistry(registry).time(time).build()){
             record Case(String name,ExternalRun.Actors report,boolean admitted,Class<?> verdict){}
             var good=List.of(seen(0,0,null,"a"),seen(1,0,"",""));
             var cases=List.of(
@@ -259,12 +259,35 @@ final class ExternalRunCases {
             for(var c:cases){
                 try(var run=kestrel.scenarios().startExternal(ExecutionRequest.of(readsDefinition()).on(target).policy(policy).external(binding))){
                     run.awaitEndpoints(BOUND);
+                    // the plan's 50 ms window has passed on the run's clock, so each case is refused or judged for its own report and not for being early
+                    time.advance(Duration.ofMillis(50));
                     if(!c.admitted()){reject(()->run.complete(c.report()));check(!run.state().completed(),c.name()+": a refused report mutated completion");run.cancel();continue;}
                     run.complete(c.report());
                     var outcome=run.await(BOUND).scenario().outcome();
                     check(c.verdict().isInstance(outcome),c.name()+": unexpected verdict "+outcome);
                 }
             }
+        }
+    }
+    /** S16: the consumer ran the workload itself; the engine measures time on the run's clock and a report cannot make it pass. */
+    static void aCompletionBeforeTheDeclaredIntervalsHavePassedIsRefusedWhateverItReports() throws Exception {
+        var provider=new Provider();
+        var target=ExecutionTarget.of(provider.name());
+        var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
+        var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
+        var good=List.of(seen(0,0,null,"a"),seen(1,0,"",""));
+        try(var registry=BackendRegistry.of(List.of(provider));var time=new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();var kestrel=Kestrel.builder().sharedRegistry(registry).time(time).build();
+            var run=kestrel.scenarios().startExternal(ExecutionRequest.of(readsDefinition()).on(target).policy(policy).external(binding))){
+            run.awaitEndpoints(BOUND);
+            // a report that is exactly right, including a window that says it read for its full 50 ms
+            var report=reads(readback(good.toArray(new ActorReadReport.ObservedRecord[0])),none(50));
+            reject(()->run.complete(report));
+            check(!run.state().completed(),"an early completion was recorded");
+            time.advance(Duration.ofMillis(49));
+            reject(()->run.complete(report));
+            time.advance(Duration.ofMillis(1));
+            run.complete(report);
+            check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Passed,"the same report passes once the interval has passed on the run's clock");
         }
     }
     /** #455: the canonical contract refuses an authored definition that declares a read or exact-wire response but omits its assertion, and an unreported observation of the stated one is Invalid. */
@@ -286,12 +309,13 @@ final class ExternalRunCases {
         var target=ExecutionTarget.of(provider.name());
         var policy=RunPolicy.defaults().withEvidence(RunPolicy.EvidenceRetention.RETAIN_JUDGED_EVIDENCE);
         var binding=ExternalWorkloadBinding.actors(CLIENT,new ActorBinding("test-adapter",List.of()));
-        try(var registry=BackendRegistry.of(List.of(provider));var kestrel=Kestrel.builder().sharedRegistry(registry).build();
+        try(var registry=BackendRegistry.of(List.of(provider));var time=new studio.goodlabs.kafka.kestrel.determinism.ManualTimeSource();var kestrel=Kestrel.builder().sharedRegistry(registry).time(time).build();
             var run=kestrel.scenarios().startExternal(ExecutionRequest.of(reads).on(target).policy(policy).external(binding))){
             run.awaitEndpoints(BOUND);
+            time.advance(Duration.ofMillis(50));
             run.complete(reads());
             check(run.await(BOUND).scenario().outcome() instanceof ScenarioOutcome.Invalid,"an unreported observation is never a pass");
         }
     }
-    public static void main(String[] args) throws Exception {receipts();System.out.println("PASS shared typed receipts and negative controls");readsAreJudgedFromTheReport();System.out.println("PASS actor reads judged from the report");authoredDefinitionsCannotOmitTheirJudgedObservations();System.out.println("PASS authored definitions cannot omit judged observations");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
+    public static void main(String[] args) throws Exception {aCompletionBeforeTheDeclaredIntervalsHavePassedIsRefusedWhateverItReports();System.out.println("PASS early completion refused");receipts();System.out.println("PASS shared typed receipts and negative controls");readsAreJudgedFromTheReport();System.out.println("PASS actor reads judged from the report");authoredDefinitionsCannotOmitTheirJudgedObservations();System.out.println("PASS authored definitions cannot omit judged observations");execution();System.out.println("PASS Java external run, checkpoint and replay admission, oracle failure, cancellation and no-provision refusal");managedExecution();System.out.println("PASS managed actor execution, checkpoint ownership, typed claims, cleanup, cancellation and preflight refusal");}
 }

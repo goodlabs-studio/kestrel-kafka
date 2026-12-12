@@ -19,6 +19,7 @@ import studio.goodlabs.kafka.kestrel.definition.DefinitionDigest;
 import studio.goodlabs.kafka.kestrel.domain.assertion.WorkloadObservations;
 import studio.goodlabs.kafka.kestrel.domain.outcome.ScenarioOutcome;
 import studio.goodlabs.kafka.kestrel.domain.outcome.UnsupportedStage;
+import studio.goodlabs.kafka.kestrel.domain.scenario.ElapsedIntervals;
 import studio.goodlabs.kafka.kestrel.domain.scenario.ActorReportContract;
 import studio.goodlabs.kafka.kestrel.domain.scenario.PortableScenario;
 import studio.goodlabs.kafka.kestrel.domain.scenario.Scenario;
@@ -295,7 +296,7 @@ final class RequestAdmission {
                         new ScenarioOutcome.Unsupported(Set.of(), UnsupportedStage.PREFLIGHT, "Java typed receipt vocabulary does not cover this actor plan"),
                         Set.of(Preflight.Part.DEFINITION)));
         }
-        var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), change -> {});
+        var control = new ExternalWorkloadControl<ExternalRun.Completion>(new Object(), binding.client(), definition.externalBarriers(), ElapsedIntervals.totalMillis(definition.actorPlan()), change -> {});
         var whole = ScenarioValidation.validate(definition.scenario(), StepScenarioRunner.withWorkload(control).withSignals(control));
         if (whole.isPresent()) return Optional.of(new Refusal(Preflight.Part.DEFINITION, "definition.invalid", whole.orElseThrow(),
                 Set.of(Preflight.Part.BINDING, Preflight.Part.EXECUTOR)));

@@ -1529,11 +1529,6 @@ public final class KafkaActorSession implements OperationBinding.Session {
                     new studio.goodlabs.kafka.kestrel.domain.kafka.TopicPartition(topic,a.partition()),a.isolation(),got));
         } finally { closeConsumer(client,CLOSE); }
     }
-    private static void interval(int millis) throws InterruptedException {
-        long start = System.nanoTime(), bound = TimeUnit.MILLISECONDS.toNanos(millis);
-        long remaining; while ((remaining = bound - (System.nanoTime()-start)) > 0) TimeUnit.NANOSECONDS.sleep(remaining);
-        interrupted();
-    }
     @Override public void execute(ActionId ordinal, Action action) throws Exception {
         interrupted();
         if (action instanceof Open a) open(a.actor());
@@ -1616,7 +1611,7 @@ public final class KafkaActorSession implements OperationBinding.Session {
         else if (action instanceof ReadValuesWindow a && !a.logWitness().isEmpty()) window(a);
         else if (action instanceof ReadValuesWindow a) readWindow(ordinal, ActorReadReport.Kind.READ_WINDOW, a.topic().isEmpty() ? plan.topic() : a.topic(), a.partition(), a.isolation(), a.durationMillis());
         else if (action instanceof NoCommittedRecords a) readWindow(ordinal, ActorReadReport.Kind.NO_COMMITTED_RECORDS, plan.topic(), a.partition(), ReadIsolation.READ_COMMITTED, a.durationMillis());
-        else if (action instanceof WaitInterval a) interval(a.durationMillis());
+        // WaitInterval is the engine's: it waits and measures on the run's own clock and never reaches an executor (slice S16).
         else throw new IllegalArgumentException("unsupported native action " + action.getClass().getSimpleName());
         interrupted();
     }
