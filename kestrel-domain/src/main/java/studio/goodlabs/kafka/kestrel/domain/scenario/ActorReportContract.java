@@ -74,9 +74,8 @@ public final class ActorReportContract {
     /** {@code WaitInterval} needs no receipt of a performer: the engine performs it and measures its time ({@link ElapsedIntervals}). Remote admission has no dedicated action receipt for these operations. Actual native execution is still required;
      * independent scenario oracles are not replaced by a completion ordinal. Data reads, named read witnesses and exact-wire responses have their own receipts (#455). */
     private static boolean ordinalOnly(Action a) {
-        return ordinalOnlyByDesign(a) || a instanceof BeginTransaction
-                || a instanceof EndTransaction
-                || a instanceof WaitInterval || a instanceof AbandonTransaction;
+        return ordinalOnlyByDesign(a)
+                || a instanceof WaitInterval;
     }
     /**
      * The native {@code Metadata} refresh has nothing to report that any verdict reads: a native client does not expose its answer and no
@@ -136,7 +135,8 @@ public final class ActorReportContract {
      */
     public static boolean admitsIncrementally(Action a) {
         return a instanceof Open || a instanceof Close || a instanceof Metadata || a instanceof Produce || a instanceof SeedRecord || a instanceof QueueProduce
-                || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata;
+                || a instanceof AwaitAcks || a instanceof NoAcks || a instanceof Readback || a instanceof WireMetadata
+                || a instanceof BeginTransaction || a instanceof EndTransaction || a instanceof AbandonTransaction;
     }
 
     private static boolean receiptRequired(Action a) {

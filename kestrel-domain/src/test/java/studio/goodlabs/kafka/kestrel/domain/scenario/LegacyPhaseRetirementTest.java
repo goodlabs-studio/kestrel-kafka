@@ -26,11 +26,12 @@ class LegacyPhaseRetirementTest {
 
     private static final List<Retirement> RETIRED = List.of(
             retire(Catalogue.PRODUCE, "5", "10"), retire(Catalogue.PRODUCE, "6", "10"), retire(Catalogue.PRODUCE, "7", "10"), retire(Catalogue.PRODUCE, "8", "10"),
-            retire(Catalogue.TRANSACTION, "3", "6"), retire(Catalogue.TRANSACTION, "4", "6"),
+            retire(Catalogue.TRANSACTION, "3", "7"), retire(Catalogue.TRANSACTION, "4", "7"),
             retire(Catalogue.OFFSET, "1", "5"), retire(Catalogue.OFFSET, "2", "6"), retire(Catalogue.LEADER, "2", "4"),
             retire(Catalogue.DURABILITY, "1", "3"), retire(Catalogue.ROUNDTRIP, "2", "4"), retire(Catalogue.DISCOVERY, "1", "2"),
             retire(Catalogue.METADATA_ISOLATION, "1", "2"), retire(Catalogue.TRIGGERED_LEADER, "1", "3"), retire(Catalogue.PARTIAL_COMMIT, "1", "2"),
-            retire(Catalogue.APPLIED_TIMEOUT, "2", "4"));
+            retire(Catalogue.APPLIED_TIMEOUT, "2", "4"),
+            retire(Catalogue.TRANSACTION, "6", "7"));
 
     @Test void noRegisteredRecipeIsAListOfPhasesAndEveryOneIsATypedPlan() {
         assertFalse(Catalogue.descriptors().isEmpty());
@@ -71,6 +72,6 @@ class LegacyPhaseRetirementTest {
             if (plan.operations().stream().allMatch(a -> a instanceof ActorWorkload.Checkpoint || ActionInputs.projectable(a))) bindable.add(r.successor().id() + "@" + r.successor().revision());
         }
         assertEquals(java.util.List.of(Catalogue.APPLIED_TIMEOUT + "@4", Catalogue.DURABILITY + "@3", Catalogue.LEADER + "@4", Catalogue.PRODUCE + "@10",
-                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2").stream().sorted().toList(), List.copyOf(bindable));
+                Catalogue.TRIGGERED_LEADER + "@3", Catalogue.ROUNDTRIP + "@4", Catalogue.METADATA_ISOLATION + "@2", Catalogue.TRANSACTION + "@7").stream().sorted().toList(), List.copyOf(bindable));
     }
 }

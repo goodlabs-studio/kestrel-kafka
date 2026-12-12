@@ -34,7 +34,8 @@ class ClientOperationCatalogueTest {
             if (derived.isPresent()) {
                 judged++;
                 assertTrue(derived.get().operations().stream().allMatch(e -> e.outcome() == ClientOperationOracle.Outcome.ACKNOWLEDGED), entry.id());
-                assertTrue(entry.instructions().stream().anyMatch(i -> i.startsWith("Sends are judged")), entry.id() + "@" + entry.revision());
+                assertEquals(ClientOperationAdmission.sends(plan.get()), entry.instructions().stream().anyMatch(i -> i.startsWith("Sends are judged")), entry.id() + "@" + entry.revision());
+                assertEquals(ClientOperationAdmission.movesTransaction(plan.get()), entry.instructions().stream().anyMatch(i -> i.startsWith("Transactions are judged")), entry.id() + "@" + entry.revision());
             } else {
                 assertTrue(entry.instructions().stream().noneMatch(i -> i.startsWith("Sends are judged")), entry.id() + "@" + entry.revision());
             }
@@ -54,6 +55,31 @@ class ClientOperationCatalogueTest {
         assertTrue(Catalogue.contains("produce.after-apply-response-loss-retry", "10"));
         // an entry that sends nothing keeps its revision
         assertTrue(Catalogue.contains("metadata.late-topic-isolation", "2"));
+    }
+
+    @Test void everyTypedEntryThatMovesATransactionJudgesEachBeginEndAndAbandonAndRequiresThemToComplete() {
+        int judged = 0;
+        for (var entry : Catalogue.list()) {
+            var plan = entry.actorWorkload().orElseThrow();
+            if (!ClientOperationAdmission.movesTransaction(plan)) continue;
+            judged++;
+            var oracle = entry.scenario().assertions().stream().filter(ClientOperationOracle.class::isInstance).map(ClientOperationOracle.class::cast).findFirst().orElseThrow();
+            for (var planned : plan.actions()) {
+                if (!(planned.action() instanceof ActorWorkload.BeginTransaction || planned.action() instanceof ActorWorkload.EndTransaction
+                        || planned.action() instanceof ActorWorkload.AbandonTransaction)) continue;
+                var expected = oracle.operations().stream().filter(e -> e.action().id().equals(planned.id())).findFirst().orElseThrow(
+                        () -> new AssertionError(entry.id() + "@" + entry.revision() + " does not judge " + planned.id()));
+                assertEquals(ClientOperationOracle.Outcome.ACKNOWLEDGED, expected.outcome(), entry.id());
+            }
+        }
+        assertTrue(judged >= 30, "the catalogue moves transactions in many entries: " + judged);
+    }
+
+    @Test void theRevisionsThatLeftATransactionToTheIndependentEvidenceAloneAreRetired() {
+        assertFalse(Catalogue.contains("transaction.commit-abort-record-visibility", "6"));
+        assertTrue(Catalogue.contains("transaction.commit-abort-record-visibility", "7"));
+        assertFalse(Catalogue.contains("transaction.init-response-loss", "2"), "the entry that sends nothing but moves a transaction");
+        assertTrue(Catalogue.contains("transaction.init-response-loss", "3"));
     }
 
     @Test void aRunCompletedWithoutItsSendReceiptsIsNeverAPassOnBackendEvidenceAlone() {

@@ -38,11 +38,13 @@ final class BindingDeclarations {
     static final String FEATURE = studio.goodlabs.kafka.kestrel.definition.ScenarioFeatureRequirements.BINDING_SESSION;
 
     /** The operation kinds a binding can be handed as inputs only, by the name of the {@code ActorAction.kind} field. */
-    private static final Map<String, Class<? extends ActorWorkload.Action>> BINDABLE = Map.of(
-            "open", ActorWorkload.Open.class, "close", ActorWorkload.Close.class, "metadata", ActorWorkload.Metadata.class,
-            "produce", ActorWorkload.Produce.class, "queue_produce", ActorWorkload.QueueProduce.class,
-            "await_acks", ActorWorkload.AwaitAcks.class, "no_acks", ActorWorkload.NoAcks.class, "readback", ActorWorkload.Readback.class,
-            "seed_record", ActorWorkload.SeedRecord.class, "wire_metadata", ActorWorkload.WireMetadata.class);
+    private static final Map<String, Class<? extends ActorWorkload.Action>> BINDABLE = Map.ofEntries(
+            Map.entry("open", ActorWorkload.Open.class), Map.entry("close", ActorWorkload.Close.class), Map.entry("metadata", ActorWorkload.Metadata.class),
+            Map.entry("produce", ActorWorkload.Produce.class), Map.entry("queue_produce", ActorWorkload.QueueProduce.class),
+            Map.entry("await_acks", ActorWorkload.AwaitAcks.class), Map.entry("no_acks", ActorWorkload.NoAcks.class), Map.entry("readback", ActorWorkload.Readback.class),
+            Map.entry("seed_record", ActorWorkload.SeedRecord.class), Map.entry("wire_metadata", ActorWorkload.WireMetadata.class),
+            Map.entry("begin_transaction", ActorWorkload.BeginTransaction.class), Map.entry("end_transaction", ActorWorkload.EndTransaction.class),
+            Map.entry("abandon_transaction", ActorWorkload.AbandonTransaction.class));
 
     /** The kinds of action a consumer can be handed, by the name of the {@code ActorAction.kind} field. */
     static java.util.Set<String> bindableKinds() { return BINDABLE.keySet(); }

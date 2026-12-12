@@ -34,7 +34,7 @@ final class RecipeCatalogue {
 
     /** The successor revision of each recipe: exactly the typed plans this class builds. */
     static final List<Catalogue.Reference> REFERENCES = List.of(
-            new Catalogue.Reference(Catalogue.PRODUCE, "10"), new Catalogue.Reference(Catalogue.TRANSACTION, "6"),
+            new Catalogue.Reference(Catalogue.PRODUCE, "10"), new Catalogue.Reference(Catalogue.TRANSACTION, "7"),
             new Catalogue.Reference(Catalogue.OFFSET, "5"), new Catalogue.Reference(Catalogue.OFFSET, "6"),
             new Catalogue.Reference(Catalogue.LEADER, "4"), new Catalogue.Reference(Catalogue.DURABILITY, "3"),
             new Catalogue.Reference(Catalogue.ROUNDTRIP, "4"), new Catalogue.Reference(Catalogue.DISCOVERY, "2"),
@@ -110,7 +110,8 @@ final class RecipeCatalogue {
         var instructions = new ArrayList<>(List.of(description));
         if (ActorReadAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.READ_INSTRUCTION);
         if (ActorWireAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.WIRE_INSTRUCTION);
-        if (ClientOperationAdmission.oracle(plan).isPresent()) instructions.add(Catalogue.SEND_INSTRUCTION);
+        if (ClientOperationAdmission.sends(plan)) instructions.add(Catalogue.SEND_INSTRUCTION);
+        if (ClientOperationAdmission.movesTransaction(plan)) instructions.add(Catalogue.TRANSACTION_INSTRUCTION);
         return new Catalogue.Entry(id, revision, description, scenario, params, args, topic, group, instructions, Optional.of(plan));
     }
 
@@ -202,7 +203,7 @@ final class RecipeCatalogue {
             r.steps.add(log(c, p, ReadIsolation.READ_COMMITTED, Step.WitnessTiming.AFTER_WORKLOAD)); r.steps.add(log(u, p, ReadIsolation.READ_UNCOMMITTED, Step.WitnessTiming.AFTER_WORKLOAD));
             r.assertions.add(exact(c, p, 4, new long[] {0}, committed)); r.assertions.add(exact(u, p, 4, new long[] {0, 2}, committed, aborted));
         }
-        return entry(Catalogue.TRANSACTION, "6", "Committed records on both partitions are visible; aborted records are present physically but absent from read_committed, as a typed plan.",
+        return entry(Catalogue.TRANSACTION, "7", "Committed records on both partitions are visible; aborted records are present physically but absent from read_committed, as a typed plan.",
                 params, args, topic, "", 1, 2, r, List.of(Actor.transactionalProducer("writer", topic + "-txn")));
     }
 

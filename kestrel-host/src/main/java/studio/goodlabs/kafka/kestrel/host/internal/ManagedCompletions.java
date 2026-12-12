@@ -66,13 +66,11 @@ final class ManagedCompletions {
                 || action instanceof ActorWorkload.WireConnect
                 // opening a client yields no receipt
                 || action instanceof ActorWorkload.OpenDirectConsumer || action instanceof ActorWorkload.OpenDiscovery
-                // the operations that send records carry the receipt of what the client sent and where it was acknowledged
+                // the operations that send records or move a transaction carry the receipt of what the client did and what became of it
                 || studio.goodlabs.kafka.kestrel.domain.scenario.ClientOperationAdmission.supports(action)
                 // ordinal-only in the canonical contract: no receipt is required of them beyond the completed ordinal
                 || action instanceof ActorWorkload.Metadata
-                || action instanceof ActorWorkload.BeginTransaction || action instanceof ActorWorkload.EndTransaction
                 || action instanceof ActorWorkload.WaitInterval
-                || action instanceof ActorWorkload.AbandonTransaction
                 // data reads carry a receipt of what the client read
                 || studio.goodlabs.kafka.kestrel.domain.scenario.ActorReadAdmission.supports(action)
                 // exact-wire requests carry a receipt of the response the client received

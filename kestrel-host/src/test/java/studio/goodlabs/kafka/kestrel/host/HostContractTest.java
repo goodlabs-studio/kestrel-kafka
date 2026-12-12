@@ -4753,12 +4753,12 @@ class HostContractTest {
 
     @Test
     void transactionActorDefinitionsRequireExplicitFeatureNegotiation() {
-        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("3")
-                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
+        var request=RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1").setId("transaction.end-abort-response-loss").setRevision("4")
+                .addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.transaction-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.catalogue.instantiateScenario(request.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var entry=principal.catalogue.instantiateScenario(request.addRequiredFeatures("scenario.transaction-actors.v1").build());
-        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
+        var validate=RemoteProto.ValidateScenarioRequest.newBuilder().setDefinition(entry.getDefinition()).addRequiredFeatures("scenario.workload-contract.v1").addRequiredFeatures("scenario.actor-workload.v1").addRequiredFeatures("scenario.action-ids.v1").addRequiredFeatures(ACTOR_REPORT_FEATURE).addRequiredFeatures("scenario.client-operation-receipts.v1").addRequiredFeatures("scenario.transaction-receipts.v1").addRequiredFeatures("scenario.actor-read.v1");
         assertThat(refusedWith(()->principal.scenarios.validateScenario(validate.build())))
                 .isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
         var result=principal.scenarios.validateScenario(validate.addRequiredFeatures("scenario.transaction-actors.v1").build());
@@ -9489,7 +9489,7 @@ class HostContractTest {
             }
         }
         var features = principal.host.getCapabilities(RemoteProto.GetCapabilitiesRequest.getDefaultInstance()).getSupportedFeaturesList();
-        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "3"), java.util.Map.entry("transaction.end-commit-response-loss", "3"),
+        for (var recipe : List.of(java.util.Map.entry("produce.held-head-pipeline", "3"), java.util.Map.entry("transaction.end-commit-response-loss", "4"),
                 java.util.Map.entry("consumer.cooperative-member-churn", "2"))) {
             var entry = principal.catalogue.instantiateScenario(RemoteProto.InstantiateScenarioRequest.newBuilder().addRequiredFeatures("scenario.workload-contract.v1")
                     .setId(recipe.getKey()).setRevision(recipe.getValue()).addAllRequiredFeatures(features).build());
@@ -10418,5 +10418,181 @@ class HostContractTest {
         assertThat(invalid.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
         assertThat(RUNS.isRunPass(invalid)).isFalse();
         assertThat(invalid.getOutcome().getDetail()).contains("an elapsed-time obligation is measured by the engine");
+    }
+
+    // ---- S14: the receipts of the transaction lifecycle, judged apart from admitting them ----
+
+    private static final RemoteProto.WorkloadActor.Builder TX_WRITER = RemoteProto.WorkloadActor.newBuilder().setId("w")
+            .setRole(RemoteProto.WorkloadActorRole.WORKLOAD_ACTOR_ROLE_TRANSACTIONAL_PRODUCER).setTransactionalId("tx-c258");
+
+    /** Open, begin, one Produce, commit (or abort), close: every action carries the id the caller gave it, or the ordinal of its position when {@code named} is false. */
+    private static RemoteProto.ActorWorkload transactionPlan(boolean named, boolean commit) {
+        java.util.function.Function<String, RemoteProto.ActorAction.Builder> action = id -> named ? boundAction(id) : RemoteProto.ActorAction.newBuilder();
+        var w = RemoteProto.ActorRef.newBuilder().setActor("w");
+        return RemoteProto.ActorWorkload.newBuilder().setTopic("t").addActors(TX_WRITER)
+                .addActions(action.apply("open-w").setOpen(w))
+                .addActions(action.apply("begin").setBeginTransaction(w))
+                .addActions(action.apply("send").setProduce(RemoteProto.ActorProduce.newBuilder().setActor("w").setTimeoutMillis(5000)
+                        .addRecords(RemoteProto.ActorRecordInput.newBuilder().setValue("a").setPartition(RemoteProto.WorkloadPartition.newBuilder().setFixed(0)))))
+                .addActions(action.apply("end").setEndTransaction(RemoteProto.ActorEndTransaction.newBuilder().setActor("w").setCommit(commit).setTimeoutMillis(5000)))
+                .addActions(action.apply("close-w").setClose(w)).build();
+    }
+
+    private static RemoteProto.ActionRef txRef(boolean named, int ordinal, String id) { return named ? idRef(id) : ordinalRef(ordinal); }
+
+    /** The one assertion that states what the plan's sends and transaction operations must have done. */
+    private static RemoteProto.ScenarioAssertion txOutcomes(boolean named, RemoteProto.ClientOperationOutcome begin, RemoteProto.ClientOperationOutcome end) {
+        return RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(txRef(named, 2, "begin")).setOutcome(begin))
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(txRef(named, 3, "send")).setOutcome(MUST_ACKNOWLEDGE))
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(txRef(named, 4, "end")).setOutcome(end))).build();
+    }
+
+    private static RemoteProto.ActorHeldIdentity.Builder held(long producer, int epoch) { return RemoteProto.ActorHeldIdentity.newBuilder().setProducerId(producer).setEpoch(epoch); }
+
+    private static RemoteProto.ActorClientOperationReceipt.Builder beganReceipt(boolean named, String actor, RemoteProto.ActorHeldIdentity.Builder identity, String error) {
+        var begin = RemoteProto.ActorBeginReceipt.newBuilder().setActor(actor).setError(error);
+        if (identity != null) begin.setIdentity(identity);
+        return RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(txRef(named, 2, "begin")).setBegin(begin);
+    }
+
+    private static RemoteProto.ActorClientOperationReceipt.Builder endedReceipt(boolean named, String actor, boolean commit, RemoteProto.ActorHeldIdentity.Builder identity, String error) {
+        var end = RemoteProto.ActorEndReceipt.newBuilder().setActor(actor).setCommit(commit).setError(error);
+        if (identity != null) end.setIdentity(identity);
+        return RemoteProto.ActorClientOperationReceipt.newBuilder().setAction(txRef(named, 4, "end")).setEnd(end);
+    }
+
+    private static RemoteProto.ActorClientOperationReceipt.Builder sentReceipt(boolean named) {
+        return producedReceipt(3, "w", sent("t", 0, 0, null, "a")).setAction(txRef(named, 3, "send"));
+    }
+
+    private RemoteProto.ScenarioDefinition.Builder transactionDefinition(String name, RemoteProto.ScenarioAssertion... assertions) {
+        var definition = definition(name).addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(transactionPlan(false, true)));
+        for (var assertion : assertions) definition.addAssertions(assertion);
+        return definition;
+    }
+
+    private String startTransactionRun(String key, RemoteProto.ScenarioDefinition definition, java.util.Collection<String> features) {
+        var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(key).setDefinition(definition).setTarget(target("scripted")).addAllRequiredFeatures(features)
+                .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        String id = runIdOf(principal.scenarios.createRun(request));
+        awaitPublished(id);
+        backend.last().request();
+        return id;
+    }
+
+    private RemoteProto.ActorCompletionReport transactionCompletion(RemoteProto.ActorClientOperationReceipt.Builder... receipts) {
+        var report = RemoteProto.ActorCompletionReport.newBuilder().addAllCompleted(java.util.stream.Stream.of(1, 2, 3, 4, 5).map(n -> ordinalRef(n)).toList())
+                .addActors(RemoteProto.ActorObservation.newBuilder().setActor("w"));
+        for (var r : receipts) report.addOperationReceipts(r);
+        return report.build();
+    }
+
+    @Test
+    void c258_theOperationsThatMoveATransactionReportTheTransitionTheClientMadeAndAnOperationWithNoReceiptOrAReceiptThatContradictsThePlanIsRefusedAndNeverAPass() {
+        var definition = transactionDefinition("c258", txOutcomes(false, MUST_ACKNOWLEDGE, MUST_ACKNOWLEDGE)).build();
+        String id = startTransactionRun("c258-run", definition, hostFeatures());
+        var began = beganReceipt(false, "w", held(7, 0), "");
+        var ended = endedReceipt(false, "w", true, held(7, 0), "");
+        var sentOne = sentReceipt(false);
+        // a completion that says only that the operations were performed, or that omits the begin or the end, is a skipped operation
+        assertThat(refusedWith(() -> reportActorCompletion(id, transactionCompletion()))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> reportActorCompletion(id, transactionCompletion(sentOne, ended)))).as("no begin").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(refusedWith(() -> reportActorCompletion(id, transactionCompletion(began, sentOne)))).as("no end").isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        assertThat(getRun(id).getState()).as("a refused report changes nothing").isNotEqualTo(RemoteProto.RunState.RUN_STATE_TERMINAL);
+        // a receipt that is not for the operation it answers, or that contradicts the order or the identity of its client
+        for (var bad : java.util.List.of(
+                java.util.List.of(beganReceipt(false, "intruder", held(7, 0), ""), sentOne, ended),
+                java.util.List.of(began, sentOne, endedReceipt(false, "w", false, held(7, 0), "")),
+                java.util.List.of(beganReceipt(false, "w", null, "the producer was fenced"), sentOne, ended),
+                java.util.List.of(began, sentOne, endedReceipt(false, "w", true, held(8, 0), "")),
+                java.util.List.of(beganReceipt(false, "w", held(7, 3), ""), sentOne, endedReceipt(false, "w", true, held(7, 2), "")),
+                java.util.List.of(beganReceipt(false, "w", held(7, 0), "the producer was fenced"), sentOne, ended))) {
+            assertThat(refusedWith(() -> reportActorCompletion(id, transactionCompletion(bad.toArray(new RemoteProto.ActorClientOperationReceipt.Builder[0])))))
+                    .as(bad.toString()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        // the exact transitions are admitted, with or without an identity, and the run passes
+        reportActorCompletion(id, transactionCompletion(began, sentOne, ended));
+        assertThat(RUNS.isRunPass(awaitTerminal(id))).isTrue();
+        String unexposed = startTransactionRun("c258-unexposed", definition, hostFeatures());
+        reportActorCompletion(unexposed, transactionCompletion(beganReceipt(false, "w", null, ""), sentOne, endedReceipt(false, "w", true, null, "")));
+        assertThat(RUNS.isRunPass(awaitTerminal(unexposed))).as("a client that exposes no identity reports none").isTrue();
+        // a failed transition is the client's honest observation: admitted (here a commit the client saw refused, after a begin that completed)
+        String refused = startTransactionRun("c258-refused", definition, hostFeatures());
+        reportActorCompletion(refused, transactionCompletion(began, sentOne, endedReceipt(false, "w", true, null, "the transaction coordinator was not available")));
+        assertThat(awaitTerminal(refused).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
+        // a client that does not list the feature cannot create the run: the receipts are part of what it must be able to send
+        var withoutFeature = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey("c258-nofeature").setDefinition(definition).setTarget(target("scripted"))
+                .addAllRequiredFeatures(hostFeatures().stream().filter(f -> !f.equals("scenario.transaction-receipts.v1")).toList())
+                .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+        assertThat(refusedWith(() -> principal.scenarios.createRun(withoutFeature))).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_UNSUPPORTED);
+    }
+
+    @Test
+    void c259_aDefinitionStatesWhatEachTransactionOperationMustHaveDoneAndTheEngineJudgesTheReceiptAgainstItAndADefinitionThatDoesNotIsRefused() {
+        // a definition that moves a transaction but does not say what each transaction operation must have done is refused before anything is provisioned
+        var sendsOnly = RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ordinalRef(3)).setOutcome(MUST_ACKNOWLEDGE))).build();
+        var naming = RemoteProto.ScenarioAssertion.newBuilder().setClientOperation(RemoteProto.ClientOperationAssertion.newBuilder()
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ordinalRef(1)).setOutcome(MUST_ACKNOWLEDGE))
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ordinalRef(2)).setOutcome(MUST_ACKNOWLEDGE))
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ordinalRef(3)).setOutcome(MUST_ACKNOWLEDGE))
+                .addOperations(RemoteProto.ClientOperationExpectation.newBuilder().setAction(ordinalRef(4)).setOutcome(MUST_ACKNOWLEDGE))).build();
+        for (var bad : java.util.List.of(transactionDefinition("c259-unstated").build(), transactionDefinition("c259-sends-only", sendsOnly).build(),
+                transactionDefinition("c259-names-an-open", naming).build())) {
+            var request = RemoteProto.CreateRunRequest.newBuilder().setIdempotencyKey(bad.getName()).setDefinition(bad).setTarget(target("scripted")).addAllRequiredFeatures(hostFeatures())
+                    .setActorBinding(RemoteProto.ActorBinding.newBuilder().setClientProfile("scripted-native")).build();
+            assertThat(refusedWith(() -> principal.scenarios.createRun(request))).as(bad.getName()).isEqualTo(RemoteProto.ErrorKind.ERROR_KIND_INVALID_ARGUMENT);
+        }
+        var began = beganReceipt(false, "w", held(7, 0), "");
+        var completed = endedReceipt(false, "w", true, held(7, 0), "");
+        var refused = endedReceipt(false, "w", true, null, "the transaction coordinator was not available");
+        record Case(String name, RemoteProto.ClientOperationOutcome end, RemoteProto.ActorClientOperationReceipt.Builder ended, RemoteProto.RunOutcomeKind want) {}
+        for (var c : java.util.List.of(
+                new Case("c259-completed-as-required", MUST_ACKNOWLEDGE, completed, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED),
+                new Case("c259-refused-where-completion-was-required", MUST_ACKNOWLEDGE, refused, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED),
+                new Case("c259-refused-as-expected", MUST_FAIL, refused, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_PASSED),
+                new Case("c259-completed-where-refusal-was-expected", MUST_FAIL, completed, RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED))) {
+            String id = startTransactionRun(c.name(), transactionDefinition(c.name(), txOutcomes(false, MUST_ACKNOWLEDGE, c.end())).build(), hostFeatures());
+            reportActorCompletion(id, transactionCompletion(began, sentReceipt(false), c.ended()));
+            var terminal = awaitTerminal(id);
+            assertThat(terminal.getOutcome().getKind()).as(c.name()).isEqualTo(c.want());
+            if (c.want() == RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED) assertThat(terminal.getOutcome().getDetail()).as("names what the client saw or did").isNotBlank();
+        }
+    }
+
+    @Test
+    void c260_theOperationsThatMoveATransactionAreHandedToABindingAsInputsOnlyAndTheTransitionItReportsIsAdmittedOneActionAtATimeAndAnOmittedOrContradictingReceiptIsInvalid() {
+        var declaration = RemoteProto.BindingDeclaration.newBuilder().addOperations("open").addOperations("begin_transaction").addOperations("produce").addOperations("end_transaction")
+                .addOperations("close").setImplementationName("order-publisher").setImplementationVersion("1.0.0");
+        var definition = definition("c260").addSteps(startWorkloadStep()).addSteps(awaitWorkloadStep())
+                .setWorkload(RemoteProto.WorkloadContract.newBuilder().setActorPlan(transactionPlan(true, true))).addAssertions(txOutcomes(true, MUST_ACKNOWLEDGE, MUST_ACKNOWLEDGE)).build();
+        java.util.function.Function<java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport>, RemoteProto.Run> run = observe -> {
+            String id = createBound("tx-" + java.util.UUID.randomUUID(), definition, declaration);
+            serve(attach(id, 1, "process-1"), new java.util.HashMap<>(), observe);
+            return awaitTerminal(id);
+        };
+        java.util.function.Function<RemoteProto.ActorClientOperationReceipt.Builder, RemoteProto.ActorCompletionReport> only = r -> RemoteProto.ActorCompletionReport.newBuilder().addOperationReceipts(r).build();
+        java.util.function.Function<RemoteProto.BindingInvoke, RemoteProto.ActorCompletionReport> honest = invoke -> {
+            var request = invoke.getRequest();
+            if (request.hasBeginTransaction()) return only.apply(beganReceipt(true, "w", held(7, 0), ""));
+            if (request.hasProduce()) return only.apply(sentReceipt(true));
+            if (request.hasEndTransaction()) return only.apply(endedReceipt(true, "w", request.getEndTransaction().getCommit(), held(7, 1), ""));
+            return null;
+        };
+        // handed the inputs of each transaction operation (the actor, the resolution and its bounds) and nothing to be told apart from an expectation
+        var handed = new java.util.ArrayList<RemoteProto.ActorAction>();
+        var passed = run.apply(invoke -> { handed.add(invoke.getRequest()); return honest.apply(invoke); });
+        assertThat(RUNS.isRunPass(passed)).as(passed.toString()).isTrue();
+        assertThat(handed.stream().filter(RemoteProto.ActorAction::hasBeginTransaction).map(a -> a.getBeginTransaction().getActor())).containsExactly("w");
+        assertThat(handed.stream().filter(RemoteProto.ActorAction::hasEndTransaction).map(a -> a.getEndTransaction().getCommit())).containsExactly(true);
+        // a begin it never reported, or a commit reported as an abort, is not the transition of the plan: INVALID, never a pass
+        assertThat(run.apply(invoke -> invoke.getRequest().hasBeginTransaction() ? null : honest.apply(invoke)).getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        assertThat(run.apply(invoke -> invoke.getRequest().hasEndTransaction() ? only.apply(endedReceipt(true, "w", false, held(7, 1), "")) : honest.apply(invoke)).getOutcome().getKind())
+                .isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_INVALID);
+        // a commit the client saw refused is admitted and judged: the definition requires it to complete, so the run is FAILED
+        var refused = run.apply(invoke -> invoke.getRequest().hasEndTransaction() ? only.apply(endedReceipt(true, "w", true, null, "the transaction coordinator was not available")) : honest.apply(invoke));
+        assertThat(refused.getOutcome().getKind()).isEqualTo(RemoteProto.RunOutcomeKind.RUN_OUTCOME_KIND_FAILED);
     }
 }

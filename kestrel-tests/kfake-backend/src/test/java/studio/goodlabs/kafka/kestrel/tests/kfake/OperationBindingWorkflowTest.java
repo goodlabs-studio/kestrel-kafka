@@ -124,7 +124,7 @@ class OperationBindingWorkflowTest {
                 var registry = BackendRegistry.of(List.of(new KfakeBackendProvider()));
                 var kestrel = Kestrel.builder().sharedRegistry(registry).build()) {
             // A transaction experiment: the publisher declares no transaction operation, so the plan is refused before a cluster exists.
-            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "3"), Arguments.of());
+            var entry = kestrel.catalogue().instantiate(new Catalogue.Reference("transaction.end-commit-response-loss", "4"), Arguments.of());
             var request = ExecutionRequest.of(entry).on(target(sidecar)).operations(new OrderPublisherBinding(true));
             var preflight = kestrel.scenarios().preflight(request, Preflight.Depth.STRUCTURAL);
             var refusal = (ScenarioOutcome.Unsupported) preflight.refusal().orElseThrow();

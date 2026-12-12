@@ -119,7 +119,7 @@ class CatalogueTest {
     }
 
     @Test void readbackUsesDeclaredOffsetsAndIsolationRatherThanInferringKafkaVisibility() {
-        var tx = Catalogue.instantiate(Catalogue.TRANSACTION, "6", Map.of());
+        var tx = Catalogue.instantiate(Catalogue.TRANSACTION, "7", Map.of());
         var check = actions(tx).stream().filter(ActorWorkload.Readback.class::isInstance).map(a -> (ActorWorkload.Readback) a).findFirst().orElseThrow();
         assertEquals(ReadIsolation.READ_COMMITTED, check.isolation());
         assertEquals(2, check.records().size());

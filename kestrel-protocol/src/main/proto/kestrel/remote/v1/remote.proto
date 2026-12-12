@@ -4971,8 +4971,9 @@ message ActorCompletionReport {
   // (Produce, ListOffsets, a partition read below Fetch v13 and other than v16, a classic group or transaction request, the routing
   // lookups). Omitting one is never a pass: the run is INVALID.
   repeated ActorWireObservation wire_responses = 7;
-  // Feature scenario.client-operation-receipts.v1: what the client actually did for each Produce and SeedRecord action the plan declares: the record
-  // it sent and the offset it was acknowledged at, or the error it saw. Omitting one is never a pass: the run is INVALID (a skipped operation).
+  // Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: what the client actually did for each Produce, SeedRecord (the record
+  // it sent and the offset it was acknowledged at, or the error it saw), BeginTransaction, EndTransaction and AbandonTransaction (the transition it made and the
+  // error it saw) action the plan declares. Omitting one is never a pass: the run is INVALID (a skipped operation).
   repeated ActorClientOperationReceipt operation_receipts = 8;
   reserved 1; reserved "completed_actions";
 }
@@ -4984,6 +4985,9 @@ message ActorClientOperationReceipt {
   oneof operation {
     ActorProduceReceipt produce = 2;
     ActorSeedReceipt seed = 3;
+    ActorBeginReceipt begin = 4;                 // scenario.transaction-receipts.v1
+    ActorEndReceipt end = 5;                     // scenario.transaction-receipts.v1
+    ActorAbandonReceipt abandon = 6;             // scenario.transaction-receipts.v1
   }
   reserved 1; reserved "action_ordinal";
 }
@@ -4991,6 +4995,38 @@ message ActorClientOperationReceipt {
 message ActorProduceReceipt { string actor = 1; repeated ActorSentRecord records = 2; }
 
 message ActorSeedReceipt { ActorSentRecord record = 1; }
+
+// Feature scenario.transaction-receipts.v1. The producer identity the client held when a transition completed: the client's own claim, read from the client, which
+// a client that does not expose it leaves unset (an unset identity is not a producer id of zero).
+message ActorHeldIdentity {
+  int64 producer_id = 1;
+  uint32 epoch = 2;
+}
+
+// Feature scenario.transaction-receipts.v1. The transaction a BeginTransaction action began (initializing the client's transactional identity on first use): `identity`
+// is set only when it completed and the client exposes it, and `error` is empty exactly when it completed.
+message ActorBeginReceipt {
+  string actor = 1;
+  ActorHeldIdentity identity = 2;
+  string error = 3;
+}
+
+// Feature scenario.transaction-receipts.v1. How an EndTransaction action ended the transaction: `commit` is the resolution the client performed, which must be the
+// action's own; `error` is what the client saw when the end did not complete (the transaction is then unresolved), empty exactly when it completed.
+message ActorEndReceipt {
+  string actor = 1;
+  bool commit = 2;
+  ActorHeldIdentity identity = 3;
+  string error = 4;
+}
+
+// Feature scenario.transaction-receipts.v1. An AbandonTransaction action disposed of the client. `abort_attempted` is whether it tried to abort first (it must be the
+// action's own policy) and `abort_error` what it saw: the abort is an attempt and never proof, so a refused attempt is observed and is not a failure of the disposal.
+message ActorAbandonReceipt {
+  string actor = 1;
+  bool abort_attempted = 2;
+  string abort_error = 3;
+}
 
 // One record as the client sent it and what became of it: `offset` is set exactly when it was acknowledged, and `error` is empty exactly then. An unset
 // key is a null key, which is distinct from an empty key.
@@ -5100,10 +5136,12 @@ message ActorReadExpectation {
   reserved 1; reserved "action_ordinal";
 }
 
-// Feature scenario.client-operation-receipts.v1: the outcome the definition requires of each Produce and SeedRecord action of the plan, judged from the
+// Features scenario.client-operation-receipts.v1 and scenario.transaction-receipts.v1: the outcome the definition requires of each Produce, SeedRecord, BeginTransaction, EndTransaction and AbandonTransaction action of the plan, judged from the
 // receipt the client reported for it (ActorCompletionReport.operation_receipts). Admission of the receipt (a record that is the one the action sent, from the
 // action's actor) is distinct from this judgment: a failed acknowledgement is an honest observation that is admitted, and whether it satisfies the experiment is
-// decided here. The assertion names every send action of the plan exactly once and no other action (a definition that does not is refused INVALID_ARGUMENT).
+// decided here. The assertion names every such action of the plan exactly once and no other action (a definition that does not is refused INVALID_ARGUMENT); for a transaction
+// operation ACKNOWLEDGED means it completed as the action says (begun, committed or aborted as requested, disposed of) and FAILED means the client saw an error; an abandonment is a
+// disposal that is always performed (its abort attempt is observed, never judged), so it is only ever ACKNOWLEDGED.
 // An outcome that differs from the expectation is FAILED; a receipt that was not reported is never judged: the run is INVALID, naming the operation.
 message ClientOperationAssertion {
   repeated ClientOperationExpectation operations = 1;
@@ -5116,8 +5154,8 @@ message ClientOperationExpectation {
 
 enum ClientOperationOutcome {
   CLIENT_OPERATION_OUTCOME_UNSPECIFIED = 0;  // never valid
-  CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED = 1; // every record of the action was acknowledged by the broker
-  CLIENT_OPERATION_OUTCOME_FAILED = 2;       // every record of the action failed with an error the client saw
+  CLIENT_OPERATION_OUTCOME_ACKNOWLEDGED = 1; // every record was acknowledged by the broker, or the transaction operation completed as the action says
+  CLIENT_OPERATION_OUTCOME_FAILED = 2;       // every record failed, or the transaction operation did not complete, with an error the client saw
 }
 
 message ActorTopicPrefix {

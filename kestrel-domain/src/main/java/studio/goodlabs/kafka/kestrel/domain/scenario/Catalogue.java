@@ -214,7 +214,27 @@ public final class Catalogue {
             "transaction.invalid-state-end", "transaction.invalid-state-enrol", "transaction.leader-crash-atomicity",
             "transaction.multi-partition-leader-move", "transaction.native-produce-identity", "transaction.producer-fenced-end",
             "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse", "transaction.unknown-producer-recovery");
-    static final String SEND_INSTRUCTION = "Sends are judged: for each Produce and SeedRecord action of the plan, report each record as you sent it and either the offset it was acknowledged at or the error you saw. "
+    /**
+     * Typed plans that begin, end or abandon a transaction (BeginTransaction, EndTransaction, AbandonTransaction) are registered only as the revision
+     * that judges what the client reports for each of those operations (#525, S14), one revision after the one that judged their sends: the recipe is
+     * unchanged and the earlier revision, which left the transition to the independent evidence alone, is retired. A test holds this set equal to the typed
+     * entries that move a transaction (the recipe {@link RecipeCatalogue} states its own revision).
+     */
+    private static final Set<String> ACTOR_TRANSACTION_IDS = Set.of(
+            "transaction.abortable-end-recovery", "transaction.abortable-produce-recovery", "transaction.acknowledged-abort-finality",
+            "transaction.broker-timeout-recovery", "transaction.classic-coordinator-move", "transaction.classic-offset-atomicity",
+            "transaction.classic-protocol-order", "transaction.competing-producer-fencing", "transaction.concurrent-transactions-retry",
+            "transaction.coordinator-restart-abort", "transaction.coordinator-restart-atomicity", "transaction.end-abort-response-loss",
+            "transaction.end-commit-response-loss", "transaction.enrol-response-loss", "transaction.group-coordinator-move-atomicity",
+            "transaction.implicit-offset-atomicity", "transaction.implicit-protocol-order", "transaction.init-response-loss",
+            "transaction.invalid-epoch-end", "transaction.invalid-epoch-enrol", "transaction.invalid-state-end", "transaction.invalid-state-enrol",
+            "transaction.leader-crash-atomicity", "transaction.multi-partition-leader-move", "transaction.native-produce-identity",
+            "transaction.producer-fenced-end", "transaction.producer-fenced-enrol", "transaction.rejected-end-reuse",
+            "transaction.unknown-producer-recovery");
+    static final String TRANSACTION_INSTRUCTION = "Transactions are judged: for each BeginTransaction, EndTransaction and AbandonTransaction action of the plan, report the transition you actually made "
+            + "(the producer identity you held where your client exposes it, whether you committed or aborted, and the error you saw if it did not complete). "
+            + "A transition that failed is reported as failed, never omitted; a run in which a transition was required to complete and did not is Failed, and one with no report is never a pass.";
+    static final String SEND_INSTRUCTION ="Sends are judged: for each Produce and SeedRecord action of the plan, report each record as you sent it and either the offset it was acknowledged at or the error you saw. "
             + "A send that failed is reported as failed, never omitted or retried silently; a run in which a send was required to be acknowledged and was not is Failed, and one with no report is never a pass.";
     static final String READ_INSTRUCTION = "Reads are judged: for each read action of the plan, report the records you actually read through the SUT (topic, partition, offset, key, value) "
             + "under the declared isolation. A window is read for its whole declared duration. Completing without that report, or with differing records, is never a pass.";
@@ -222,7 +242,7 @@ public final class Catalogue {
             + "report the Kafka error code(s) of the response you actually received and, where the response answers an offset, that offset. "
             + "Completing without that report, or with a differing response, is never a pass.";
     private static int enforcements(String id) {
-        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0);
+        return (ACTOR_READ_IDS.contains(id) ? 1 : 0) + (ACTOR_WIRE_IDS.contains(id) ? 1 : 0) + (ACTOR_SEND_IDS.contains(id) ? 1 : 0) + (ACTOR_TRANSACTION_IDS.contains(id) ? 1 : 0);
     }
     private static String enforcedRevision(String id, String recipeRevision) {
         return Integer.toString(Integer.parseInt(recipeRevision) + enforcements(id));
@@ -392,6 +412,10 @@ public final class Catalogue {
         if (ACTOR_SEND_IDS.contains(id)) {
             if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
             instructions.add(SEND_INSTRUCTION);
+        }
+        if (ACTOR_TRANSACTION_IDS.contains(id)) {
+            if (assertions.stream().noneMatch(ClientOperationOracle.class::isInstance)) assertions.add(ClientOperationAdmission.oracle(plan).orElseThrow());
+            instructions.add(TRANSACTION_INSTRUCTION);
         }
         var scenario = new Scenario(built.scenario().name(), built.scenario().cluster(), built.scenario().requirements(), built.scenario().steps(),
                 assertions, built.scenario().deadline(), built.scenario().compatibility(), built.scenario().variants(), built.scenario().premises(), built.scenario().resolvedFrom());
